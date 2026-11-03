@@ -1,0 +1,129 @@
+import { assert, assertEquals, assertMatch, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
+import { allocateIp, defaultGateway, inSubnet, intToIp, ipToInt, macFor, parseCidr, tapName } from "./ipam.ts";
+import { renderMetaData, renderNetworkConfig, renderUserData } from "./cloudinit.ts";
+import { parseHttpResponse } from "./chapi.ts";
+import { parseShow } from "./systemd.ts";
+import { renderDropIn, renderRunScript, unitName } from "./supervisor/systemd.ts";
+import { createBlank, grow, usage } from "./disk.ts";
+import { shQuote } from "./exec.ts";
+
+const enc = new TextEncoder();
+
+Deno.test("ipam: int conversions round-trip", () => {
+  assertEquals(intToIp(ipToInt("10.210.0.7")), "10.210.0.7");
+  assertEquals(ipToInt("255.255.255.255"), 0xffffffff);
+  assertThrows(() => ipToInt("10.0.0.256"));
+  assertThrows(() => ipToInt("10.0.0"));
+});
+
+Deno.test("ipam: parseCidr validates network address and prefix", () => {
+  const c = parseCidr("10.210.0.0/24");
+  assertEquals(intToIp(c.network), "10.210.0.0");
+  assertEquals(intToIp(c.broadcast), "10.210.0.255");
+  assertThrows(() => parseCidr("10.210.0.5/24"), Error, "did you mean 10.210.0.0/24");
+  assertThrows(() => parseCidr("10.0.0.0/31"));
+});
+
+Deno.test("ipam: allocation skips used addresses and exhausts", () => {
+  const c = parseCidr("10.210.0.0/29"); // hosts .1-.6
+  assertEquals(defaultGateway(c), "10.210.0.1");
+  assertEquals(allocateIp(c, ["10.210.0.1"]), "10.210.0.2");
+  assertEquals(allocateIp(c, ["10.210.0.1", "10.210.0.2", "10.210.0.4"]), "10.210.0.3");
+  const all = ["1", "2", "3", "4", "5", "6"].map((n) => `10.210.0.${n}`);
+  assertThrows(() => allocateIp(c, all), Error, "no free addresses");
+  assert(inSubnet(c, "10.210.0.6"));
+  assert(!inSubnet(c, "10.210.0.7")); // broadcast
+  assert(!inSubnet(c, "10.210.0.0")); // network
+});
+
+Deno.test("ipam: deterministic MAC and TAP names", async () => {
+  const m = await macFor("lan/web01");
+  assertMatch(m, /^02(:[0-9a-f]{2}){5}$/);
+  assertEquals(m, await macFor("lan/web01"));
+  assert(m !== (await macFor("lan/web02")));
+  const t = await tapName("a-very-long-vm-name-that-goes-on", 3);
+  assert(t.length <= 15, t);
+  assertMatch(t, /^noxt[0-9a-f]{8}3$/);
+});
+
+Deno.test("cloud-init: user-data enables TRIM and growpart, includes keys", () => {
+  const ud = renderUserData({ hostname: "web01", instanceId: "i-1", sshAuthorizedKeys: ["ssh-ed25519 AAA"], packages: ["htop"] });
+  assert(ud.startsWith("#cloud-config\n"));
+  const doc = JSON.parse(ud.slice("#cloud-config\n".length));
+  assertEquals(doc.ssh_authorized_keys, ["ssh-ed25519 AAA"]);
+  assertEquals(doc.packages, ["htop"]);
+  assertEquals(doc.runcmd[0], ["systemctl", "enable", "--now", "fstrim.timer"]);
+  assertEquals(doc.growpart.mode, "auto");
+});
+
+Deno.test("cloud-init: raw user-data override is passed through", () => {
+  assertEquals(renderUserData({ hostname: "x", instanceId: "i", userData: "#!/bin/sh\necho hi" }), "#!/bin/sh\necho hi\n");
+});
+
+Deno.test("cloud-init: meta-data and static network-config", () => {
+  assertEquals(JSON.parse(renderMetaData({ hostname: "web01", instanceId: "i-1" })), {
+    "instance-id": "i-1",
+    "local-hostname": "web01",
+  });
+  const net = JSON.parse(renderNetworkConfig([
+    { mac: "02:00:00:00:00:01", ip: "10.210.0.2", prefix: 24, gateway: "10.210.0.1", nameservers: ["1.1.1.1"] },
+    { mac: "02:00:00:00:00:02", ip: "10.211.0.2", prefix: 24, gateway: "10.211.0.1" },
+    { mac: "02:00:00:00:00:03" },
+  ]));
+  assertEquals(net.version, 2);
+  assertEquals(net.ethernets.eth0.addresses, ["10.210.0.2/24"]);
+  assertEquals(net.ethernets.eth0.routes, [{ to: "default", via: "10.210.0.1" }]);
+  assertEquals(net.ethernets.eth1.routes, undefined, "only one default route");
+  assertEquals(net.ethernets.eth2.dhcp4, true);
+});
+
+Deno.test("chapi: parses complete responses and waits for partial ones", () => {
+  const body = '{"state":"Running"}';
+  const full = `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+  assertEquals(parseHttpResponse(enc.encode(full)), { status: 200, body });
+  assertEquals(parseHttpResponse(enc.encode(full.slice(0, -3))), null);
+  assertEquals(parseHttpResponse(enc.encode("HTTP/1.1 204 No Content\r\n\r\n")), { status: 204, body: "" });
+  assertThrows(() => parseHttpResponse(enc.encode("garbage\r\n\r\n")));
+});
+
+Deno.test("systemd: parseShow and unit rendering", () => {
+  const s = parseShow("LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\nUnitFileState=enabled\n");
+  assertEquals(s.mainPid, 4242);
+  assertEquals(s.activeState, "active");
+  assertEquals(unitName("web01"), "nox-vm@web01.service");
+  const d = renderDropIn({
+    name: "web01",
+    workDir: "/var/lib/nox/vms/web01",
+    command: [],
+    preStart: "",
+    postStop: "",
+    autostart: true,
+    stopTimeoutSeconds: 30,
+  });
+  assert(d.includes("ExecStart=/var/lib/nox/vms/web01/run.sh"));
+  const run = renderRunScript(["cloud-hypervisor", "--cpus", "boot=2", "it's"]);
+  assert(run.includes("exec cloud-hypervisor"));
+  assert(run.includes(`'it'\\''s'`));
+});
+
+Deno.test("exec: shQuote", () => {
+  assertEquals(shQuote("path=/a/b,id=disk0"), "path=/a/b,id=disk0");
+  assertEquals(shQuote("a b"), "'a b'");
+});
+
+Deno.test("disk: blank files are sparse, grow refuses to shrink", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const p = `${dir}/v.raw`;
+    await createBlank(p, 1024 ** 3);
+    const u = await usage(p);
+    assertEquals(u.sizeBytes, 1024 ** 3);
+    assert(u.allocatedBytes < 1024 * 1024, `expected sparse, got ${u.allocatedBytes}`);
+    assertEquals(await grow(p, 2 * 1024 ** 3), true);
+    assertEquals(await grow(p, 2 * 1024 ** 3), false);
+    await assertRejects(() => grow(p, 1024), Error, "refusing to shrink");
+    await assertRejects(() => createBlank(p, 1));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

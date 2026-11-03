@@ -1,0 +1,377 @@
+/**
+ * `@ehazlett/nox/network` — a host Linux bridge with a gateway
+ * address and optional NAT, persisted across reboots by a systemd oneshot
+ * unit. Also owns IP/MAC leases for VMs attached to it.
+ *
+ * @module
+ */
+import { z } from "npm:zod@4";
+import { denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
+import { allocateIp, defaultGateway, inSubnet, ipToInt, macFor, parseCidr } from "./_lib/ipam.ts";
+import { installNetTemplate, netUnitName, renderNetDropIn } from "./_lib/netunit.ts";
+import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
+import { Systemd } from "./_lib/systemd.ts";
+
+const IfName = z.string().regex(/^[a-zA-Z0-9_-]{1,15}$/, "interface names are 1-15 chars [a-zA-Z0-9_-]");
+
+const GlobalArgsSchema = z.object({
+  bridge: IfName.default("nox0").describe("Linux bridge name to create (must not already exist unless managed by this network)"),
+  subnet: z.string().default("10.210.0.0/24").describe("IPv4 subnet in CIDR form"),
+  gateway: z.string().optional().describe("Bridge/gateway address; defaults to the first host address"),
+  nat: z.boolean().default(true).describe("Masquerade traffic leaving the subnet"),
+  nameservers: z.array(z.string()).default(["1.1.1.1", "9.9.9.9"]).describe("DNS servers handed to guests"),
+  dataDir: AbsPath.default(DEFAULT_DATA_DIR),
+});
+type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
+
+const NetworkSchema = z.object({
+  name: z.string(),
+  bridge: z.string(),
+  subnet: z.string(),
+  prefix: z.number(),
+  gateway: z.string(),
+  nat: z.boolean(),
+  nameservers: z.array(z.string()),
+  unit: z.string(),
+  active: z.boolean(),
+  leases: z.number(),
+  syncedAt: z.string(),
+});
+
+/** A VM's address on this network. Shape matches the VM `nics[]` entry. */
+export const LeaseSchema = z.object({
+  network: z.string(),
+  vm: z.string(),
+  bridge: z.string(),
+  mac: z.string(),
+  ip: z.string(),
+  prefix: z.number(),
+  gateway: z.string(),
+  nameservers: z.array(z.string()),
+  allocatedAt: z.string(),
+});
+type Lease = z.infer<typeof LeaseSchema>;
+
+type Ctx = {
+  globalArgs: GlobalArgs;
+  definition: { name: string };
+  logger: { info(msg: string, props?: Record<string, unknown>): void };
+  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  deleteResource: (name: string) => Promise<void>;
+  readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
+  _runner?: Runner;
+  _unitDir?: string;
+};
+
+const AllocateArgs = z.object({
+  vm: ResourceName.describe("VM name the lease is for"),
+  ip: z.string().nullish().describe("Request a specific address (null/empty = next free)"),
+});
+const ReleaseArgs = z.object({ vm: ResourceName });
+const DeleteArgs = z.object({
+  force: z.boolean().default(false).describe("Delete even if leases remain"),
+});
+
+/** Resolved, validated network config. */
+export interface NetConfig {
+  name: string;
+  bridge: string;
+  subnet: string;
+  prefix: number;
+  gateway: string;
+  nat: boolean;
+  nameservers: string[];
+  dir: string;
+  nftTable: string;
+}
+
+/** Validate globals into a {@link NetConfig}. */
+export function resolveConfig(name: string, g: GlobalArgs): NetConfig {
+  const cidr = parseCidr(g.subnet);
+  const gateway = g.gateway ?? defaultGateway(cidr);
+  if (!inSubnet(cidr, gateway)) throw new Error(`gateway ${gateway} is not inside ${g.subnet}`);
+  return {
+    name,
+    bridge: g.bridge,
+    subnet: g.subnet,
+    prefix: cidr.prefix,
+    gateway,
+    nat: g.nat,
+    nameservers: g.nameservers,
+    dir: layout(g.dataDir).netDir(name),
+    nftTable: `nox_${name.replaceAll("-", "_")}`,
+  };
+}
+
+type NetworkData = z.infer<typeof NetworkSchema>;
+
+/**
+ * Config for methods other than `ensure`: what `ensure` last applied (from
+ * the network's own data), falling back to the definition's globals.
+ */
+async function appliedConfig(ctx: Ctx, required: boolean): Promise<NetConfig | null> {
+  const name = ResourceName.parse(ctx.definition.name);
+  const stored = (await ctx.readResource("network")) as NetworkData | null;
+  if (stored) {
+    return {
+      name,
+      bridge: stored.bridge,
+      subnet: stored.subnet,
+      prefix: stored.prefix,
+      gateway: stored.gateway,
+      nat: stored.nat,
+      nameservers: stored.nameservers,
+      dir: layout(ctx.globalArgs.dataDir).netDir(name),
+      nftTable: `nox_${name.replaceAll("-", "_")}`,
+    };
+  }
+  if (required) throw new Error(`network ${name} has not been ensured yet; run \`ensure\` first`);
+  return resolveConfig(name, ctx.globalArgs);
+}
+
+/** Render `up.sh`. */
+export function renderUp(c: NetConfig): string {
+  const lines = [
+    "#!/bin/sh",
+    "# Managed by @ehazlett/nox — do not edit.",
+    "set -eu",
+    `ip link show dev ${c.bridge} >/dev/null 2>&1 || ip link add name ${c.bridge} type bridge`,
+    `ip addr replace ${c.gateway}/${c.prefix} dev ${c.bridge}`,
+    `ip link set dev ${c.bridge} up`,
+  ];
+  if (c.nat) {
+    lines.push("sysctl -qw net.ipv4.ip_forward=1", `nft -f ${c.dir}/nat.nft`);
+  } else {
+    lines.push(`nft delete table ip ${c.nftTable} 2>/dev/null || true`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+/** Render `down.sh`. */
+export function renderDown(c: NetConfig): string {
+  return [
+    "#!/bin/sh",
+    "# Managed by @ehazlett/nox — do not edit.",
+    `nft delete table ip ${c.nftTable} 2>/dev/null || true`,
+    `ip link del dev ${c.bridge} 2>/dev/null || true`,
+  ].join("\n") + "\n";
+}
+
+/** Render the nftables ruleset (atomic replace of our own table only). */
+export function renderNft(c: NetConfig): string {
+  return `# Managed by @ehazlett/nox — do not edit.
+table ip ${c.nftTable} {}
+delete table ip ${c.nftTable}
+table ip ${c.nftTable} {
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    ip saddr ${c.subnet} ip daddr != ${c.subnet} masquerade
+  }
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    iifname "${c.bridge}" accept
+    oifname "${c.bridge}" ct state related,established accept
+  }
+}
+`;
+}
+
+function overlaps(a: string, b: string): boolean {
+  const A = parseCidrLoose(a), B = parseCidrLoose(b);
+  return A.start <= B.end && B.start <= A.end;
+}
+
+function parseCidrLoose(s: string): { start: number; end: number } {
+  const [addr, p] = s.includes("/") ? s.split("/") : [s, "32"];
+  const prefix = Number(p);
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  const start = (ipToInt(addr) & mask) >>> 0;
+  return { start, end: (start | (~mask >>> 0)) >>> 0 };
+}
+
+/** Refuse a bridge name or subnet already used by something else on the host. */
+async function checkConflicts(runner: Runner, c: NetConfig): Promise<void> {
+  const managed = await pathExists(`${c.dir}/up.sh`);
+  const link = await runner.run("ip", ["-j", "link", "show", "dev", c.bridge], { allowFailure: true });
+  if (link.code === 0 && !managed) {
+    throw new Error(`interface ${c.bridge} already exists and is not managed by network ${c.name}`);
+  }
+  const routes = JSON.parse((await runner.run("ip", ["-j", "-4", "route", "show"])).stdout || "[]") as Array<
+    { dst: string; dev?: string }
+  >;
+  for (const r of routes) {
+    if (r.dst === "default" || r.dev === c.bridge) continue;
+    if (overlaps(r.dst, c.subnet)) {
+      throw new Error(`subnet ${c.subnet} overlaps existing route ${r.dst} on ${r.dev ?? "?"}`);
+    }
+  }
+}
+
+async function readLeases(ctx: Ctx): Promise<Lease[]> {
+  const recs = await ctx.readModelData(ctx.definition.name, "lease");
+  return recs.map((r) => r.attributes as Lease).filter((l) => l && typeof l.ip === "string");
+}
+
+async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<string, unknown>> {
+  const s = await new Systemd(runner, ctx._unitDir).show(netUnitName(c.name));
+  return {
+    name: c.name,
+    bridge: c.bridge,
+    subnet: c.subnet,
+    prefix: c.prefix,
+    gateway: c.gateway,
+    nat: c.nat,
+    nameservers: c.nameservers,
+    unit: netUnitName(c.name),
+    active: s.activeState === "active",
+    leases: (await readLeases(ctx)).length,
+    syncedAt: new Date().toISOString(),
+  };
+}
+
+/** Network behavior definition. */
+export const behavior = {
+  type: "@ehazlett/nox/network",
+  version: "2026.11.03.1",
+  globalArguments: GlobalArgsSchema,
+  resources: {
+    network: {
+      description: "Bridge, subnet, gateway and NAT state",
+      schema: NetworkSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    lease: {
+      description: "IP/MAC lease for one VM (instance name lease-<vm>)",
+      schema: LeaseSchema,
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
+  },
+  methods: {
+    ensure: {
+      description: "Create/refresh the bridge, gateway address and NAT; enable it at boot (idempotent)",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const c = resolveConfig(ResourceName.parse(ctx.definition.name), ctx.globalArgs);
+        await checkConflicts(runner, c);
+        await Deno.mkdir(c.dir, { recursive: true });
+        let changed = false;
+        changed = (await writeIfChanged(`${c.dir}/up.sh`, renderUp(c), 0o755)) || changed;
+        changed = (await writeIfChanged(`${c.dir}/down.sh`, renderDown(c), 0o755)) || changed;
+        changed = (await writeIfChanged(`${c.dir}/nat.nft`, renderNft(c))) || changed;
+        const sd = new Systemd(runner, ctx._unitDir);
+        const unit = netUnitName(c.name);
+        const t = await installNetTemplate(runner, ctx._unitDir);
+        const d = await sd.writeUnit(`${unit}.d/10-scripts.conf`, renderNetDropIn(c.dir));
+        if (t || d) await sd.daemonReload();
+        await sd.systemctl("enable", "--quiet", unit);
+        // Re-run up.sh when config changed; otherwise just make sure it is up.
+        await sd.systemctl(changed || t || d ? "restart" : "start", unit);
+        ctx.logger.info("Network {name}: {bridge} {gw}/{prefix} nat={nat}", {
+          name: c.name,
+          bridge: c.bridge,
+          gw: c.gateway,
+          prefix: c.prefix,
+          nat: c.nat,
+        });
+        return { dataHandles: [await ctx.writeResource("network", "network", await snapshot(ctx, c, runner))] };
+      },
+    },
+    allocate: {
+      description: "Allocate (or return the existing) IP and MAC lease for a VM",
+      arguments: AllocateArgs,
+      execute: async (args: z.infer<typeof AllocateArgs>, ctx: Ctx) => {
+        const c = (await appliedConfig(ctx, true))!;
+        const leaseName = `lease-${args.vm}`;
+        const existing = (await ctx.readResource(leaseName)) as Lease | null;
+        if (existing) {
+          if (args.ip && args.ip !== existing.ip) {
+            throw new Error(`${args.vm} already holds ${existing.ip} on ${c.name}; release it first`);
+          }
+          return { dataHandles: [await ctx.writeResource("lease", leaseName, existing)] };
+        }
+        const cidr = parseCidr(c.subnet);
+        const leases = await readLeases(ctx);
+        const used = [c.gateway, ...leases.map((l) => l.ip)];
+        let ip: string;
+        if (args.ip) {
+          if (!inSubnet(cidr, args.ip)) throw new Error(`${args.ip} is not a host address in ${c.subnet}`);
+          if (used.includes(args.ip)) throw new Error(`${args.ip} is already in use on ${c.name}`);
+          ip = args.ip;
+        } else {
+          ip = allocateIp(cidr, used);
+        }
+        const lease: Lease = {
+          network: c.name,
+          vm: args.vm,
+          bridge: c.bridge,
+          mac: await macFor(`${c.name}/${args.vm}`),
+          ip,
+          prefix: c.prefix,
+          gateway: c.gateway,
+          nameservers: c.nameservers,
+          allocatedAt: new Date().toISOString(),
+        };
+        ctx.logger.info("Leased {ip} ({mac}) on {net} to {vm}", { ip, mac: lease.mac, net: c.name, vm: args.vm });
+        return { dataHandles: [await ctx.writeResource("lease", leaseName, lease)] };
+      },
+    },
+    release: {
+      description: "Release a VM's lease (no-op if none)",
+      arguments: ReleaseArgs,
+      execute: async (args: z.infer<typeof ReleaseArgs>, ctx: Ctx) => {
+        await ctx.deleteResource(`lease-${args.vm}`);
+        ctx.logger.info("Released lease for {vm}", { vm: args.vm });
+        return { dataHandles: [] };
+      },
+    },
+    sync: {
+      description: "Refresh bridge/unit state and lease count",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const c = (await appliedConfig(ctx, true))!;
+        return { dataHandles: [await ctx.writeResource("network", "network", await snapshot(ctx, c, runner))] };
+      },
+    },
+    delete: {
+      description: "Tear down the bridge and NAT and remove boot persistence. Refuses while leases exist unless force.",
+      arguments: DeleteArgs,
+      execute: async (args: z.infer<typeof DeleteArgs>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const c = (await appliedConfig(ctx, false))!;
+        const leases = await readLeases(ctx);
+        if (leases.length && !args.force) {
+          throw new Error(
+            `network ${c.name} still has leases for: ${leases.map((l) => l.vm).join(", ")}; delete those VMs or pass force`,
+          );
+        }
+        const sd = new Systemd(runner, ctx._unitDir);
+        const unit = netUnitName(c.name);
+        const st = await sd.show(unit);
+        if (st.loadState !== "not-found") {
+          await sd.systemctl("disable", "--now", "--quiet", unit);
+        } else if (await pathExists(`${c.dir}/down.sh`)) {
+          await runner.run(`${c.dir}/down.sh`, []);
+        }
+        if (await sd.removeUnitPath(`${unit}.d`)) await sd.daemonReload();
+        await Deno.remove(c.dir, { recursive: true }).catch(() => {});
+        for (const l of leases) await ctx.deleteResource(`lease-${l.vm}`);
+        await ctx.deleteResource("network");
+        ctx.logger.info("Deleted network {name} ({bridge}, {subnet})", {
+          name: c.name,
+          bridge: c.bridge,
+          subnet: c.subnet,
+        });
+        return { dataHandles: [] };
+      },
+    },
+  },
+};
+

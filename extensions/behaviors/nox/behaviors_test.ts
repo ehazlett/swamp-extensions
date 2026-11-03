@@ -1,0 +1,124 @@
+import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
+import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
+import { buildPlan, deriveState } from "./cloud-hypervisor.ts";
+
+const netGlobals = {
+  bridge: "nox0",
+  subnet: "10.210.0.0/24",
+  nat: true,
+  nameservers: ["1.1.1.1"],
+  dataDir: "/var/lib/nox",
+};
+
+/** Minimal in-memory context that mimics swamp's data APIs for one behavior. */
+function fakeCtx<G>(name: string, globalArgs: G) {
+  const store = new Map<string, { spec: string; data: Record<string, unknown> }>();
+  return {
+    store,
+    ctx: {
+      globalArgs,
+      definition: { name },
+      logger: { info() {}, warning() {} },
+      writeResource: (spec: string, inst: string, data: Record<string, unknown>) => {
+        store.set(inst, { spec, data });
+        return Promise.resolve({ name: inst });
+      },
+      readResource: (inst: string) => Promise.resolve(store.get(inst)?.data ?? null),
+      deleteResource: (inst: string) => {
+        store.delete(inst);
+        return Promise.resolve();
+      },
+      readModelData: (_model: string, spec?: string) =>
+        Promise.resolve(
+          [...store.entries()].filter(([, v]) => !spec || v.spec === spec).map(([n, v]) => ({
+            name: n,
+            attributes: v.data,
+          })),
+        ),
+    },
+  };
+}
+
+Deno.test("network: config resolution and rendering", () => {
+  const c = resolveConfig("lan", netGlobals);
+  assertEquals(c.gateway, "10.210.0.1");
+  assertEquals(c.nftTable, "nox_lan");
+  assert(renderUp(c).includes("ip addr replace 10.210.0.1/24 dev nox0"));
+  assert(renderUp(c).includes("nft -f /var/lib/nox/networks/lan/nat.nft"));
+  const nft = renderNft(c);
+  assert(nft.includes("ip saddr 10.210.0.0/24 ip daddr != 10.210.0.0/24 masquerade"));
+  assert(nft.includes("delete table ip nox_lan"), "replaces only its own table");
+  assertThrows(() => resolveConfig("lan", { ...netGlobals, gateway: "10.9.9.9" }), Error, "not inside");
+  assert(!renderUp(resolveConfig("lan", { ...netGlobals, nat: false })).includes("nat.nft"));
+});
+
+Deno.test("network: allocate is idempotent, unique, and honours requests", async () => {
+  const { ctx, store } = fakeCtx("lan", netGlobals);
+  // allocate works from what `ensure` applied; seed that record.
+  const c = resolveConfig("lan", netGlobals);
+  store.set("network", { spec: "network", data: { ...c, unit: "u", active: true, leases: 0, syncedAt: "" } });
+  await network.methods.allocate.execute({ vm: "web01" }, ctx);
+  await network.methods.allocate.execute({ vm: "web02" }, ctx);
+  await network.methods.allocate.execute({ vm: "web01" }, ctx); // idempotent
+  const a = store.get("lease-web01")!.data, b = store.get("lease-web02")!.data;
+  assertEquals(a.ip, "10.210.0.2");
+  assertEquals(b.ip, "10.210.0.3");
+  assertEquals(a.bridge, "nox0");
+  assert(a.mac !== b.mac);
+
+  await network.methods.allocate.execute({ vm: "db01", ip: "10.210.0.50" }, ctx);
+  assertEquals(store.get("lease-db01")!.data.ip, "10.210.0.50");
+  await assertRejects(() => network.methods.allocate.execute({ vm: "db02", ip: "10.210.0.50" }, ctx), Error, "in use");
+  await assertRejects(() => network.methods.allocate.execute({ vm: "db03", ip: "10.210.0.1" }, ctx), Error, "in use");
+  await assertRejects(() => network.methods.allocate.execute({ vm: "db04", ip: "10.99.0.1" }, ctx), Error, "not a host");
+
+  await network.methods.release.execute({ vm: "web01" }, ctx);
+  await network.methods.allocate.execute({ vm: "web03" }, ctx);
+  assertEquals(store.get("lease-web03")!.data.ip, "10.210.0.2", "released address is reused");
+});
+
+Deno.test("vm: launch plan wires disks, seed, NICs and taps", async () => {
+  const plan = await buildPlan("web01", {
+    vcpus: 4,
+    memoryMb: 4096,
+    disks: [{ path: "/var/lib/nox/volumes/web01-root.raw", readonly: false }],
+    nics: [{ bridge: "nox0", mac: "02:aa:bb:cc:dd:ee", ip: "10.210.0.2", prefix: 24, gateway: "10.210.0.1" }],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd",
+    firmware: "/fw/CLOUDHV.fd",
+    chBinary: "cloud-hypervisor",
+    dataDir: "/var/lib/nox",
+  }, "web01-abc");
+  const cmd = plan.command.join(" ");
+  assert(cmd.includes("--cpus boot=4"));
+  assert(cmd.includes("--memory size=4096M"));
+  assert(cmd.includes("--firmware /fw/CLOUDHV.fd"));
+  assert(cmd.includes("path=/var/lib/nox/volumes/web01-root.raw,id=disk0,image_type=raw,sparse=on,serial=web01-0"));
+  assert(cmd.includes("path=/var/lib/nox/vms/web01/cloudinit.iso,id=seed,image_type=raw,readonly=on"));
+  assert(cmd.includes(`tap=${plan.nics[0].tap},mac=02:aa:bb:cc:dd:ee,id=net0`));
+  assert(plan.preStart.includes(`ip link set dev ${plan.nics[0].tap} master nox0`));
+  assert(plan.postStop.includes(`ip link del dev ${plan.nics[0].tap}`));
+  assertEquals(plan.guestNics[0].ip, "10.210.0.2");
+  assertEquals(plan.hash.length, 64);
+});
+
+Deno.test("network: allocate before ensure fails clearly", async () => {
+  const { ctx } = fakeCtx("lan", netGlobals);
+  await assertRejects(() => network.methods.allocate.execute({ vm: "a" }, ctx), Error, "run `ensure` first");
+});
+
+Deno.test("vm: state derivation", () => {
+  assertEquals(deriveState({ state: "running", autostart: true }, "Running"), "running");
+  assertEquals(deriveState({ state: "running", autostart: true }, "Paused"), "paused");
+  assertEquals(deriveState({ state: "running", autostart: true }, null), "starting");
+  assertEquals(deriveState({ state: "failed", autostart: true }, null), "failed");
+  assertEquals(deriveState({ state: "stopped", autostart: false }, null), "stopped");
+});
+
+Deno.test("host-only methods refuse to run off a KVM host", async () => {
+  if (Deno.build.os === "linux") return;
+  const { ctx } = fakeCtx("lan", netGlobals);
+  await assertRejects(() => network.methods.ensure.execute({}, ctx), Error, "must run on a Linux KVM host");
+});

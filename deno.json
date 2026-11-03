@@ -1,0 +1,11 @@
+{
+  "tasks": {
+    "check": "deno check extensions/behaviors/nox/",
+    "test": "deno test --allow-read --allow-write --allow-env --allow-run extensions/",
+    "fmt": "deno fmt extensions/ README.md",
+    "lint": "deno lint extensions/"
+  },
+  "compilerOptions": {
+    "strict": true
+  }
+}
