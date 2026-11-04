@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertMatch, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import { allocateIp, defaultGateway, inSubnet, intToIp, ipToInt, macFor, parseCidr, tapName } from "./ipam.ts";
-import { renderMetaData, renderNetworkConfig, renderUserData } from "./cloudinit.ts";
+import { renderMetaData, renderNetworkConfig, renderUserData, TRIM_SETUP } from "./cloudinit.ts";
 import { parseHttpResponse } from "./chapi.ts";
 import { parseShow } from "./systemd.ts";
 import { renderDropIn, renderRunScript, unitName } from "./supervisor/systemd.ts";
@@ -52,7 +52,9 @@ Deno.test("cloud-init: user-data enables TRIM and growpart, includes keys", () =
   const doc = JSON.parse(ud.slice("#cloud-config\n".length));
   assertEquals(doc.ssh_authorized_keys, ["ssh-ed25519 AAA"]);
   assertEquals(doc.packages, ["htop"]);
-  assertEquals(doc.runcmd[0], ["systemctl", "enable", "--now", "fstrim.timer"]);
+  assertEquals(doc.runcmd[0], ["sh", "-c", TRIM_SETUP]);
+  assert(TRIM_SETUP.includes("systemctl enable --now fstrim.timer"));
+  assert(TRIM_SETUP.includes("/etc/periodic/weekly/fstrim"));
   assertEquals(doc.growpart.mode, "auto");
 });
 

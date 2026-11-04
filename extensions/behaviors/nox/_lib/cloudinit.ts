@@ -42,6 +42,13 @@ export function renderMetaData(o: CloudInitOptions): string {
 }
 
 /** Render `user-data` (#cloud-config). */
+/** Enable weekly TRIM whatever the guest's init system. */
+export const TRIM_SETUP = [
+  "if command -v systemctl >/dev/null 2>&1; then systemctl enable --now fstrim.timer;",
+  "elif [ -d /etc/periodic/weekly ]; then printf '#!/bin/sh\\nexec fstrim -a\\n' > /etc/periodic/weekly/fstrim",
+  "&& chmod +x /etc/periodic/weekly/fstrim && { rc-update add crond default; rc-service crond start; } 2>/dev/null || true; fi",
+].join(" ");
+
 export function renderUserData(o: CloudInitOptions): string {
   if (o.userData) return o.userData.endsWith("\n") ? o.userData : o.userData + "\n";
   const doc: Record<string, unknown> = {
@@ -51,9 +58,10 @@ export function renderUserData(o: CloudInitOptions): string {
     // Grow the root partition/filesystem to fill a resized volume.
     growpart: { mode: "auto", devices: ["/"] },
     resize_rootfs: true,
-    // Periodic TRIM so freed guest blocks become holes in the host file.
+    // Periodic TRIM so freed guest blocks become holes in the host file:
+    // fstrim.timer under systemd, a weekly crond job elsewhere (Alpine/OpenRC).
     runcmd: [
-      ["systemctl", "enable", "--now", "fstrim.timer"],
+      ["sh", "-c", TRIM_SETUP],
       ...(o.runcmd ?? []),
     ],
   };
