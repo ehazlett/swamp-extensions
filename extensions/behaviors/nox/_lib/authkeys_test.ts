@@ -76,3 +76,15 @@ Deno.test("guestssh: host key pinned per VM, batch mode", () => {
   assert(a.includes("IdentityAgent=/agent.sock") && a.includes("IdentityFile=none"));
   assertEquals(a.slice(-2), ["ubuntu@10.0.0.2", "true"]);
 });
+
+Deno.test("ssh-key: save keeps material fixed, updates name/sharing", async () => {
+  const { savedKey } = await import("../ssh-key.ts");
+  const a = await key("me@laptop");
+  const b = await key("other");
+  const k1 = await savedKey("sshkey-1", null, { name: "laptop", owner: "alice", shared: false, publicKey: a.line, generated: true, by: "alice" }, "t1");
+  assertEquals(k1.publicKey.split(" ").length, 2);
+  assertEquals([k1.type, k1.fingerprint, k1.generated, k1.createdAt], ["ssh-ed25519", a.fingerprint, true, "t1"]);
+  const k2 = await savedKey("sshkey-1", k1, { name: "work", owner: "alice", shared: true, publicKey: a.line, generated: false, by: "bob" }, "t2");
+  assertEquals([k2.name, k2.shared, k2.generated, k2.createdAt, k2.createdBy, k2.updatedAt], ["work", true, true, "t1", "alice", "t2"]);
+  await assertRejects(() => savedKey("sshkey-1", k1, { name: "x", owner: "alice", shared: false, publicKey: b.line, generated: false, by: "alice" }, "t3"), Error, "already holds");
+});

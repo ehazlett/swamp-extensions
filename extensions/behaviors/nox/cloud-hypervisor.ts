@@ -758,6 +758,11 @@ async function applyKeys(ctx: Ctx, k: KeysData, privateKey: string): Promise<Key
       };
     });
   } catch (e) {
+    // A guest that started moments ago may not have its network or sshd up yet.
+    if (!isAuthFailure(e) && await startedWithin(dir, BOOT_GRACE_MS)) {
+      ctx.logger.info("{vm} is still booting; keys will be applied by the next key sync", { vm: vmName(ctx) });
+      return { ...k, status: "pending", checkedAt: null, lastError: null };
+    }
     if (isAuthFailure(e) && (k.loginUser ?? ctx.globalArgs.loginUser)) {
       return fail(
         `the guest no longer accepts the console key for ${k.loginUser ?? ctx.globalArgs.loginUser} ` +
@@ -766,6 +771,18 @@ async function applyKeys(ctx: Ctx, k: KeysData, privateKey: string): Promise<Key
       );
     }
     return fail(e instanceof Error ? e.message : String(e));
+  }
+}
+
+const BOOT_GRACE_MS = 5 * 60_000;
+
+/** Whether the VM was (re)started within `ms` (launched.hash is written at each start). */
+async function startedWithin(dir: string, ms: number): Promise<boolean> {
+  try {
+    const m = (await Deno.stat(`${dir}/launched.hash`)).mtime;
+    return !!m && Date.now() - m.getTime() < ms;
+  } catch {
+    return false;
   }
 }
 
@@ -786,7 +803,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.4",
+  version: "2026.11.04.5",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
