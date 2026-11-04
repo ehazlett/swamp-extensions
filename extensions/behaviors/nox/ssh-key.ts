@@ -70,6 +70,15 @@ export async function savedKey(id: string, prev: KeyData | null, a: z.infer<type
 export const behavior = {
   type: "@ehazlett/nox/ssh-key",
   version: "2026.11.04.1",
+  // One entry per version bump; the last must equal `version`. Every
+  // change so far only added arguments with defaults, so none migrates.
+  upgrades: [
+    {
+      toVersion: "2026.11.04.1",
+      description: "First version",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: z.object({}),
   resources: {
     key: {

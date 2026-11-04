@@ -804,6 +804,15 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
   version: "2026.11.04.5",
+  // One entry per version bump; the last must equal `version`. Every
+  // change so far only added arguments with defaults, so none migrates.
+  upgrades: [
+    {
+      toVersion: "2026.11.04.5",
+      description: "Changes up to this version only added arguments with defaults (latest: optional loginUser); no migration needed",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {

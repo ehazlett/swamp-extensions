@@ -234,6 +234,15 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 export const behavior = {
   type: "@ehazlett/nox/network",
   version: "2026.11.04.1",
+  // One entry per version bump; the last must equal `version`. Every
+  // change so far only added arguments with defaults, so none migrates.
+  upgrades: [
+    {
+      toVersion: "2026.11.04.1",
+      description: "Changes up to this version only added arguments with defaults; no migration needed",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   resources: {
     network: {

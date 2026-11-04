@@ -229,3 +229,18 @@ Deno.test("systemd: list finds per-VM drop-ins", async () => {
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("upgrade chains end at each type's version and keep valid arguments", async () => {
+  const mods = await Promise.all(["./host.ts", "./image.ts", "./network.ts", "./volume.ts", "./cloud-hypervisor.ts", "./ssh-key.ts"].map((m) => import(m)));
+  for (const { behavior: b } of mods) {
+    const ups = b.upgrades as { toVersion: string; upgradeAttributes: (o: Record<string, unknown>) => Record<string, unknown> }[];
+    assert(ups.length > 0, `${b.type} has no upgrades`);
+    assertEquals(ups.at(-1)!.toVersion, b.version, b.type);
+    const sorted = [...ups].sort((x, y) => x.toVersion.localeCompare(y.toVersion, undefined, { numeric: true }));
+    assertEquals(ups.map((u) => u.toVersion), sorted.map((u) => u.toVersion), `${b.type} upgrades out of order`);
+  }
+  const host = mods[0].behavior;
+  const up = host.upgrades.at(-1)!.upgradeAttributes({ worker: "hv-1", cloudHypervisorBinary: "/usr/bin/cloud-hypervisor" });
+  assertEquals(up, { worker: "hv-1" });
+  host.globalArguments.parse(up);
+});

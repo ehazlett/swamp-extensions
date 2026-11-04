@@ -345,6 +345,18 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 export const behavior = {
   type: "@ehazlett/nox/host",
   version: "2026.11.04.1",
+  // One entry per version bump; the last must equal `version`.
+  upgrades: [
+    {
+      toVersion: "2026.11.04.1",
+      description:
+        "Drop cloudHypervisorBinary (replaced by cloudHypervisorVersion, which has a default); other changes only added arguments with defaults",
+      upgradeAttributes: (old: Record<string, unknown>) => {
+        const { cloudHypervisorBinary: _, ...rest } = old;
+        return rest;
+      },
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   resources: {
     host: {
