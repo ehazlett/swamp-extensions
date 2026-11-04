@@ -9,9 +9,6 @@ import { denoRunner, type Runner } from "./exec.ts";
 /** Default root for all images, volumes, VM runtime dirs and network scripts. */
 export const DEFAULT_DATA_DIR = "/var/lib/nox";
 
-/** Default cloud-hypervisor EFI firmware location. */
-export const DEFAULT_FIRMWARE = "/usr/local/share/cloud-hypervisor/CLOUDHV.fd";
-
 /**
  * Resource names become file names and systemd instance names, so keep them
  * to lowercase DNS-label characters.

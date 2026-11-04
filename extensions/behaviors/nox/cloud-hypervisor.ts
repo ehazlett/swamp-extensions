@@ -12,7 +12,8 @@ import { denoRunner, pathExists, type Runner, sleep, writeIfChanged } from "./_l
 import { ChClient } from "./_lib/chapi.ts";
 import { buildSeedIso, type CloudInitOptions, type GuestNic, renderMetaData, renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { tapName } from "./_lib/ipam.ts";
-import { AbsPath, DEFAULT_DATA_DIR, DEFAULT_FIRMWARE, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
+import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
+import { chPaths, DEFAULT_CH_VERSION, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import { type ProcessStatus, type Supervisor, supervisorFor, type SupervisorHandle, SupervisorHandleSchema, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
@@ -51,8 +52,9 @@ const GlobalArgsSchema = z.object({
   autostart: z.boolean().default(true).describe("Start the VM when the host boots"),
   stopTimeoutSeconds: z.number().int().min(1).default(60).describe("Grace period for ACPI shutdown before a hard stop"),
   supervisor: SupervisorKind.default("systemd"),
-  firmware: AbsPath.default(DEFAULT_FIRMWARE),
-  chBinary: z.string().default("cloud-hypervisor"),
+  cloudHypervisorVersion: z.string().default(DEFAULT_CH_VERSION).describe("nox-installed release to run (see host.install)"),
+  firmware: AbsPath.optional().describe("Override firmware (default: nox-installed for the host's architecture)"),
+  chBinary: AbsPath.optional().describe("Override the VMM binary (default: nox-installed for cloudHypervisorVersion)"),
   dataDir: AbsPath.default(DEFAULT_DATA_DIR),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
@@ -116,6 +118,8 @@ export interface Plan {
   cloudInit: CloudInitOptions;
   guestNics: GuestNic[];
   hash: string;
+  chBinary: string;
+  firmware: string;
 }
 
 async function sha256(s: string): Promise<string> {
@@ -124,7 +128,14 @@ async function sha256(s: string): Promise<string> {
 }
 
 /** Build the launch plan. Pure apart from hashing; exported for tests. */
-export async function buildPlan(name: string, g: GlobalArgs, instanceId: string): Promise<Plan> {
+export async function buildPlan(
+  name: string,
+  g: GlobalArgs,
+  instanceId: string,
+  arch: "x86_64" | "aarch64" = hostArch(),
+): Promise<Plan> {
+  const chBinary = g.chBinary ?? chPaths(g.cloudHypervisorVersion).vmm;
+  const firmware = g.firmware ?? firmwarePath(arch);
   const dir = layout(g.dataDir).vmDir(name);
   const apiSocket = `${dir}/api.sock`;
   const consoleLog = `${dir}/console.log`;
@@ -141,11 +152,11 @@ export async function buildPlan(name: string, g: GlobalArgs, instanceId: string)
     ip: n.ip ?? null,
   })));
   const command = [
-    g.chBinary,
+    chBinary,
     "--api-socket",
     `path=${apiSocket}`,
     "--firmware",
-    g.firmware,
+    firmware,
     "--cpus",
     `boot=${g.vcpus}`,
     "--memory",
@@ -202,7 +213,23 @@ export async function buildPlan(name: string, g: GlobalArgs, instanceId: string)
     user: renderUserData(cloudInit),
     net: renderNetworkConfig(guestNics),
   }));
-  return { name, dir, apiSocket, consoleLog, seedIso, command, preStart, postStop, disks, nics, cloudInit, guestNics, hash };
+  return {
+    name,
+    dir,
+    apiSocket,
+    consoleLog,
+    seedIso,
+    command,
+    preStart,
+    postStop,
+    disks,
+    nics,
+    cloudInit,
+    guestNics,
+    hash,
+    chBinary,
+    firmware,
+  };
 }
 
 function vmName(ctx: Ctx): string {
@@ -338,7 +365,6 @@ async function applyConfig(ctx: Ctx): Promise<VmData> {
   for (const d of g.disks) {
     if (!(await pathExists(d.path))) throw new Error(`disk ${d.path} does not exist; create the volume first`);
   }
-  if (!(await pathExists(g.firmware))) throw new Error(`firmware ${g.firmware} not found`);
   const dir = layout(g.dataDir).vmDir(name);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
   let instanceId = await readText(`${dir}/instance-id`);
@@ -347,6 +373,9 @@ async function applyConfig(ctx: Ctx): Promise<VmData> {
     await Deno.writeTextFile(`${dir}/instance-id`, instanceId + "\n");
   }
   const plan = await buildPlan(name, g, instanceId);
+  for (const [what, path] of [["firmware", plan.firmware], ["cloud-hypervisor", plan.chBinary]]) {
+    if (!(await pathExists(path))) throw new Error(`${what} ${path} not found; run host.install first`);
+  }
   const prevHash = await readText(`${dir}/config.hash`);
   if (prevHash !== plan.hash || !(await pathExists(plan.seedIso))) {
     await buildSeedIso(runner, `${dir}/cloud-init`, plan.seedIso, plan.cloudInit, plan.guestNics);

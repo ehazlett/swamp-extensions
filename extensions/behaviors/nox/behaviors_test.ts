@@ -87,14 +87,14 @@ Deno.test("vm: launch plan wires disks, seed, NICs and taps", async () => {
     autostart: true,
     stopTimeoutSeconds: 60,
     supervisor: "systemd",
-    firmware: "/fw/CLOUDHV.fd",
-    chBinary: "cloud-hypervisor",
+    cloudHypervisorVersion: "v52.0",
     dataDir: "/var/lib/nox",
-  }, "web01-abc");
+  }, "web01-abc", "aarch64");
   const cmd = plan.command.join(" ");
   assert(cmd.includes("--cpus boot=4"));
   assert(cmd.includes("--memory size=4096M"));
-  assert(cmd.includes("--firmware /fw/CLOUDHV.fd"));
+  assert(cmd.includes("--firmware /opt/nox/firmware/ch-97eeb7b09/CLOUDHV_EFI.fd"), "aarch64 picks the EFI build");
+  assertEquals(plan.command[0], "/opt/nox/cloud-hypervisor/v52.0/cloud-hypervisor");
   assert(cmd.includes("path=/var/lib/nox/volumes/web01-root.raw,id=disk0,image_type=raw,sparse=on,serial=web01-0"));
   assert(cmd.includes("path=/var/lib/nox/vms/web01/cloudinit.iso,id=seed,image_type=raw,readonly=on"));
   assert(cmd.includes(`tap=${plan.nics[0].tap},mac=02:aa:bb:cc:dd:ee,id=net0`));

@@ -1,18 +1,24 @@
 /**
- * `@ehazlett/nox/host` — one instance per hypervisor host. Hypervisor-agnostic:
- * prepares the data directories and reports capacity, storage, tooling,
- * virtualization capabilities, and what VM data says is placed on the host.
+ * `@ehazlett/nox/host` — one instance per hypervisor host. `install` prepares
+ * the host (data dirs, OS packages, pinned cloud-hypervisor + firmware for the
+ * host's architecture); both methods report capacity, storage, tooling,
+ * capabilities, and what VM data says is placed on the host.
  *
  * @module
  */
 import { z } from "npm:zod@4";
 import { commandExists, denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
-import { AbsPath, DEFAULT_DATA_DIR, DEFAULT_FIRMWARE, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
+import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
+import { chPaths, CLOUD_HYPERVISOR, DEFAULT_CH_VERSION, FIRMWARE, firmwarePath, hostArch } from "./_lib/artifacts.ts";
+import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 
 const GlobalArgsSchema = z.object({
   dataDir: AbsPath.default(DEFAULT_DATA_DIR).describe("Root for images, volumes, VM runtime dirs and network scripts"),
-  cloudHypervisorBinary: z.string().default("cloud-hypervisor").describe("Probed for the cloud-hypervisor capability"),
-  cloudHypervisorFirmware: AbsPath.default(DEFAULT_FIRMWARE).describe("Probed for the cloud-hypervisor capability"),
+  cloudHypervisorVersion: z.string().default(DEFAULT_CH_VERSION).describe(
+    `cloud-hypervisor release to install/probe (known: ${Object.keys(CLOUD_HYPERVISOR).join(", ")})`,
+  ),
+  cloudHypervisorBinary: AbsPath.optional().describe("Override the probed binary (default: nox-installed for the version)"),
+  cloudHypervisorFirmware: AbsPath.optional().describe("Override the probed firmware (default: nox-installed for the arch)"),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
@@ -56,6 +62,8 @@ const HostSchema = z.object({
     kvm: z.boolean(),
     cloudHypervisor: z.object({
       version: z.string().nullable(),
+      binary: z.string(),
+      firmwarePath: z.string(),
       firmware: z.boolean(),
       usable: z.boolean(),
     }),
@@ -121,13 +129,15 @@ export async function collectHost(runner: Runner, g: GlobalArgs, vms: HostData["
   for (const t of REQUIRED_TOOLS) tools[t] = await commandExists(runner, t);
   const missingTools = Object.entries(tools).filter(([, ok]) => !ok).map(([t]) => t);
 
+  const binary = g.cloudHypervisorBinary ?? chPaths(g.cloudHypervisorVersion).vmm;
+  const fwPath = g.cloudHypervisorFirmware ?? firmwarePath(hostArch());
   let chVersion: string | null = null;
-  if (await commandExists(runner, g.cloudHypervisorBinary)) {
-    const r = await runner.run(g.cloudHypervisorBinary, ["--version"], { allowFailure: true });
+  if (await commandExists(runner, binary)) {
+    const r = await runner.run(binary, ["--version"], { allowFailure: true });
     chVersion = r.code === 0 ? (r.stdout.trim().split(/\s+/).pop() ?? null) : null;
   }
   const kvm = await kvmPresent(runner);
-  const firmware = await pathExists(g.cloudHypervisorFirmware);
+  const firmware = await pathExists(fwPath);
 
   const rootExists = await pathExists(L.root);
   const storageDir = rootExists ? L.root : "/";
@@ -150,7 +160,13 @@ export async function collectHost(runner: Runner, g: GlobalArgs, vms: HostData["
     missingTools,
     capabilities: {
       kvm,
-      cloudHypervisor: { version: chVersion, firmware, usable: kvm && firmware && chVersion !== null },
+      cloudHypervisor: {
+        version: chVersion,
+        binary,
+        firmwarePath: fwPath,
+        firmware,
+        usable: kvm && firmware && chVersion !== null,
+      },
     },
     ready: kvm && missingTools.length === 0 && rootExists,
     vms,
@@ -162,13 +178,46 @@ export async function collectHost(runner: Runner, g: GlobalArgs, vms: HostData["
   };
 }
 
-async function run(ctx: Ctx, prepare: boolean) {
+const InstallArgs = z.object({
+  packages: z.boolean().default(true).describe("Install missing OS packages (Debian/Ubuntu)"),
+  cloudHypervisor: z.boolean().default(true).describe("Install the pinned cloud-hypervisor + firmware for this arch"),
+});
+type InstallArgs = z.infer<typeof InstallArgs>;
+
+/** Provision the host. Returns a human-readable list of what changed. */
+async function provision(ctx: Ctx, runner: Runner, args: InstallArgs): Promise<string[]> {
+  const g = ctx.globalArgs;
+  const changed: string[] = [];
+  const L = layout(g.dataDir);
+  for (const d of [L.root, L.images, L.volumes, L.networks]) await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+  await Deno.mkdir(L.vms, { recursive: true, mode: 0o700 });
+  if (args.packages) {
+    const pkgs = await ensurePackages(runner, REQUIRED_TOOLS);
+    if (pkgs.length) changed.push(`packages: ${pkgs.join(" ")}`);
+  }
+  if (args.cloudHypervisor) {
+    const release = CLOUD_HYPERVISOR[g.cloudHypervisorVersion];
+    if (!release) {
+      throw new Error(
+        `unknown cloud-hypervisor version ${g.cloudHypervisorVersion}; known: ${Object.keys(CLOUD_HYPERVISOR).join(", ")}`,
+      );
+    }
+    const arch = hostArch();
+    const p = chPaths(g.cloudHypervisorVersion);
+    if (await ensureArtifact(runner, release[arch].vmm, p.vmm, 0o755)) changed.push(p.vmm);
+    if (await ensureArtifact(runner, release[arch].remote, p.remote, 0o755)) changed.push(p.remote);
+    const fw = firmwarePath(arch);
+    if (await ensureArtifact(runner, FIRMWARE[arch], fw, 0o644)) changed.push(fw);
+  }
+  return changed;
+}
+
+async function run(ctx: Ctx, install: InstallArgs | null) {
   await requireHypervisorHost();
   const runner = ctx._runner ?? denoRunner;
-  if (prepare) {
-    const L = layout(ctx.globalArgs.dataDir);
-    for (const d of [L.root, L.images, L.volumes, L.networks]) await Deno.mkdir(d, { recursive: true, mode: 0o755 });
-    await Deno.mkdir(L.vms, { recursive: true, mode: 0o700 });
+  if (install) {
+    const changed = await provision(ctx, runner, install);
+    ctx.logger.info("Installed: {changed}", { changed: changed.join("; ") || "nothing (already up to date)" });
   }
   const data = await collectHost(runner, ctx.globalArgs, await placedVms(ctx, Deno.hostname()));
   ctx.logger.info("Host {hostname}: ready={ready} missing={missing} cloud-hypervisor={ch}", {
@@ -195,14 +244,15 @@ export const behavior = {
   },
   methods: {
     install: {
-      description: "Create the data directories (idempotent) and report host facts. Does not install packages.",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => await run(ctx, true),
+      description:
+        "Prepare the host (idempotent): data dirs, missing OS packages, pinned cloud-hypervisor and firmware for its architecture. Then report host facts.",
+      arguments: InstallArgs,
+      execute: async (args: InstallArgs, ctx: Ctx) => await run(ctx, args),
     },
     sync: {
       description: "Refresh host facts: capacity, storage, tools, capabilities, placed VMs",
       arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => await run(ctx, false),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => await run(ctx, null),
     },
   },
 };
