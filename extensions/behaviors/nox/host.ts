@@ -11,8 +11,11 @@ import { commandExists, denoRunner, pathExists, type Runner } from "./_lib/exec.
 import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
 import { chPaths, CLOUD_HYPERVISOR, DEFAULT_CH_VERSION, FIRMWARE, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
+import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
+import { unitName } from "./_lib/supervisor/systemd.ts";
 
 const GlobalArgsSchema = z.object({
+  worker: z.string().optional().describe("swamp worker name for this host (set by create-vm); defaults to the hostname"),
   dataDir: AbsPath.default(DEFAULT_DATA_DIR).describe("Root for images, volumes, VM runtime dirs and network scripts"),
   cloudHypervisorVersion: z.string().default(DEFAULT_CH_VERSION).describe(
     `cloud-hypervisor release to install/probe (known: ${Object.keys(CLOUD_HYPERVISOR).join(", ")})`,
@@ -69,13 +72,20 @@ const HostSchema = z.object({
     }),
   }),
   ready: z.boolean(),
+  worker: z.string(),
   vms: z.array(z.object({
     name: z.string(),
     type: z.string(),
-    state: z.string(),
+    state: z.string().describe("State in the VM's latest data"),
+    observedState: z.string().describe("Process state seen on the host now"),
+    drift: z.boolean().describe("Data and host disagree; run the VM's sync (check-hosts does)"),
     vcpus: z.number(),
     memoryMb: z.number(),
   })),
+  orphans: z.array(z.object({ name: z.string(), kind: z.enum(["unit", "dir"]) })).describe(
+    "VM units or runtime dirs on the host with no VM data",
+  ),
+  health: z.object({ ok: z.boolean(), issues: z.array(z.string()) }),
   committed: z.object({ vcpus: z.number(), memoryMb: z.number() }),
   syncedAt: z.string(),
 });
@@ -88,7 +98,11 @@ type Ctx = {
   writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
   queryData: (predicate: string) => Promise<unknown[]>;
   _runner?: Runner;
+  _supervisor?: Supervisor;
 };
+
+/** A VM as recorded in data, before checking the host. */
+type PlacedVm = { name: string; type: string; state: string; vcpus: number; memoryMb: number; handle: SupervisorHandle };
 
 async function detectReflink(runner: Runner, dir: string): Promise<boolean> {
   const a = `${dir}/.reflink-probe-${crypto.randomUUID().slice(0, 8)}`;
@@ -104,25 +118,92 @@ async function detectReflink(runner: Runner, dir: string): Promise<boolean> {
 }
 
 /** VMs whose latest data places them on `hostname`. */
-async function placedVms(ctx: Ctx, hostname: string): Promise<HostData["vms"]> {
+async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
   const pred = `(${VM_TYPES.map((t) => `modelType == "${t}"`).join(" || ")}) && name == "vm" && attributes.host == "${hostname}"`;
   const recs = (await ctx.queryData(pred)) as DataRecord[];
   return recs.map((r) => {
-    const a = r.attributes as { name?: string; state?: string; vcpus?: number; memoryMb?: number };
+    const a = r.attributes as {
+      name?: string;
+      state?: string;
+      vcpus?: number;
+      memoryMb?: number;
+      supervisor?: SupervisorHandle;
+    };
+    const name = a.name ?? r.name;
     return {
-      name: a.name ?? r.name,
+      name,
       type: r.modelType ?? "",
       state: a.state ?? "unknown",
       vcpus: a.vcpus ?? 0,
       memoryMb: a.memoryMb ?? 0,
+      handle: a.supervisor ?? { kind: "systemd", ref: unitName(name) },
     };
   }).sort((x, y) => x.name.localeCompare(y.name));
 }
 
 const ACTIVE = new Set(["running", "starting", "paused", "stopping"]);
 
+/** Does a recorded VM state disagree with the process state seen on the host? Exported for tests. */
+export function isDrift(recorded: string, observed: string): boolean {
+  const up = observed === "running" || observed === "starting" || observed === "stopping";
+  if (ACTIVE.has(recorded)) return !up;
+  if (recorded === "absent") return observed !== "absent";
+  return up || (observed === "absent" && recorded !== "unknown");
+}
+
+/** Compare recorded VMs with what the supervisor and data dir show. */
+async function checkVms(
+  sup: Supervisor,
+  vmsDir: string,
+  placed: PlacedVm[],
+): Promise<{ vms: HostData["vms"]; orphans: HostData["orphans"] }> {
+  const vms: HostData["vms"] = [];
+  for (const v of placed) {
+    const observedState = (await sup.status(v.handle).catch(() => ({ state: "unknown" }))).state;
+    vms.push({
+      name: v.name,
+      type: v.type,
+      state: v.state,
+      observedState,
+      drift: isDrift(v.state, observedState),
+      vcpus: v.vcpus,
+      memoryMb: v.memoryMb,
+    });
+  }
+  const known = new Set(placed.map((v) => v.name));
+  const orphans: HostData["orphans"] = [];
+  for (const name of await sup.list()) if (!known.has(name)) orphans.push({ name, kind: "unit" });
+  try {
+    for await (const e of Deno.readDir(vmsDir)) {
+      if (e.isDirectory && !known.has(e.name)) orphans.push({ name: e.name, kind: "dir" });
+    }
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  return { vms, orphans };
+}
+
+/** Summarise problems that need attention. Exported for tests. */
+export function healthIssues(h: Omit<HostData, "health">): string[] {
+  const issues: string[] = [];
+  if (!h.capabilities.kvm) issues.push("/dev/kvm is missing");
+  if (h.missingTools.length) issues.push(`missing tools: ${h.missingTools.join(", ")}`);
+  if (!h.capabilities.cloudHypervisor.usable) issues.push("cloud-hypervisor not usable; run host.install");
+  if (h.storage.totalBytes > 0 && h.storage.freeBytes / h.storage.totalBytes < 0.1) {
+    issues.push(`low storage: ${Math.round(h.storage.freeBytes / 2 ** 30)} GiB free on ${h.dataDir}`);
+  }
+  for (const v of h.vms) if (v.drift) issues.push(`VM ${v.name}: data says ${v.state}, host shows ${v.observedState}`);
+  for (const o of h.orphans) issues.push(`orphaned VM ${o.kind} ${o.name} (no VM data)`);
+  return issues;
+}
+
 /** Gather host facts. Exported for tests. */
-export async function collectHost(runner: Runner, g: GlobalArgs, vms: HostData["vms"]): Promise<HostData> {
+export async function collectHost(
+  runner: Runner,
+  g: GlobalArgs,
+  vms: HostData["vms"],
+  orphans: HostData["orphans"] = [],
+): Promise<HostData> {
   const L = layout(g.dataDir);
   const mem = Deno.systemMemoryInfo();
   const tools: Record<string, boolean> = {};
@@ -147,7 +228,7 @@ export async function collectHost(runner: Runner, g: GlobalArgs, vms: HostData["
   const reflink = rootExists ? await detectReflink(runner, L.root) : false;
 
   const active = vms.filter((v) => ACTIVE.has(v.state));
-  return {
+  const host: Omit<HostData, "health"> = {
     hostname: Deno.hostname(),
     kernel: Deno.osRelease(),
     arch: Deno.build.arch,
@@ -169,13 +250,17 @@ export async function collectHost(runner: Runner, g: GlobalArgs, vms: HostData["
       },
     },
     ready: kvm && missingTools.length === 0 && rootExists,
+    worker: g.worker ?? Deno.hostname(),
     vms,
+    orphans,
     committed: {
       vcpus: active.reduce((n, v) => n + v.vcpus, 0),
       memoryMb: active.reduce((n, v) => n + v.memoryMb, 0),
     },
     syncedAt: new Date().toISOString(),
   };
+  const issues = healthIssues(host);
+  return { ...host, health: { ok: issues.length === 0, issues } };
 }
 
 const InstallArgs = z.object({
@@ -219,7 +304,10 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
     const changed = await provision(ctx, runner, install);
     ctx.logger.info("Installed: {changed}", { changed: changed.join("; ") || "nothing (already up to date)" });
   }
-  const data = await collectHost(runner, ctx.globalArgs, await placedVms(ctx, Deno.hostname()));
+  const sup = ctx._supervisor ?? supervisorFor("systemd", runner);
+  const { vms, orphans } = await checkVms(sup, layout(ctx.globalArgs.dataDir).vms, await placedVms(ctx, Deno.hostname()));
+  const data = await collectHost(runner, ctx.globalArgs, vms, orphans);
+  for (const issue of data.health.issues) ctx.logger.info("Issue: {issue}", { issue });
   ctx.logger.info("Host {hostname}: ready={ready} missing={missing} cloud-hypervisor={ch}", {
     hostname: data.hostname,
     ready: data.ready,
@@ -232,7 +320,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.03.1",
+  version: "2026.11.04.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     host: {
@@ -250,7 +338,8 @@ export const behavior = {
       execute: async (args: InstallArgs, ctx: Ctx) => await run(ctx, args),
     },
     sync: {
-      description: "Refresh host facts: capacity, storage, tools, capabilities, placed VMs",
+      description:
+        "Refresh host facts and health: capacity, storage, tools, capabilities, each placed VM's recorded vs observed state, orphaned VM units/dirs",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => await run(ctx, null),
     },

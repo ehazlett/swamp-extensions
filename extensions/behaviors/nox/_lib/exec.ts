@@ -122,7 +122,34 @@ export async function writeFileAtomic(
   const tmp = `${path}.tmp-${crypto.randomUUID().slice(0, 8)}`;
   await Deno.writeTextFile(tmp, content, { mode });
   await Deno.chmod(tmp, mode);
-  await Deno.rename(tmp, path);
+  await durableRename(tmp, path);
+}
+
+/** Flush a file's data to disk. */
+export async function fsyncFile(path: string): Promise<void> {
+  const f = await Deno.open(path, { read: true });
+  try {
+    await f.sync();
+  } finally {
+    f.close();
+  }
+}
+
+/** Flush a directory entry (best effort; not every platform allows opening a directory). */
+export async function fsyncDir(path: string): Promise<void> {
+  try {
+    await fsyncFile(path);
+  } catch { /* unsupported here */ }
+}
+
+/**
+ * Flush `tmp`, rename it to `dest` and flush the directory, so a crash leaves
+ * either the old file or the complete new one, never an empty one.
+ */
+export async function durableRename(tmp: string, dest: string): Promise<void> {
+  await fsyncFile(tmp);
+  await Deno.rename(tmp, dest);
+  await fsyncDir(dest.slice(0, dest.lastIndexOf("/")) || "/");
 }
 
 /** Write `content` only if it differs from what is on disk. Returns true when changed. */

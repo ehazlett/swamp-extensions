@@ -11,11 +11,11 @@ anywhere else.
 
 | Type | Owns | Methods |
 | --- | --- | --- |
-| `@ehazlett/nox/host` | One host: data dirs, capacity, storage, tools, capabilities, placed VMs | `install`, `sync` |
+| `@ehazlett/nox/host` | One host: data dirs, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `sync` |
 | `@ehazlett/nox/image` | A base image converted to a sparse raw file | `pull`, `sync`, `delete` |
 | `@ehazlett/nox/volume` | A VM disk as a sparse raw file, cloned from an image or blank | `create`, `resize`, `compact`, `sync`, `delete` |
 | `@ehazlett/nox/network` | A Linux bridge (default `nox0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases | `ensure`, `allocate`, `release`, `sync`, `delete` |
-| `@ehazlett/nox/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process | `create`, `update`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
+| `@ehazlett/nox/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
 
 ## Host layout
 
@@ -27,8 +27,15 @@ Everything lives under `dataDir` (default `/var/lib/nox`):
   volumes/<volume>.raw        sparse VM disks (TRIM punches holes)
   networks/<net>/             up.sh, down.sh, nat.nft
   vms/<vm>/                   run.sh, prestart.sh, poststop.sh, cloudinit.iso,
-                              vm-config.json, api.sock, console.log, hypervisor.log
+                              vm-config.json, spec.json, api.sock, console.log,
+                              hypervisor.log
 ```
+
+`spec.json` holds the VM's effective arguments, so `resize` can change vCPUs or
+memory without restating disks, NICs and cloud-init. (A workflow step's
+`globalArgs` replace a behavior's saved arguments as a whole.) Launch files,
+seed ISOs and cloned disks are flushed to disk before they are renamed into
+place, so a host crash never leaves them empty.
 
 VMs run as `nox-vm@<vm>.service` and networks as `nox-net@<net>.service`, so
 both survive host reboots without swamp. NAT rules go in a separate nftables

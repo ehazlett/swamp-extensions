@@ -160,4 +160,17 @@ export class SystemdSupervisor implements Supervisor {
     }
     if (await this.sd.removeUnitPath(`${unit}.d`)) await this.sd.daemonReload();
   }
+
+  async list(): Promise<string[]> {
+    const names: string[] = [];
+    try {
+      for await (const e of Deno.readDir(this.sd.unitDir)) {
+        const m = e.name.match(/^nox-vm@(.+)\.service\.d$/);
+        if (m && e.isDirectory) names.push(m[1]);
+      }
+    } catch (err) {
+      if (!(err instanceof Deno.errors.NotFound)) throw err;
+    }
+    return names.sort();
+  }
 }

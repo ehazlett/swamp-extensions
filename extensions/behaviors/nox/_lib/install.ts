@@ -5,7 +5,7 @@
  * @module
  */
 import type { Artifact } from "./artifacts.ts";
-import { commandExists, pathExists, type Runner } from "./exec.ts";
+import { commandExists, durableRename, pathExists, type Runner } from "./exec.ts";
 
 /** Debian/Ubuntu package providing each tool nox shells out to. */
 export const DEBIAN_PACKAGES: Record<string, string> = {
@@ -92,7 +92,7 @@ export async function ensureArtifact(
     const got = await fileSha256(runner, tmp);
     if (got !== art.sha256) throw new Error(`checksum mismatch for ${art.url}: expected ${art.sha256}, got ${got}`);
     await Deno.chmod(tmp, mode);
-    await Deno.rename(tmp, dest);
+    await durableRename(tmp, dest);
     return true;
   } finally {
     await Deno.remove(tmp).catch(() => {});

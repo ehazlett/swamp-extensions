@@ -1,6 +1,9 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
-import { buildPlan, deriveState } from "./cloud-hypervisor.ts";
+import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
+import { healthIssues, isDrift } from "./host.ts";
+import { SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
+import { denoRunner } from "./_lib/exec.ts";
 
 const netGlobals = {
   bridge: "nox0",
@@ -121,4 +124,85 @@ Deno.test("host-only methods refuse to run off a KVM host", async () => {
   if (Deno.build.os === "linux") return;
   const { ctx } = fakeCtx("lan", netGlobals);
   await assertRejects(() => network.methods.ensure.execute({}, ctx), Error, "must run on a Linux KVM host");
+});
+
+Deno.test("vm: resize keeps disks, NICs and cloud-init from the saved spec", () => {
+  const spec = {
+    worker: "hv-1",
+    vcpus: 2,
+    memoryMb: 2048,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw" }],
+    nics: [{ bridge: "nox0", mac: "02:00:00:00:00:01", ip: "10.210.0.2" }],
+    cloudInit: { sshAuthorizedKeys: ["ssh-ed25519 AAAA test"] },
+  };
+  const r = resizedSpec(spec, { vcpus: 4 });
+  assertEquals(r.vcpus, 4);
+  assertEquals(r.memoryMb, 2048);
+  assertEquals(r.disks[0].path, "/var/lib/nox/volumes/a-root.raw");
+  assertEquals(r.nics[0].ip, "10.210.0.2");
+  assertEquals(r.cloudInit.sshAuthorizedKeys, ["ssh-ed25519 AAAA test"]);
+  assertEquals(r.worker, "hv-1");
+  assertEquals(resizedSpec(spec, { memoryMb: 4096, vcpus: null }).vcpus, 2);
+  assertThrows(() => resizedSpec({ ...spec, vcpus: 0 }, {}));
+});
+
+Deno.test("host: drift between recorded and observed VM state", () => {
+  assert(!isDrift("running", "running"));
+  assert(!isDrift("paused", "running"));
+  assert(isDrift("running", "failed"));
+  assert(isDrift("running", "absent"));
+  assert(!isDrift("stopped", "stopped"));
+  assert(!isDrift("created", "stopped"));
+  assert(isDrift("stopped", "running"));
+  assert(isDrift("created", "absent"));
+  assert(!isDrift("absent", "absent"));
+});
+
+Deno.test("host: health issues", () => {
+  const base = {
+    hostname: "h",
+    kernel: "k",
+    arch: "x86_64",
+    cpus: 4,
+    memoryBytes: 1,
+    memoryAvailableBytes: 1,
+    dataDir: "/var/lib/nox",
+    storage: { fsType: "ext2/ext3", totalBytes: 100 * 2 ** 30, freeBytes: 50 * 2 ** 30, reflink: false },
+    tools: {},
+    missingTools: [],
+    capabilities: {
+      kvm: true,
+      cloudHypervisor: { version: "52.0", binary: "/b", firmwarePath: "/f", firmware: true, usable: true },
+    },
+    ready: true,
+    worker: "h",
+    vms: [],
+    orphans: [],
+    committed: { vcpus: 0, memoryMb: 0 },
+    syncedAt: "",
+  };
+  assertEquals(healthIssues(base), []);
+  const bad = healthIssues({
+    ...base,
+    storage: { ...base.storage, freeBytes: 5 * 2 ** 30 },
+    vms: [{ name: "a", type: "t", state: "running", observedState: "failed", drift: true, vcpus: 1, memoryMb: 1 }],
+    orphans: [{ name: "b", kind: "unit" }],
+  });
+  assertEquals(bad.length, 3);
+  assert(bad[0].startsWith("low storage"));
+  assert(bad[1].includes("VM a"));
+  assert(bad[2].includes("orphaned VM unit b"));
+});
+
+Deno.test("systemd: list finds per-VM drop-ins", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/nox-vm@web-1.service.d`);
+    await Deno.mkdir(`${dir}/nox-net@lan.service.d`);
+    await Deno.writeTextFile(`${dir}/nox-vm@.service`, "");
+    assertEquals(await new SystemdSupervisor(denoRunner, dir).list(), ["web-1"]);
+    assertEquals(await new SystemdSupervisor(denoRunner, `${dir}/missing`).list(), []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

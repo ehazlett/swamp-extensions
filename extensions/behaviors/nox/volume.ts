@@ -75,7 +75,7 @@ async function snapshot(ctx: Ctx, path: string, prev: VolumeData | null): Promis
 /** Volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume",
-  version: "2026.11.03.1",
+  version: "2026.11.04.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     volume: {

@@ -4,7 +4,7 @@
  * @module
  */
 import type { Runner } from "./exec.ts";
-import { pathExists } from "./exec.ts";
+import { durableRename, fsyncDir, pathExists } from "./exec.ts";
 
 /** Size information for a sparse file. */
 export interface FileUsage {
@@ -31,9 +31,11 @@ export async function createBlank(path: string, bytes: number): Promise<void> {
   const f = await Deno.open(path, { write: true, createNew: true, mode: 0o600 });
   try {
     await f.truncate(bytes);
+    await f.sync();
   } finally {
     f.close();
   }
+  await fsyncDir(path.slice(0, path.lastIndexOf("/")) || "/");
 }
 
 /**
@@ -50,7 +52,7 @@ export async function cloneSparse(
   await Deno.remove(tmp).catch(() => {});
   await runner.run("cp", ["--sparse=always", "--reflink=auto", src, tmp]);
   await Deno.chmod(tmp, 0o600);
-  await Deno.rename(tmp, dst);
+  await durableRename(tmp, dst);
 }
 
 /** Grow `path` to `bytes` (sparse). Refuses to shrink. Returns true if changed. */

@@ -4,7 +4,7 @@
  *
  * @module
  */
-import type { Runner } from "./exec.ts";
+import { durableRename, type Runner } from "./exec.ts";
 
 /** One guest NIC as cloud-init should configure it. */
 export interface GuestNic {
@@ -115,5 +115,5 @@ export async function buildSeedIso(
     `${dir}/meta-data`,
     `${dir}/network-config`,
   ]);
-  await Deno.rename(tmp, isoPath);
+  await durableRename(tmp, isoPath);
 }

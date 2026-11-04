@@ -44,6 +44,7 @@ const CloudInitSchema = z.object({
 });
 
 const GlobalArgsSchema = z.object({
+  worker: z.string().optional().describe("swamp worker name of the host (set by create-vm); defaults to the hostname"),
   vcpus: z.number().int().min(1).max(254).default(2),
   memoryMb: z.number().int().min(256).default(2048),
   disks: z.array(DiskSchema).default([]).describe("First disk is the boot disk; required by create/update"),
@@ -64,6 +65,7 @@ const VmState = z.enum(["created", "starting", "running", "paused", "stopping", 
 const VmSchema = z.object({
   name: z.string(),
   host: z.string(),
+  worker: z.string().describe("swamp worker to target for this VM's methods"),
   state: VmState,
   vmmState: z.string().nullable(),
   pid: z.number().nullable(),
@@ -304,6 +306,7 @@ async function observe(
   return {
     name,
     host: Deno.hostname(),
+    worker: g.worker ?? prev?.worker ?? Deno.hostname(),
     state,
     vmmState,
     pid: ps.pid ?? null,
@@ -386,6 +389,8 @@ async function applyConfig(ctx: Ctx): Promise<VmData> {
     0o600,
   );
   await writeIfChanged(`${dir}/config.hash`, plan.hash + "\n");
+  // The effective arguments, so resize can change one field without the full definition.
+  await writeIfChanged(`${dir}/${SPEC_FILE}`, JSON.stringify(g, null, 2) + "\n", 0o600);
   const handle = await sup.prepare({
     name,
     workDir: dir,
@@ -401,6 +406,40 @@ async function applyConfig(ctx: Ctx): Promise<VmData> {
     ctx.logger.warning("VM {name} is running an older config; run `restart` to apply", { name });
   }
   return data;
+}
+
+const SPEC_FILE = "spec.json";
+
+const ResizeArgs = z.object({
+  vcpus: z.number().int().min(1).max(254).nullish().describe("New vCPU count (omit to keep)"),
+  memoryMb: z.number().int().min(256).nullish().describe("New memory in MiB (omit to keep)"),
+});
+
+/** Merge resize args into the saved spec. Exported for tests. */
+export function resizedSpec(spec: unknown, args: z.infer<typeof ResizeArgs>): GlobalArgs {
+  const base = GlobalArgsSchema.parse(spec);
+  return {
+    ...base,
+    ...(args.vcpus != null ? { vcpus: args.vcpus } : {}),
+    ...(args.memoryMb != null ? { memoryMb: args.memoryMb } : {}),
+  };
+}
+
+async function loadSpec(ctx: Ctx): Promise<unknown> {
+  const path = `${layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx))}/${SPEC_FILE}`;
+  let text = "";
+  try {
+    text = await Deno.readTextFile(path);
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  try {
+    if (text.trim()) return JSON.parse(text);
+  } catch {
+    ctx.logger.warning("{path} is unreadable; falling back to the definition's arguments", { path });
+  }
+  if (ctx.globalArgs.disks.length) return ctx.globalArgs;
+  throw new Error(`${path} is missing or unreadable and the definition has no disks; re-run create-vm for this VM`);
 }
 
 const StartArgs = z.object({
@@ -480,7 +519,7 @@ async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>): Promise<VmData>
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.03.1",
+  version: "2026.11.04.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
@@ -511,6 +550,21 @@ export const behavior = {
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHandle(ctx);
         return await write(ctx, await applyConfig(ctx));
+      },
+    },
+    resize: {
+      description:
+        "Change vCPUs and/or memory, keeping disks, NICs and cloud-init from the spec saved on the host. A running VM picks it up on `restart`. Note: `update` re-applies the definition's own arguments.",
+      arguments: ResizeArgs,
+      execute: async (args: z.infer<typeof ResizeArgs>, ctx: Ctx) => {
+        await requireHandle(ctx);
+        const next = resizedSpec(await loadSpec(ctx), args);
+        ctx.logger.info("Resizing {name} to {vcpus} vCPU / {mem} MiB", {
+          name: vmName(ctx),
+          vcpus: next.vcpus,
+          mem: next.memoryMb,
+        });
+        return await write(ctx, await applyConfig({ ...ctx, globalArgs: next }));
       },
     },
     start: {

@@ -5,7 +5,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
+import { denoRunner, durableRename, pathExists, type Runner } from "./_lib/exec.ts";
 import { cloneSparse, qemuImgInfo, requireUnused, usage } from "./_lib/disk.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
 import { hostArch } from "./_lib/artifacts.ts";
@@ -62,7 +62,7 @@ function imageName(ctx: Ctx): string {
 /** Image behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/image",
-  version: "2026.11.03.1",
+  version: "2026.11.04.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     image: {
@@ -122,7 +122,7 @@ export const behavior = {
           } else {
             const tmp = `${dest}.partial`;
             await runner.run("qemu-img", ["convert", "-f", info.format, "-O", "raw", "-S", "4k", dl, tmp]);
-            await Deno.rename(tmp, dest);
+            await durableRename(tmp, dest);
           }
           const u = await usage(dest);
           const now = new Date().toISOString();

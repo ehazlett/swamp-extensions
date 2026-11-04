@@ -85,4 +85,6 @@ export interface Supervisor {
   setAutostart(h: SupervisorHandle, on: boolean): Promise<void>;
   /** Stop (if needed) and remove all supervisor configuration. */
   remove(h: SupervisorHandle): Promise<void>;
+  /** Names of every VM this supervisor has configuration for on this host. */
+  list(): Promise<string[]>;
 }

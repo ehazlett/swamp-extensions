@@ -233,7 +233,7 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/network",
-  version: "2026.11.03.1",
+  version: "2026.11.04.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     network: {
