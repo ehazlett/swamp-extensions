@@ -185,13 +185,36 @@ Deno.test("host: health issues", () => {
   const bad = healthIssues({
     ...base,
     storage: { ...base.storage, freeBytes: 5 * 2 ** 30 },
-    vms: [{ name: "a", type: "t", state: "running", observedState: "failed", drift: true, vcpus: 1, memoryMb: 1 }],
+    vms: [
+      { name: "a", type: "t", state: "running", observedState: "failed", drift: true, vcpus: 1, memoryMb: 1, keys: null },
+      {
+        name: "c",
+        type: "t",
+        state: "running",
+        observedState: "running",
+        drift: false,
+        vcpus: 1,
+        memoryMb: 1,
+        keys: { status: "error", lastError: "ssh exited 255" },
+      },
+      {
+        name: "d",
+        type: "t",
+        state: "stopped",
+        observedState: "stopped",
+        drift: false,
+        vcpus: 1,
+        memoryMb: 1,
+        keys: { status: "pending", lastError: null },
+      },
+    ],
     orphans: [{ name: "b", kind: "unit" }],
   });
-  assertEquals(bad.length, 3);
+  assertEquals(bad.length, 4);
   assert(bad[0].startsWith("low storage"));
   assert(bad[1].includes("VM a"));
-  assert(bad[2].includes("orphaned VM unit b"));
+  assertEquals(bad[2], "VM c: SSH keys not applied: ssh exited 255");
+  assert(bad[3].includes("orphaned VM unit b"));
 });
 
 Deno.test("systemd: list finds per-VM drop-ins", async () => {

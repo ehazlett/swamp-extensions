@@ -13,6 +13,8 @@ import { ChClient } from "./_lib/chapi.ts";
 import { buildSeedIso, type CloudInitOptions, type GuestNic, renderMetaData, renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { tapName } from "./_lib/ipam.ts";
 import { fingerprintOfLine, generateSshKeypair } from "./_lib/sshkey.ts";
+import { LABEL_RE, parsePublicKey, renderAuthorizedKeys, unmanagedKeys } from "./_lib/authkeys.ts";
+import { guestRun, isAuthFailure, LOGIN_CANDIDATES, READ_KEYS, withAgent, WRITE_KEYS } from "./_lib/guestssh.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
 import { chPaths, DEFAULT_CH_VERSION, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
@@ -51,6 +53,8 @@ const GlobalArgsSchema = z.object({
   disks: z.array(DiskSchema).default([]).describe("First disk is the boot disk; required by create/update"),
   nics: z.array(NicSchema).default([]),
   cloudInit: CloudInitSchema.default({ sshAuthorizedKeys: [], packages: [], runcmd: [] }),
+  loginUser: z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/).nullish()
+    .describe("The image's default user, which cloud-init gives the SSH keys (found by trying common names when unset)"),
   autostart: z.boolean().default(true).describe("Start the VM when the host boots"),
   stopTimeoutSeconds: z.number().int().min(1).default(60).describe("Grace period for ACPI shutdown before a hard stop"),
   supervisor: SupervisorKind.default("systemd"),
@@ -101,6 +105,65 @@ const ConsoleKeySchema = z.object({
   createdAt: z.string(),
   privateKey: z.string().meta({ sensitive: true }).describe("OpenSSH private key; stored in the nox-vm-keys vault"),
 });
+
+const UserKeySchema = z.object({
+  label: z.string(),
+  publicKey: z.string(),
+  fingerprint: z.string(),
+  addedAt: z.string(),
+  addedBy: z.string().nullable(),
+});
+
+const KeysSchema = z.object({
+  keys: z.array(UserKeySchema).describe("User SSH keys nox keeps in the guest's authorized_keys"),
+  loginUser: z.string().nullable().describe("Guest user whose authorized_keys nox manages"),
+  status: z.enum(["in-sync", "pending", "error"]).describe(
+    "pending: not applied yet (VM not running); error: the last attempt failed (see lastError)",
+  ),
+  desiredHash: z.string(),
+  appliedHash: z.string().nullable(),
+  appliedAt: z.string().nullable(),
+  checkedAt: z.string().nullable(),
+  driftFixedAt: z.string().nullable().describe("Last time the guest's managed section had been changed by hand and was put back"),
+  unmanagedKeys: z.number().describe("Keys in authorized_keys outside nox's section (left alone)"),
+  lastError: z.string().nullable(),
+});
+type KeysData = z.infer<typeof KeysSchema>;
+type UserKey = z.infer<typeof UserKeySchema>;
+
+/** Hash of what the guest's managed section should hold. Exported for tests. */
+export async function keysHash(consolePub: string, keys: { label: string; publicKey: string }[]): Promise<string> {
+  return (await sha256(JSON.stringify([consolePub.trim(), ...keys.map((k) => [k.label, k.publicKey])]))).slice(0, 16);
+}
+
+/** Label a key from its comment, else key-N. */
+function labelFor(line: string, i: number, taken: Set<string>): string {
+  const c = line.trim().split(/\s+/).slice(2).join("-").replace(/[^A-Za-z0-9._@+-]/g, "").slice(0, 64);
+  let l = c && LABEL_RE.test(c) ? c : `key-${i + 1}`;
+  for (let n = 2; taken.has(l); n++) l = `${l.replace(/-\d+$/, "")}-${n}`;
+  taken.add(l);
+  return l;
+}
+
+/** Turn create-time authorized keys into labelled user keys. Exported for tests. */
+export async function initialKeys(lines: string[], consolePub: string | null, at: string): Promise<UserKey[]> {
+  const taken = new Set<string>();
+  const seen = new Set<string>();
+  const consoleFp = consolePub ? await fingerprintOfLine(consolePub) : null;
+  const out: UserKey[] = [];
+  for (const [i, line] of lines.entries()) {
+    let k;
+    try {
+      k = await parsePublicKey(line);
+    } catch {
+      continue;
+    }
+    if (k.fingerprint === consoleFp || seen.has(k.fingerprint)) continue;
+    seen.add(k.fingerprint);
+    out.push({ label: labelFor(line, i, taken), ...k, addedAt: at, addedBy: null });
+  }
+  return out;
+}
 
 type Logger = {
   info(msg: string, props?: Record<string, unknown>): void;
@@ -565,10 +628,165 @@ async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>): Promise<VmData>
   return await observe(ctx, h, sup);
 }
 
+const ConsoleKeyArg = z.string().min(1).meta({ sensitive: true }).describe(
+  'The VM\'s console private key: ${{ data.latest("<vm>", "consoleKey").attributes.privateKey }}',
+);
+const AddKeyArgs = z.object({
+  label: z.string().regex(LABEL_RE, "label: letters, digits and . _ @ + - (max 64)"),
+  publicKey: z.string(),
+  addedBy: z.string().max(128).nullish(),
+  consoleKey: ConsoleKeyArg,
+});
+const RemoveKeyArgs = z.object({
+  key: z.string().min(1).describe("Label or SHA256 fingerprint of the key to remove"),
+  consoleKey: ConsoleKeyArg,
+});
+const SyncKeysArgs = z.object({
+  consoleKey: ConsoleKeyArg,
+  maxAgeMinutes: z.number().int().min(0).default(60).describe(
+    "Skip a running VM whose keys are applied and were checked this recently (0 = always check)",
+  ),
+});
+
+function vmDirOf(ctx: Ctx): string {
+  return layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx));
+}
+
+/** The keys record, made from the create-time keys when the VM has none yet. */
+async function loadKeys(ctx: Ctx): Promise<KeysData> {
+  const prev = KeysSchema.safeParse(await ctx.readResource("keys"));
+  if (prev.success) return prev.data;
+  const dir = vmDirOf(ctx);
+  let spec: Partial<GlobalArgs> = ctx.globalArgs;
+  try {
+    spec = JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`));
+  } catch { /* fall back to the definition */ }
+  const consolePub = await readText(`${dir}/${CONSOLE_PUB}`);
+  const keys = await initialKeys(spec.cloudInit?.sshAuthorizedKeys ?? [], consolePub, new Date().toISOString());
+  return {
+    keys,
+    loginUser: spec.loginUser ?? null,
+    status: "pending",
+    desiredHash: await keysHash(consolePub ?? "", keys),
+    appliedHash: null,
+    appliedAt: null,
+    checkedAt: null,
+    driftFixedAt: null,
+    unmanagedKeys: 0,
+    lastError: null,
+  };
+}
+
+/** Why the guest can't be reached right now, or null when it can. */
+async function unreachable(ctx: Ctx): Promise<string | null> {
+  const prev = (await ctx.readResource("vm")) as VmData | null;
+  if (!prev) return "VM has not been created";
+  const { sup } = deps(ctx, prev.supervisor.kind);
+  const ps = await sup.status(prev.supervisor);
+  return ps.state === "running" ? null : `VM is ${ps.state}`;
+}
+
+async function guestIp(dir: string): Promise<string | null> {
+  try {
+    const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { nics?: { ip: string | null }[] };
+    return cfg.nics?.find((n) => n.ip)?.ip ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bring the guest's managed section in line with `k` (the VM must be running).
+ * Never throws for guest-side problems: they come back as status "error".
+ */
+async function applyKeys(ctx: Ctx, k: KeysData, privateKey: string): Promise<KeysData> {
+  const now = new Date().toISOString();
+  const dir = vmDirOf(ctx);
+  const consolePub = await readText(`${dir}/${CONSOLE_PUB}`);
+  const fail = (msg: string): KeysData => {
+    ctx.logger.warning("Keys not applied to {vm}: {msg}", { vm: vmName(ctx), msg });
+    return { ...k, status: "error", checkedAt: now, lastError: msg.slice(0, 1000) };
+  };
+  if (!consolePub) return fail("VM has no console key (created before console keys; re-create it to manage keys)");
+  const ip = await guestIp(dir);
+  if (!ip) return fail("VM has no IP address on record");
+  const runner = ctx._runner ?? denoRunner;
+  const desiredHash = await keysHash(consolePub, k.keys);
+  try {
+    return await withAgent(runner, privateKey, async (sock) => {
+      const knownHosts = `${dir}/known_hosts`;
+      let user = k.loginUser ?? ctx.globalArgs.loginUser ?? null;
+      if (!user) {
+        for (const u of LOGIN_CANDIDATES) {
+          try {
+            await guestRun(runner, sock, { ip, user: u, knownHosts }, "true", undefined, ctx.signal);
+            user = u;
+            break;
+          } catch (e) {
+            if (!isAuthFailure(e)) throw e;
+          }
+        }
+        if (!user) throw new Error(`the console key is not accepted for any of ${LOGIN_CANDIDATES.join(", ")}`);
+        ctx.logger.info("Guest login user for {vm} is {user}", { vm: vmName(ctx), user });
+      }
+      const t = { ip, user, knownHosts };
+      const current = await guestRun(runner, sock, t, READ_KEYS, undefined, ctx.signal);
+      const next = await renderAuthorizedKeys(current, consolePub, k.keys);
+      let driftFixedAt = k.driftFixedAt;
+      if (next !== current) {
+        // Changed by hand since nox last wrote the same desired state: say so.
+        if (k.appliedHash === desiredHash) {
+          driftFixedAt = now;
+          ctx.logger.warning("authorized_keys in {vm} had been edited; restored nox's section", { vm: vmName(ctx) });
+        }
+        await guestRun(runner, sock, t, WRITE_KEYS, next, ctx.signal);
+        const back = await guestRun(runner, sock, t, READ_KEYS, undefined, ctx.signal);
+        if (back !== next) throw new Error("authorized_keys did not read back as written");
+        ctx.logger.info("Wrote {n} key(s) to {user}@{vm}", { n: k.keys.length, user, vm: vmName(ctx) });
+      }
+      return {
+        ...k,
+        loginUser: user,
+        status: "in-sync" as const,
+        desiredHash,
+        appliedHash: desiredHash,
+        appliedAt: next !== current || !k.appliedAt ? now : k.appliedAt,
+        checkedAt: now,
+        driftFixedAt,
+        unmanagedKeys: (await unmanagedKeys(next)).length,
+        lastError: null,
+      };
+    });
+  } catch (e) {
+    if (isAuthFailure(e) && (k.loginUser ?? ctx.globalArgs.loginUser)) {
+      return fail(
+        `the guest no longer accepts the console key for ${k.loginUser ?? ctx.globalArgs.loginUser} ` +
+          `(was the nox-console line removed from ~/.ssh/authorized_keys?). Put it back from the VM's consoleKey data, ` +
+          `then sync keys. ${e instanceof Error ? e.message : ""}`.trim(),
+      );
+    }
+    return fail(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Record a change to the wanted keys and apply it now if the VM is running. */
+async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
+  const consolePub = (await readText(`${vmDirOf(ctx)}/${CONSOLE_PUB}`)) ?? "";
+  k = { ...k, desiredHash: await keysHash(consolePub, k.keys) };
+  const why = await unreachable(ctx);
+  if (why) {
+    ctx.logger.info("{why}; the keys will be applied by the next key sync after it starts", { why });
+    k = { ...k, status: "pending", lastError: null };
+  } else {
+    k = await applyKeys(ctx, k, privateKey);
+  }
+  return { dataHandles: [await ctx.writeResource("keys", "keys", k)] };
+}
+
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.3",
+  version: "2026.11.04.4",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
@@ -583,6 +801,12 @@ export const behavior = {
       vaultName: CONSOLE_KEY_VAULT,
       lifetime: "infinite",
       garbageCollection: 2,
+    },
+    keys: {
+      description: "User SSH keys kept in the guest's authorized_keys, and whether the guest has them",
+      schema: KeysSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
     },
   },
   files: {
@@ -601,6 +825,10 @@ export const behavior = {
         const { data, newKey } = await applyConfig(ctx, true);
         const out = await write(ctx, data);
         if (newKey) out.dataHandles.push(await ctx.writeResource("consoleKey", "consoleKey", newKey));
+        if (!(await ctx.readResource("keys"))) {
+          // cloud-init installs these at first boot; the first key sync moves them into nox's section.
+          out.dataHandles.push(await ctx.writeResource("keys", "keys", await loadKeys(ctx)));
+        }
         return out;
       },
     },
@@ -692,6 +920,64 @@ export const behavior = {
         return await write(ctx, await observe(ctx, h, sup));
       },
     },
+    addKey: {
+      description:
+        "Add a labelled SSH public key to the guest's default user (applied now if the VM is running, else by the next key sync). Re-adding the same key under the same label is a no-op.",
+      arguments: AddKeyArgs,
+      execute: async (args: z.infer<typeof AddKeyArgs>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        await requireHandle(ctx);
+        const k = await loadKeys(ctx);
+        const parsed = await parsePublicKey(args.publicKey);
+        const same = k.keys.find((x) => x.fingerprint === parsed.fingerprint);
+        if (same && same.label !== args.label) {
+          throw new Error(`that key is already on ${vmName(ctx)} as "${same.label}"`);
+        }
+        if (!same) {
+          if (k.keys.some((x) => x.label === args.label)) {
+            throw new Error(`${vmName(ctx)} already has a key labelled "${args.label}"`);
+          }
+          if (k.keys.length >= 64) throw new Error("a VM can have at most 64 keys");
+          k.keys.push({ label: args.label, ...parsed, addedAt: new Date().toISOString(), addedBy: args.addedBy ?? null });
+        }
+        return await changeKeys(ctx, k, args.consoleKey);
+      },
+    },
+    removeKey: {
+      description: "Remove a key (by label or fingerprint) from the guest; applied now if the VM is running, else by the next key sync",
+      arguments: RemoveKeyArgs,
+      execute: async (args: z.infer<typeof RemoveKeyArgs>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        await requireHandle(ctx);
+        const k = await loadKeys(ctx);
+        const keep = k.keys.filter((x) => x.label !== args.key && x.fingerprint !== args.key);
+        if (keep.length === k.keys.length) ctx.logger.info("{vm} has no key {key}; checking the guest anyway", { vm: vmName(ctx), key: args.key });
+        return await changeKeys(ctx, { ...k, keys: keep }, args.consoleKey);
+      },
+    },
+    syncKeys: {
+      description:
+        "Make the guest's nox-managed authorized_keys section match the keys data. Skips stopped VMs, and running VMs already applied and checked within maxAgeMinutes (writes no data then).",
+      arguments: SyncKeysArgs,
+      execute: async (args: z.infer<typeof SyncKeysArgs>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        await requireHandle(ctx);
+        const k = await loadKeys(ctx);
+        const consolePub = (await readText(`${vmDirOf(ctx)}/${CONSOLE_PUB}`)) ?? "";
+        const desiredHash = await keysHash(consolePub, k.keys);
+        const why = await unreachable(ctx);
+        if (why) {
+          ctx.logger.info("{why}; skipping key sync", { why });
+          return { dataHandles: [] };
+        }
+        const age = k.checkedAt ? Date.now() - Date.parse(k.checkedAt) : Infinity;
+        if (k.status === "in-sync" && k.appliedHash === desiredHash && age < args.maxAgeMinutes * 60_000) {
+          return { dataHandles: [] };
+        }
+        const next = await applyKeys(ctx, { ...k, desiredHash }, args.consoleKey);
+        return { dataHandles: [await ctx.writeResource("keys", "keys", next)] };
+      },
+    },
     console: {
       description: "Capture the serial console and supervisor log tail as a file",
       arguments: ConsoleArgs,
@@ -728,6 +1014,7 @@ export const behavior = {
         await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(name), { recursive: true }).catch(() => {});
         await ctx.deleteResource("vm");
         await ctx.deleteResource("consoleKey").catch(() => {});
+        await ctx.deleteResource("keys").catch(() => {});
         ctx.logger.info("Deleted VM {name}", { name });
         return { dataHandles: [] };
       },

@@ -40,6 +40,9 @@ export const REQUIRED_TOOLS = [
   "fuser",
   "sha256sum",
   "curl",
+  "ssh",
+  "ssh-agent",
+  "ssh-add",
 ];
 
 /** VM types whose data is counted toward placement on this host. */
@@ -81,6 +84,8 @@ const HostSchema = z.object({
     drift: z.boolean().describe("Data and host disagree; run the VM's sync (check-hosts does)"),
     vcpus: z.number(),
     memoryMb: z.number(),
+    keys: z.object({ status: z.string(), lastError: z.string().nullable() }).nullable()
+      .describe("SSH key sync state from the VM's keys data (null when it has none)"),
   })),
   orphans: z.array(z.object({ name: z.string(), kind: z.enum(["unit", "dir"]) })).describe(
     "VM units or runtime dirs on the host with no VM data",
@@ -91,7 +96,7 @@ const HostSchema = z.object({
 });
 type HostData = z.infer<typeof HostSchema>;
 
-type DataRecord = { name: string; modelType?: string; attributes: Record<string, unknown> };
+type DataRecord = { name: string; modelName?: string; modelType?: string; attributes: Record<string, unknown> };
 type Ctx = {
   globalArgs: GlobalArgs;
   logger: { info(msg: string, props?: Record<string, unknown>): void };
@@ -102,7 +107,15 @@ type Ctx = {
 };
 
 /** A VM as recorded in data, before checking the host. */
-type PlacedVm = { name: string; type: string; state: string; vcpus: number; memoryMb: number; handle: SupervisorHandle };
+type PlacedVm = {
+  name: string;
+  type: string;
+  state: string;
+  vcpus: number;
+  memoryMb: number;
+  handle: SupervisorHandle;
+  keys: HostData["vms"][number]["keys"];
+};
 
 async function detectReflink(runner: Runner, dir: string): Promise<boolean> {
   const a = `${dir}/.reflink-probe-${crypto.randomUUID().slice(0, 8)}`;
@@ -121,6 +134,9 @@ async function detectReflink(runner: Runner, dir: string): Promise<boolean> {
 async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
   const pred = `(${VM_TYPES.map((t) => `modelType == "${t}"`).join(" || ")}) && name == "vm" && attributes.host == "${hostname}"`;
   const recs = (await ctx.queryData(pred)) as DataRecord[];
+  const keyPred = `(${VM_TYPES.map((t) => `modelType == "${t}"`).join(" || ")}) && name == "keys"`;
+  const keyRecs = (await ctx.queryData(keyPred).catch(() => [])) as DataRecord[];
+  const keysOf = new Map(keyRecs.map((r) => [r.modelName, r.attributes as { status?: string; lastError?: string | null }]));
   return recs.map((r) => {
     const a = r.attributes as {
       name?: string;
@@ -137,6 +153,10 @@ async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
       vcpus: a.vcpus ?? 0,
       memoryMb: a.memoryMb ?? 0,
       handle: a.supervisor ?? { kind: "systemd", ref: unitName(name) },
+      keys: (() => {
+        const k = keysOf.get(r.modelName ?? name) ?? keysOf.get(name);
+        return k?.status ? { status: k.status, lastError: k.lastError ?? null } : null;
+      })(),
     };
   }).sort((x, y) => x.name.localeCompare(y.name));
 }
@@ -168,6 +188,7 @@ async function checkVms(
       drift: isDrift(v.state, observedState),
       vcpus: v.vcpus,
       memoryMb: v.memoryMb,
+      keys: v.keys,
     });
   }
   const known = new Set(placed.map((v) => v.name));
@@ -193,6 +214,9 @@ export function healthIssues(h: Omit<HostData, "health">): string[] {
     issues.push(`low storage: ${Math.round(h.storage.freeBytes / 2 ** 30)} GiB free on ${h.dataDir}`);
   }
   for (const v of h.vms) if (v.drift) issues.push(`VM ${v.name}: data says ${v.state}, host shows ${v.observedState}`);
+  for (const v of h.vms) {
+    if (v.keys?.status === "error") issues.push(`VM ${v.name}: SSH keys not applied: ${v.keys.lastError ?? "unknown error"}`);
+  }
   for (const o of h.orphans) issues.push(`orphaned VM ${o.kind} ${o.name} (no VM data)`);
   return issues;
 }

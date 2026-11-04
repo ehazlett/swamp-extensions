@@ -20,6 +20,9 @@ export const DEBIAN_PACKAGES: Record<string, string> = {
   genisoimage: "genisoimage",
   fuser: "psmisc",
   curl: "curl",
+  ssh: "openssh-client",
+  "ssh-agent": "openssh-client",
+  "ssh-add": "openssh-client",
   systemctl: "systemd",
   journalctl: "systemd",
 };
