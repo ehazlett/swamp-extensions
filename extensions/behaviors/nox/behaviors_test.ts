@@ -4,6 +4,8 @@ import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
 import { healthIssues, isDrift } from "./host.ts";
 import { SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
+import { CLOUD_HYPERVISOR, compareVersions, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, LATEST_CH_VERSION } from "./_lib/artifacts.ts";
+import { checkStorageDir, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
 
 const netGlobals = {
   bridge: "nox0",
@@ -90,9 +92,8 @@ Deno.test("vm: launch plan wires disks, seed, NICs and taps", async () => {
     autostart: true,
     stopTimeoutSeconds: 60,
     supervisor: "systemd",
-    cloudHypervisorVersion: "v52.0",
     dataDir: "/var/lib/nox",
-  }, "web01-abc", "aarch64");
+  }, "web01-abc", "aarch64", { ch: "v52.0", fw: "ch-97eeb7b09" });
   const cmd = plan.command.join(" ");
   assert(cmd.includes("--cpus boot=4"));
   assert(cmd.includes("--memory size=4096M"));
@@ -159,6 +160,7 @@ Deno.test("host: drift between recorded and observed VM state", () => {
 });
 
 Deno.test("host: health issues", () => {
+  const vmx = { chVersion: "v52.0", restartRequired: false, disks: [] as string[] };
   const base = {
     hostname: "h",
     kernel: "k",
@@ -167,12 +169,18 @@ Deno.test("host: health issues", () => {
     memoryBytes: 1,
     memoryAvailableBytes: 1,
     dataDir: "/var/lib/nox",
+    storageDir: "/var/lib/nox",
+    settings: { storageDir: "/var/lib/nox", cloudHypervisorVersion: "v52.0", firmwareTag: "ch-97eeb7b09", updatedAt: null },
     storage: { fsType: "ext2/ext3", totalBytes: 100 * 2 ** 30, freeBytes: 50 * 2 ** 30, reflink: false },
     tools: {},
     missingTools: [],
     capabilities: {
       kvm: true,
       cloudHypervisor: { version: "52.0", binary: "/b", firmwarePath: "/f", firmware: true, usable: true },
+    },
+    components: {
+      cloudHypervisor: { selected: "v52.0", latest: "v54.0", installed: ["v52.0"], updateAvailable: true },
+      firmware: { selected: "ch-97eeb7b09", latest: "ch-97eeb7b09", installed: ["ch-97eeb7b09"], updateAvailable: false },
     },
     ready: true,
     worker: "h",
@@ -186,7 +194,7 @@ Deno.test("host: health issues", () => {
     ...base,
     storage: { ...base.storage, freeBytes: 5 * 2 ** 30 },
     vms: [
-      { name: "a", type: "t", state: "running", observedState: "failed", drift: true, vcpus: 1, memoryMb: 1, keys: null },
+      { name: "a", type: "t", state: "running", observedState: "failed", drift: true, vcpus: 1, memoryMb: 1, keys: null, ...vmx },
       {
         name: "c",
         type: "t",
@@ -196,6 +204,7 @@ Deno.test("host: health issues", () => {
         vcpus: 1,
         memoryMb: 1,
         keys: { status: "error", lastError: "ssh exited 255" },
+        ...vmx,
       },
       {
         name: "d",
@@ -206,6 +215,7 @@ Deno.test("host: health issues", () => {
         vcpus: 1,
         memoryMb: 1,
         keys: { status: "pending", lastError: null },
+        ...vmx,
       },
     ],
     orphans: [{ name: "b", kind: "unit" }],
@@ -244,4 +254,55 @@ Deno.test("upgrade chains end at each type's version and keep valid arguments", 
     .reduce((acc, u) => u.upgradeAttributes(acc), { worker: "hv-1", cloudHypervisorBinary: "/usr/bin/cloud-hypervisor" } as Record<string, unknown>);
   assertEquals(up, { worker: "hv-1" });
   host.globalArguments.parse(up);
+});
+
+Deno.test("artifacts: versions order numerically and latest is the newest pin", () => {
+  assert(compareVersions("v54.0", "v52.0") > 0);
+  assert(compareVersions("v51.10", "v51.2") > 0);
+  assertEquals(compareVersions("v52.0", "v52"), 0);
+  assertEquals(LATEST_CH_VERSION, Object.keys(CLOUD_HYPERVISOR).sort(compareVersions).at(-1));
+  assert(CLOUD_HYPERVISOR[DEFAULT_CH_VERSION], "the default stays installable");
+});
+
+Deno.test("hostconfig: storage paths are vetted", () => {
+  assertEquals(checkStorageDir("/srv/nox/"), "/srv/nox");
+  assertEquals(checkStorageDir(" /mnt/fast-ssd/vms "), "/mnt/fast-ssd/vms");
+  for (const bad of ["relative/dir", "/", "/etc", "/etc/nox", "/proc/1", "/srv/../etc", "/srv/a b", "/usr/local/vms", "/tmp"]) {
+    assertThrows(() => checkStorageDir(bad), Error, undefined, bad);
+  }
+});
+
+Deno.test("hostconfig: defaults without host.json, values from it", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const d = await readHostConfig(dir);
+    assertEquals(d, { storageDir: dir, cloudHypervisorVersion: DEFAULT_CH_VERSION, firmwareTag: DEFAULT_FW_TAG, updatedAt: null });
+    await writeHostConfig(dir, { ...d, storageDir: "/srv/nox", cloudHypervisorVersion: "v54.0" });
+    const r = await readHostConfig(dir);
+    assertEquals([r.storageDir, r.cloudHypervisorVersion, r.firmwareTag], ["/srv/nox", "v54.0", DEFAULT_FW_TAG]);
+    assert(r.updatedAt);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("vm: launch plan uses the host's selected build", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/srv/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const a = await buildPlan("a", g, "a-1", "x86_64", { ch: "v52.0", fw: DEFAULT_FW_TAG });
+  const b = await buildPlan("a", g, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assertEquals(b.command[0], "/opt/nox/cloud-hypervisor/v54.0/cloud-hypervisor");
+  assertEquals([b.chVersion, b.firmwareTag], ["v54.0", DEFAULT_FW_TAG]);
+  assert(a.hash !== b.hash, "a new build changes the config hash, so running VMs show restart required");
+  const o = await buildPlan("a", { ...g, chBinary: "/usr/bin/cloud-hypervisor" }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assertEquals(o.chVersion, null);
 });

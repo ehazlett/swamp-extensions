@@ -16,7 +16,8 @@ import { fingerprintOfLine, generateSshKeypair } from "./_lib/sshkey.ts";
 import { LABEL_RE, parsePublicKey, renderAuthorizedKeys, unmanagedKeys } from "./_lib/authkeys.ts";
 import { guestRun, isAuthFailure, LOGIN_CANDIDATES, READ_KEYS, withAgent, WRITE_KEYS } from "./_lib/guestssh.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
-import { chPaths, DEFAULT_CH_VERSION, firmwarePath, hostArch } from "./_lib/artifacts.ts";
+import { chPaths, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, firmwarePath, hostArch } from "./_lib/artifacts.ts";
+import { readHostConfig } from "./_lib/hostconfig.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import { type ProcessStatus, type Supervisor, supervisorFor, type SupervisorHandle, SupervisorHandleSchema, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
@@ -58,9 +59,8 @@ const GlobalArgsSchema = z.object({
   autostart: z.boolean().default(true).describe("Start the VM when the host boots"),
   stopTimeoutSeconds: z.number().int().min(1).default(60).describe("Grace period for ACPI shutdown before a hard stop"),
   supervisor: SupervisorKind.default("systemd"),
-  cloudHypervisorVersion: z.string().default(DEFAULT_CH_VERSION).describe("nox-installed release to run (see host.install)"),
-  firmware: AbsPath.optional().describe("Override firmware (default: nox-installed for the host's architecture)"),
-  chBinary: AbsPath.optional().describe("Override the VMM binary (default: nox-installed for cloudHypervisorVersion)"),
+  firmware: AbsPath.optional().describe("Override firmware (default: the host's selected build, see host.upgrade)"),
+  chBinary: AbsPath.optional().describe("Override the VMM binary (default: the host's selected cloud-hypervisor, see host.upgrade)"),
   dataDir: AbsPath.default(DEFAULT_DATA_DIR),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
@@ -87,6 +87,8 @@ const VmSchema = z.object({
   configHash: z.string(),
   launchedConfigHash: z.string().nullable(),
   restartRequired: z.boolean(),
+  chVersion: z.string().nullable().describe("cloud-hypervisor version in the applied config (null for an override binary)"),
+  firmwareTag: z.string().nullable().describe("Firmware build in the applied config (null for an override)"),
   consoleKey: z.object({ publicKey: z.string(), fingerprint: z.string() }).nullable()
     .describe("Public half of the VM's console key (the private half is in the consoleKey resource)"),
   lastError: z.string().nullable(),
@@ -200,6 +202,15 @@ export interface Plan {
   hash: string;
   chBinary: string;
   firmware: string;
+  /** The host-selected versions in this plan (null where an override path is used). */
+  chVersion: string | null;
+  firmwareTag: string | null;
+}
+
+/** The host's selected component versions (see host.upgrade). */
+export interface HostSelection {
+  ch: string;
+  fw: string;
 }
 
 async function sha256(s: string): Promise<string> {
@@ -213,9 +224,10 @@ export async function buildPlan(
   g: GlobalArgs,
   instanceId: string,
   arch: "x86_64" | "aarch64" = hostArch(),
+  sel: HostSelection = { ch: DEFAULT_CH_VERSION, fw: DEFAULT_FW_TAG },
 ): Promise<Plan> {
-  const chBinary = g.chBinary ?? chPaths(g.cloudHypervisorVersion).vmm;
-  const firmware = g.firmware ?? firmwarePath(arch);
+  const chBinary = g.chBinary ?? chPaths(sel.ch).vmm;
+  const firmware = g.firmware ?? firmwarePath(arch, sel.fw);
   const dir = layout(g.dataDir).vmDir(name);
   const apiSocket = `${dir}/api.sock`;
   const consoleLog = `${dir}/console.log`;
@@ -310,6 +322,8 @@ export async function buildPlan(
     hash,
     chBinary,
     firmware,
+    chVersion: g.chBinary ? null : sel.ch,
+    firmwareTag: g.firmware ? null : sel.fw,
   };
 }
 
@@ -377,7 +391,14 @@ async function observe(
   } else if (state === "running") {
     lastError = null;
   }
-  let cfg: { vcpus: number; memoryMb: number; disks: VmData["disks"]; nics: VmData["nics"] } | null = null;
+  let cfg: {
+    vcpus: number;
+    memoryMb: number;
+    disks: VmData["disks"];
+    nics: VmData["nics"];
+    chVersion?: string | null;
+    firmwareTag?: string | null;
+  } | null = null;
   try {
     cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`));
   } catch { /* not created */ }
@@ -402,6 +423,9 @@ async function observe(
     configHash,
     launchedConfigHash,
     restartRequired: state === "running" && launchedConfigHash !== null && launchedConfigHash !== configHash,
+    // Configs written before versions were recorded ran the default build.
+    chVersion: cfg ? (cfg.chVersion === undefined ? DEFAULT_CH_VERSION : cfg.chVersion) : null,
+    firmwareTag: cfg ? (cfg.firmwareTag === undefined ? DEFAULT_FW_TAG : cfg.firmwareTag) : null,
     consoleKey: await readConsolePub(dir),
     lastError,
     syncedAt: new Date().toISOString(),
@@ -486,9 +510,10 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
   const withKey: GlobalArgs = consolePub && !g.cloudInit.sshAuthorizedKeys.includes(consolePub)
     ? { ...g, cloudInit: { ...g.cloudInit, sshAuthorizedKeys: [...g.cloudInit.sshAuthorizedKeys, consolePub] } }
     : g;
-  const plan = await buildPlan(name, withKey, instanceId);
+  const host = await readHostConfig(g.dataDir);
+  const plan = await buildPlan(name, withKey, instanceId, hostArch(), { ch: host.cloudHypervisorVersion, fw: host.firmwareTag });
   for (const [what, path] of [["firmware", plan.firmware], ["cloud-hypervisor", plan.chBinary]]) {
-    if (!(await pathExists(path))) throw new Error(`${what} ${path} not found; run host.install first`);
+    if (!(await pathExists(path))) throw new Error(`${what} ${path} not found; run the host's install (or upgrade) first`);
   }
   const prevHash = await readText(`${dir}/config.hash`);
   if (prevHash !== plan.hash || !(await pathExists(plan.seedIso))) {
@@ -496,7 +521,19 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
   }
   await writeIfChanged(
     `${dir}/vm-config.json`,
-    JSON.stringify({ name, vcpus: g.vcpus, memoryMb: g.memoryMb, disks: plan.disks, nics: plan.nics }, null, 2) + "\n",
+    JSON.stringify(
+      {
+        name,
+        vcpus: g.vcpus,
+        memoryMb: g.memoryMb,
+        disks: plan.disks,
+        nics: plan.nics,
+        chVersion: plan.chVersion,
+        firmwareTag: plan.firmwareTag,
+      },
+      null,
+      2,
+    ) + "\n",
     0o600,
   );
   await writeIfChanged(`${dir}/config.hash`, plan.hash + "\n");
@@ -804,9 +841,8 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.6",
-  // One entry per version bump; the last must equal `version`. Every
-  // change so far only added arguments with defaults, so none migrates.
+  version: "2026.11.04.7",
+  // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
       toVersion: "2026.11.04.5",
@@ -817,6 +853,15 @@ export const behavior = {
       toVersion: "2026.11.04.6",
       description: "cloud-init writes /etc/resolv.conf when the guest has none (Alpine); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.7",
+      description:
+        "The VM runs its host's selected cloud-hypervisor/firmware (host.upgrade + reapply); drop cloudHypervisorVersion",
+      upgradeAttributes: (old: Record<string, unknown>) => {
+        const { cloudHypervisorVersion: _, ...rest } = old;
+        return rest;
+      },
     },
   ],
   globalArguments: GlobalArgsSchema,
@@ -871,6 +916,25 @@ export const behavior = {
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHandle(ctx);
         return await write(ctx, (await applyConfig(ctx)).data);
+      },
+    },
+    reapply: {
+      description:
+        "Re-apply the VM's saved config (keeping any resize) with the host's currently selected cloud-hypervisor and firmware, e.g. after host.upgrade. A running VM switches on `restart`.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHandle(ctx);
+        const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
+        // Keep identity/placement arguments from the definition; the rest from the saved spec.
+        const next: GlobalArgs = { ...spec, worker: ctx.globalArgs.worker ?? spec.worker, dataDir: ctx.globalArgs.dataDir };
+        const { data } = await applyConfig({ ...ctx, globalArgs: next });
+        ctx.logger.info("{name}: config uses cloud-hypervisor {ch}, firmware {fw}{restart}", {
+          name: vmName(ctx),
+          ch: data.chVersion ?? "(override)",
+          fw: data.firmwareTag ?? "(override)",
+          restart: data.restartRequired ? "; restart to switch" : "",
+        });
+        return await write(ctx, data);
       },
     },
     resize: {

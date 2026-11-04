@@ -9,7 +9,18 @@
 import { z } from "npm:zod@4";
 import { commandExists, denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
 import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
-import { chPaths, CLOUD_HYPERVISOR, DEFAULT_CH_VERSION, FIRMWARE, firmwarePath, hostArch } from "./_lib/artifacts.ts";
+import {
+  chPaths,
+  CLOUD_HYPERVISOR,
+  compareVersions,
+  FIRMWARE_RELEASES,
+  firmwarePath,
+  hostArch,
+  installedVersions,
+  LATEST_CH_VERSION,
+  LATEST_FW_TAG,
+} from "./_lib/artifacts.ts";
+import { checkStorageDir, type HostConfig, HostConfigSchema, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
 import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
@@ -17,12 +28,9 @@ import { agentActive, installAgent } from "./_lib/consoleagent.ts";
 
 const GlobalArgsSchema = z.object({
   worker: z.string().optional().describe("swamp worker name for this host (set by create-vm); defaults to the hostname"),
-  dataDir: AbsPath.default(DEFAULT_DATA_DIR).describe("Root for images, volumes, VM runtime dirs and network scripts"),
-  cloudHypervisorVersion: z.string().default(DEFAULT_CH_VERSION).describe(
-    `cloud-hypervisor release to install/probe (known: ${Object.keys(CLOUD_HYPERVISOR).join(", ")})`,
+  dataDir: AbsPath.default(DEFAULT_DATA_DIR).describe(
+    "Root for nox's host state (VM runtime dirs, network scripts, host.json); VM disks and images default here too",
   ),
-  cloudHypervisorBinary: AbsPath.optional().describe("Override the probed binary (default: nox-installed for the version)"),
-  cloudHypervisorFirmware: AbsPath.optional().describe("Override the probed firmware (default: nox-installed for the arch)"),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
@@ -57,6 +65,8 @@ const HostSchema = z.object({
   memoryBytes: z.number(),
   memoryAvailableBytes: z.number(),
   dataDir: z.string(),
+  storageDir: z.string().describe("Where new VM disks and base images go (see configure)"),
+  settings: HostConfigSchema,
   storage: z.object({
     fsType: z.string(),
     totalBytes: z.number(),
@@ -75,6 +85,20 @@ const HostSchema = z.object({
       usable: z.boolean(),
     }),
   }),
+  components: z.object({
+    cloudHypervisor: z.object({
+      selected: z.string().describe("Version new and re-applied VM configs use"),
+      latest: z.string().describe("Newest version nox has pinned (what upgrade installs)"),
+      installed: z.array(z.string()),
+      updateAvailable: z.boolean(),
+    }),
+    firmware: z.object({
+      selected: z.string(),
+      latest: z.string(),
+      installed: z.array(z.string()),
+      updateAvailable: z.boolean(),
+    }),
+  }),
   ready: z.boolean(),
   worker: z.string(),
   vms: z.array(z.object({
@@ -87,6 +111,9 @@ const HostSchema = z.object({
     memoryMb: z.number(),
     keys: z.object({ status: z.string(), lastError: z.string().nullable() }).nullable()
       .describe("SSH key sync state from the VM's keys data (null when it has none)"),
+    chVersion: z.string().nullable().describe("cloud-hypervisor version in the VM's applied config"),
+    restartRequired: z.boolean().describe("Running an older config than the one applied"),
+    disks: z.array(z.string()).describe("Disk file paths"),
   })),
   orphans: z.array(z.object({ name: z.string(), kind: z.enum(["unit", "dir"]) })).describe(
     "VM units or runtime dirs on the host with no VM data",
@@ -116,6 +143,9 @@ type PlacedVm = {
   memoryMb: number;
   handle: SupervisorHandle;
   keys: HostData["vms"][number]["keys"];
+  chVersion: string | null;
+  restartRequired: boolean;
+  disks: string[];
 };
 
 async function detectReflink(runner: Runner, dir: string): Promise<boolean> {
@@ -145,6 +175,9 @@ async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
       vcpus?: number;
       memoryMb?: number;
       supervisor?: SupervisorHandle;
+      chVersion?: string | null;
+      restartRequired?: boolean;
+      disks?: { path?: string }[];
     };
     const name = a.name ?? r.name;
     return {
@@ -154,6 +187,9 @@ async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
       vcpus: a.vcpus ?? 0,
       memoryMb: a.memoryMb ?? 0,
       handle: a.supervisor ?? { kind: "systemd", ref: unitName(name) },
+      chVersion: a.chVersion ?? null,
+      restartRequired: a.restartRequired === true,
+      disks: (a.disks ?? []).map((d) => String(d.path ?? "")).filter(Boolean),
       keys: (() => {
         const k = keysOf.get(r.modelName ?? name) ?? keysOf.get(name);
         return k?.status ? { status: k.status, lastError: k.lastError ?? null } : null;
@@ -190,6 +226,9 @@ async function checkVms(
       vcpus: v.vcpus,
       memoryMb: v.memoryMb,
       keys: v.keys,
+      chVersion: v.chVersion,
+      restartRequired: v.restartRequired,
+      disks: v.disks,
     });
   }
   const known = new Set(placed.map((v) => v.name));
@@ -212,7 +251,7 @@ export function healthIssues(h: Omit<HostData, "health">): string[] {
   if (h.missingTools.length) issues.push(`missing tools: ${h.missingTools.join(", ")}`);
   if (!h.capabilities.cloudHypervisor.usable) issues.push("cloud-hypervisor not usable; run host.install");
   if (h.storage.totalBytes > 0 && h.storage.freeBytes / h.storage.totalBytes < 0.1) {
-    issues.push(`low storage: ${Math.round(h.storage.freeBytes / 2 ** 30)} GiB free on ${h.dataDir}`);
+    issues.push(`low storage: ${Math.round(h.storage.freeBytes / 2 ** 30)} GiB free on ${h.storageDir}`);
   }
   for (const v of h.vms) if (v.drift) issues.push(`VM ${v.name}: data says ${v.state}, host shows ${v.observedState}`);
   for (const v of h.vms) {
@@ -228,29 +267,35 @@ export async function collectHost(
   g: GlobalArgs,
   vms: HostData["vms"],
   orphans: HostData["orphans"] = [],
+  cfg?: HostConfig,
 ): Promise<HostData> {
   const L = layout(g.dataDir);
+  const settings = cfg ?? await readHostConfig(g.dataDir);
   const mem = Deno.systemMemoryInfo();
   const tools: Record<string, boolean> = {};
   for (const t of REQUIRED_TOOLS) tools[t] = await commandExists(runner, t);
   const missingTools = Object.entries(tools).filter(([, ok]) => !ok).map(([t]) => t);
 
-  const binary = g.cloudHypervisorBinary ?? chPaths(g.cloudHypervisorVersion).vmm;
-  const fwPath = g.cloudHypervisorFirmware ?? firmwarePath(hostArch());
+  const arch = hostArch();
+  const binary = chPaths(settings.cloudHypervisorVersion).vmm;
+  const fwPath = FIRMWARE_RELEASES[settings.firmwareTag] ? firmwarePath(arch, settings.firmwareTag) : "";
   let chVersion: string | null = null;
   if (await commandExists(runner, binary)) {
     const r = await runner.run(binary, ["--version"], { allowFailure: true });
     chVersion = r.code === 0 ? (r.stdout.trim().split(/\s+/).pop() ?? null) : null;
   }
   const kvm = await kvmPresent(runner);
-  const firmware = await pathExists(fwPath);
+  const firmware = fwPath !== "" && await pathExists(fwPath);
 
   const rootExists = await pathExists(L.root);
-  const storageDir = rootExists ? L.root : "/";
-  const fsType = (await runner.run("stat", ["-f", "-c", "%T", storageDir])).stdout.trim();
-  const df = (await runner.run("df", ["-B1", "--output=size,avail", storageDir])).stdout.trim().split("\n").pop()!
+  const storeExists = await pathExists(settings.storageDir);
+  const statDir = storeExists ? settings.storageDir : rootExists ? L.root : "/";
+  const fsType = (await runner.run("stat", ["-f", "-c", "%T", statDir])).stdout.trim();
+  const df = (await runner.run("df", ["-B1", "--output=size,avail", statDir])).stdout.trim().split("\n").pop()!
     .trim().split(/\s+/).map(Number);
-  const reflink = rootExists ? await detectReflink(runner, L.root) : false;
+  const reflink = storeExists ? await detectReflink(runner, settings.storageDir) : false;
+  const chInstalled = await installedVersions("cloud-hypervisor");
+  const fwInstalled = await installedVersions("firmware");
 
   const active = vms.filter((v) => ACTIVE.has(v.state));
   const host: Omit<HostData, "health"> = {
@@ -261,6 +306,8 @@ export async function collectHost(
     memoryBytes: mem.total,
     memoryAvailableBytes: mem.available,
     dataDir: L.root,
+    storageDir: settings.storageDir,
+    settings,
     storage: { fsType, totalBytes: df[0] ?? 0, freeBytes: df[1] ?? 0, reflink },
     tools,
     missingTools,
@@ -274,7 +321,21 @@ export async function collectHost(
         usable: kvm && firmware && chVersion !== null,
       },
     },
-    ready: kvm && missingTools.length === 0 && rootExists,
+    components: {
+      cloudHypervisor: {
+        selected: settings.cloudHypervisorVersion,
+        latest: LATEST_CH_VERSION,
+        installed: chInstalled,
+        updateAvailable: compareVersions(LATEST_CH_VERSION, settings.cloudHypervisorVersion) > 0,
+      },
+      firmware: {
+        selected: settings.firmwareTag,
+        latest: LATEST_FW_TAG,
+        installed: fwInstalled,
+        updateAvailable: settings.firmwareTag !== LATEST_FW_TAG,
+      },
+    },
+    ready: kvm && missingTools.length === 0 && rootExists && storeExists,
     worker: g.worker ?? Deno.hostname(),
     vms,
     orphans,
@@ -290,9 +351,23 @@ export async function collectHost(
 
 const InstallArgs = z.object({
   packages: z.boolean().default(true).describe("Install missing OS packages (Debian/Ubuntu)"),
-  cloudHypervisor: z.boolean().default(true).describe("Install the pinned cloud-hypervisor + firmware for this arch"),
+  cloudHypervisor: z.boolean().default(true).describe(
+    "Install the host's selected cloud-hypervisor + firmware (see upgrade for newer ones)",
+  ),
 });
 type InstallArgs = z.infer<typeof InstallArgs>;
+
+const ConfigureArgs = z.object({
+  storageDir: z.string().describe(
+    "Where new VM disks (<dir>/volumes) and base images (<dir>/images) go. Existing VMs stay where they are.",
+  ),
+});
+type ConfigureArgs = z.infer<typeof ConfigureArgs>;
+
+const UpgradeArgs = z.object({
+  packages: z.boolean().default(true).describe("Also install missing OS packages"),
+});
+type UpgradeArgs = z.infer<typeof UpgradeArgs>;
 
 const ConsoleAgentArgs = z.object({
   url: z.string().url().describe("nox UI URL the agent dials (it also serves the agent binary)"),
@@ -304,31 +379,64 @@ const ConsoleAgentArgs = z.object({
 type ConsoleAgentArgs = z.infer<typeof ConsoleAgentArgs>;
 
 /** Provision the host. Returns a human-readable list of what changed. */
-async function provision(ctx: Ctx, runner: Runner, args: InstallArgs): Promise<string[]> {
+async function provision(
+  ctx: Ctx,
+  runner: Runner,
+  args: InstallArgs,
+  versions?: { ch: string; fw: string },
+): Promise<string[]> {
   const g = ctx.globalArgs;
   const changed: string[] = [];
   const L = layout(g.dataDir);
-  for (const d of [L.root, L.images, L.volumes, L.networks]) await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+  const cfg = await readHostConfig(g.dataDir);
+  const S = layout(cfg.storageDir);
+  for (const d of [L.root, L.images, L.volumes, L.networks, S.images, S.volumes]) {
+    await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+  }
   await Deno.mkdir(L.vms, { recursive: true, mode: 0o700 });
   if (args.packages) {
     const pkgs = await ensurePackages(runner, REQUIRED_TOOLS);
     if (pkgs.length) changed.push(`packages: ${pkgs.join(" ")}`);
   }
   if (args.cloudHypervisor) {
-    const release = CLOUD_HYPERVISOR[g.cloudHypervisorVersion];
-    if (!release) {
-      throw new Error(
-        `unknown cloud-hypervisor version ${g.cloudHypervisorVersion}; known: ${Object.keys(CLOUD_HYPERVISOR).join(", ")}`,
-      );
-    }
-    const arch = hostArch();
-    const p = chPaths(g.cloudHypervisorVersion);
-    if (await ensureArtifact(runner, release[arch].vmm, p.vmm, 0o755)) changed.push(p.vmm);
-    if (await ensureArtifact(runner, release[arch].remote, p.remote, 0o755)) changed.push(p.remote);
-    const fw = firmwarePath(arch);
-    if (await ensureArtifact(runner, FIRMWARE[arch], fw, 0o644)) changed.push(fw);
+    changed.push(...await installComponents(runner, versions?.ch ?? cfg.cloudHypervisorVersion, versions?.fw ?? cfg.firmwareTag));
   }
   return changed;
+}
+
+/** Put a cloud-hypervisor release and firmware build in place (verified); returns what changed. */
+async function installComponents(runner: Runner, ch: string, fwTag: string): Promise<string[]> {
+  const release = CLOUD_HYPERVISOR[ch];
+  if (!release) throw new Error(`unknown cloud-hypervisor version ${ch}; known: ${Object.keys(CLOUD_HYPERVISOR).join(", ")}`);
+  const fwRel = FIRMWARE_RELEASES[fwTag];
+  if (!fwRel) throw new Error(`unknown firmware ${fwTag}; known: ${Object.keys(FIRMWARE_RELEASES).join(", ")}`);
+  const changed: string[] = [];
+  const arch = hostArch();
+  const p = chPaths(ch);
+  if (await ensureArtifact(runner, release[arch].vmm, p.vmm, 0o755)) changed.push(p.vmm);
+  if (await ensureArtifact(runner, release[arch].remote, p.remote, 0o755)) changed.push(p.remote);
+  const fw = firmwarePath(arch, fwTag);
+  if (await ensureArtifact(runner, fwRel[arch], fw, 0o644)) changed.push(fw);
+  return changed;
+}
+
+/** Make the storage dir and check it can hold VM files. */
+async function prepareStorage(runner: Runner, dir: string): Promise<void> {
+  const S = layout(dir);
+  for (const d of [S.images, S.volumes]) await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+  const probe = `${S.volumes}/.nox-write-probe-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    await Deno.writeTextFile(probe, "probe");
+  } catch (err) {
+    throw new Error(`can't write to ${S.volumes}: ${(err as Error).message}`);
+  } finally {
+    await Deno.remove(probe).catch(() => {});
+  }
+  // Sparse disk files need a filesystem that supports them; refuse obviously wrong ones.
+  const fs = (await runner.run("stat", ["-f", "-c", "%T", dir])).stdout.trim();
+  if (["tmpfs", "ramfs", "proc", "sysfs", "nfs", "cifs", "smb2", "fuseblk"].includes(fs)) {
+    throw new Error(`${dir} is on ${fs}; VM disks need a local filesystem (ext4, xfs, btrfs…)`);
+  }
 }
 
 async function run(ctx: Ctx, install: InstallArgs | null) {
@@ -354,7 +462,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.04.2",
+  version: "2026.11.04.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -371,6 +479,15 @@ export const behavior = {
       description: "Adds the installConsoleAgent method; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.04.3",
+      description:
+        "cloud-hypervisor/firmware versions and the storage path move to the host's host.json (configure, upgrade); drop the version and override arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => {
+        const { cloudHypervisorVersion: _v, cloudHypervisorBinary: _b, cloudHypervisorFirmware: _f, ...rest } = old;
+        return rest;
+      },
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -382,6 +499,56 @@ export const behavior = {
     },
   },
   methods: {
+    configure: {
+      description:
+        "Set where new VM disks and base images go (the directory is created and checked). Existing VMs keep their disks where they are.",
+      arguments: ConfigureArgs,
+      execute: async (args: ConfigureArgs, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const dir = checkStorageDir(args.storageDir);
+        const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+        await prepareStorage(runner, dir);
+        if (cfg.storageDir !== dir) {
+          await writeHostConfig(ctx.globalArgs.dataDir, { ...cfg, storageDir: dir });
+          ctx.logger.info("Storage for new VMs: {from} -> {to}; existing VMs stay where they are", { from: cfg.storageDir, to: dir });
+        } else {
+          ctx.logger.info("Storage already {dir}", { dir });
+        }
+        return await run(ctx, null);
+      },
+    },
+    upgrade: {
+      description:
+        "Install the newest cloud-hypervisor and firmware nox has pinned (next to the current ones) and select them for new and re-applied VM configs. Running VMs keep their binary until restarted.",
+      arguments: UpgradeArgs,
+      execute: async (args: UpgradeArgs, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+        const changed = await provision(ctx, runner, { packages: args.packages, cloudHypervisor: true }, {
+          ch: LATEST_CH_VERSION,
+          fw: LATEST_FW_TAG,
+        });
+        ctx.logger.info("Installed: {changed}", { changed: changed.join("; ") || "nothing (already present)" });
+        if (cfg.cloudHypervisorVersion !== LATEST_CH_VERSION || cfg.firmwareTag !== LATEST_FW_TAG) {
+          await writeHostConfig(ctx.globalArgs.dataDir, {
+            ...cfg,
+            cloudHypervisorVersion: LATEST_CH_VERSION,
+            firmwareTag: LATEST_FW_TAG,
+          });
+          ctx.logger.info("Selected cloud-hypervisor {from} -> {to}, firmware {ffrom} -> {fto}", {
+            from: cfg.cloudHypervisorVersion,
+            to: LATEST_CH_VERSION,
+            ffrom: cfg.firmwareTag,
+            fto: LATEST_FW_TAG,
+          });
+        } else {
+          ctx.logger.info("Already on the latest: cloud-hypervisor {ch}, firmware {fw}", { ch: LATEST_CH_VERSION, fw: LATEST_FW_TAG });
+        }
+        return await run(ctx, null);
+      },
+    },
     install: {
       description:
         "Prepare the host (idempotent): data dirs, missing OS packages, pinned cloud-hypervisor and firmware for its architecture. Then report host facts.",
