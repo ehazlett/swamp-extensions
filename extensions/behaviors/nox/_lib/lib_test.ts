@@ -129,3 +129,30 @@ Deno.test("disk: blank files are sparse, grow refuses to shrink", async () => {
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("console keys are ed25519 in OpenSSH format and ssh-keygen accepts them", async () => {
+  const { generateSshKeypair, fingerprintOfLine } = await import("./sshkey.ts");
+  const k = await generateSshKeypair("nox-console@vm1");
+  assertEquals(k.publicKey.split(" ")[0], "ssh-ed25519");
+  assertEquals(k.publicKey.split(" ")[2], "nox-console@vm1");
+  assertEquals(await fingerprintOfLine(k.publicKey), k.fingerprint);
+  assertEquals(await fingerprintOfLine("not a key"), null);
+  assert(k.privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----\n"));
+  const other = await generateSshKeypair("nox-console@vm1");
+  assert(other.fingerprint !== k.fingerprint);
+  let keygen = true;
+  try {
+    await new Deno.Command("ssh-keygen", { args: ["-?"], stderr: "null", stdout: "null" }).output();
+  } catch {
+    keygen = false;
+  }
+  if (!keygen) return;
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${dir}/k`, k.privateKey, { mode: 0o600 });
+    const out = await new Deno.Command("ssh-keygen", { args: ["-y", "-f", `${dir}/k`] }).output();
+    assertEquals(new TextDecoder().decode(out.stdout).trim().split(" ").slice(0, 2), k.publicKey.split(" ").slice(0, 2));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

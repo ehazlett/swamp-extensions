@@ -12,6 +12,7 @@ import { denoRunner, pathExists, type Runner, sleep, writeIfChanged } from "./_l
 import { ChClient } from "./_lib/chapi.ts";
 import { buildSeedIso, type CloudInitOptions, type GuestNic, renderMetaData, renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { tapName } from "./_lib/ipam.ts";
+import { fingerprintOfLine, generateSshKeypair } from "./_lib/sshkey.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
 import { chPaths, DEFAULT_CH_VERSION, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
@@ -82,10 +83,24 @@ const VmSchema = z.object({
   configHash: z.string(),
   launchedConfigHash: z.string().nullable(),
   restartRequired: z.boolean(),
+  consoleKey: z.object({ publicKey: z.string(), fingerprint: z.string() }).nullable()
+    .describe("Public half of the VM's console key (the private half is in the consoleKey resource)"),
   lastError: z.string().nullable(),
   syncedAt: z.string(),
 });
 type VmData = z.infer<typeof VmSchema>;
+
+/** Vault that holds every VM's console private key. */
+export const CONSOLE_KEY_VAULT = "nox-vm-keys";
+/** Public half of the console key, kept in the VM dir so update/resize keep it in cloud-init. */
+const CONSOLE_PUB = "console.pub";
+
+const ConsoleKeySchema = z.object({
+  publicKey: z.string(),
+  fingerprint: z.string(),
+  createdAt: z.string(),
+  privateKey: z.string().meta({ sensitive: true }).describe("OpenSSH private key; stored in the nox-vm-keys vault"),
+});
 
 type Logger = {
   info(msg: string, props?: Record<string, unknown>): void;
@@ -323,10 +338,34 @@ async function observe(
     configHash,
     launchedConfigHash,
     restartRequired: state === "running" && launchedConfigHash !== null && launchedConfigHash !== configHash,
+    consoleKey: await readConsolePub(dir),
     lastError,
     syncedAt: new Date().toISOString(),
     ...overrides,
   };
+}
+
+async function readConsolePub(dir: string): Promise<VmData["consoleKey"]> {
+  const publicKey = await readText(`${dir}/${CONSOLE_PUB}`);
+  if (!publicKey) return null;
+  const fingerprint = await fingerprintOfLine(publicKey);
+  return fingerprint ? { publicKey, fingerprint } : null;
+}
+
+/**
+ * Make the VM's console keypair if it has none. The public half goes in the
+ * VM dir; the private half is only returned, for the caller to write as the
+ * sensitive consoleKey resource (it never touches the host's disk). A VM whose
+ * console.pub exists but whose resource is missing gets a new pair, since the
+ * old private half is gone.
+ */
+async function ensureConsoleKey(ctx: Ctx, dir: string): Promise<z.infer<typeof ConsoleKeySchema> | null> {
+  const pubPath = `${dir}/${CONSOLE_PUB}`;
+  if ((await pathExists(pubPath)) && (await ctx.readResource("consoleKey"))) return null;
+  const k = await generateSshKeypair(`nox-console@${vmName(ctx)}`);
+  await writeIfChanged(pubPath, k.publicKey + "\n", 0o644);
+  ctx.logger.info("Made console key {fp}", { fp: k.fingerprint });
+  return { publicKey: k.publicKey, fingerprint: k.fingerprint, createdAt: new Date().toISOString(), privateKey: k.privateKey };
 }
 
 async function write(ctx: Ctx, data: VmData) {
@@ -352,8 +391,11 @@ async function waitFor(
   return await check();
 }
 
-/** Write config + seed + supervisor launch files. Shared by create and update. */
-async function applyConfig(ctx: Ctx): Promise<VmData> {
+/**
+ * Write config + seed + supervisor launch files. Shared by create, update and
+ * resize; `create` also makes the console key (returned as `newKey`).
+ */
+async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; newKey: z.infer<typeof ConsoleKeySchema> | null }> {
   await requireHypervisorHost();
   const g = ctx.globalArgs;
   const name = vmName(ctx);
@@ -375,7 +417,12 @@ async function applyConfig(ctx: Ctx): Promise<VmData> {
     instanceId = `${name}-${crypto.randomUUID().slice(0, 8)}`;
     await Deno.writeTextFile(`${dir}/instance-id`, instanceId + "\n");
   }
-  const plan = await buildPlan(name, g, instanceId);
+  const newKey = mintKey ? await ensureConsoleKey(ctx, dir) : null;
+  const consolePub = await readText(`${dir}/${CONSOLE_PUB}`);
+  const withKey: GlobalArgs = consolePub && !g.cloudInit.sshAuthorizedKeys.includes(consolePub)
+    ? { ...g, cloudInit: { ...g.cloudInit, sshAuthorizedKeys: [...g.cloudInit.sshAuthorizedKeys, consolePub] } }
+    : g;
+  const plan = await buildPlan(name, withKey, instanceId);
   for (const [what, path] of [["firmware", plan.firmware], ["cloud-hypervisor", plan.chBinary]]) {
     if (!(await pathExists(path))) throw new Error(`${what} ${path} not found; run host.install first`);
   }
@@ -405,7 +452,7 @@ async function applyConfig(ctx: Ctx): Promise<VmData> {
   if (data.restartRequired) {
     ctx.logger.warning("VM {name} is running an older config; run `restart` to apply", { name });
   }
-  return data;
+  return { data, newKey };
 }
 
 const SPEC_FILE = "spec.json";
@@ -521,7 +568,7 @@ async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>): Promise<VmData>
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.2",
+  version: "2026.11.04.3",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
@@ -529,6 +576,13 @@ export const behavior = {
       schema: VmSchema,
       lifetime: "infinite",
       garbageCollection: 30,
+    },
+    consoleKey: {
+      description: "The VM's console SSH key; the private half is kept in the nox-vm-keys vault",
+      schema: ConsoleKeySchema,
+      vaultName: CONSOLE_KEY_VAULT,
+      lifetime: "infinite",
+      garbageCollection: 2,
     },
   },
   files: {
@@ -543,7 +597,12 @@ export const behavior = {
     create: {
       description: "Write VM config, cloud-init seed and supervisor unit (does not start). Idempotent.",
       arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => await write(ctx, await applyConfig(ctx)),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        const { data, newKey } = await applyConfig(ctx, true);
+        const out = await write(ctx, data);
+        if (newKey) out.dataHandles.push(await ctx.writeResource("consoleKey", "consoleKey", newKey));
+        return out;
+      },
     },
     update: {
       description:
@@ -551,7 +610,7 @@ export const behavior = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHandle(ctx);
-        return await write(ctx, await applyConfig(ctx));
+        return await write(ctx, (await applyConfig(ctx)).data);
       },
     },
     resize: {
@@ -566,7 +625,7 @@ export const behavior = {
           vcpus: next.vcpus,
           mem: next.memoryMb,
         });
-        return await write(ctx, await applyConfig({ ...ctx, globalArgs: next }));
+        return await write(ctx, (await applyConfig({ ...ctx, globalArgs: next })).data);
       },
     },
     start: {
@@ -668,6 +727,7 @@ export const behavior = {
         await sup.remove(h);
         await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(name), { recursive: true }).catch(() => {});
         await ctx.deleteResource("vm");
+        await ctx.deleteResource("consoleKey").catch(() => {});
         ctx.logger.info("Deleted VM {name}", { name });
         return { dataHandles: [] };
       },
