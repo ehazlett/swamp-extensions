@@ -13,6 +13,7 @@ import { chPaths, CLOUD_HYPERVISOR, DEFAULT_CH_VERSION, FIRMWARE, firmwarePath, 
 import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
+import { agentActive, installAgent } from "./_lib/consoleagent.ts";
 
 const GlobalArgsSchema = z.object({
   worker: z.string().optional().describe("swamp worker name for this host (set by create-vm); defaults to the hostname"),
@@ -293,6 +294,15 @@ const InstallArgs = z.object({
 });
 type InstallArgs = z.infer<typeof InstallArgs>;
 
+const ConsoleAgentArgs = z.object({
+  url: z.string().url().describe("nox UI URL the agent dials (it also serves the agent binary)"),
+  enrollToken: z.string().min(16).meta({ sensitive: true }).describe("One-time enrollment token from the nox UI"),
+  caCert: z.string().default("").describe("PEM of the CA for the UI's certificate (empty when publicly trusted)"),
+  allow: z.array(z.string().regex(/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/)).min(1)
+    .describe("VM subnets the agent may relay SSH to"),
+});
+type ConsoleAgentArgs = z.infer<typeof ConsoleAgentArgs>;
+
 /** Provision the host. Returns a human-readable list of what changed. */
 async function provision(ctx: Ctx, runner: Runner, args: InstallArgs): Promise<string[]> {
   const g = ctx.globalArgs;
@@ -344,7 +354,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.04.1",
+  version: "2026.11.04.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -355,6 +365,11 @@ export const behavior = {
         const { cloudHypervisorBinary: _, ...rest } = old;
         return rest;
       },
+    },
+    {
+      toVersion: "2026.11.04.2",
+      description: "Adds the installConsoleAgent method; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
   globalArguments: GlobalArgsSchema,
@@ -372,6 +387,22 @@ export const behavior = {
         "Prepare the host (idempotent): data dirs, missing OS packages, pinned cloud-hypervisor and firmware for its architecture. Then report host facts.",
       arguments: InstallArgs,
       execute: async (args: InstallArgs, ctx: Ctx) => await run(ctx, args),
+    },
+    installConsoleAgent: {
+      description:
+        "Install (or update and re-enroll) nox-console-agent, which relays SSH to this host's VMs for the nox UI's web console. Downloads the agent from the UI.",
+      arguments: ConsoleAgentArgs,
+      execute: async (args: ConsoleAgentArgs, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const worker = ctx.globalArgs.worker ?? Deno.hostname();
+        const changed = await installAgent(runner, { ...args, worker });
+        ctx.logger.info("Console agent: {changed}", { changed: changed.join("; ") });
+        // The unit restarts at once; give it a moment so a crash loop shows here.
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!(await agentActive(runner))) throw new Error("nox-console-agent did not stay up; see journalctl -u nox-console-agent");
+        return await run(ctx, null);
+      },
     },
     sync: {
       description:

@@ -34,3 +34,13 @@ Deno.test("artifacts: nox installs under its own prefix, never /usr/local", () =
   assert(firmwarePath("x86_64").endsWith("/CLOUDHV.fd"));
   assert(!firmwarePath("x86_64").startsWith("/usr/local"));
 });
+
+Deno.test("console agent unit is hardened and points at the CA only when there is one", async () => {
+  const { renderAgentUnit } = await import("./consoleagent.ts");
+  const u = renderAgentUnit(true);
+  for (const line of ["ProtectSystem=strict", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "StateDirectory=nox-console-agent", "Restart=always"]) {
+    if (!u.includes(line)) throw new Error(`missing ${line}`);
+  }
+  if (!u.includes("DENO_CERT=/etc/nox-console-agent/ca.crt")) throw new Error("no CA env");
+  if (renderAgentUnit(false).includes("DENO_CERT")) throw new Error("CA env without a CA");
+});

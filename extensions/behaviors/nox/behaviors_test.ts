@@ -240,7 +240,8 @@ Deno.test("upgrade chains end at each type's version and keep valid arguments", 
     assertEquals(ups.map((u) => u.toVersion), sorted.map((u) => u.toVersion), `${b.type} upgrades out of order`);
   }
   const host = mods[0].behavior;
-  const up = host.upgrades.at(-1)!.upgradeAttributes({ worker: "hv-1", cloudHypervisorBinary: "/usr/bin/cloud-hypervisor" });
+  const up = (host.upgrades as { upgradeAttributes: (o: Record<string, unknown>) => Record<string, unknown> }[])
+    .reduce((acc, u) => u.upgradeAttributes(acc), { worker: "hv-1", cloudHypervisorBinary: "/usr/bin/cloud-hypervisor" } as Record<string, unknown>);
   assertEquals(up, { worker: "hv-1" });
   host.globalArguments.parse(up);
 });
