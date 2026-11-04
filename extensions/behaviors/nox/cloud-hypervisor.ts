@@ -450,7 +450,9 @@ const StopArgs = z.object({
   timeoutSeconds: z.number().int().min(1).optional().describe("Override stopTimeoutSeconds"),
 });
 const DeleteArgs = z.object({
-  force: z.boolean().default(false).describe("Stop the VM first if it is running"),
+  force: z.boolean().default(false).describe(
+    "Delete even if the VM is running: stop the VMM at once (no guest shutdown); the disk is deleted next anyway",
+  ),
 });
 const ConsoleArgs = z.object({
   lines: z.number().int().min(1).max(5000).default(200),
@@ -519,7 +521,7 @@ async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>): Promise<VmData>
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.1",
+  version: "2026.11.04.2",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
@@ -647,7 +649,8 @@ export const behavior = {
       },
     },
     delete: {
-      description: "Remove the VM's supervisor unit and runtime dir. Volumes and leases are left for their own behaviors.",
+      description:
+        "Remove the VM's supervisor unit and runtime dir; with force, a running VM is stopped at once first. Volumes and leases are left for their own behaviors.",
       arguments: DeleteArgs,
       execute: async (args: z.infer<typeof DeleteArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -659,7 +662,8 @@ export const behavior = {
         const s = await sup.status(h);
         if (s.state === "running" || s.state === "starting" || s.state === "stopping") {
           if (!args.force) throw new Error(`VM ${name} is ${s.state}; stop it first or pass force`);
-          if (prev) await doStop(ctx, { force: false });
+          ctx.logger.info("Force-stopping {name} before deleting it", { name });
+          if (prev) await doStop(ctx, { force: true });
         }
         await sup.remove(h);
         await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(name), { recursive: true }).catch(() => {});
