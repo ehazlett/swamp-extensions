@@ -202,6 +202,10 @@ export interface Plan {
   hash: string;
   chBinary: string;
   firmware: string;
+  /** ExecStop body: ACPI shutdown, then wait for the VMM to exit. Not in `hash` (read at stop time). */
+  gracefulStop: string;
+  /** After-stop body: flush the disk files. Not in `hash`. */
+  afterStop: string;
   /** The host-selected versions in this plan (null where an override path is used). */
   chVersion: string | null;
   firmwareTag: string | null;
@@ -298,6 +302,22 @@ export async function buildPlan(
     gateway: n.gateway,
     nameservers: n.nameservers,
   }));
+  const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+  const chRemote = g.chBinary ? g.chBinary.replace(/[^/]+$/, "ch-remote") : chPaths(sel.ch).remote;
+  // A stop from systemd (host shutdown, systemctl stop) asks the guest first, so it can sync and
+  // unmount; only a guest that ignores it is signalled when this returns.
+  const gracefulStop = [
+    `[ -n "\${MAINPID:-}" ] || exit 0`,
+    `[ -S ${q(apiSocket)} ] && ${q(chRemote)} --api-socket ${q(apiSocket)} power-button 2>/dev/null || exit 0`,
+    `i=0`,
+    // Press again every 8s: a guest still booting may not handle ACPI yet.
+    `while kill -0 "$MAINPID" 2>/dev/null && [ "$i" -lt ${g.stopTimeoutSeconds} ]; do`,
+    `  sleep 1; i=$((i + 1))`,
+    `  [ $((i % 8)) -eq 0 ] && ${q(chRemote)} --api-socket ${q(apiSocket)} power-button 2>/dev/null`,
+    `done`,
+  ].join("\n");
+  // Whatever the VMM wrote reaches stable storage, however it stopped.
+  const afterStop = disks.length ? `sync ${disks.map((d) => q(d.path)).join(" ")} 2>/dev/null || sync` : "sync";
   const hash = await sha256(JSON.stringify({
     command,
     preStart,
@@ -322,6 +342,8 @@ export async function buildPlan(
     hash,
     chBinary,
     firmware,
+    gracefulStop,
+    afterStop,
     chVersion: g.chBinary ? null : sel.ch,
     firmwareTag: g.firmware ? null : sel.fw,
   };
@@ -545,8 +567,11 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
     command: plan.command,
     preStart: plan.preStart,
     postStop: plan.postStop,
+    gracefulStop: plan.gracefulStop,
+    afterStop: plan.afterStop,
     autostart: g.autostart,
-    stopTimeoutSeconds: 30,
+    // The graceful stop waits up to stopTimeoutSeconds; leave room for the signal after it.
+    stopTimeoutSeconds: g.stopTimeoutSeconds + 15,
   });
   const data = await observe(ctx, handle, sup);
   if (data.state === "stopped" || data.state === "absent") data.state = "created";
@@ -593,10 +618,16 @@ async function loadSpec(ctx: Ctx): Promise<unknown> {
 const StartArgs = z.object({
   waitSeconds: z.number().int().min(0).default(60).describe("Wait for the VMM to report Running"),
 });
+const FlushKeyArg = z.string().meta({ sensitive: true }).nullish().describe(
+  "The VM's console private key, used to run `sync` in the guest before a hard stop or reset " +
+    '(${{ data.latest("<vm>", "consoleKey").attributes.privateKey }}); without it only the host side is flushed',
+);
 const StopArgs = z.object({
-  force: z.boolean().default(false).describe("Skip ACPI shutdown and stop the process immediately"),
+  force: z.boolean().default(false).describe("Skip ACPI shutdown and stop the process immediately (the guest is synced first)"),
   timeoutSeconds: z.number().int().min(1).optional().describe("Override stopTimeoutSeconds"),
+  consoleKey: FlushKeyArg,
 });
+const RebootArgs = z.object({ consoleKey: FlushKeyArg });
 const DeleteArgs = z.object({
   force: z.boolean().default(false).describe(
     "Delete even if the VM is running: stop the VMM at once (no guest shutdown); the disk is deleted next anyway",
@@ -637,10 +668,19 @@ async function doStart(ctx: Ctx, args: z.infer<typeof StartArgs>): Promise<VmDat
   return data;
 }
 
-async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>): Promise<VmData> {
+/** How often to press the ACPI power button again while a guest hasn't reacted. */
+const ACPI_REPRESS_MS = 8_000;
+
+/**
+ * Stop the VM. A guest that powers off on ACPI shuts down cleanly (it syncs
+ * itself). Before any hard stop, timed out or forced, the guest is asked to
+ * `sync` over SSH so its dirty pages reach the disk; after the VMM is gone
+ * the disk files are flushed on the host. `discard` (delete) skips the syncs.
+ */
+async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>, discard = false): Promise<VmData> {
   await requireHypervisorHost();
   const h = await requireHandle(ctx);
-  const { sup } = deps(ctx, h.kind);
+  const { sup, runner } = deps(ctx, h.kind);
   const dir = layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx));
   const ch = ctx._ch ?? new ChClient(`${dir}/api.sock`);
   const timeout = (args.timeoutSeconds ?? ctx.globalArgs.stopTimeoutSeconds) * 1000;
@@ -650,20 +690,94 @@ async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>): Promise<VmData>
   };
   if (!(await isDown())) {
     if (!args.force) {
-      try {
-        await ch.powerButton();
-        ctx.logger.info("Sent ACPI power button; waiting up to {s}s", { s: timeout / 1000 });
-      } catch (err) {
-        ctx.logger.warning("ACPI shutdown failed: {err}", { err: String(err) });
-      }
-      if (!(await waitFor(isDown, timeout, ctx.signal))) {
+      // A guest still booting has no ACPI handler yet (Alpine's acpid starts late) and drops the
+      // press, so press again every few seconds until it goes down or the timeout passes.
+      let pressed = 0;
+      let lastPress = 0;
+      const press = async () => {
+        try {
+          await ch.powerButton();
+          pressed++;
+        } catch (err) {
+          if (!pressed) ctx.logger.warning("ACPI shutdown failed: {err}", { err: String(err) });
+        }
+        lastPress = Date.now();
+      };
+      await press();
+      ctx.logger.info("Sent ACPI power button; waiting up to {s}s", { s: timeout / 1000 });
+      const down = await waitFor(async () => {
+        if (await isDown()) return true;
+        if (Date.now() - lastPress >= ACPI_REPRESS_MS) await press();
+        return false;
+      }, timeout, ctx.signal);
+      if (down) {
+        ctx.logger.info("Guest powered off");
+      } else {
         ctx.logger.warning("Guest did not power off in time; stopping the VMM");
       }
     }
-    if (!(await isDown())) await sup.stop(h);
+    if (!(await isDown())) {
+      if (!discard) await guestSync(ctx, args.consoleKey);
+      await sup.kill(h);
+    }
   }
+  if (!discard) await hostFlush(ctx, runner, dir);
   await Deno.remove(`${dir}/launched.hash`).catch(() => {});
   return await observe(ctx, h, sup);
+}
+
+/** Run `sync` in the guest over SSH (best effort, bounded); true when it ran. */
+async function guestSync(ctx: Ctx, consoleKey: string | null | undefined, before = "the hard stop"): Promise<boolean> {
+  const name = vmName(ctx);
+  if (!consoleKey) {
+    ctx.logger.warning("No console key given: can't sync {vm}'s guest before {before}", { vm: name, before });
+    return false;
+  }
+  const dir = vmDirOf(ctx);
+  const ip = await guestIp(dir);
+  if (!ip) {
+    ctx.logger.warning("{vm} has no IP on record: can't sync the guest before {before}", { vm: name, before });
+    return false;
+  }
+  const runner = ctx._runner ?? denoRunner;
+  const signal = AbortSignal.any([AbortSignal.timeout(30_000), ...(ctx.signal ? [ctx.signal] : [])]);
+  const known = (await ctx.readResource("keys").catch(() => null)) as { loginUser?: string | null } | null;
+  const users = [known?.loginUser ?? ctx.globalArgs.loginUser].filter((u): u is string => !!u);
+  try {
+    await withAgent(runner, consoleKey, async (sock) => {
+      const knownHosts = `${dir}/known_hosts`;
+      for (const user of users.length ? users : LOGIN_CANDIDATES) {
+        try {
+          await guestRun(runner, sock, { ip, user, knownHosts }, "sync", undefined, signal);
+          return;
+        } catch (e) {
+          if (!isAuthFailure(e) || users.length) throw e;
+        }
+      }
+      throw new Error("the console key is not accepted");
+    });
+    ctx.logger.info("Synced {vm}'s guest filesystems before {before}", { vm: name, before });
+    return true;
+  } catch (err) {
+    ctx.logger.warning("Couldn't sync {vm}'s guest before {before}: {err}", {
+      vm: name,
+      before,
+      err: signal.aborted ? "timed out" : String((err as Error).message ?? err).slice(0, 300),
+    });
+    return false;
+  }
+}
+
+/** fsync the VM's disk files on the host. */
+async function hostFlush(ctx: Ctx, runner: Runner, dir: string): Promise<void> {
+  let disks: string[] = [];
+  try {
+    const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { disks?: { path: string }[] };
+    disks = (cfg.disks ?? []).map((d) => d.path).filter(Boolean);
+  } catch { /* no config */ }
+  const r = await runner.run("sync", disks.length ? disks : [], { allowFailure: true });
+  if (r.code === 0) ctx.logger.info("Flushed {n} disk file(s) on the host", { n: disks.length });
+  else ctx.logger.warning("Host flush failed: {err}", { err: r.stderr.trim().slice(0, 200) });
 }
 
 const ConsoleKeyArg = z.string().min(1).meta({ sensitive: true }).describe(
@@ -841,7 +955,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.7",
+  version: "2026.11.04.8",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -862,6 +976,12 @@ export const behavior = {
         const { cloudHypervisorVersion: _, ...rest } = old;
         return rest;
       },
+    },
+    {
+      toVersion: "2026.11.04.8",
+      description:
+        "Stops sync the guest (SSH) before any hard stop and flush disks after; systemd stops press ACPI first. Only method arguments added; no migration",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
   globalArguments: GlobalArgsSchema,
@@ -971,13 +1091,15 @@ export const behavior = {
       },
     },
     reboot: {
-      description: "Guest reboot via the VMM (no config change)",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+      description:
+        "Reset the guest via the VMM (no config change). It's a hard reset, so the guest is synced over SSH first.",
+      arguments: RebootArgs,
+      execute: async (args: z.infer<typeof RebootArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
         const h = await requireHandle(ctx);
         const { sup } = deps(ctx, h.kind);
         const dir = layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx));
+        await guestSync(ctx, args.consoleKey, "the reset");
         await (ctx._ch ?? new ChClient(`${dir}/api.sock`)).reboot();
         return await write(ctx, await observe(ctx, h, sup));
       },
@@ -1104,7 +1226,7 @@ export const behavior = {
         if (s.state === "running" || s.state === "starting" || s.state === "stopping") {
           if (!args.force) throw new Error(`VM ${name} is ${s.state}; stop it first or pass force`);
           ctx.logger.info("Force-stopping {name} before deleting it", { name });
-          if (prev) await doStop(ctx, { force: true });
+          if (prev) await doStop(ctx, { force: true }, true);
         }
         await sup.remove(h);
         await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(name), { recursive: true }).catch(() => {});

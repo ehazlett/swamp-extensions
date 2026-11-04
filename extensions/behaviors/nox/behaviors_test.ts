@@ -2,7 +2,7 @@ import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/asse
 import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
 import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
 import { healthIssues, isDrift } from "./host.ts";
-import { SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
+import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
 import { CLOUD_HYPERVISOR, compareVersions, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, LATEST_CH_VERSION } from "./_lib/artifacts.ts";
 import { checkStorageDir, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
@@ -305,4 +305,39 @@ Deno.test("vm: launch plan uses the host's selected build", async () => {
   assert(a.hash !== b.hash, "a new build changes the config hash, so running VMs show restart required");
   const o = await buildPlan("a", { ...g, chBinary: "/usr/bin/cloud-hypervisor" }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
   assertEquals(o.chVersion, null);
+});
+
+Deno.test("vm: stop scripts press ACPI, flush disks, and stay out of the config hash", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/srv/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const a = await buildPlan("a", g, "a-1", "x86_64", sel);
+  assert(a.gracefulStop.includes("'/opt/nox/cloud-hypervisor/v54.0/ch-remote' --api-socket '/var/lib/nox/vms/a/api.sock' power-button"));
+  assert(a.gracefulStop.includes('-lt 60 ]'), "waits stopTimeoutSeconds");
+  assertEquals(a.afterStop, "sync '/srv/nox/volumes/a-root.raw' 2>/dev/null || sync");
+  const b = await buildPlan("a", { ...g, stopTimeoutSeconds: 120 }, "a-1", "x86_64", sel);
+  assertEquals(a.hash, b.hash, "changing how stops work doesn't make running VMs restart");
+  const unit = renderDropIn({
+    name: "a",
+    workDir: "/w",
+    command: ["x"],
+    preStart: "",
+    postStop: "",
+    gracefulStop: a.gracefulStop,
+    afterStop: a.afterStop,
+    autostart: true,
+    stopTimeoutSeconds: 75,
+  });
+  assert(unit.includes("ExecStop=/w/stop.sh\nExecStopPost=/w/poststop.sh\nExecStopPost=/w/afterstop.sh\nTimeoutStopSec=75"));
+  assert(!renderDropIn({ name: "a", workDir: "/w", command: ["x"], preStart: "", postStop: "", autostart: true, stopTimeoutSeconds: 30 })
+    .includes("ExecStop="));
 });

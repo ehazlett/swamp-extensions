@@ -49,8 +49,8 @@ export function renderDropIn(spec: LaunchSpec): string {
 WorkingDirectory=${spec.workDir}
 ExecStartPre=${spec.workDir}/prestart.sh
 ExecStart=${spec.workDir}/run.sh
-ExecStopPost=${spec.workDir}/poststop.sh
-TimeoutStopSec=${spec.stopTimeoutSeconds}
+${spec.gracefulStop ? `ExecStop=${spec.workDir}/stop.sh\n` : ""}ExecStopPost=${spec.workDir}/poststop.sh
+${spec.afterStop ? `ExecStopPost=${spec.workDir}/afterstop.sh\n` : ""}TimeoutStopSec=${spec.stopTimeoutSeconds}
 `;
 }
 
@@ -59,6 +59,10 @@ export function renderRunScript(command: string[]): string {
   return `#!/bin/sh\n# Managed by @ehazlett/nox — do not edit.\nexec ${
     command.map(shQuote).join(" \\\n  ")
   }\n`;
+}
+
+function lenient(body: string): string {
+  return `#!/bin/sh\n# Managed by @ehazlett/nox — do not edit.\n${body}\nexit 0\n`;
 }
 
 function script(body: string): string {
@@ -111,6 +115,9 @@ export class SystemdSupervisor implements Supervisor {
     await writeIfChanged(`${spec.workDir}/run.sh`, renderRunScript(spec.command), 0o755);
     await writeIfChanged(`${spec.workDir}/prestart.sh`, script(spec.preStart), 0o755);
     await writeIfChanged(`${spec.workDir}/poststop.sh`, script(spec.postStop), 0o755);
+    // Not set -e: a stop helper must never fail the stop.
+    if (spec.gracefulStop) await writeIfChanged(`${spec.workDir}/stop.sh`, lenient(spec.gracefulStop), 0o755);
+    if (spec.afterStop) await writeIfChanged(`${spec.workDir}/afterstop.sh`, lenient(spec.afterStop), 0o755);
     const unit = unitName(spec.name);
     const t = await this.sd.writeUnit(`${VM_UNIT_PREFIX}.service`, VM_TEMPLATE_UNIT);
     const d = await this.sd.writeUnit(`${unit}.d/10-launch.conf`, renderDropIn(spec));
@@ -126,6 +133,20 @@ export class SystemdSupervisor implements Supervisor {
 
   async stop(h: SupervisorHandle): Promise<void> {
     await this.sd.systemctl("stop", this.unit(h));
+  }
+
+  async kill(h: SupervisorHandle): Promise<void> {
+    const unit = this.unit(h);
+    // Signal the VMM directly (ExecStop would ask the guest again and wait).
+    await this.sd.systemctl("kill", "--signal=SIGTERM", unit).catch(() => {});
+    for (let i = 0; i < 10; i++) {
+      const st = mapState((await this.sd.show(unit)).activeState, "loaded");
+      if (st !== "running" && st !== "stopping" && st !== "starting") break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    await this.sd.systemctl("kill", "--signal=SIGKILL", unit).catch(() => {});
+    // Settles the unit (runs ExecStopPost if it hasn't) without ExecStop: the process is gone.
+    await this.sd.systemctl("stop", unit);
   }
 
   async status(h: SupervisorHandle): Promise<ProcessStatus> {

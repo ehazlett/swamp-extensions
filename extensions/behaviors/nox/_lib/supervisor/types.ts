@@ -36,6 +36,13 @@ export interface LaunchSpec {
   preStart: string;
   /** Shell script body run after the process exits (always). */
   postStop: string;
+  /**
+   * Shell script body run to stop the process gracefully before it is
+   * signalled (e.g. ACPI shutdown, then wait). $MAINPID is the process.
+   */
+  gracefulStop?: string;
+  /** Shell script body run after postStop (e.g. flush the VM's disk files). */
+  afterStop?: string;
   /** Start automatically at host boot. */
   autostart: boolean;
   /** Seconds the supervisor waits after SIGTERM before SIGKILL. */
@@ -75,8 +82,10 @@ export interface Supervisor {
   prepare(spec: LaunchSpec): Promise<SupervisorHandle>;
   /** Start the process. No-op when already running. */
   start(h: SupervisorHandle): Promise<void>;
-  /** Stop the process (SIGTERM, then SIGKILL after the configured timeout). */
+  /** Stop the process: gracefulStop, then SIGTERM, then SIGKILL after the configured timeout. */
   stop(h: SupervisorHandle): Promise<void>;
+  /** Stop the process now, skipping gracefulStop (SIGTERM, then SIGKILL after a few seconds). */
+  kill(h: SupervisorHandle): Promise<void>;
   /** Current status. */
   status(h: SupervisorHandle): Promise<ProcessStatus>;
   /** Recent log lines from the supervisor. */

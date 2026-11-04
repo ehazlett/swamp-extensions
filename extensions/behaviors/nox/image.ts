@@ -62,13 +62,18 @@ function imageName(ctx: Ctx): string {
 /** Image behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/image",
-  version: "2026.11.04.1",
+  version: "2026.11.04.2",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
     {
       toVersion: "2026.11.04.1",
       description: "Changes up to this version only added arguments with defaults; no migration needed",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.2",
+      description: "pull reports the image path under the current dataDir (it kept a stale one after a storage change); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -106,7 +111,8 @@ export const behavior = {
           const u = await usage(dest);
           return {
             dataHandles: [
-              await ctx.writeResource("image", "image", { ...prev, ...u, present: true, syncedAt: new Date().toISOString() }),
+              // path: the file found here, not the recorded one (the host's storage path may have changed).
+              await ctx.writeResource("image", "image", { ...prev, ...u, path: dest, present: true, syncedAt: new Date().toISOString() }),
             ],
           };
         }
