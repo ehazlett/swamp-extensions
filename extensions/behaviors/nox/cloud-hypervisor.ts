@@ -277,6 +277,7 @@ export async function buildPlan(
     packages: g.cloudInit.packages,
     runcmd: g.cloudInit.runcmd,
     userData: g.cloudInit.userData,
+    nameservers: g.nics.find((n) => n.nameservers?.length)?.nameservers ?? [],
   };
   const guestNics: GuestNic[] = g.nics.map((n) => ({
     mac: n.mac,
@@ -803,13 +804,18 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.5",
+  version: "2026.11.04.6",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
     {
       toVersion: "2026.11.04.5",
       description: "Changes up to this version only added arguments with defaults (latest: optional loginUser); no migration needed",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.6",
+      description: "cloud-init writes /etc/resolv.conf when the guest has none (Alpine); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

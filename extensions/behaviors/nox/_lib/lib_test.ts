@@ -156,3 +156,24 @@ Deno.test("console keys are ed25519 in OpenSSH format and ssh-keygen accepts the
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("cloud-init writes resolv.conf only when the guest has none", async () => {
+  const { resolvConfBootcmd, renderUserData } = await import("./cloudinit.ts");
+  assertEquals(resolvConfBootcmd([]), null);
+  assertEquals(resolvConfBootcmd(["1.1.1.1; rm -rf /"]), null, "only addresses get through");
+  const cmd = resolvConfBootcmd(["1.1.1.1", "9.9.9.9"])!;
+  const dir = await Deno.makeTempDir();
+  try {
+    const run = (c: string) => new Deno.Command("sh", { args: ["-c", c.replaceAll("/etc/resolv.conf", `${dir}/resolv.conf`)] }).output();
+    await run(cmd);
+    assertEquals(await Deno.readTextFile(`${dir}/resolv.conf`), "nameserver 1.1.1.1\nnameserver 9.9.9.9\n");
+    await Deno.writeTextFile(`${dir}/resolv.conf`, "nameserver 127.0.0.53\n");
+    await run(cmd);
+    assertEquals(await Deno.readTextFile(`${dir}/resolv.conf`), "nameserver 127.0.0.53\n", "an existing file is left alone");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+  const ud = JSON.parse(renderUserData({ hostname: "h", instanceId: "i", nameservers: ["1.1.1.1"] }).replace(/^#cloud-config\n/, ""));
+  assertEquals(ud.bootcmd, [["sh", "-c", resolvConfBootcmd(["1.1.1.1"])]]);
+  assertEquals(JSON.parse(renderUserData({ hostname: "h", instanceId: "i" }).replace(/^#cloud-config\n/, "")).bootcmd, undefined);
+});

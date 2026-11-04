@@ -34,6 +34,21 @@ export interface CloudInitOptions {
   runcmd?: (string | string[])[];
   /** Raw user-data; replaces the generated document when set. */
   userData?: string;
+  /** DNS servers, written to /etc/resolv.conf when the guest has none (see resolvConfBootcmd). */
+  nameservers?: string[];
+}
+
+/**
+ * Write /etc/resolv.conf when the guest has none. netplan-style nameservers in
+ * network-config are applied by Ubuntu and Debian, but Alpine's ifupdown-ng
+ * ignores them unless resolvconf is installed, leaving the guest with no DNS.
+ * Runs as bootcmd (early, before package installs) and does nothing when a
+ * resolv.conf (or systemd-resolved's symlink) is already there. Exported for tests.
+ */
+export function resolvConfBootcmd(nameservers: string[]): string | null {
+  const ns = nameservers.filter((n) => /^[0-9a-fA-F.:]+$/.test(n));
+  if (!ns.length) return null;
+  return `[ -s /etc/resolv.conf ] || printf '${ns.map((n) => `nameserver ${n}\\n`).join("")}' > /etc/resolv.conf`;
 }
 
 /** Render `meta-data`. */
@@ -58,6 +73,10 @@ export function renderUserData(o: CloudInitOptions): string {
     // Grow the root partition/filesystem to fill a resized volume.
     growpart: { mode: "auto", devices: ["/"] },
     resize_rootfs: true,
+    ...(() => {
+      const cmd = resolvConfBootcmd(o.nameservers ?? []);
+      return cmd ? { bootcmd: [["sh", "-c", cmd]] } : {};
+    })(),
     // Periodic TRIM so freed guest blocks become holes in the host file:
     // fstrim.timer under systemd, a weekly crond job elsewhere (Alpine/OpenRC).
     runcmd: [
