@@ -462,7 +462,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.04.3",
+  version: "2026.11.04.4",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -487,6 +487,11 @@ export const behavior = {
         const { cloudHypervisorVersion: _v, cloudHypervisorBinary: _b, cloudHypervisorFirmware: _f, ...rest } = old;
         return rest;
       },
+    },
+    {
+      toVersion: "2026.11.04.4",
+      description: "installConsoleAgent also fetches nox-agent (the in-guest agent) for new VMs; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
   globalArguments: GlobalArgsSchema,

@@ -12,6 +12,8 @@ export const AGENT_BIN = "/usr/local/bin/nox-console-agent";
 export const AGENT_ETC = "/etc/nox-console-agent";
 export const AGENT_STATE = "/var/lib/nox-console-agent";
 export const AGENT_UNIT = "nox-console-agent.service";
+/** The host's copy of nox-agent (the in-guest agent) for this host's architecture; new VMs get it at first boot. */
+export const GUEST_AGENT = "/opt/nox/nox-agent/nox-agent";
 
 export interface AgentInstall {
   url: string;
@@ -80,6 +82,26 @@ export async function installAgent(runner: Runner, a: AgentInstall): Promise<str
   await Deno.chmod(tmp, 0o755);
   await Deno.rename(tmp, AGENT_BIN);
   changed.push(`${AGENT_BIN} (${arch})`);
+  // The in-guest agent comes from the same UI. An older UI doesn't serve it: carry on without.
+  await Deno.mkdir(GUEST_AGENT.replace(/\/[^/]+$/, ""), { recursive: true, mode: 0o755 });
+  const gtmp = `${GUEST_AGENT}.download`;
+  const g = await runner.run("curl", [
+    "-fsSL",
+    "--retry",
+    "3",
+    ...(a.caCert.trim() ? ["--cacert", ca] : []),
+    "-o",
+    gtmp,
+    `${a.url}/api/v1/agent/download/guest/${arch}`,
+  ], { allowFailure: true });
+  if (g.code === 0) {
+    await Deno.chmod(gtmp, 0o755);
+    await Deno.rename(gtmp, GUEST_AGENT);
+    changed.push(`${GUEST_AGENT} (${arch})`);
+  } else {
+    await Deno.remove(gtmp).catch(() => {});
+    changed.push(`nox-agent not available from ${a.url} (${g.stderr.trim().slice(0, 120)})`);
+  }
   await writeFileAtomic(
     `${AGENT_ETC}/config.json`,
     JSON.stringify({ url: a.url, worker: a.worker, allow: a.allow }, null, 2) + "\n",

@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
 import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
+import { renderUserData } from "./_lib/cloudinit.ts";
 import { healthIssues, isDrift } from "./host.ts";
 import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
@@ -340,4 +341,25 @@ Deno.test("vm: stop scripts press ACPI, flush disks, and stay out of the config 
   assert(unit.includes("ExecStop=/w/stop.sh\nExecStopPost=/w/poststop.sh\nExecStopPost=/w/afterstop.sh\nTimeoutStopSec=75"));
   assert(!renderDropIn({ name: "a", workDir: "/w", command: ["x"], preStart: "", postStop: "", autostart: true, stopTimeoutSeconds: 30 })
     .includes("ExecStop="));
+});
+
+Deno.test("vm: every VM gets a vsock device and the nox-agent install, without the binary in user-data", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const p = await buildPlan("a", g, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  const cmd = p.command.join(" ");
+  assert(cmd.includes("--vsock cid=3,socket=/var/lib/nox/vms/a/vsock.sock"));
+  assert(p.preStart.includes("vsock.sock") && p.postStop.includes("vsock.sock"), "a stale socket is cleared");
+  const ud = renderUserData(p.cloudInit);
+  assert(ud.includes("nox-agent serve"), "installs and starts the agent");
+  assert(ud.length < 8000, "the binary is not inlined");
 });

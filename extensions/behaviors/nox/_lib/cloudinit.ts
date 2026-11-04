@@ -36,7 +36,63 @@ export interface CloudInitOptions {
   userData?: string;
   /** DNS servers, written to /etc/resolv.conf when the guest has none (see resolvConfBootcmd). */
   nameservers?: string[];
+  /** Install nox-agent from the seed ISO at first boot (the binary itself isn't in user-data). */
+  noxAgent?: boolean;
 }
+
+/**
+ * First-boot install of nox-agent. The binary rides on the seed ISO as a
+ * plain file (not in user-data, so a new agent build doesn't change the VM's
+ * config); this copies it in and starts it under systemd or OpenRC. A seed
+ * without the file (the host had no agent) installs nothing. Exported for tests.
+ */
+export const NOX_AGENT_SETUP = `set -u
+dev=$(blkid -L cidata 2>/dev/null || blkid -L CIDATA 2>/dev/null || findfs LABEL=cidata 2>/dev/null || true)
+[ -n "$dev" ] || exit 0
+m=$(mktemp -d)
+if mount -o ro "$dev" "$m" 2>/dev/null; then
+  if [ -f "$m/nox-agent" ]; then
+    mkdir -p /usr/local/bin
+    cp "$m/nox-agent" /usr/local/bin/.nox-agent.new && chmod 0755 /usr/local/bin/.nox-agent.new && mv -f /usr/local/bin/.nox-agent.new /usr/local/bin/nox-agent
+  fi
+  umount "$m"
+fi
+rmdir "$m"
+[ -x /usr/local/bin/nox-agent ] || exit 0
+modprobe vmw_vsock_virtio_transport 2>/dev/null || true
+if command -v systemctl >/dev/null 2>&1; then
+  cat > /etc/systemd/system/nox-agent.service <<'UNIT'
+[Unit]
+Description=nox agent (host access over vsock)
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/bin/nox-agent serve
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now nox-agent.service
+elif command -v rc-update >/dev/null 2>&1; then
+  cat > /etc/init.d/nox-agent <<'RC'
+#!/sbin/openrc-run
+name="nox-agent"
+description="nox agent (host access over vsock)"
+command=/usr/local/bin/nox-agent
+command_args=serve
+supervisor=supervise-daemon
+respawn_delay=2
+output_log=/var/log/nox-agent.log
+error_log=/var/log/nox-agent.log
+depend() { need localmount; }
+RC
+  chmod 0755 /etc/init.d/nox-agent
+  rc-update add nox-agent default
+  rc-service nox-agent start
+fi`;
 
 /**
  * Write /etc/resolv.conf when the guest has none. netplan-style nameservers in
@@ -80,6 +136,7 @@ export function renderUserData(o: CloudInitOptions): string {
     // Periodic TRIM so freed guest blocks become holes in the host file:
     // fstrim.timer under systemd, a weekly crond job elsewhere (Alpine/OpenRC).
     runcmd: [
+      ...(o.noxAgent ? [["sh", "-c", NOX_AGENT_SETUP]] : []),
       ["sh", "-c", TRIM_SETUP],
       ...(o.runcmd ?? []),
     ],
@@ -124,11 +181,20 @@ export async function buildSeedIso(
   isoPath: string,
   o: CloudInitOptions,
   nics: GuestNic[],
+  /** nox-agent binary to put on the ISO (see NOX_AGENT_SETUP). */
+  agentBinary?: string | null,
 ): Promise<void> {
   await Deno.mkdir(dir, { recursive: true });
   await Deno.writeTextFile(`${dir}/meta-data`, renderMetaData(o));
   await Deno.writeTextFile(`${dir}/user-data`, renderUserData(o));
   await Deno.writeTextFile(`${dir}/network-config`, renderNetworkConfig(nics));
+  const extra: string[] = [];
+  if (agentBinary) {
+    await Deno.copyFile(agentBinary, `${dir}/nox-agent`);
+    extra.push(`${dir}/nox-agent`);
+  } else {
+    await Deno.remove(`${dir}/nox-agent`).catch(() => {});
+  }
   const tmp = `${isoPath}.partial`;
   await runner.run("genisoimage", [
     "-quiet",
@@ -141,6 +207,7 @@ export async function buildSeedIso(
     `${dir}/user-data`,
     `${dir}/meta-data`,
     `${dir}/network-config`,
+    ...extra,
   ]);
   await durableRename(tmp, isoPath);
 }

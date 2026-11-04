@@ -18,6 +18,7 @@ import { guestRun, isAuthFailure, LOGIN_CANDIDATES, READ_KEYS, withAgent, WRITE_
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
 import { chPaths, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { readHostConfig } from "./_lib/hostconfig.ts";
+import { GUEST_AGENT } from "./_lib/consoleagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import { type ProcessStatus, type Supervisor, supervisorFor, type SupervisorHandle, SupervisorHandleSchema, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
@@ -80,6 +81,7 @@ const VmSchema = z.object({
   memoryMb: z.number(),
   vmDir: z.string(),
   apiSocket: z.string(),
+  vsockSocket: z.string().nullable().describe("Host unix socket for the VM's vsock (nox-agent); null for configs from before vsock"),
   consoleLog: z.string(),
   disks: z.array(z.object({ path: z.string(), serial: z.string(), readonly: z.boolean() })),
   nics: z.array(z.object({ tap: z.string(), bridge: z.string(), mac: z.string(), ip: z.string().nullable() })),
@@ -247,6 +249,7 @@ export async function buildPlan(
     mac: n.mac,
     ip: n.ip ?? null,
   })));
+  const vsockSocket = `${dir}/vsock.sock`;
   const command = [
     chBinary,
     "--api-socket",
@@ -265,6 +268,9 @@ export async function buildPlan(
     ...(nics.length ? ["--net", ...nics.map((n, i) => `tap=${n.tap},mac=${n.mac},id=net${i}`)] : []),
     "--rng",
     "src=/dev/urandom",
+    // nox-agent's channel: the host reaches the guest without its network.
+    "--vsock",
+    `cid=${GUEST_CID},socket=${vsockSocket}`,
     "--serial",
     `file=${consoleLog}`,
     "--console",
@@ -273,7 +279,7 @@ export async function buildPlan(
     `${dir}/hypervisor.log`,
   ];
   const preStart = [
-    `rm -f ${apiSocket}`,
+    `rm -f ${apiSocket} ${vsockSocket}`,
     ...nics.flatMap((n) => [
       `i=0; while ! ip link show dev ${n.bridge} >/dev/null 2>&1; do i=$((i+1)); if [ "$i" -ge 30 ]; then echo "bridge ${n.bridge} not found" >&2; exit 1; fi; sleep 1; done`,
       `ip link del dev ${n.tap} 2>/dev/null || true`,
@@ -284,7 +290,7 @@ export async function buildPlan(
   ].join("\n");
   const postStop = [
     ...nics.map((n) => `ip link del dev ${n.tap} 2>/dev/null || true`),
-    `rm -f ${apiSocket}`,
+    `rm -f ${apiSocket} ${vsockSocket}`,
   ].join("\n");
   const cloudInit: CloudInitOptions = {
     hostname: g.cloudInit.hostname ?? name,
@@ -294,6 +300,7 @@ export async function buildPlan(
     runcmd: g.cloudInit.runcmd,
     userData: g.cloudInit.userData,
     nameservers: g.nics.find((n) => n.nameservers?.length)?.nameservers ?? [],
+    noxAgent: true,
   };
   const guestNics: GuestNic[] = g.nics.map((n) => ({
     mac: n.mac,
@@ -438,6 +445,7 @@ async function observe(
     memoryMb: cfg?.memoryMb ?? g.memoryMb,
     vmDir: dir,
     apiSocket: `${dir}/api.sock`,
+    vsockSocket: (await readText(`${dir}/run.sh`))?.includes("--vsock") ? `${dir}/vsock.sock` : null,
     consoleLog: `${dir}/console.log`,
     disks: cfg?.disks ?? [],
     nics,
@@ -539,7 +547,9 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
   }
   const prevHash = await readText(`${dir}/config.hash`);
   if (prevHash !== plan.hash || !(await pathExists(plan.seedIso))) {
-    await buildSeedIso(runner, `${dir}/cloud-init`, plan.seedIso, plan.cloudInit, plan.guestNics);
+    const agent = (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null;
+    if (!agent) ctx.logger.warning("No nox-agent on this host ({path}); {name} won't have it. Install the console agent from the host page.", { path: GUEST_AGENT, name });
+    await buildSeedIso(runner, `${dir}/cloud-init`, plan.seedIso, plan.cloudInit, plan.guestNics, agent);
   }
   await writeIfChanged(
     `${dir}/vm-config.json`,
@@ -667,6 +677,9 @@ async function doStart(ctx: Ctx, args: z.infer<typeof StartArgs>): Promise<VmDat
   }
   return data;
 }
+
+/** The guest's vsock CID. Hybrid vsock is per-VM (a unix socket), so every VM can use the same one. */
+const GUEST_CID = 3;
 
 /** How often to press the ACPI power button again while a guest hasn't reacted. */
 const ACPI_REPRESS_MS = 8_000;
@@ -955,7 +968,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.8",
+  version: "2026.11.04.9",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -981,6 +994,12 @@ export const behavior = {
       toVersion: "2026.11.04.8",
       description:
         "Stops sync the guest (SSH) before any hard stop and flush disks after; systemd stops press ACPI first. Only method arguments added; no migration",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.9",
+      description:
+        "VMs get a vsock device and nox-agent (installed from the seed ISO at first boot) when their config is next applied; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
