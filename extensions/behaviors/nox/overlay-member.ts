@@ -37,6 +37,7 @@ import {
 import { AbsPath, DEFAULT_DATA_DIR, requireHypervisorHost } from "./_lib/paths.ts";
 import { Systemd } from "./_lib/systemd.ts";
 import type { OverlayLease } from "./overlay.ts";
+import { compileRules, type Rule } from "./_lib/overlayrules.ts";
 
 const GlobalArgsSchema = z.object({
   network: OverlayName.describe("The overlay network (its behavior is overlay-<network>)"),
@@ -106,6 +107,12 @@ async function leasesOf(ctx: Ctx): Promise<OverlayLease[]> {
   return recs.map((r) => r.attributes as OverlayLease).filter((l) => l && typeof l.ip === "string");
 }
 
+async function rulesOf(ctx: Ctx): Promise<Rule[]> {
+  const recs = await ctx.readModelData(overlayBehavior(ctx.globalArgs.network), "rules");
+  const r = recs[0]?.attributes as { rules?: Rule[] } | undefined;
+  return Array.isArray(r?.rules) ? r.rules : [];
+}
+
 async function membersOf(ctx: Ctx): Promise<Member[]> {
   const net = ctx.globalArgs.network;
   const recs = (await ctx.queryData(
@@ -155,7 +162,8 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     ips: leases.filter((l) => l.host === m.worker).map((l) => l.ip),
   }));
   await writeFileAtomic(`${dir}/wg.conf`, renderWgConf(cfg.port, peers), 0o600);
-  await writeFileAtomic(`${dir}/fw.nft`, renderFirewall(cfg), 0o600);
+  const compiled = compileRules(await rulesOf(ctx), leases, cfg.subnet);
+  await writeFileAtomic(`${dir}/fw.nft`, renderFirewall(cfg, compiled.rules, compiled.sets), 0o600);
   await writeFileAtomic(`${dir}/up.sh`, renderUp(cfg, dir, await gatewayMac(g.network), local), 0o755);
   await writeFileAtomic(`${dir}/down.sh`, renderDown(cfg), 0o755);
   const sd = new Systemd(runner);
@@ -177,11 +185,12 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     dns,
     appliedAt: new Date().toISOString(),
   };
-  ctx.logger.info("{net} on {host}: {vms} local VM(s), {peers} peer(s)", {
+  ctx.logger.info("{net} on {host}: {vms} local VM(s), {peers} peer(s), {rules} rule(s)", {
     net: g.network,
     host: g.worker,
     vms: local.length,
     peers: peers.length,
+    rules: compiled.rules.filter((r) => !r.startsWith("#")).length,
   });
   return member;
 }
@@ -227,7 +236,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.05.2",
+  version: "2026.11.05.3",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -237,6 +246,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.2",
       description: "apply runs the network's resolver (dnsmasq) on the gateway; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.3",
+      description: "apply compiles the network's tags and allow rules into the firewall; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

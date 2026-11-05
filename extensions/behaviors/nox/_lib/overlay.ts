@@ -110,13 +110,13 @@ export function renderWgConf(port: number, peers: Peer[]): string {
  * outside only when `internet` is on, NAT'd through this host. The host's own
  * traffic to its VMs (SSH, DNS replies) isn't forwarded, so it isn't affected.
  */
-export function renderFirewall(cfg: OverlayConfig, rules: string[] = []): string {
+export function renderFirewall(cfg: OverlayConfig, rules: string[] = [], sets: string[] = []): string {
   const t = tableOf(cfg.name), br = bridgeOf(cfg.name);
   return `# Managed by @ehazlett/nox — do not edit.
 table inet ${t}
 delete table inet ${t}
 table inet ${t} {
-  chain forward {
+${sets.map((x) => `  ${x}\n`).join("")}  chain forward {
     type filter hook forward priority filter; policy accept;
     oifname "${br}" ip daddr ${cfg.subnet} ct state established,related accept
     oifname "${br}" ip daddr ${cfg.subnet} jump to_vm

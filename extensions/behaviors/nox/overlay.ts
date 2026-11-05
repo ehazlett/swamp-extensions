@@ -11,6 +11,7 @@ import { z } from "npm:zod@4";
 import { allocateIp, inSubnet, macFor, parseCidr } from "./_lib/ipam.ts";
 import { checkOverlaySubnet, gatewayOf, OverlayConfigSchema, OverlayName } from "./_lib/overlay.ts";
 import { ResourceName } from "./_lib/paths.ts";
+import { checkRules, RuleSchema, TAG_RE } from "./_lib/overlayrules.ts";
 
 const GlobalArgsSchema = z.object({
   name: OverlayName.describe("Network name (bridge br-<name>, WireGuard wg-<name>)"),
@@ -52,6 +53,12 @@ export const OverlayLeaseSchema = z.object({
   allocatedAt: z.string(),
 });
 export type OverlayLease = z.infer<typeof OverlayLeaseSchema>;
+
+/** The network's firewall rules (see _lib/overlayrules.ts). */
+export const RulesSchema = z.object({
+  rules: z.array(RuleSchema),
+  updatedAt: z.string(),
+});
 
 type Ctx = {
   globalArgs: GlobalArgs;
@@ -98,7 +105,14 @@ const AllocateArgs = z.object({
   vm: ResourceName,
   host: z.string().min(1).describe("Worker of the host the VM will run on"),
   ip: z.string().nullish().describe("Request a specific address (empty = next free)"),
-  tags: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/)).default([]).describe("Firewall tags"),
+  tags: z.array(z.string().regex(TAG_RE)).default([]).describe("Firewall tags"),
+});
+const TagArgs = z.object({
+  vm: ResourceName,
+  tags: z.array(z.string().regex(TAG_RE, "tags are lowercase letters, digits and -")).describe("The VM's tags (replaces them)"),
+});
+const RulesArgs = z.object({
+  rules: z.array(RuleSchema).describe("The network's allow rules (replaces them): {from, to, ports, note?}"),
 });
 const PlaceArgs = z.object({ vm: ResourceName, host: z.string().min(1) });
 const ReleaseArgs = z.object({ vm: ResourceName });
@@ -106,7 +120,7 @@ const ReleaseArgs = z.object({ vm: ResourceName });
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/overlay",
-  version: "2026.11.05.2",
+  version: "2026.11.05.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -117,6 +131,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.2",
       description: "Adds dns (default on): guests resolve <vm>.<domain> through the gateway",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.3",
+      description: "Adds tags and allow rules (tag, setRules); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -133,6 +152,12 @@ export const behavior = {
       schema: OverlayLeaseSchema,
       lifetime: "infinite",
       garbageCollection: 10,
+    },
+    rules: {
+      description: "The network's allow rules (VM-to-VM traffic is denied unless a rule allows it)",
+      schema: RulesSchema,
+      lifetime: "infinite",
+      garbageCollection: 50,
     },
   },
   methods: {
@@ -204,6 +229,27 @@ export const behavior = {
         if (!l) throw new Error(`${args.vm} has no lease on ${ctx.globalArgs.name}`);
         ctx.logger.info("{vm} ({ip}) moves {from} -> {to}", { vm: args.vm, ip: l.ip, from: l.host, to: args.host });
         return { dataHandles: [await ctx.writeResource("lease", `lease-${args.vm}`, { ...l, host: args.host })] };
+      },
+    },
+    tag: {
+      description: "Set a VM's firewall tags; members' apply updates the tag sets",
+      arguments: TagArgs,
+      execute: async (args: z.infer<typeof TagArgs>, ctx: Ctx) => {
+        const l = (await ctx.readResource(`lease-${args.vm}`)) as OverlayLease | null;
+        if (!l) throw new Error(`${args.vm} has no lease on ${ctx.globalArgs.name}`);
+        const tags = [...new Set(args.tags)].sort();
+        ctx.logger.info("{vm} tags: {from} -> {to}", { vm: args.vm, from: l.tags.join(",") || "(none)", to: tags.join(",") || "(none)" });
+        return { dataHandles: [await ctx.writeResource("lease", `lease-${args.vm}`, { ...l, tags })] };
+      },
+    },
+    setRules: {
+      description: "Replace the network's allow rules (checked first); members' apply compiles them into the firewall",
+      arguments: RulesArgs,
+      execute: async (args: z.infer<typeof RulesArgs>, ctx: Ctx) => {
+        const rules = checkRules(args.rules);
+        for (const r of rules) ctx.logger.info("allow {from} -> {to} : {ports}", { from: r.from, to: r.to, ports: r.ports });
+        if (!rules.length) ctx.logger.info("No rules: VMs on {net} can't reach each other", { net: ctx.globalArgs.name });
+        return { dataHandles: [await ctx.writeResource("rules", "rules", { rules, updatedAt: new Date().toISOString() })] };
       },
     },
     release: {

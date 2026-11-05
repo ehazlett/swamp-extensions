@@ -4,6 +4,7 @@ import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { checkOverlaySubnet, renderDnsmasq, renderDnsUnit, renderFirewall, renderHosts, renderUp as renderOverlayUp, renderWgConf } from "./_lib/overlay.ts";
 import { parseWgDump } from "./overlay-member.ts";
+import { checkRules, compileRules, parsePorts } from "./_lib/overlayrules.ts";
 import { healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
@@ -516,4 +517,41 @@ Deno.test("overlay: DNS answers <vm>.<domain> and <vm> on the gateway only", () 
   assert(other.includes("local=/corp.example/") && other.includes("domain=corp.example"), "the domain is configurable");
   const u = renderDnsUnit("lab", "/d");
   assert(u.includes("Requires=nox-overlay-lab.service") && u.includes("ExecReload=/bin/kill -HUP $MAINPID"));
+});
+
+Deno.test("overlay rules: parse and check", () => {
+  assertEquals(parsePorts("tcp 80, 443"), { kind: "l4", proto: "tcp", ports: ["80", "443"] });
+  assertEquals(parsePorts("UDP 53"), { kind: "l4", proto: "udp", ports: ["53"] });
+  assertEquals(parsePorts("all"), { kind: "all" });
+  assertThrows(() => parsePorts("tcp 70000"));
+  assertThrows(() => parsePorts("tcp 90-80"));
+  assertThrows(() => parsePorts("sctp 1"));
+  assertEquals(checkRules([{ from: " Web ", to: "tag:db", ports: "TCP  5432" }])[0], { from: "web", to: "tag:db", ports: "tcp 5432" });
+  assertThrows(() => checkRules([{ from: "any", to: "web", ports: "tcp 80" }, { from: "Bad Tag", to: "web", ports: "all" }]), Error, "rule 2");
+});
+
+Deno.test("overlay rules: compile to tag sets and accept lines", () => {
+  const leases = [
+    { vm: "web1", ip: "10.250.0.11", tags: ["web"] },
+    { vm: "web2", ip: "10.250.0.12", tags: ["web", "cluster"] },
+    { vm: "db1", ip: "10.250.0.20", tags: ["db", "cluster"] },
+  ];
+  const c = compileRules([
+    { from: "web", to: "db", ports: "tcp 5432" },
+    { from: "cluster", to: "cluster", ports: "all" },
+    { from: "any", to: "vm:web1", ports: "icmp" },
+    { from: "web", to: "vm:gone", ports: "all" },
+    { from: "empty-tag", to: "web", ports: "udp 53" },
+  ], leases, "10.250.0.0/16");
+  assert(c.rules[0] === 'ip saddr @tag_web ip daddr @tag_db tcp dport { 5432 } accept comment "web -> db : tcp 5432"');
+  assert(c.rules[1].startsWith("ip saddr @tag_cluster ip daddr @tag_cluster accept"));
+  assert(c.rules[2].startsWith("ip saddr 10.250.0.0/16 ip daddr 10.250.0.11 meta l4proto icmp accept"));
+  assert(c.rules[3].startsWith("# skipped (no such VM)"));
+  const set = (n: string) => c.sets.find((x) => x.startsWith(`set ${n} `)) ?? "";
+  assert(set("tag_web").includes("elements = { 10.250.0.11, 10.250.0.12 }"));
+  assert(set("tag_cluster").includes("elements = { 10.250.0.12, 10.250.0.20 }"));
+  assert(set("tag_empty_tag") !== "" && !set("tag_empty_tag").includes("elements"), "a tag no VM has is an empty set");
+  const fw = renderFirewall(OV, c.rules, c.sets);
+  assert(fw.indexOf("set tag_web") < fw.indexOf("chain forward"));
+  assert(fw.indexOf("tcp dport { 5432 } accept") < fw.indexOf('counter drop comment "default deny"'), "rules come before the drop");
 });
