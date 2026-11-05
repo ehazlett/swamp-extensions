@@ -19,6 +19,7 @@ import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName 
 import { chPaths, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { readHostConfig } from "./_lib/hostconfig.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
+import { agentRun } from "./_lib/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import { type ProcessStatus, type Supervisor, supervisorFor, type SupervisorHandle, SupervisorHandleSchema, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
@@ -742,6 +743,17 @@ async function doStop(ctx: Ctx, args: z.infer<typeof StopArgs>, discard = false)
 /** Run `sync` in the guest over SSH (best effort, bounded); true when it ran. */
 async function guestSync(ctx: Ctx, consoleKey: string | null | undefined, before = "the hard stop"): Promise<boolean> {
   const name = vmName(ctx);
+  // nox-agent first: it needs neither the guest's network nor the console key.
+  const sock = `${vmDirOf(ctx)}/vsock.sock`;
+  if (await pathExists(sock)) {
+    try {
+      const r = await agentRun(sock, "sync", 20_000);
+      if (r.ok) {
+        ctx.logger.info("Synced {vm}'s guest filesystems before {before} (nox-agent)", { vm: name, before });
+        return true;
+      }
+    } catch { /* not running in this guest: try SSH */ }
+  }
   if (!consoleKey) {
     ctx.logger.warning("No console key given: can't sync {vm}'s guest before {before}", { vm: name, before });
     return false;
@@ -968,7 +980,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.9",
+  version: "2026.11.04.10",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1000,6 +1012,11 @@ export const behavior = {
       toVersion: "2026.11.04.9",
       description:
         "VMs get a vsock device and nox-agent (installed from the seed ISO at first boot) when their config is next applied; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.10",
+      description: "reboot and the pre-stop sync go through nox-agent when the guest has it; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1111,15 +1128,29 @@ export const behavior = {
     },
     reboot: {
       description:
-        "Reset the guest via the VMM (no config change). It's a hard reset, so the guest is synced over SSH first.",
+        "Reboot the guest (no config change): cleanly through nox-agent when the VM has it, else a VMM reset after syncing the guest over SSH.",
       arguments: RebootArgs,
       execute: async (args: z.infer<typeof RebootArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
         const h = await requireHandle(ctx);
         const { sup } = deps(ctx, h.kind);
         const dir = layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx));
-        await guestSync(ctx, args.consoleKey, "the reset");
-        await (ctx._ch ?? new ChClient(`${dir}/api.sock`)).reboot();
+        // A clean reboot through the guest's init when nox-agent is there; otherwise sync, then reset.
+        let clean = false;
+        if (await pathExists(`${dir}/vsock.sock`)) {
+          try {
+            clean = (await agentRun(`${dir}/vsock.sock`, "reboot")).ok;
+          } catch (err) {
+            ctx.logger.warning("nox-agent didn't take the reboot ({err}); resetting instead", { err: String((err as Error).message ?? err) });
+          }
+        }
+        if (clean) {
+          ctx.logger.info("{vm} is rebooting cleanly (nox-agent)", { vm: vmName(ctx) });
+        } else {
+          await guestSync(ctx, args.consoleKey, "the reset");
+          await (ctx._ch ?? new ChClient(`${dir}/api.sock`)).reboot();
+          ctx.logger.info("{vm} was reset by the VMM", { vm: vmName(ctx) });
+        }
         return await write(ctx, await observe(ctx, h, sup));
       },
     },
