@@ -14,6 +14,8 @@ import { denoRunner, pathExists, type Runner, writeFileAtomic, writeIfChanged } 
 import { ensurePackages } from "./_lib/install.ts";
 import {
   bridgeOf,
+  dnsDir,
+  dnsUnitOf,
   gatewayMac,
   keyPath,
   type OverlayConfig,
@@ -21,8 +23,11 @@ import {
   overlayBehavior,
   overlayDir,
   type Peer,
+  renderDnsmasq,
+  renderDnsUnit,
   renderDown,
   renderFirewall,
+  renderHosts,
   renderUnit,
   renderUp,
   renderWgConf,
@@ -57,6 +62,8 @@ const MemberSchema = z.object({
     handshakeAgeSeconds: z.number().nullable(),
   })),
   up: z.boolean(),
+  /** This host's resolver for the network is running. */
+  dns: z.boolean(),
   appliedAt: z.string(),
 });
 type Member = z.infer<typeof MemberSchema>;
@@ -155,6 +162,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   if (await sd.writeUnit(unitOf(g.network), renderUnit(g.network, dir))) await sd.daemonReload();
   await sd.systemctl("enable", unitOf(g.network)).catch(() => {});
   await runner.run(`${dir}/up.sh`, []);
+  const dns = await applyDns(runner, sd, { ...cfg, dns: cfg.dns ?? true }, leases);
 
   const ages = parseWgDump((await runner.run("wg", ["show", wgOf(g.network), "dump"], { allowFailure: true })).stdout);
   const member: Member = {
@@ -166,6 +174,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     vms: local,
     peers: peers.map((p) => ({ worker: p.worker, endpoint: p.endpoint, vms: p.ips.length, handshakeAgeSeconds: ages.get(p.publicKey) ?? null })),
     up: true,
+    dns,
     appliedAt: new Date().toISOString(),
   };
   ctx.logger.info("{net} on {host}: {vms} local VM(s), {peers} peer(s)", {
@@ -177,6 +186,38 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   return member;
 }
 
+/**
+ * Run (or stop) this host's resolver for the network. New records are a
+ * reload; a config change (e.g. the domain) is a restart. Returns whether it runs.
+ */
+async function applyDns(runner: Runner, sd: Systemd, cfg: OverlayConfig, leases: OverlayLease[]): Promise<boolean> {
+  const unit = dnsUnitOf(cfg.name);
+  const dir = dnsDir(cfg.name);
+  if (!cfg.dns) {
+    await sd.systemctl("disable", "--now", unit).catch(() => {});
+    if (await sd.removeUnitPath(unit)) await sd.daemonReload();
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+    return false;
+  }
+  // Every directory on the way must be traversable by dnsmasq's unprivileged user
+  // (only /etc/nox/wg, which holds keys, is private).
+  for (const d of ["/etc/nox", "/etc/nox/overlay-dns", dir]) {
+    await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+    await Deno.chmod(d, 0o755);
+  }
+  await ensurePackages(runner, ["dnsmasq"]);
+  const upstream = (await pathExists("/run/systemd/resolve/resolv.conf")) ? "/run/systemd/resolve/resolv.conf" : "/etc/resolv.conf";
+  const hostsChanged = await writeIfChanged(`${dir}/hosts`, renderHosts(cfg, leases), 0o644);
+  const confChanged = await writeIfChanged(`${dir}/dnsmasq.conf`, renderDnsmasq(cfg, dir, upstream), 0o644);
+  const unitChanged = await sd.writeUnit(unit, renderDnsUnit(cfg.name, dir));
+  if (unitChanged) await sd.daemonReload();
+  await sd.systemctl("enable", unit).catch(() => {});
+  const active = (await runner.run("systemctl", ["is-active", unit], { allowFailure: true })).stdout.trim() === "active";
+  if (!active || confChanged || unitChanged) await sd.systemctl("restart", unit);
+  else if (hostsChanged) await sd.systemctl("reload", unit);
+  return (await runner.run("systemctl", ["is-active", unit], { allowFailure: true })).stdout.trim() === "active";
+}
+
 const JoinArgs = z.object({
   address: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}$/).nullish()
     .describe("This host's address other members reach it on (default: the source of its default route)"),
@@ -186,11 +227,16 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.05.1",
+  version: "2026.11.05.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
       description: "First version",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "apply runs the network's resolver (dnsmasq) on the gateway; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -220,6 +266,7 @@ export const behavior = {
         if (pkgs.length) ctx.logger.info("Installed {pkgs}", { pkgs: pkgs.join(" ") });
         const key = keyPath(g.network);
         if (args.rotate || !(await pathExists(key))) {
+          await Deno.mkdir("/etc/nox", { recursive: true, mode: 0o755 });
           await Deno.mkdir("/etc/nox/wg", { recursive: true, mode: 0o700 });
           const priv = (await runner.run("wg", ["genkey"])).stdout.trim();
           await writeFileAtomic(key, priv + "\n", 0o600);
@@ -230,7 +277,7 @@ export const behavior = {
         // Publish first so apply (here and on the other members) sees this host.
         const prev = (await ctx.readResource("member")) as Member | null;
         await ctx.writeResource("member", "member", {
-          ...(prev ?? { vms: [], peers: [], up: false, appliedAt: new Date().toISOString() }),
+          ...(prev ?? { vms: [], peers: [], up: false, dns: false, appliedAt: new Date().toISOString() }),
           network: g.network,
           worker: g.worker,
           hostname: Deno.hostname(),
@@ -265,6 +312,9 @@ export const behavior = {
         if (local.length) throw new Error(`${local.map((l) => l.vm).join(", ")} still run here on ${g.network}; move or delete them first`);
         const dir = overlayDir(g.dataDir, g.network);
         const sd = new Systemd(runner);
+        await sd.systemctl("disable", "--now", dnsUnitOf(g.network)).catch(() => {});
+        if (await sd.removeUnitPath(dnsUnitOf(g.network))) await sd.daemonReload();
+        await Deno.remove(dnsDir(g.network), { recursive: true }).catch(() => {});
         await sd.systemctl("disable", unitOf(g.network)).catch(() => {});
         if (await sd.removeUnitPath(unitOf(g.network))) await sd.daemonReload();
         const cfg = await networkConfig(ctx).catch(() => null);

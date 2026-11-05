@@ -19,7 +19,8 @@ const GlobalArgsSchema = z.object({
   port: z.number().int().min(1024).max(65535).default(51820).describe("WireGuard UDP port on every member host"),
   mtu: z.number().int().min(1280).max(1500).default(1420).describe("Guest MTU"),
   internet: z.boolean().default(true).describe("VMs may reach the outside, NAT'd through their host"),
-  nameservers: z.array(z.string()).default(["1.1.1.1", "9.9.9.9"]).describe("DNS servers handed to guests"),
+  nameservers: z.array(z.string()).default(["1.1.1.1", "9.9.9.9"]).describe("DNS servers handed to guests when dns is off"),
+  dns: z.boolean().default(true).describe("Member hosts answer <vm>.<domain> (and <vm>) on the gateway, forwarding the rest; guests use it"),
   reserved: z.array(z.string()).default([]).describe("Addresses never handed to VMs (e.g. for load balancer VIPs)"),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
@@ -84,6 +85,7 @@ async function snapshot(ctx: Ctx): Promise<{ name: string }> {
     mtu: g.mtu,
     internet: g.internet,
     nameservers: g.nameservers,
+    dns: g.dns,
     gateway,
     prefix: cidr.prefix,
     reserved: g.reserved,
@@ -104,12 +106,17 @@ const ReleaseArgs = z.object({ vm: ResourceName });
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/overlay",
-  version: "2026.11.05.1",
+  version: "2026.11.05.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
       toVersion: "2026.11.05.1",
       description: "First version",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "Adds dns (default on): guests resolve <vm>.<domain> through the gateway",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -178,7 +185,8 @@ export const behavior = {
           ip,
           prefix: parseCidr(g.subnet).prefix,
           gateway,
-          nameservers: g.nameservers,
+          // With DNS on, guests ask the gateway: each member host answers for the domain and forwards the rest.
+          nameservers: g.dns ? [gateway] : g.nameservers,
           mtu: g.mtu,
           isolated: true,
           tags: args.tags,

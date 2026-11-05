@@ -2,7 +2,7 @@ import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/asse
 import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
 import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
-import { checkOverlaySubnet, renderFirewall, renderUp as renderOverlayUp, renderWgConf } from "./_lib/overlay.ts";
+import { checkOverlaySubnet, renderDnsmasq, renderDnsUnit, renderFirewall, renderHosts, renderUp as renderOverlayUp, renderWgConf } from "./_lib/overlay.ts";
 import { parseWgDump } from "./overlay-member.ts";
 import { healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
@@ -433,7 +433,7 @@ Deno.test("vm: the nox-agent install script's text isn't part of the config hash
   assert(a.hash !== b.hash, "other user-data still counts");
 });
 
-const OV = { name: "lab", domain: "lab.nox", subnet: "10.250.0.0/16", port: 51820, mtu: 1420, internet: true, nameservers: ["1.1.1.1"] };
+const OV = { name: "lab", domain: "lab.nox", subnet: "10.250.0.0/16", port: 51820, mtu: 1420, internet: true, nameservers: ["1.1.1.1"], dns: true };
 
 Deno.test("overlay: subnets", () => {
   assertEquals(checkOverlaySubnet("10.250.0.0/16").prefix, 16);
@@ -501,4 +501,19 @@ Deno.test("vm: overlay NICs are isolated on the bridge and carry their MTU", asy
   assertEquals(nc.ethernets.eth0.addresses, ["10.250.0.11/16"]);
   const plain = await buildPlan("a", { ...g, nics: [{ ...g.nics[0], isolated: undefined, mtu: undefined }] }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
   assert(!plain.preStart.includes("isolated"), "local networks are unchanged");
+});
+
+Deno.test("overlay: DNS answers <vm>.<domain> and <vm> on the gateway only", () => {
+  const h = renderHosts(OV, [{ vm: "web1", ip: "10.250.0.11" }, { vm: "db1", ip: "10.250.0.20" }]);
+  assert(h.includes("10.250.0.1 gateway.lab.nox"));
+  assert(h.includes("10.250.0.20 db1.lab.nox db1\n10.250.0.11 web1.lab.nox web1"), "sorted, FQDN and short name");
+  const c = renderDnsmasq(OV, "/d", "/run/systemd/resolve/resolv.conf");
+  for (const want of ["interface=br-lab", "bind-interfaces", "listen-address=10.250.0.1", "no-dhcp-interface=br-lab", "local=/lab.nox/", "addn-hosts=/d/hosts", "no-hosts"]) {
+    assert(c.includes(want), want);
+  }
+  assert(!/dhcp-range/.test(c), "DNS only");
+  const other = renderDnsmasq({ ...OV, domain: "corp.example" }, "/d", "/etc/resolv.conf");
+  assert(other.includes("local=/corp.example/") && other.includes("domain=corp.example"), "the domain is configurable");
+  const u = renderDnsUnit("lab", "/d");
+  assert(u.includes("Requires=nox-overlay-lab.service") && u.includes("ExecReload=/bin/kill -HUP $MAINPID"));
 });

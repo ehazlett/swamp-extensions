@@ -24,6 +24,8 @@ export const DEBIAN_PACKAGES: Record<string, string> = {
   "ssh-agent": "openssh-client",
   "ssh-add": "openssh-client",
   wg: "wireguard-tools",
+  // dnsmasq-base: the binary only (the dnsmasq package also starts a system-wide resolver on :53).
+  dnsmasq: "dnsmasq-base",
   bridge: "iproute2",
   systemctl: "systemd",
   journalctl: "systemd",

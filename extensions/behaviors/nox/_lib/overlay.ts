@@ -30,7 +30,8 @@ export const OverlayConfigSchema = z.object({
   port: z.number().int().min(1024).max(65535).describe("WireGuard UDP port on every member host"),
   mtu: z.number().int().min(1280).max(1500).describe("Guest MTU (WireGuard adds up to 80 bytes)"),
   internet: z.boolean().describe("VMs may reach the outside (NAT through their host)"),
-  nameservers: z.array(z.string()).describe("DNS servers handed to guests"),
+  nameservers: z.array(z.string()).describe("DNS servers handed to guests when dns is off"),
+  dns: z.boolean().describe("Each member host answers <vm>.<domain> (and <vm>) on the gateway; guests use it"),
 });
 export type OverlayConfig = z.infer<typeof OverlayConfigSchema>;
 
@@ -46,6 +47,7 @@ export const bridgeOf = (net: string) => `br-${net}`;
 export const wgOf = (net: string) => `wg-${net}`;
 export const tableOf = (net: string) => `nox_ov_${net}`;
 export const unitOf = (net: string) => `nox-overlay-${net}.service`;
+export const dnsUnitOf = (net: string) => `nox-overlay-${net}-dns.service`;
 /** The network's behavior name (one per network). */
 export const overlayBehavior = (net: string) => `overlay-${net}`;
 /** A member's behavior name (one per network × host). */
@@ -55,6 +57,12 @@ export const memberBehavior = (net: string, worker: string) => `overlay-${net}-$
 export function overlayDir(dataDir: string, net: string): string {
   return `${layout(dataDir).root}/overlays/${net}`;
 }
+/**
+ * The resolver's files (config, records): nothing secret, and readable by the
+ * unprivileged user dnsmasq drops to (the network's dir is root-only: it holds
+ * the WireGuard config).
+ */
+export const dnsDir = (net: string) => `/etc/nox/overlay-dns/${net}`;
 /** WireGuard private key (never leaves the host). */
 export const keyPath = (net: string) => `/etc/nox/wg/${net}.key`;
 
@@ -178,6 +186,59 @@ Before=multi-user.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=${dir}/up.sh
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+
+/** The records a member's resolver serves: `<ip> <vm>.<domain> <vm>` per lease, plus the gateway. */
+export function renderHosts(cfg: OverlayConfig, leases: { vm: string; ip: string }[]): string {
+  const lines = [`# Managed by @ehazlett/nox — do not edit. ${cfg.name} (${cfg.domain})`, `${gatewayOf(cfg.subnet)} gateway.${cfg.domain}`];
+  for (const l of [...leases].sort((a, b) => a.vm.localeCompare(b.vm))) lines.push(`${l.ip} ${l.vm}.${cfg.domain} ${l.vm}`);
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * dnsmasq for one network on one host: DNS only (no DHCP), bound to the
+ * gateway on the network's bridge, authoritative for the domain from the
+ * hosts file, everything else forwarded to the host's upstream resolvers.
+ */
+export function renderDnsmasq(cfg: OverlayConfig, dir: string, upstream: string): string {
+  const br = bridgeOf(cfg.name);
+  return `# Managed by @ehazlett/nox — do not edit. DNS for overlay ${cfg.name}.
+interface=${br}
+bind-interfaces
+listen-address=${gatewayOf(cfg.subnet)}
+except-interface=lo
+port=53
+no-dhcp-interface=${br}
+no-hosts
+addn-hosts=${dir}/hosts
+domain=${cfg.domain}
+local=/${cfg.domain}/
+resolv-file=${upstream}
+cache-size=1000
+user=nobody
+group=nogroup
+log-facility=-
+`;
+}
+
+/** systemd unit for the network's resolver on this host (needs the bridge, so it follows the network's unit). */
+export function renderDnsUnit(net: string, dir: string): string {
+  return `# Managed by @ehazlett/nox — do not edit.
+[Unit]
+Description=nox overlay network ${net} DNS
+After=${unitOf(net)}
+Requires=${unitOf(net)}
+PartOf=${unitOf(net)}
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --pid-file= --conf-file=${dir}/dnsmasq.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
