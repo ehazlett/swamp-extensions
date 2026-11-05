@@ -68,6 +68,7 @@ Deno.test("up script: firewall first, anycast gateway, proxy ARP, local /32s", (
   assert(up.includes("ip route replace 10.250.0.0/16 dev rzw-lab"));
   assert(up.includes('keep="10.250.0.11/32"'));
   assert(up.includes("wg syncconf rzw-lab") && up.includes("/etc/rhizome/wg/lab.key"));
+  assert(up.includes("mktemp /etc/wireguard/.rhizome-lab."), "wg's AppArmor profile only allows /etc/wireguard");
 });
 
 Deno.test("wg dump handshake ages", () => {

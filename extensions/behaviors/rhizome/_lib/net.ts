@@ -146,7 +146,9 @@ ip addr replace ${gw}/32 dev ${br}
 sysctl -qw net.ipv4.conf.${br}.proxy_arp=1 net.ipv4.conf.${br}.proxy_arp_pvlan=1
 ip link set dev ${br} up
 ip link show dev ${wg} >/dev/null 2>&1 || ip link add dev ${wg} type wireguard
-conf=$(mktemp /run/rhizome-wg-${cfg.name}.XXXXXX)
+# Under /etc/wireguard: distros with an AppArmor profile for wg (e.g. Ubuntu 26.04) only let it read there.
+install -d -m 0700 /etc/wireguard
+conf=$(mktemp /etc/wireguard/.rhizome-${cfg.name}.XXXXXX)
 trap 'rm -f "$conf"' EXIT
 { printf '[Interface]\nPrivateKey = %s\n' "$(cat ${keyPath(cfg.name)})"; cat ${dir}/wg.conf; } > "$conf"
 wg syncconf ${wg} "$conf"
