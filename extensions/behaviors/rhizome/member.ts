@@ -65,6 +65,8 @@ const MemberSchema = z.object({
   /** This host's resolver for the network is running. */
   dns: z.boolean(),
   appliedAt: z.string(),
+  /** When up/dns/handshake ages were last read (apply or sync); a handshake happened checkedAt − age. */
+  checkedAt: z.string().optional(),
 });
 type Member = z.infer<typeof MemberSchema>;
 
@@ -129,6 +131,23 @@ async function underlayAddress(runner: Runner, given: string | null | undefined)
   return m[1];
 }
 
+/**
+ * Another rhizome network on this host already listening on `port`, or null.
+ * Reads the other networks' WireGuard configs under `stateDir`. Exported for tests.
+ */
+export async function portTakenBy(stateDir: string, net: string, port: number): Promise<string | null> {
+  try {
+    for await (const e of Deno.readDir(stateDir)) {
+      if (!e.isDirectory || e.name === net) continue;
+      const conf = await Deno.readTextFile(`${netDir(stateDir, e.name)}/wg.conf`).catch(() => "");
+      if (new RegExp(`^ListenPort\\s*=\\s*${port}\\s*$`, "m").test(conf)) return e.name;
+    }
+  } catch (e) {
+    if (!(e instanceof Deno.errors.NotFound)) throw e;
+  }
+  return null;
+}
+
 /** `wg show <if> dump` → handshake age per public key. Exported for tests. */
 export function parseWgDump(out: string, now = Date.now()): Map<string, number | null> {
   const ages = new Map<string, number | null>();
@@ -183,6 +202,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     up: true,
     dns,
     appliedAt: new Date().toISOString(),
+    checkedAt: new Date().toISOString(),
   };
   ctx.logger.info("{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s)", {
     net: g.network,
@@ -235,11 +255,16 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.05.1",
+  version: "2026.11.05.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
       description: "First version (moved from @ehazlett/nox/overlay-member)",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "Member data records checkedAt; sync also reports DNS; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -265,6 +290,10 @@ export const behavior = {
           throw new Error(`name the behavior rhizome-${g.network}-${g.worker} (got ${ctx.definition.name})`);
         }
         const cfg = await networkConfig(ctx);
+        const clash = await portTakenBy(g.stateDir, g.network, cfg.port);
+        if (clash) {
+          throw new Error(`network ${clash} already uses UDP ${cfg.port} on ${g.worker}; give ${g.network} another port (rhizome-create port=…)`);
+        }
         const pkgs = await ensurePackages(runner, ["wg", "bridge", "nft"]);
         if (pkgs.length) ctx.logger.info("Installed {pkgs}", { pkgs: pkgs.join(" ") });
         const key = keyPath(g.network);
@@ -345,7 +374,8 @@ export const behavior = {
         const members = await membersOf(ctx);
         const byWorker = new Map(members.map((m) => [m.worker, m]));
         const peers = me.peers.map((p) => ({ ...p, handshakeAgeSeconds: ages.get(byWorker.get(p.worker)?.publicKey ?? "") ?? null }));
-        return { dataHandles: [await ctx.writeResource("member", "member", { ...me, up, peers })] };
+        const dns = (await runner.run("systemctl", ["is-active", dnsUnitOf(g.network)], { allowFailure: true })).stdout.trim() === "active";
+        return { dataHandles: [await ctx.writeResource("member", "member", { ...me, up, dns, peers, checkedAt: new Date().toISOString() })] };
       },
     },
   },

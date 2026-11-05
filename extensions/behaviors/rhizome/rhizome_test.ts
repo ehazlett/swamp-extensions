@@ -10,7 +10,7 @@ import {
   renderWgConf,
 } from "./_lib/net.ts";
 import { checkRules, compileRules, parsePorts } from "./_lib/rules.ts";
-import { parseWgDump } from "./member.ts";
+import { parseWgDump, portTakenBy } from "./member.ts";
 import { behavior as network } from "./network.ts";
 import { behavior as member } from "./member.ts";
 
@@ -128,4 +128,18 @@ Deno.test("rules: compile to tag sets and accept lines ahead of the drop", () =>
   const fw = renderFirewall(NET, c.rules, c.sets);
   assert(fw.indexOf("set tag_web") < fw.indexOf("chain forward"));
   assert(fw.indexOf("tcp dport { 5432 } accept") < fw.indexOf('counter drop comment "default deny"'));
+});
+
+Deno.test("join refuses a WireGuard port another network on the host listens on", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    assertEquals(await portTakenBy(`${dir}/missing`, "edge", 51820), null);
+    await Deno.mkdir(`${dir}/lab`);
+    await Deno.writeTextFile(`${dir}/lab/wg.conf`, renderWgConf(51820, []));
+    assertEquals(await portTakenBy(dir, "edge", 51820), "lab");
+    assertEquals(await portTakenBy(dir, "edge", 51821), null);
+    assertEquals(await portTakenBy(dir, "lab", 51820), null, "its own config isn't a clash");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
