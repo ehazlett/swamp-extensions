@@ -124,7 +124,8 @@ async function membersOf(ctx: Ctx): Promise<Member[]> {
 
 /** This host's underlay address: the one given, or the source of its default route. */
 async function underlayAddress(runner: Runner, given: string | null | undefined): Promise<string> {
-  if (given) return given;
+  // An endpoint from another network (host:port) works too: its port is that network's, not this one's.
+  if (given) return given.replace(/:\d+$/, "");
   const out = (await runner.run("ip", ["-4", "route", "get", "1.1.1.1"])).stdout;
   const m = /\bsrc (\d+\.\d+\.\d+\.\d+)/.exec(out);
   if (!m) throw new Error("couldn't work out this host's address; pass address");
@@ -275,15 +276,15 @@ async function applyDns(runner: Runner, sd: Systemd, cfg: NetConfig, leases: Lea
 }
 
 const JoinArgs = z.object({
-  address: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}$/).nullish()
-    .describe("This host's address other members reach it on (default: the source of its default route)"),
+  address: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?$/).nullish()
+    .describe("This host's address other members reach it on (default: the source of its default route); a port, as in another network's endpoint, is ignored"),
   rotate: z.boolean().default(false).describe("Make a new WireGuard key (peers pick it up on their next apply)"),
 });
 
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.05.3",
+  version: "2026.11.05.4",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -298,6 +299,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.3",
       description: "Adds checkPort; refuses a port anything else on the host uses; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.4",
+      description: "join accepts an address with a port (another network's endpoint) and drops the port; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
