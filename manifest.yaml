@@ -18,6 +18,7 @@ workflows:
   - console-agent.yaml
   - create-vm.yaml
   - delete-vm.yaml
+  - host-add.yaml
   - host-configure.yaml
   - host-upgrade.yaml
   - migrate-vm.yaml
