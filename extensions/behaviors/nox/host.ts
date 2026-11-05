@@ -10,9 +10,12 @@ import { z } from "npm:zod@4";
 import { commandExists, denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
 import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
 import {
+  ARTIFACT_ROOT,
   chPaths,
   CLOUD_HYPERVISOR,
   compareVersions,
+  DEFAULT_CH_VERSION,
+  DEFAULT_FW_TAG,
   FIRMWARE_RELEASES,
   firmwarePath,
   hostArch,
@@ -441,6 +444,54 @@ async function installComponents(runner: Runner, ch: string, fwTag: string): Pro
   return changed;
 }
 
+/**
+ * What a host still needs: its selected versions plus every version a VM
+ * config on it uses (configs from before versions were recorded ran the
+ * defaults; an override binary or firmware pins nothing). Exported for tests.
+ */
+export function inUse(
+  selected: { ch: string; fw: string },
+  configs: { chVersion?: string | null; firmwareTag?: string | null }[],
+): { ch: Set<string>; fw: Set<string> } {
+  const ch = new Set([selected.ch]), fw = new Set([selected.fw]);
+  for (const c of configs) {
+    if (c.chVersion !== null) ch.add(c.chVersion ?? DEFAULT_CH_VERSION);
+    if (c.firmwareTag !== null) fw.add(c.firmwareTag ?? DEFAULT_FW_TAG);
+  }
+  return { ch, fw };
+}
+
+/** Remove cloud-hypervisor versions and firmware builds nothing on the host uses; returns what went (or would). */
+async function pruneComponents(ctx: Ctx, dryRun: boolean): Promise<string[]> {
+  const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+  const configs: { chVersion?: string | null; firmwareTag?: string | null }[] = [];
+  const vmsDir = layout(ctx.globalArgs.dataDir).vms;
+  try {
+    for await (const e of Deno.readDir(vmsDir)) {
+      if (!e.isDirectory) continue;
+      try {
+        configs.push(JSON.parse(await Deno.readTextFile(`${vmsDir}/${e.name}/vm-config.json`)));
+      } catch (err) {
+        // A VM dir without a readable config: don't guess what it needs, keep everything.
+        if (!(err instanceof Deno.errors.NotFound)) throw new Error(`can't read ${vmsDir}/${e.name}/vm-config.json; not pruning`);
+      }
+    }
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  const keep = inUse({ ch: cfg.cloudHypervisorVersion, fw: cfg.firmwareTag }, configs);
+  const gone: string[] = [];
+  for (const [kind, set] of [["cloud-hypervisor", keep.ch], ["firmware", keep.fw]] as const) {
+    for (const v of await installedVersions(kind)) {
+      if (set.has(v)) continue;
+      const dir = `${ARTIFACT_ROOT}/${kind}/${v}`;
+      if (!dryRun) await Deno.remove(dir, { recursive: true });
+      gone.push(`${kind} ${v}`);
+    }
+  }
+  return gone;
+}
+
 /** Make the storage dir and check it can hold VM files. */
 async function prepareStorage(runner: Runner, dir: string): Promise<void> {
   const S = layout(dir);
@@ -483,7 +534,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.04.5",
+  version: "2026.11.04.6",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -517,6 +568,11 @@ export const behavior = {
     {
       toVersion: "2026.11.04.5",
       description: "configure also sets CPU/memory oversubscription ratios (host data gains capacity); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.6",
+      description: "Adds the prune method (removes unused cloud-hypervisor/firmware); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -609,6 +665,17 @@ export const behavior = {
         // The unit restarts at once; give it a moment so a crash loop shows here.
         await new Promise((r) => setTimeout(r, 2000));
         if (!(await agentActive(runner))) throw new Error("nox-console-agent did not stay up; see journalctl -u nox-console-agent");
+        return await run(ctx, null);
+      },
+    },
+    prune: {
+      description:
+        "Remove cloud-hypervisor versions and firmware builds that neither the host's selection nor any VM config on it uses (after an upgrade and its re-apply). A VM still running an old binary keeps running.",
+      arguments: z.object({ dryRun: z.boolean().default(false).describe("Only report what would be removed") }),
+      execute: async (args: { dryRun: boolean }, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const gone = await pruneComponents(ctx, args.dryRun);
+        ctx.logger.info(args.dryRun ? "Would remove: {gone}" : "Removed: {gone}", { gone: gone.join(", ") || "nothing (all in use)" });
         return await run(ctx, null);
       },
     },

@@ -2,7 +2,7 @@ import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/asse
 import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
 import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderUserData } from "./_lib/cloudinit.ts";
-import { healthIssues, isDrift } from "./host.ts";
+import { healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
 import { CLOUD_HYPERVISOR, compareVersions, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, LATEST_CH_VERSION } from "./_lib/artifacts.ts";
@@ -397,4 +397,36 @@ Deno.test("hostconfig: oversubscription ratios", async () => {
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test("host: prune keeps the selection and whatever VM configs use", () => {
+  const k = inUse({ ch: "v54.0", fw: "fw-b" }, [
+    { chVersion: "v54.0", firmwareTag: "fw-b" },
+    { chVersion: "v53.0", firmwareTag: "fw-b" }, // a VM whose re-apply failed
+    {}, // config from before versions were recorded: the defaults
+    { chVersion: null, firmwareTag: null }, // override binary/firmware: pins nothing
+  ]);
+  assertEquals([...k.ch].sort(), ["v52.0", "v53.0", "v54.0"]);
+  assertEquals([...k.fw].sort(), [DEFAULT_FW_TAG, "fw-b"].sort());
+  const empty = inUse({ ch: "v54.0", fw: "fw-b" }, []);
+  assertEquals([...empty.ch], ["v54.0"]);
+});
+
+Deno.test("vm: the nox-agent install script's text isn't part of the config hash", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const a = await buildPlan("a", g, "a-1", "x86_64", sel);
+  assert(renderUserData(a.cloudInit).includes("nox-agent"), "the seed still installs the agent");
+  const b = await buildPlan("a", { ...g, cloudInit: { ...g.cloudInit, runcmd: ["echo hi"] } }, "a-1", "x86_64", sel);
+  assert(a.hash !== b.hash, "other user-data still counts");
 });

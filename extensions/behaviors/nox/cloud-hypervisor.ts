@@ -337,7 +337,11 @@ export async function buildPlan(
     preStart,
     postStop,
     meta: renderMetaData(cloudInit),
-    user: renderUserData(cloudInit),
+    // The nox-agent install only runs at first boot, so its script's text can't change a running
+    // VM: hash whether the VM gets the agent, not the script (else every launcher change would
+    // mark every VM "restart required" for nothing).
+    user: renderUserData({ ...cloudInit, noxAgent: false }),
+    noxAgent: !!cloudInit.noxAgent,
     net: renderNetworkConfig(guestNics),
   }));
   return {
@@ -986,7 +990,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.11",
+  version: "2026.11.04.12",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1028,6 +1032,11 @@ export const behavior = {
     {
       toVersion: "2026.11.04.11",
       description: "sync stages nox-agent updates; new VMs get the agent launcher (apply on boot, roll back); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.12",
+      description: "The config hash no longer includes the nox-agent install script's text (one-time hash change); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
