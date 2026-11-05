@@ -71,4 +71,26 @@ jobs:
           behaviorType: "@ehazlett/nox/host"
           behaviorName: ${{ self.h.modelName }}
           methodName: sync
+  - name: rhizome
+    description: Refresh each rhizome member's status (bridge, WireGuard handshakes) for the UI
+    dependsOn:
+      - job: hosts
+        condition: { type: completed }
+    steps:
+      - name: ${{ "rz-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
+        description: Refresh the member's link status
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
+          methodName: sync
+          globalArgs:
+            network: ${{ self.m.attributes.network }}
+            worker: ${{ self.m.attributes.worker }}
 version: 1
