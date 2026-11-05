@@ -244,7 +244,7 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/network",
-  version: "2026.11.05.2",
+  version: "2026.11.05.3",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -261,6 +261,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.2",
       description: "The gateway bridge gets the same MAC on every host with the subnet (migrated VMs keep their ARP entry); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.3",
+      description: "ensure re-runs up.sh in place on a running network instead of restarting its unit (which deleted the bridge and cut VMs off); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -299,8 +304,12 @@ export const behavior = {
         const d = await sd.writeUnit(`${unit}.d/10-scripts.conf`, renderNetDropIn(c.dir));
         if (t || d) await sd.daemonReload();
         await sd.systemctl("enable", "--quiet", unit);
-        // Re-run up.sh when config changed; otherwise just make sure it is up.
-        await sd.systemctl(changed || t || d ? "restart" : "start", unit);
+        // Never restart a running network's unit: its stop (down.sh) deletes the bridge, which cuts
+        // every VM on it off (their taps lose their master). up.sh only adds what's missing, so a
+        // changed config is applied by re-running it in place.
+        const active = (await runner.run("systemctl", ["is-active", "--quiet", unit], { allowFailure: true })).code === 0;
+        if (!active) await sd.systemctl("start", unit);
+        else if (changed || t || d) await runner.run(`${c.dir}/up.sh`, []);
         ctx.logger.info("Network {name}: {bridge} {gw}/{prefix} nat={nat}", {
           name: c.name,
           bridge: c.bridge,
