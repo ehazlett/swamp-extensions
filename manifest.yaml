@@ -26,6 +26,7 @@ workflows:
   - host-update.yaml
   - host-upgrade.yaml
   - migrate-vm.yaml
+  - migrate-vm-nat.yaml
   - ssh-key.yaml
   - vm-action.yaml
   - vm-keys.yaml

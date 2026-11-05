@@ -19,7 +19,7 @@ import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName 
 import { chPaths, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { readHostConfig } from "./_lib/hostconfig.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
-import { agentCheckAndStage, agentRun } from "./_lib/noxagent.ts";
+import { agentCheckAndStage, agentRequest, agentRun, agentSetIp } from "./_lib/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import {
   emptyMigration,
@@ -729,7 +729,12 @@ async function doStart(ctx: Ctx, args: z.infer<typeof StartArgs>): Promise<VmDat
 const MigrateInArgs = z.object({
   export: ExportSchema.describe("migrateExport's record from the source (${{ steps.export.outputs.export }})"),
   worker: z.string().min(1).describe("This host's worker name (the VM's new worker)"),
-  endpoint: z.string().min(1).describe("An address of this host the source can reach (a rhizome member endpoint; any port is dropped)"),
+  endpoint: z.string().nullish().describe(
+    "An address of this host the source can reach (a rhizome member endpoint; any port is dropped). Without it, this host's address on its route to the source.",
+  ),
+  nics: z.array(NicSchema).nullish().describe(
+    "The VM's NICs here (a lease on this host's local network), replacing the source's; an address that changes is moved in the guest after the move (migrateSetIp)",
+  ),
 });
 const MigrateCleanupArgs = z.object({
   to: z.string().min(1).describe("Where the VM went (noted here, so a sync queued before the move leaves its record alone)"),
@@ -822,6 +827,13 @@ async function migrateExport(ctx: Ctx): Promise<Migration> {
     disks.push({ path, sizeBytes: st.size, allocatedBytes: (st.blocks ?? 0) * 512 });
   }
   const source = (await specWorker(dir)) ?? ctx.globalArgs.worker ?? Deno.hostname();
+  const runner = ctx._runner ?? denoRunner;
+  let guestCaps: string[] = [];
+  if (await pathExists(`${dir}/vsock.sock`)) {
+    guestCaps = await agentRequest(`${dir}/vsock.sock`, { op: "hello" }, 5_000).then((h) => h.caps ?? []).catch(() => []);
+  }
+  const route = (await runner.run("ip", ["-4", "route", "get", "1.1.1.1"], { allowFailure: true })).stdout;
+  const sourceAddress = /\bsrc (\d+\.\d+\.\d+\.\d+)/.exec(route)?.[1] ?? null;
   const exp: Export = {
     source,
     spec,
@@ -831,6 +843,8 @@ async function migrateExport(ctx: Ctx): Promise<Migration> {
     chVersion: cfg.chVersion ?? null,
     firmwareTag: cfg.firmwareTag ?? null,
     disks,
+    guestCaps,
+    sourceAddress,
   };
   if (!exp.instanceId) throw new Error(`${dir}/instance-id is missing`);
   if (!exp.chVersion || !exp.firmwareTag) throw new Error("VMs with an override cloud-hypervisor binary or firmware can't move");
@@ -861,7 +875,19 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   }
   const ch = chPaths(exp.chVersion!);
   for (const p of [ch.vmm, ch.remote, MIGRATE_BIN]) if (!(await pathExists(p))) throw new Error(`${p} not found on this host`);
-  const spec = GlobalArgsSchema.parse({ ...exp.spec, worker: args.worker, dataDir: g0.dataDir });
+  const spec = GlobalArgsSchema.parse({ ...exp.spec, worker: args.worker, dataDir: g0.dataDir, ...(args.nics?.length ? { nics: args.nics } : {}) });
+  // Addresses that change on the way (a lease on this host's local network): the guest's nox-agent moves them after.
+  const before = GlobalArgsSchema.parse(exp.spec).nics;
+  const moves = spec.nics.flatMap((n, i) => {
+    const old = before[i]?.ip;
+    if (before[i] && before[i].mac !== n.mac) throw new Error(`NIC ${i}'s MAC would change (${before[i].mac} -> ${n.mac}); a running VM can't change it`);
+    return old && n.ip && old !== n.ip ? [{ old, new: n.ip, prefix: n.prefix ?? 24, gateway: n.gateway ?? "" }] : [];
+  });
+  if (moves.length && !exp.guestCaps.includes("setip")) {
+    throw new Error(
+      `${name} would get a new address here (${moves.map((m) => `${m.old} -> ${m.new}`).join(", ")}), but its nox-agent can't change it yet (the update applies at the guest's next reboot). Reboot it first, or move it to a host where its address is free.`,
+    );
+  }
   for (const n of spec.nics) {
     if ((await runner.run("ip", ["link", "show", "dev", n.bridge], { allowFailure: true })).code !== 0) {
       throw new Error(`bridge ${n.bridge} doesn't exist here; join this host to the VM's network first`);
@@ -876,6 +902,7 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   // The VM's identity, as on the source: same instance-id (cloud-init sees the same instance), console key, host key.
   await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
   await Deno.writeTextFile(`${dir}/${INCOMING_MARKER}`, `${exp.source}\n`);
+  await Deno.writeTextFile(`${dir}/${MIGRATE_DIR}/moves.json`, JSON.stringify(moves));
   await Deno.remove(`${dir}/${SPEC_FILE}`).catch(() => {});
   await Deno.writeTextFile(`${dir}/instance-id`, exp.instanceId + "\n");
   if (exp.consolePub) await writeIfChanged(`${dir}/${CONSOLE_PUB}`, exp.consolePub + "\n", 0o644);
@@ -931,7 +958,7 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
     ...emptyMigration("incoming"),
     source: exp.source,
     target: args.worker,
-    address: `${endpointHost(args.endpoint)}:${i.port}`,
+    address: `${await ownAddress(runner, args.endpoint, exp.sourceAddress)}:${i.port}`,
     fingerprint: i.fingerprint,
     token,
   };
@@ -957,6 +984,34 @@ async function streamed(ctx: Ctx, cmd: string, args: string[]): Promise<{ code: 
   }
   const { code } = await child.status;
   return { code, stdout: all, stderr: await errText };
+}
+
+/** An address of this host the source can reach: a given endpoint's host, else our source address toward it. */
+async function ownAddress(runner: Runner, endpoint: string | null | undefined, sourceAddress: string | null): Promise<string> {
+  if (endpoint) return endpointHost(endpoint);
+  if (!sourceAddress) throw new Error("no address to reach the source on (its export has none, and no endpoint was given)");
+  const r = (await runner.run("ip", ["-4", "route", "get", sourceAddress], { allowFailure: true })).stdout;
+  const src = /\bsrc (\d+\.\d+\.\d+\.\d+)/.exec(r)?.[1];
+  if (!src) throw new Error(`no route from this host to the source (${sourceAddress})`);
+  return src;
+}
+
+/** Target, after migrateFinish: move the guest's addresses that changed on the way (nox-agent setip). */
+async function migrateSetIp(ctx: Ctx): Promise<string[]> {
+  await requireHypervisorHost();
+  const dir = vmDirOf(ctx);
+  let moves: { old: string; new: string; prefix: number; gateway: string }[] = [];
+  try {
+    moves = JSON.parse(await Deno.readTextFile(`${dir}/${MIGRATE_DIR}/moves.json`));
+  } catch { /* none recorded: nothing changed */ }
+  const done: string[] = [];
+  for (const m of moves) {
+    const r = await agentSetIp(`${dir}/vsock.sock`, m);
+    if (!r.ok) throw new Error(`moved, but the guest didn't take its new address ${m.new} (still ${m.old}): ${r.error ?? "no answer"}`);
+    done.push(`${m.old} -> ${m.new}`);
+  }
+  await Deno.remove(`${dir}/${MIGRATE_DIR}`, { recursive: true }).catch(() => {});
+  return done;
 }
 
 /** Source: move the running VM to the target (nox-migrate send); returns once it runs there. */
@@ -1042,7 +1097,8 @@ async function migrateFinish(ctx: Ctx): Promise<VmData> {
   if (hash) await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
   const spec = GlobalArgsSchema.parse(JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)));
   await sup.setAutostart(h, spec.autostart);
-  await Deno.remove(`${dir}/${MIGRATE_DIR}`, { recursive: true }).catch(() => {});
+  // Keep .migrate/moves.json for migrateSetIp; the rest of it goes.
+  for (const f of ["token", "ready.json"]) await Deno.remove(`${dir}/${MIGRATE_DIR}/${f}`).catch(() => {});
   await Deno.remove(`${dir}/${INCOMING_MARKER}`);
   const data = await observe({ ...ctx, globalArgs: spec }, h, sup);
   ctx.logger.info("{name} now runs on {worker}", { name, worker: data.worker });
@@ -1350,7 +1406,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.05.1",
+  version: "2026.11.05.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1407,6 +1463,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.1",
       description: "Live migration methods (migrateExport/In/Out/Finish/Cleanup/Abort); the worker recorded in the host's spec wins over the definition's; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "Live migration of VMs on a host's local network: migrateIn takes the target's NICs, migrateSetIp moves a changed address in the guest; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1698,6 +1759,15 @@ export const behavior = {
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const data = await migrateFinish(ctx);
         return { dataHandles: [await ctx.writeResource("vm", "vm", data), await migrateRecord(ctx, { ...emptyMigration("finished"), target: data.worker })] };
+      },
+    },
+    migrateSetIp: {
+      description: "Live migration, on the target after migrateFinish: give the guest the address it got here, when it changed (nox-agent setip). A no-op otherwise.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        const done = await migrateSetIp(ctx);
+        ctx.logger.info(done.length ? "{name}'s address moved: {d}" : "{name} kept its address", { name: vmName(ctx), d: done.join(", ") });
+        return { dataHandles: [] };
       },
     },
     migrateCleanup: {

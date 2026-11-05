@@ -20,6 +20,16 @@ export interface AgentReply {
   staged?: string;
   /** trim: what fstrim reported. */
   output?: string;
+  /** hello: what the agent can do (newer agents): "trim", "setip". */
+  caps?: string[];
+}
+
+/** Move the guest's address (a VM that changed networks on migration). */
+export async function agentSetIp(
+  socket: string,
+  net: { old: string; new: string; prefix: number; gateway: string },
+): Promise<AgentReply> {
+  return await agentRequest(socket, { op: "setip", net }, 30_000);
 }
 
 /** Read one '\n'-terminated line (bounded). */

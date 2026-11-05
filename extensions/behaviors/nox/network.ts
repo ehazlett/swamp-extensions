@@ -67,6 +67,8 @@ type Ctx = {
 const AllocateArgs = z.object({
   vm: ResourceName.describe("VM name the lease is for"),
   ip: z.string().nullish().describe("Request a specific address (null/empty = next free)"),
+  preferIp: z.string().nullish().describe("Use this address if it's free here, else the next free one (a VM moving in keeps its address when it can)"),
+  mac: z.string().regex(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/).nullish().describe("Keep this MAC (a running VM moving in can't change its own)"),
 });
 const ReleaseArgs = z.object({ vm: ResourceName });
 const DeleteArgs = z.object({
@@ -233,13 +235,18 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/network",
-  version: "2026.11.04.1",
+  version: "2026.11.05.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
     {
       toVersion: "2026.11.04.1",
       description: "Changes up to this version only added arguments with defaults; no migration needed",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.1",
+      description: "allocate takes preferIp and mac (for VMs migrating in); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -311,6 +318,8 @@ export const behavior = {
           if (!inSubnet(cidr, args.ip)) throw new Error(`${args.ip} is not a host address in ${c.subnet}`);
           if (used.includes(args.ip)) throw new Error(`${args.ip} is already in use on ${c.name}`);
           ip = args.ip;
+        } else if (args.preferIp && inSubnet(cidr, args.preferIp) && !used.includes(args.preferIp)) {
+          ip = args.preferIp;
         } else {
           ip = allocateIp(cidr, used);
         }
@@ -318,7 +327,7 @@ export const behavior = {
           network: c.name,
           vm: args.vm,
           bridge: c.bridge,
-          mac: await macFor(`${c.name}/${args.vm}`),
+          mac: args.mac ?? await macFor(`${c.name}/${args.vm}`),
           ip,
           prefix: c.prefix,
           gateway: c.gateway,

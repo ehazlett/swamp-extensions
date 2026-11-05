@@ -27,6 +27,8 @@ export const ExportSchema = z.object({
   chVersion: z.string().nullable(),
   firmwareTag: z.string().nullable(),
   disks: z.array(z.object({ path: z.string(), sizeBytes: z.number(), allocatedBytes: z.number() })),
+  guestCaps: z.array(z.string()).default([]).describe("What the guest's nox-agent can do (setip: move its address)"),
+  sourceAddress: z.string().nullable().default(null).describe("The source's address on its default route (the target finds its own address toward it)"),
 });
 export type Export = z.infer<typeof ExportSchema>;
 
