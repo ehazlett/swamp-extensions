@@ -20,7 +20,7 @@ VM NICs) and keep their address wherever they run.
   the attachment's host).
 - **DNS.** Each member answers `<name>.<domain>` (and `<name>`) on the gateway
   and forwards everything else. Change the domain by re-running
-  `rhizome-create`.
+  `network-create`.
 
 ## Behaviors
 
@@ -33,21 +33,24 @@ VM NICs) and keep their address wherever they run.
 
 | Workflow | Does |
 |---|---|
-| `rhizome-create` | Create or update a network, then apply on every member |
-| `rhizome-join` | Join a host, then apply on every member |
-| `rhizome-apply` | Bring every member in line (after any change) |
-| `rhizome-leave` | Take a host off a network, then apply on the rest |
-| `rhizome-tag` | Set an attachment's tags, then apply |
-| `rhizome-rules` | Replace the allow rules, then apply |
-| `rhizome-delete` | Delete a network (refused while anything is attached): every host leaves, then its config and rules go |
+| `network-create` | Create or update a network, then apply on every member |
+| `network-join` | Join a host, then apply on every member |
+| `network-apply` | Bring every member in line (after any change) |
+| `network-leave` | Take a host off a network, then apply on the rest |
+| `network-tag` | Set an attachment's tags, then apply |
+| `network-rules` | Replace the allow rules, then apply |
+| `network-delete` | Delete a network (refused while anything is attached): every host leaves, then its config and rules go |
 
 To attach something: `network.allocate {name, host, tags}` returns a lease with
 the bridge, MAC, address, gateway, nameservers and MTU to configure it with
-(`isolated: true`: isolate its bridge port). Then run `rhizome-apply`.
-`network.release {name}` and `rhizome-apply` detach it.
+(`isolated: true`: isolate its bridge port). Then run `network-apply`.
+`network.release {name}` and `network-apply` detach it.
 
 ## Host requirements
 
 Debian/Ubuntu with root (the swamp worker). Missing tools are installed on
 join and apply: `wireguard-tools`, `nftables`, `iproute2`, `dnsmasq-base`.
-Members must reach each other on the network's UDP port.
+Members must reach each other on the network's UDP port, and it must be free
+on every member: each network needs its own, and none may be one something
+else uses (e.g. another WireGuard tunnel). Hosts check before using it and
+refuse with a message naming the port and host.

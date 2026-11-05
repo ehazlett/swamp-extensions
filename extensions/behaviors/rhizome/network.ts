@@ -263,7 +263,7 @@ export const behavior = {
       },
     },
     delete: {
-      description: "Forget the network (its config and rules). Refused while anything is attached or any host is still a member (rhizome-delete takes them off first).",
+      description: "Forget the network (its config and rules). Refused while anything is attached or any host is still a member (network-delete takes them off first).",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const net = ctx.globalArgs.name;
@@ -273,7 +273,7 @@ export const behavior = {
           `modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "${net}"`,
         )) as { attributes?: { worker?: string } }[];
         if (members.length) {
-          throw new Error(`${members.map((m) => m.attributes?.worker ?? "?").join(", ")} still joined to ${net}; take them off first (rhizome-leave)`);
+          throw new Error(`${members.map((m) => m.attributes?.worker ?? "?").join(", ")} still joined to ${net}; take them off first (network-leave)`);
         }
         await ctx.deleteResource("rules");
         await ctx.deleteResource("network");

@@ -1,5 +1,5 @@
 id: f3f9210d-fd2e-4d94-b6cf-e40687a5edd6
-name: rhizome-leave
+name: network-leave
 description: >-
   Take a host off a rhizome network (refused while anything on the network runs
   there), then apply on the remaining members.

@@ -10,7 +10,7 @@ import {
   renderWgConf,
 } from "./_lib/net.ts";
 import { checkRules, compileRules, parsePorts } from "./_lib/rules.ts";
-import { parseWgDump, portTakenBy } from "./member.ts";
+import { parseWgDump, portTakenBy, requireFreePort, withPort } from "./member.ts";
 import { behavior as network } from "./network.ts";
 import { behavior as member } from "./member.ts";
 
@@ -162,4 +162,27 @@ Deno.test("network delete refuses while anything is attached or joined, then for
   assertEquals(deleted, []);
   await del(ctx([], []));
   assertEquals(deleted, ["rules", "network"]);
+});
+
+Deno.test("a port any other listener holds is refused; our own interface up on it isn't", async () => {
+  const fake = (link: string, ours: string, ss: string) => ({
+    run: (cmd: string, args: string[]) => {
+      const out = cmd === "ip" ? link : cmd === "wg" ? ours : cmd === "ss" ? ss : "";
+      return Promise.resolve({ code: cmd === "ip" && !link ? 1 : 0, stdout: out, stderr: "" });
+    },
+  });
+  const g = { stateDir: "/nonexistent", network: "apps", worker: "hv1" };
+  const busy = "UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*\n";
+  // deno-lint-ignore no-explicit-any
+  const check = (r: any) => requireFreePort(r, g, 51820);
+  await assertRejects(() => check(fake("", "", busy)), Error, "UDP port 51820 is already in use on hv1 (by another WireGuard tunnel");
+  await assertRejects(() => check(fake("9: rzw-apps: <POINTOPOINT,NOARP> mtu 1420 state DOWN", "51820", busy)), Error, "already in use");
+  await check(fake("9: rzw-apps: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420", "51820", busy));
+  await check(fake("", "", ""));
+  await assertRejects(() => check(fake("", "", 'UNCONN 0 0 0.0.0.0:51820 0.0.0.0:* users:(("tailscaled",pid=9,fd=3))')), Error, "(by tailscaled). Pick another port for apps.");
+});
+
+Deno.test("endpoints take the network's port (a changed port applies in one pass)", () => {
+  assertEquals(withPort("10.89.1.3:51820", 51831), "10.89.1.3:51831");
+  assertEquals(withPort("10.89.1.3", 51831), "10.89.1.3:51831");
 });

@@ -1,5 +1,5 @@
 id: 5b8b48bb-5942-42c2-962d-5ca15267070f
-name: rhizome-tag
+name: network-tag
 description: >-
   Set an attachment's (e.g. a VM's) firewall tags on its rhizome network (replacing them), then apply
   on every member host so the rules that name those tags cover it.

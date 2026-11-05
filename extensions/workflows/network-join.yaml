@@ -1,5 +1,5 @@
 id: 51ef218d-7640-4cce-8bbc-fd38f64c71e2
-name: rhizome-join
+name: network-join
 description: >-
   Join a host to a rhizome network (its WireGuard key stays on the host), then
   apply on every member so they all peer with it.

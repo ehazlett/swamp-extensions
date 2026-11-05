@@ -99,7 +99,7 @@ async function networkConfig(ctx: Ctx): Promise<NetConfig> {
   const net = ctx.globalArgs.network;
   const recs = await ctx.readModelData(networkBehavior(net), "network");
   const a = recs[0]?.attributes as NetConfig | undefined;
-  if (!a?.subnet) throw new Error(`network ${net} doesn't exist; create it first (rhizome-create)`);
+  if (!a?.subnet) throw new Error(`network ${net} doesn't exist; create it first (network-create)`);
   return a;
 }
 
@@ -148,6 +148,32 @@ export async function portTakenBy(stateDir: string, net: string, port: number): 
   return null;
 }
 
+/**
+ * Refuse a WireGuard port something else on this host already listens on:
+ * another rhizome network, or anything else (e.g. another WireGuard tunnel),
+ * which would otherwise fail later as "Address already in use".
+ */
+export async function requireFreePort(runner: Runner, g: { stateDir: string; network: string; worker: string }, port: number): Promise<void> {
+  const other = await portTakenBy(g.stateDir, g.network, port);
+  if (other) throw new Error(`UDP port ${port} is already in use on ${g.worker} by network ${other}. Pick another port for ${g.network}.`);
+  // Our own interface, up on this port, is the listener we'd see: that's fine.
+  const link = await runner.run("ip", ["-o", "link", "show", "dev", wgOf(g.network)], { allowFailure: true });
+  if (link.code === 0 && /[<,]UP[,>]/.test(link.stdout)) {
+    const ours = (await runner.run("wg", ["show", wgOf(g.network), "listen-port"], { allowFailure: true })).stdout.trim();
+    if (ours === String(port)) return;
+  }
+  const ss = await runner.run("ss", ["-Hlunp", `sport = :${port}`], { allowFailure: true });
+  if (ss.code === 0 && ss.stdout.trim()) {
+    // A process shows as users:(("name",pid=…)); a kernel socket (e.g. a WireGuard interface) shows none.
+    const proc = /users:\(\("([^"]+)"/.exec(ss.stdout)?.[1];
+    const by = proc ? `by ${proc}` : "by another WireGuard tunnel or kernel socket";
+    throw new Error(`UDP port ${port} is already in use on ${g.worker} (${by}). Pick another port for ${g.network}.`);
+  }
+}
+
+/** `addr:port` with the network's port. Exported for tests. */
+export const withPort = (endpoint: string, port: number) => `${endpoint.replace(/:\d+$/, "")}:${port}`;
+
 /** `wg show <if> dump` → handshake age per public key. Exported for tests. */
 export function parseWgDump(out: string, now = Date.now()): Map<string, number | null> {
   const ages = new Map<string, number | null>();
@@ -164,11 +190,12 @@ export function parseWgDump(out: string, now = Date.now()): Map<string, number |
 async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promise<Member> {
   const g = ctx.globalArgs;
   const me = (await ctx.readResource("member")) as Member | null;
-  if (!me && !endpointOverride) throw new Error(`${g.worker} hasn't joined ${g.network}; run rhizome-join`);
+  if (!me && !endpointOverride) throw new Error(`${g.worker} hasn't joined ${g.network}; run network-join`);
   if (!endpointOverride) requireOwnHost(me, g.worker);
   const cfg = await networkConfig(ctx);
   const leases = await leasesOf(ctx);
   const members = (await membersOf(ctx)).filter((m) => m.worker !== g.worker);
+  await requireFreePort(runner, g, cfg.port);
   const dir = netDir(g.stateDir, g.network);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
 
@@ -176,7 +203,8 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   const peers: Peer[] = members.map((m) => ({
     worker: m.worker,
     publicKey: m.publicKey,
-    endpoint: m.endpoint,
+    // The port is the network's: a changed port is right here even before the peer re-publishes.
+    endpoint: withPort(m.endpoint, cfg.port),
     ips: leases.filter((l) => l.host === m.worker).map((l) => l.ip),
   }));
   await writeFileAtomic(`${dir}/wg.conf`, renderWgConf(cfg.port, peers), 0o600);
@@ -196,7 +224,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     worker: g.worker,
     hostname: Deno.hostname(),
     publicKey: me?.publicKey ?? "",
-    endpoint: endpointOverride ?? me!.endpoint,
+    endpoint: withPort(endpointOverride ?? me!.endpoint, cfg.port),
     vms: local,
     peers: peers.map((p) => ({ worker: p.worker, endpoint: p.endpoint, vms: p.ips.length, handshakeAgeSeconds: ages.get(p.publicKey) ?? null })),
     up: true,
@@ -255,7 +283,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.05.2",
+  version: "2026.11.05.3",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -265,6 +293,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.2",
       description: "Member data records checkedAt; sync also reports DNS; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.3",
+      description: "Adds checkPort; refuses a port anything else on the host uses; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -290,10 +323,7 @@ export const behavior = {
           throw new Error(`name the behavior rhizome-${g.network}-${g.worker} (got ${ctx.definition.name})`);
         }
         const cfg = await networkConfig(ctx);
-        const clash = await portTakenBy(g.stateDir, g.network, cfg.port);
-        if (clash) {
-          throw new Error(`network ${clash} already uses UDP ${cfg.port} on ${g.worker}; give ${g.network} another port (rhizome-create port=…)`);
-        }
+        await requireFreePort(runner, g, cfg.port);
         const pkgs = await ensurePackages(runner, ["wg", "bridge", "nft"]);
         if (pkgs.length) ctx.logger.info("Installed {pkgs}", { pkgs: pkgs.join(" ") });
         const key = keyPath(g.network);
@@ -330,6 +360,17 @@ export const behavior = {
         requireLinuxRoot();
         const member = await apply(ctx, ctx._runner ?? denoRunner);
         return { dataHandles: [await ctx.writeResource("member", "member", member)] };
+      },
+    },
+    checkPort: {
+      description: "Check that a UDP port is free for this network on this host (changes nothing). network-create runs it on every member before changing a network's port.",
+      arguments: z.object({ port: z.number().int().min(1024).max(65535) }),
+      execute: async (args: { port: number }, ctx: Ctx) => {
+        requireLinuxRoot();
+        const g = ctx.globalArgs;
+        await requireFreePort(ctx._runner ?? denoRunner, g, args.port);
+        ctx.logger.info("UDP {port} is free for {net} on {host}", { port: args.port, net: g.network, host: g.worker });
+        return { dataHandles: [] };
       },
     },
     leave: {

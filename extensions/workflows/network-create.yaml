@@ -1,5 +1,5 @@
 id: 86452094-59f2-4a60-8000-4a3ea83dd371
-name: rhizome-create
+name: network-create
 description: >-
   Create (or update) a rhizome network: a named network with a DNS domain and
   a subnet that spans hosts over WireGuard. What's attached to it (e.g. VMs)
@@ -7,7 +7,7 @@ description: >-
   rule allows it, reaches the outside through its host (unless internet is
   off), and resolves as <name>.<domain> through the gateway (unless dns is
   off). Hosts join with
-  rhizome-join. Re-running it with new settings (e.g. another domain) updates
+  network-join. Re-running it with new settings (e.g. another domain) updates
   the network and applies the change on every member host.
 tags:
   domain: rhizome
@@ -40,7 +40,29 @@ inputs:
       default: true
       description: Member hosts answer <name>.<domain> (and <name>) on the gateway for the network's VMs
 jobs:
+  - name: check
+    description: The port must be free on every member host before anything changes
+    steps:
+      - name: port-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.name + '"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.name + "-" + self.m.attributes.worker }}
+          methodName: checkPort
+          globalArgs:
+            network: ${{ inputs.name }}
+            worker: ${{ self.m.attributes.worker }}
+          inputs:
+            port: ${{ inputs.port }}
   - name: create
+    dependsOn:
+      - job: check
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:
       - name: network
         task:
