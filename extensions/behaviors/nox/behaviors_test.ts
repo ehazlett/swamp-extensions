@@ -2,9 +2,6 @@ import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/asse
 import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
 import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
-import { checkOverlaySubnet, renderDnsmasq, renderDnsUnit, renderFirewall, renderHosts, renderUp as renderOverlayUp, renderWgConf } from "./_lib/overlay.ts";
-import { parseWgDump } from "./overlay-member.ts";
-import { checkRules, compileRules, parsePorts } from "./_lib/overlayrules.ts";
 import { healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
@@ -434,61 +431,12 @@ Deno.test("vm: the nox-agent install script's text isn't part of the config hash
   assert(a.hash !== b.hash, "other user-data still counts");
 });
 
-const OV = { name: "lab", domain: "lab.nox", subnet: "10.250.0.0/16", port: 51820, mtu: 1420, internet: true, nameservers: ["1.1.1.1"], dns: true };
-
-Deno.test("overlay: subnets", () => {
-  assertEquals(checkOverlaySubnet("10.250.0.0/16").prefix, 16);
-  assertThrows(() => checkOverlaySubnet("10.250.0.0/30"));
-  assertThrows(() => checkOverlaySubnet("10.250.0.5/16"), Error, "network address");
-});
-
-Deno.test("overlay: wireguard peers carry their VMs as /32s, no private key", () => {
-  const c = renderWgConf(51820, [
-    { worker: "b", publicKey: "PB", endpoint: "10.89.1.3:51820", ips: ["10.250.0.20", "10.250.0.9"] },
-    { worker: "a", publicKey: "PA", endpoint: "10.89.1.2:51820", ips: [] },
-  ]);
-  assert(c.startsWith("ListenPort = 51820"));
-  assert(!/PrivateKey/.test(c));
-  assert(c.indexOf("PA") < c.indexOf("PB"), "peers in a stable order");
-  assert(c.includes("AllowedIPs = 10.250.0.20/32, 10.250.0.9/32"));
-  assert(!c.split("# a")[1].split("# b")[0].includes("AllowedIPs"), "a peer with no VMs gets no allowed-ips");
-});
-
-Deno.test("overlay: firewall denies traffic to VMs by default; internet toggles NAT", () => {
-  const on = renderFirewall(OV);
-  assert(on.includes('oifname "br-lab" ip daddr 10.250.0.0/16 ct state established,related accept'));
-  assert(on.includes('counter drop comment "default deny"'));
-  assert(on.includes("ip saddr 10.250.0.0/16 ip daddr != 10.250.0.0/16 masquerade"));
-  const off = renderFirewall({ ...OV, internet: false });
-  assert(!off.includes("masquerade") && off.includes('counter drop comment "internet off"'));
-  assert(on.startsWith("# Managed") && on.includes("delete table inet nox_ov_lab"), "replaced atomically");
-});
-
-Deno.test("overlay: up script — anycast gateway, proxy ARP for isolated ports, local /32s", () => {
-  const up = renderOverlayUp(OV, "/var/lib/nox/overlays/lab", "02:aa:bb:cc:dd:ee", ["10.250.0.11"]);
-  assert(up.includes("ip addr replace 10.250.0.1/32 dev br-lab"));
-  assert(up.includes("ip link set dev br-lab address 02:aa:bb:cc:dd:ee"));
-  assert(up.includes("proxy_arp=1") && up.includes("proxy_arp_pvlan=1"));
-  assert(up.includes("ip route replace 10.250.0.0/16 dev wg-lab"));
-  assert(up.includes('keep="10.250.0.11/32"'));
-  assert(up.includes("wg syncconf wg-lab"));
-  assert(up.indexOf("nft -f") < up.indexOf("ip link add name br-lab"), "the firewall loads before the bridge exists");
-});
-
-Deno.test("overlay: wg dump handshake ages", () => {
-  const now = 1_000_000_000_000;
-  const dump = "priv\tpub\t51820\toff\nPB\t(none)\t10.89.1.3:51820\t10.250.0.20/32\t999999990\t1\t2\t25\nPC\t(none)\t(none)\t(none)\t0\t0\t0\t25\n";
-  const a = parseWgDump(dump, now);
-  assertEquals(a.get("PB"), 10);
-  assertEquals(a.get("PC"), null);
-});
-
-Deno.test("vm: overlay NICs are isolated on the bridge and carry their MTU", async () => {
+Deno.test("vm: isolated NICs (e.g. on a rhizome network) carry their MTU and isolate the bridge port", async () => {
   const g = {
     vcpus: 1,
     memoryMb: 512,
     disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
-    nics: [{ bridge: "br-lab", mac: "02:00:00:00:00:01", ip: "10.250.0.11", prefix: 16, gateway: "10.250.0.1", mtu: 1420, isolated: true }],
+    nics: [{ bridge: "rz-lab", mac: "02:00:00:00:00:01", ip: "10.250.0.11", prefix: 16, gateway: "10.250.0.1", mtu: 1420, isolated: true }],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
     stopTimeoutSeconds: 60,
@@ -504,54 +452,3 @@ Deno.test("vm: overlay NICs are isolated on the bridge and carry their MTU", asy
   assert(!plain.preStart.includes("isolated"), "local networks are unchanged");
 });
 
-Deno.test("overlay: DNS answers <vm>.<domain> and <vm> on the gateway only", () => {
-  const h = renderHosts(OV, [{ vm: "web1", ip: "10.250.0.11" }, { vm: "db1", ip: "10.250.0.20" }]);
-  assert(h.includes("10.250.0.1 gateway.lab.nox"));
-  assert(h.includes("10.250.0.20 db1.lab.nox db1\n10.250.0.11 web1.lab.nox web1"), "sorted, FQDN and short name");
-  const c = renderDnsmasq(OV, "/d", "/run/systemd/resolve/resolv.conf");
-  for (const want of ["interface=br-lab", "bind-interfaces", "listen-address=10.250.0.1", "no-dhcp-interface=br-lab", "local=/lab.nox/", "addn-hosts=/d/hosts", "no-hosts"]) {
-    assert(c.includes(want), want);
-  }
-  assert(!/dhcp-range/.test(c), "DNS only");
-  const other = renderDnsmasq({ ...OV, domain: "corp.example" }, "/d", "/etc/resolv.conf");
-  assert(other.includes("local=/corp.example/") && other.includes("domain=corp.example"), "the domain is configurable");
-  const u = renderDnsUnit("lab", "/d");
-  assert(u.includes("Requires=nox-overlay-lab.service") && u.includes("ExecReload=/bin/kill -HUP $MAINPID"));
-});
-
-Deno.test("overlay rules: parse and check", () => {
-  assertEquals(parsePorts("tcp 80, 443"), { kind: "l4", proto: "tcp", ports: ["80", "443"] });
-  assertEquals(parsePorts("UDP 53"), { kind: "l4", proto: "udp", ports: ["53"] });
-  assertEquals(parsePorts("all"), { kind: "all" });
-  assertThrows(() => parsePorts("tcp 70000"));
-  assertThrows(() => parsePorts("tcp 90-80"));
-  assertThrows(() => parsePorts("sctp 1"));
-  assertEquals(checkRules([{ from: " Web ", to: "tag:db", ports: "TCP  5432" }])[0], { from: "web", to: "tag:db", ports: "tcp 5432" });
-  assertThrows(() => checkRules([{ from: "any", to: "web", ports: "tcp 80" }, { from: "Bad Tag", to: "web", ports: "all" }]), Error, "rule 2");
-});
-
-Deno.test("overlay rules: compile to tag sets and accept lines", () => {
-  const leases = [
-    { vm: "web1", ip: "10.250.0.11", tags: ["web"] },
-    { vm: "web2", ip: "10.250.0.12", tags: ["web", "cluster"] },
-    { vm: "db1", ip: "10.250.0.20", tags: ["db", "cluster"] },
-  ];
-  const c = compileRules([
-    { from: "web", to: "db", ports: "tcp 5432" },
-    { from: "cluster", to: "cluster", ports: "all" },
-    { from: "any", to: "vm:web1", ports: "icmp" },
-    { from: "web", to: "vm:gone", ports: "all" },
-    { from: "empty-tag", to: "web", ports: "udp 53" },
-  ], leases, "10.250.0.0/16");
-  assert(c.rules[0] === 'ip saddr @tag_web ip daddr @tag_db tcp dport { 5432 } accept comment "web -> db : tcp 5432"');
-  assert(c.rules[1].startsWith("ip saddr @tag_cluster ip daddr @tag_cluster accept"));
-  assert(c.rules[2].startsWith("ip saddr 10.250.0.0/16 ip daddr 10.250.0.11 meta l4proto icmp accept"));
-  assert(c.rules[3].startsWith("# skipped (no such VM)"));
-  const set = (n: string) => c.sets.find((x) => x.startsWith(`set ${n} `)) ?? "";
-  assert(set("tag_web").includes("elements = { 10.250.0.11, 10.250.0.12 }"));
-  assert(set("tag_cluster").includes("elements = { 10.250.0.12, 10.250.0.20 }"));
-  assert(set("tag_empty_tag") !== "" && !set("tag_empty_tag").includes("elements"), "a tag no VM has is an empty set");
-  const fw = renderFirewall(OV, c.rules, c.sets);
-  assert(fw.indexOf("set tag_web") < fw.indexOf("chain forward"));
-  assert(fw.indexOf("tcp dport { 5432 } accept") < fw.indexOf('counter drop comment "default deny"'), "rules come before the drop");
-});

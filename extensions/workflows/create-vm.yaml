@@ -1,0 +1,230 @@
+id: e1132433-dbd4-466d-a01a-ecb42ed00178
+name: create-vm
+description: >-
+  Create and boot a cloud-hypervisor VM on one host: prepare the host, pull the
+  base image, ensure the NAT network, lease an address, clone the root volume,
+  write the VM config and start it. Every step is idempotent, so re-running
+  converges.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, host]
+  properties:
+    name:
+      type: string
+      description: VM name (lowercase, digits, '-')
+    host:
+      type: string
+      description: Worker name of the hypervisor host to place the VM on
+    vcpus:
+      type: integer
+      default: 2
+    memoryMb:
+      type: integer
+      default: 2048
+    diskGb:
+      type: integer
+      default: 20
+    image:
+      type: string
+      default: ubuntu-24-04
+      description: Image name; stored per host as <image>-<host>
+    imageUrls:
+      type: object
+      description: Image URL per host architecture; the image step picks the one matching the host
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img
+    network:
+      type: string
+      default: lan
+      description: Network name; stored per host as <network>-<host>
+    bridge:
+      type: string
+      default: nox0
+    subnet:
+      type: string
+      default: 10.210.0.0/24
+    ip:
+      type: string
+      default: ""
+      description: Request a specific address (empty = next free)
+    loginUser:
+      type: string
+      default: ""
+      description: The image's default user (gets the SSH keys); empty = found on first key sync
+    sshAuthorizedKeys:
+      type: array
+      items: { type: string }
+      default: []
+    overlay:
+      type: string
+      default: ""
+      description: Put the VM on this rhizome network (the host must have joined it) instead of the host's local network
+    tags:
+      type: array
+      items: { type: string }
+      default: []
+      description: Firewall tags on the rhizome network
+target: ${{ inputs.host }}
+writes: true
+jobs:
+  - name: provision
+    # Co-locate this job's steps on the VM's host (job-level, so the overlay job's
+    # per-member targets aren't pinned to it).
+    affinity: true
+    description: All steps run on the chosen host's worker
+    steps:
+      - name: host
+        description: Prepare the host (dirs, OS packages, its selected cloud-hypervisor + firmware)
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: image
+        description: Pull and convert the base image (skipped when already present)
+        dependsOn:
+          - step: host
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/image"
+          behaviorName: ${{ inputs.image + "-" + inputs.host }}
+          methodName: pull
+          globalArgs:
+            urls: ${{ inputs.imageUrls }}
+            # The host's storage path (host.configure): images and disks live together, so clones can reflink.
+            dataDir: ${{ steps.host.outputs.storageDir }}
+      - name: network
+        description: Ensure the bridge, gateway and NAT exist (local network only)
+        dependsOn:
+          - step: host
+            condition: { type: succeeded }
+        guard: ${{ inputs.overlay != "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: ensure
+          globalArgs:
+            bridge: ${{ inputs.bridge }}
+            subnet: ${{ inputs.subnet }}
+      - name: lease
+        description: Lease an IP and MAC for the VM (local network)
+        dependsOn:
+          - step: network
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        guard: ${{ inputs.overlay != "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: allocate
+          inputs:
+            vm: ${{ inputs.name }}
+            ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
+      - name: ovlease
+        description: Lease the VM's address on the rhizome network (kept on any host)
+        dependsOn:
+          - step: host
+            condition: { type: succeeded }
+        guard: ${{ inputs.overlay == "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/network"
+          behaviorName: ${{ "rhizome-" + inputs.overlay }}
+          methodName: allocate
+          globalArgs:
+            name: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.name }}
+            domain: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.domain }}
+            subnet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.subnet }}
+            port: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.port }}
+            mtu: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.mtu }}
+            internet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.reserved }}
+            dns: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.dns }}
+          inputs:
+            name: ${{ inputs.name }}
+            host: ${{ inputs.host }}
+            ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
+            tags: ${{ inputs.tags }}
+      - name: volume
+        description: Clone the root volume from the base image
+        dependsOn:
+          - step: image
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume"
+          behaviorName: ${{ inputs.name + "-root" }}
+          methodName: create
+          globalArgs:
+            sizeGb: ${{ inputs.diskGb }}
+            image: ${{ steps.image.outputs.path }}
+            dataDir: ${{ steps.host.outputs.storageDir }}
+      - name: vm-create
+        description: Write VM config, cloud-init seed and systemd unit
+        dependsOn:
+          - step: volume
+            condition: { type: succeeded }
+          - step: lease
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+          - step: ovlease
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: create
+          globalArgs:
+            worker: ${{ inputs.host }}
+            loginUser: '${{ inputs.loginUser == "" ? null : inputs.loginUser }}'
+            vcpus: ${{ inputs.vcpus }}
+            memoryMb: ${{ inputs.memoryMb }}
+            disks:
+              - path: ${{ steps.volume.outputs.path }}
+            nics:
+              - '${{ inputs.overlay == "" ? steps.lease.outputs : steps.ovlease.outputs }}'
+            cloudInit:
+              sshAuthorizedKeys: ${{ inputs.sshAuthorizedKeys }}
+      - name: vm-start
+        description: Boot the VM and wait for it to report Running
+        dependsOn:
+          - step: vm-create
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+  - name: overlay
+    description: On a rhizome network, bring every member in line (routes, WireGuard peers, DNS and tags now include the VM)
+    dependsOn:
+      - job: provision
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        guard: ${{ inputs.overlay == "" }}
+        forEach:
+          item: m
+          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.overlay }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1

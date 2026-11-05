@@ -39,8 +39,8 @@ const NicSchema = z.looseObject({
   prefix: z.number().int().optional(),
   gateway: z.string().optional(),
   nameservers: z.array(z.string()).optional(),
-  mtu: z.number().int().min(576).max(9000).optional().describe("Guest MTU (overlay networks: 1420)"),
-  isolated: z.boolean().optional().describe("Isolate the bridge port: the VM reaches other VMs only through the host's router (overlay networks)"),
+  mtu: z.number().int().min(576).max(9000).optional().describe("Guest MTU (e.g. 1420 on a rhizome network)"),
+  isolated: z.boolean().optional().describe("Isolate the bridge port: the VM reaches others only through the host's router (rhizome networks)"),
 });
 
 const CloudInitSchema = z.object({
@@ -1046,7 +1046,7 @@ export const behavior = {
     },
     {
       toVersion: "2026.11.04.13",
-      description: "NICs take optional mtu and isolated (overlay networks); no migration",
+      description: "NICs take optional mtu and isolated (rhizome networks); no migration",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

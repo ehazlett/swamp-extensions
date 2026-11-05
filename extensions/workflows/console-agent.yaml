@@ -1,0 +1,47 @@
+id: 8b2e6d41-0c7f-4a93-b5e8-2f1d9c4a6e70
+name: console-agent
+description: >-
+  Install (or update and re-enroll) nox-console-agent on one hypervisor host.
+  The agent dials the nox UI and relays SSH to the host's VMs for the web
+  console. The nox UI starts this with a one-time enrollment token.
+tags:
+  domain: console
+inputs:
+  type: object
+  required: [host, url, enrollToken, allow]
+  properties:
+    host:
+      type: string
+      description: Worker name of the host
+    url:
+      type: string
+      description: nox UI URL the agent dials and downloads itself from
+    enrollToken:
+      type: string
+      description: One-time enrollment token (spent on the agent's first connection)
+    caCert:
+      type: string
+      default: ""
+      description: PEM of the CA for the UI's certificate
+    allow:
+      type: array
+      items: { type: string }
+      description: VM subnets the agent may relay SSH to
+target: ${{ inputs.host }}
+affinity: true
+writes: true
+jobs:
+  - name: install
+    steps:
+      - name: console-agent
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: installConsoleAgent
+          inputs:
+            url: ${{ inputs.url }}
+            enrollToken: ${{ inputs.enrollToken }}
+            caCert: ${{ inputs.caCert }}
+            allow: ${{ inputs.allow }}
+version: 1

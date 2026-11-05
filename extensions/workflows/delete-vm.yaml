@@ -1,0 +1,116 @@
+id: 9750eaa5-5a29-428b-a38e-1bf3dff20abe
+name: delete-vm
+description: >-
+  Stop and delete a VM created by create-vm, then delete its root volume and
+  release its network lease. Idempotent: missing pieces are skipped. The
+  network and base image are shared and left in place.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, host]
+  properties:
+    name:
+      type: string
+      description: VM name
+    host:
+      type: string
+      description: Worker name of the host the VM runs on (see the VM's `host` data)
+    network:
+      type: string
+      default: lan
+    keepVolume:
+      type: boolean
+      default: false
+      description: Keep the root volume file (a truthy guard skips its step)
+    overlay:
+      type: string
+      default: ""
+      description: The rhizome network the VM is on (empty = the host's local network)
+target: ${{ inputs.host }}
+writes: true
+jobs:
+  - name: teardown
+    # Co-locate this job's steps on the VM's host (job-level, so the overlay job's
+    # per-member targets aren't pinned to it).
+    affinity: true
+    steps:
+      - name: vm-delete
+        description: ACPI shutdown (then hard stop) and remove the unit and runtime dir
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: delete
+          inputs:
+            force: true
+      - name: volume-delete
+        description: Delete the root volume file
+        dependsOn:
+          - step: vm-delete
+            condition: { type: succeeded }
+        guard: ${{ inputs.keepVolume == true }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume"
+          behaviorName: ${{ inputs.name + "-root" }}
+          methodName: delete
+      - name: lease-release
+        description: Release the VM's IP/MAC lease (local network)
+        dependsOn:
+          - step: vm-delete
+            condition: { type: succeeded }
+        guard: ${{ inputs.overlay != "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: ovlease-release
+        description: Release the VM's address on the rhizome network
+        dependsOn:
+          - step: vm-delete
+            condition: { type: succeeded }
+        guard: ${{ inputs.overlay == "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/network"
+          behaviorName: ${{ "rhizome-" + inputs.overlay }}
+          methodName: release
+          globalArgs:
+            name: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.name }}
+            domain: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.domain }}
+            subnet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.subnet }}
+            port: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.port }}
+            mtu: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.mtu }}
+            internet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.reserved }}
+            dns: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.dns }}
+          inputs:
+            name: ${{ inputs.name }}
+  - name: overlay
+    description: On a rhizome network, drop the VM's route, WireGuard entry and DNS name on every member
+    dependsOn:
+      - job: teardown
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        guard: ${{ inputs.overlay == "" }}
+        forEach:
+          item: m
+          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.overlay }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1
