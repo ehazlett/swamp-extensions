@@ -7,7 +7,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { commandExists, denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
+import { commandExists, denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
 import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
 import {
   ARTIFACT_ROOT,
@@ -435,6 +435,10 @@ async function provision(
     await Deno.mkdir(d, { recursive: true, mode: 0o755 });
   }
   await Deno.mkdir(L.vms, { recursive: true, mode: 0o700 });
+  // VMs' NAT and rhizome routing need forwarding, from boot (not only once a network's unit runs).
+  const sysctl = "# Managed by @ehazlett/nox — VM networks route through this host.\nnet.ipv4.ip_forward = 1\n";
+  if (await writeIfChanged("/etc/sysctl.d/90-nox.conf", sysctl, 0o644)) changed.push("/etc/sysctl.d/90-nox.conf");
+  await runner.run("sysctl", ["-qw", "net.ipv4.ip_forward=1"], { allowFailure: true });
   if (args.packages) {
     const pkgs = await ensurePackages(runner, REQUIRED_TOOLS);
     if (pkgs.length) changed.push(`packages: ${pkgs.join(" ")}`);
@@ -551,7 +555,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.05.3",
+  version: "2026.11.05.4",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -605,6 +609,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.3",
       description: "installConsoleAgent's allow list may be empty (the agent relays to VMs it finds routed here); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.4",
+      description: "install turns on IP forwarding persistently (/etc/sysctl.d/90-nox.conf); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

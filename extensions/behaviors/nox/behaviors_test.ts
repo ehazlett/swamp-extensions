@@ -462,3 +462,13 @@ Deno.test("enrollment: requested, joined, removed, kept as history", async () =>
   assertEquals([e.status, e.requestedBy, e.joinedAt, e.removedBy, e.components.cloudHypervisor], ["removed", "alice", "t3", "bob", "v54.0"]);
   assertEquals(e.history.map((x) => x.event), ["requested", "joined", "removed"]);
 });
+
+Deno.test("network: the gateway's MAC is the same on every host with that subnet (VMs that migrate keep their ARP entry)", async () => {
+  const { gatewayMac, renderUp, resolveConfig } = await import("./network.ts");
+  const a = resolveConfig("lan-hv1", { bridge: "nox0", subnet: "10.210.0.0/24", nat: true, nameservers: [], dataDir: "/var/lib/nox" });
+  const b = resolveConfig("lan-hv2", { bridge: "nox0", subnet: "10.210.0.0/24", nat: true, nameservers: [], dataDir: "/var/lib/nox" });
+  assertEquals(await gatewayMac(a), await gatewayMac(b));
+  assert(renderUp(a, await gatewayMac(a)).includes(`ip link set dev nox0 address ${await gatewayMac(a)}`));
+  const other = resolveConfig("lab-hv1", { bridge: "nox1", subnet: "10.211.0.0/24", nat: true, nameservers: [], dataDir: "/var/lib/nox" });
+  assert((await gatewayMac(other)) !== (await gatewayMac(a)));
+});

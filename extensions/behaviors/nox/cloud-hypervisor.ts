@@ -772,15 +772,19 @@ async function configDisks(dir: string): Promise<string[]> {
 /** Remove a VM's files from this host: unit, VM dir, and its disks (only ones under the data dir's volumes). */
 async function removeHere(ctx: Ctx, h: SupervisorHandle, disks: string[]): Promise<string[]> {
   const { sup } = deps(ctx, h.kind);
-  const vols = layout(ctx.globalArgs.dataDir).volumes + "/";
+  // Disks live under the data dir's volumes, or the host's storage path's (host.configure).
+  const roots = [layout(ctx.globalArgs.dataDir).volumes + "/"];
+  try {
+    roots.push(layout((await readHostConfig(ctx.globalArgs.dataDir)).storageDir).volumes + "/");
+  } catch { /* no host config: the data dir only */ }
   const removed: string[] = [];
   await sup.remove(h);
   await Deno.remove(incomingDropInPath(h.ref)).catch(() => {});
   await Deno.remove(incomingDropInPath(h.ref).replace(/\/[^/]+$/, "")).catch(() => {}); // only if empty
   await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx)), { recursive: true }).catch(() => {});
   for (const d of disks) {
-    if (!d.startsWith(vols) || d.includes("/../")) {
-      ctx.logger.warning("Left {path} alone: not under {vols}", { path: d, vols });
+    if (!roots.some((v) => d.startsWith(v)) || d.includes("/../")) {
+      ctx.logger.warning("Left {path} alone: not under {vols}", { path: d, vols: roots.join(" or ") });
       continue;
     }
     for (const p of [d, `${d}.partial`]) {
@@ -908,7 +912,15 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   if (exp.consolePub) await writeIfChanged(`${dir}/${CONSOLE_PUB}`, exp.consolePub + "\n", 0o644);
   if (exp.knownHosts) await writeIfChanged(`${dir}/known_hosts`, exp.knownHosts + "\n", 0o644);
   // Disks start as empty sparse files of the right size; the migration fills them.
+  // A VM that moved away from here before may have left its disk behind (older cleanups only
+  // looked under the data dir): with this host's "moved away" note, it's stale, not in use.
+  const leftHere = await movedAway(ctx);
   for (const d of exp.disks) {
+    if ((await pathExists(d.path)) && leftHere) {
+      ctx.logger.warning("Replacing {path}: left behind when {name} moved to {to}", { path: d.path, name, to: leftHere });
+      await Deno.remove(d.path);
+      await Deno.remove(`${d.path}.partial`).catch(() => {});
+    }
     if (await pathExists(d.path)) throw new Error(`${d.path} already exists on this host`);
     const f = await Deno.open(d.path, { write: true, createNew: true, mode: 0o600 });
     await f.truncate(d.sizeBytes);
@@ -1406,7 +1418,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.05.2",
+  version: "2026.11.05.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1468,6 +1480,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.2",
       description: "Live migration of VMs on a host's local network: migrateIn takes the target's NICs, migrateSetIp moves a changed address in the guest; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.3",
+      description: "Migration cleanup also removes disks under the host's storage path; a disk left by an earlier move away is replaced; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

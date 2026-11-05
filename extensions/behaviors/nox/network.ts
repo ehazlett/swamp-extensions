@@ -132,13 +132,22 @@ async function appliedConfig(ctx: Ctx, required: boolean): Promise<NetConfig | n
   return resolveConfig(name, ctx.globalArgs);
 }
 
+/**
+ * The gateway's MAC: the same on every host with this subnet and gateway, so a
+ * VM that live-migrates keeps a valid ARP entry for its gateway.
+ */
+export function gatewayMac(c: Pick<NetConfig, "subnet" | "gateway">): Promise<string> {
+  return macFor(`nox-gateway/${c.subnet}/${c.gateway}`);
+}
+
 /** Render `up.sh`. */
-export function renderUp(c: NetConfig): string {
+export function renderUp(c: NetConfig, mac?: string): string {
   const lines = [
     "#!/bin/sh",
     "# Managed by @ehazlett/nox — do not edit.",
     "set -eu",
     `ip link show dev ${c.bridge} >/dev/null 2>&1 || ip link add name ${c.bridge} type bridge`,
+    ...(mac ? [`ip link set dev ${c.bridge} address ${mac}`] : []),
     `ip addr replace ${c.gateway}/${c.prefix} dev ${c.bridge}`,
     `ip link set dev ${c.bridge} up`,
   ];
@@ -235,7 +244,7 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/network",
-  version: "2026.11.05.1",
+  version: "2026.11.05.2",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -247,6 +256,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.1",
       description: "allocate takes preferIp and mac (for VMs migrating in); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "The gateway bridge gets the same MAC on every host with the subnet (migrated VMs keep their ARP entry); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -276,7 +290,7 @@ export const behavior = {
         await checkConflicts(runner, c);
         await Deno.mkdir(c.dir, { recursive: true });
         let changed = false;
-        changed = (await writeIfChanged(`${c.dir}/up.sh`, renderUp(c), 0o755)) || changed;
+        changed = (await writeIfChanged(`${c.dir}/up.sh`, renderUp(c, await gatewayMac(c)), 0o755)) || changed;
         changed = (await writeIfChanged(`${c.dir}/down.sh`, renderDown(c), 0o755)) || changed;
         changed = (await writeIfChanged(`${c.dir}/nat.nft`, renderNft(c))) || changed;
         const sd = new Systemd(runner, ctx._unitDir);
