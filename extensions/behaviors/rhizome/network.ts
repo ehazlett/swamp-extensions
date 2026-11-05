@@ -73,6 +73,7 @@ type Ctx = {
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   deleteResource: (name: string) => Promise<void>;
   readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
+  queryData: (predicate: string) => Promise<unknown[]>;
 };
 
 function config(g: GlobalArgs) {
@@ -125,12 +126,17 @@ const ReleaseArgs = z.object({ name: ResourceName });
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/rhizome/network",
-  version: "2026.11.05.1",
+  version: "2026.11.05.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
       toVersion: "2026.11.05.1",
       description: "First version (moved from @ehazlett/nox/overlay)",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "Adds delete; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -254,6 +260,25 @@ export const behavior = {
         await ctx.deleteResource(`lease-${args.name}`);
         ctx.logger.info("Released {name}'s lease on {net}", { name: args.name, net: ctx.globalArgs.name });
         return { dataHandles: [await snapshot(ctx)] };
+      },
+    },
+    delete: {
+      description: "Forget the network (its config and rules). Refused while anything is attached or any host is still a member (rhizome-delete takes them off first).",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        const net = ctx.globalArgs.name;
+        const leases = await readLeases(ctx);
+        if (leases.length) throw new Error(`${leases.map((l) => l.name).join(", ")} still attached to ${net}; delete or move them first`);
+        const members = (await ctx.queryData(
+          `modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "${net}"`,
+        )) as { attributes?: { worker?: string } }[];
+        if (members.length) {
+          throw new Error(`${members.map((m) => m.attributes?.worker ?? "?").join(", ")} still joined to ${net}; take them off first (rhizome-leave)`);
+        }
+        await ctx.deleteResource("rules");
+        await ctx.deleteResource("network");
+        ctx.logger.info("Deleted network {net}", { net });
+        return { dataHandles: [] };
       },
     },
     sync: {

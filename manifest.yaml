@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/rhizome"
-version: 2026.11.05.2
+version: 2026.11.05.3
 license: MIT
 description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, and a default-deny firewall with tag-based allow rules."
 additionalFiles:
@@ -16,6 +16,7 @@ workflows:
   - rhizome-leave.yaml
   - rhizome-tag.yaml
   - rhizome-rules.yaml
+  - rhizome-delete.yaml
 platforms:
   - linux-x86_64
   - linux-aarch64

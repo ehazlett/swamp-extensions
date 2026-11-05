@@ -1,0 +1,73 @@
+id: 1f36cb60-8121-437d-b6c0-8548def170dd
+name: rhizome-delete
+description: >-
+  Delete a rhizome network: refused while anything is attached to it; takes
+  every member host off it (bridge, WireGuard, firewall, resolver and key),
+  then forgets its config and rules.
+tags:
+  domain: rhizome
+inputs:
+  type: object
+  required: [network]
+  properties:
+    network:
+      type: string
+writes: true
+jobs:
+  - name: check
+    steps:
+      - name: empty
+        task:
+          type: assert
+          expr: >-
+            size(data.query('modelType == "@ehazlett/rhizome/network" && name == "network" && attributes.name == "' + inputs.network + '"')) == 1
+            && size(data.query('modelType == "@ehazlett/rhizome/network" && attributes.network == "' + inputs.network + '"')) == 0
+          message: >-
+            ${{ inputs.network }} doesn't exist or still has attachments; delete or move them first
+  - name: leave
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+    steps:
+      - name: leave-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: leave
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+  - name: delete
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+      - job: leave
+        condition:
+          type: or
+          conditions:
+            - { type: succeeded }
+            - { type: skipped }
+    steps:
+      - name: delete
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/network"
+          behaviorName: ${{ "rhizome-" + inputs.network }}
+          methodName: delete
+          globalArgs:
+            name: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.dns }}
+version: 1

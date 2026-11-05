@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
+import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import {
   checkSubnet,
   type NetConfig,
@@ -142,4 +142,23 @@ Deno.test("join refuses a WireGuard port another network on the host listens on"
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test("network delete refuses while anything is attached or joined, then forgets config and rules", async () => {
+  const deleted: string[] = [];
+  const ctx = (leases: unknown[], members: unknown[]) => ({
+    globalArgs: { name: "edge" },
+    definition: { name: "rhizome-edge" },
+    logger: { info() {} },
+    readModelData: () => Promise.resolve(leases.map((attributes) => ({ name: "lease-x", attributes }))),
+    queryData: () => Promise.resolve(members),
+    deleteResource: (n: string) => Promise.resolve(void deleted.push(n)),
+  });
+  // deno-lint-ignore no-explicit-any
+  const del = (c: any) => network.methods.delete.execute({}, c);
+  await assertRejects(() => del(ctx([{ name: "web1", ip: "10.251.0.2" }], [])), Error, "web1 still attached");
+  await assertRejects(() => del(ctx([], [{ attributes: { worker: "nox-dev2" } }])), Error, "nox-dev2 still joined");
+  assertEquals(deleted, []);
+  await del(ctx([], []));
+  assertEquals(deleted, ["rules", "network"]);
 });

@@ -39,6 +39,7 @@ VM NICs) and keep their address wherever they run.
 | `rhizome-leave` | Take a host off a network, then apply on the rest |
 | `rhizome-tag` | Set an attachment's tags, then apply |
 | `rhizome-rules` | Replace the allow rules, then apply |
+| `rhizome-delete` | Delete a network (refused while anything is attached): every host leaves, then its config and rules go |
 
 To attach something: `network.allocate {name, host, tags}` returns a lease with
 the bridge, MAC, address, gateway, nameservers and MTU to configure it with
