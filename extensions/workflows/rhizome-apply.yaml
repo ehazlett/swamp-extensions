@@ -1,0 +1,35 @@
+id: d26a2d5f-d29e-43c5-8ae2-f469a58f4915
+name: rhizome-apply
+description: >-
+  Bring every member host of a rhizome network in line with its leases and
+  members: WireGuard peers, VM routes and the firewall. Idempotent; run after
+  any change (the rhizome workflows run it; so should anything that
+  attaches or detaches).
+tags:
+  domain: rhizome
+inputs:
+  type: object
+  required: [network]
+  properties:
+    network:
+      type: string
+writes: true
+jobs:
+  - name: apply
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1

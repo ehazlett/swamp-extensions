@@ -1,0 +1,131 @@
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
+import {
+  checkSubnet,
+  type NetConfig,
+  renderDnsmasq,
+  renderDnsUnit,
+  renderFirewall,
+  renderHosts,
+  renderUp,
+  renderWgConf,
+} from "./_lib/net.ts";
+import { checkRules, compileRules, parsePorts } from "./_lib/rules.ts";
+import { parseWgDump } from "./member.ts";
+import { behavior as network } from "./network.ts";
+import { behavior as member } from "./member.ts";
+
+const NET: NetConfig = {
+  name: "lab",
+  domain: "lab.internal",
+  subnet: "10.250.0.0/16",
+  port: 51820,
+  mtu: 1420,
+  internet: true,
+  nameservers: ["1.1.1.1"],
+  dns: true,
+};
+
+Deno.test("types and upgrade chains", () => {
+  assertEquals(network.type, "@ehazlett/rhizome/network");
+  assertEquals(member.type, "@ehazlett/rhizome/member");
+  for (const b of [network, member]) assertEquals(b.upgrades.at(-1)?.toVersion, b.version);
+});
+
+Deno.test("subnets", () => {
+  assertEquals(checkSubnet("10.250.0.0/16").prefix, 16);
+  assertThrows(() => checkSubnet("10.250.0.0/30"));
+  assertThrows(() => checkSubnet("10.250.0.5/16"), Error, "network address");
+});
+
+Deno.test("wireguard peers carry their attachments as /32s, no private key", () => {
+  const c = renderWgConf(51820, [
+    { worker: "b", publicKey: "PB", endpoint: "10.89.1.3:51820", ips: ["10.250.0.20", "10.250.0.9"] },
+    { worker: "a", publicKey: "PA", endpoint: "10.89.1.2:51820", ips: [] },
+  ]);
+  assert(c.startsWith("ListenPort = 51820"));
+  assert(!/PrivateKey/.test(c));
+  assert(c.indexOf("PA") < c.indexOf("PB"), "peers in a stable order");
+  assert(c.includes("AllowedIPs = 10.250.0.20/32, 10.250.0.9/32"));
+  assert(!c.split("# a")[1].split("# b")[0].includes("AllowedIPs"), "a peer with nothing attached gets no allowed-ips");
+});
+
+Deno.test("firewall denies traffic to attachments by default; internet toggles NAT", () => {
+  const on = renderFirewall(NET);
+  assert(on.includes('oifname "rz-lab" ip daddr 10.250.0.0/16 ct state established,related accept'));
+  assert(on.includes('counter drop comment "default deny"'));
+  assert(on.includes("ip saddr 10.250.0.0/16 ip daddr != 10.250.0.0/16 masquerade"));
+  assert(on.includes("delete table inet rhizome_lab"), "replaced atomically");
+  const off = renderFirewall({ ...NET, internet: false });
+  assert(!off.includes("masquerade") && off.includes('counter drop comment "internet off"'));
+});
+
+Deno.test("up script: firewall first, anycast gateway, proxy ARP, local /32s", () => {
+  const up = renderUp(NET, "/var/lib/rhizome/lab", "02:aa:bb:cc:dd:ee", ["10.250.0.11"]);
+  assert(up.indexOf("nft -f") < up.indexOf("ip link add name rz-lab"), "the firewall loads before the bridge exists");
+  assert(up.includes("ip addr replace 10.250.0.1/32 dev rz-lab"));
+  assert(up.includes("ip link set dev rz-lab address 02:aa:bb:cc:dd:ee"));
+  assert(up.includes("proxy_arp=1") && up.includes("proxy_arp_pvlan=1"));
+  assert(up.includes("ip route replace 10.250.0.0/16 dev rzw-lab"));
+  assert(up.includes('keep="10.250.0.11/32"'));
+  assert(up.includes("wg syncconf rzw-lab") && up.includes("/etc/rhizome/wg/lab.key"));
+});
+
+Deno.test("wg dump handshake ages", () => {
+  const now = 1_000_000_000_000;
+  const dump = "priv\tpub\t51820\toff\nPB\t(none)\t10.89.1.3:51820\t10.250.0.20/32\t999999990\t1\t2\t25\nPC\t(none)\t(none)\t(none)\t0\t0\t0\t25\n";
+  const a = parseWgDump(dump, now);
+  assertEquals(a.get("PB"), 10);
+  assertEquals(a.get("PC"), null);
+});
+
+Deno.test("DNS answers <name>.<domain> and <name> on the gateway only; the domain is configurable", () => {
+  const h = renderHosts(NET, [{ name: "web1", ip: "10.250.0.11" }, { name: "db1", ip: "10.250.0.20" }]);
+  assert(h.includes("10.250.0.1 gateway.lab.internal"));
+  assert(h.includes("10.250.0.20 db1.lab.internal db1\n10.250.0.11 web1.lab.internal web1"), "sorted, FQDN and short name");
+  const c = renderDnsmasq(NET, "/etc/rhizome/dns/lab", "/run/systemd/resolve/resolv.conf");
+  for (const want of ["interface=rz-lab", "bind-interfaces", "listen-address=10.250.0.1", "no-dhcp-interface=rz-lab", "local=/lab.internal/", "addn-hosts=/etc/rhizome/dns/lab/hosts", "no-hosts"]) {
+    assert(c.includes(want), want);
+  }
+  assert(!/dhcp-range/.test(c), "DNS only");
+  const other = renderDnsmasq({ ...NET, domain: "corp.example" }, "/d", "/etc/resolv.conf");
+  assert(other.includes("local=/corp.example/") && other.includes("domain=corp.example"));
+  const u = renderDnsUnit("lab", "/d");
+  assert(u.includes("Requires=rhizome-lab.service") && u.includes("ExecReload=/bin/kill -HUP $MAINPID"));
+});
+
+Deno.test("rules: parse and check", () => {
+  assertEquals(parsePorts("tcp 80, 443"), { kind: "l4", proto: "tcp", ports: ["80", "443"] });
+  assertEquals(parsePorts("UDP 53"), { kind: "l4", proto: "udp", ports: ["53"] });
+  assertEquals(parsePorts("all"), { kind: "all" });
+  assertThrows(() => parsePorts("tcp 70000"));
+  assertThrows(() => parsePorts("tcp 90-80"));
+  assertThrows(() => parsePorts("sctp 1"));
+  assertEquals(checkRules([{ from: " Web ", to: "tag:db", ports: "TCP  5432" }])[0], { from: "web", to: "tag:db", ports: "tcp 5432" });
+  assertThrows(() => checkRules([{ from: "any", to: "web", ports: "tcp 80" }, { from: "Bad Tag", to: "web", ports: "all" }]), Error, "rule 2");
+});
+
+Deno.test("rules: compile to tag sets and accept lines ahead of the drop", () => {
+  const leases = [
+    { name: "web1", ip: "10.250.0.11", tags: ["web"] },
+    { name: "web2", ip: "10.250.0.12", tags: ["web", "cluster"] },
+    { name: "db1", ip: "10.250.0.20", tags: ["db", "cluster"] },
+  ];
+  const c = compileRules([
+    { from: "web", to: "db", ports: "tcp 5432" },
+    { from: "cluster", to: "cluster", ports: "all" },
+    { from: "any", to: "vm:web1", ports: "icmp" },
+    { from: "web", to: "vm:gone", ports: "all" },
+    { from: "empty-tag", to: "web", ports: "udp 53" },
+  ], leases, "10.250.0.0/16");
+  assertEquals(c.rules[0], 'ip saddr @tag_web ip daddr @tag_db tcp dport { 5432 } accept comment "web -> db : tcp 5432"');
+  assert(c.rules[1].startsWith("ip saddr @tag_cluster ip daddr @tag_cluster accept"));
+  assert(c.rules[2].startsWith("ip saddr 10.250.0.0/16 ip daddr 10.250.0.11 meta l4proto icmp accept"));
+  assert(c.rules[3].startsWith("# skipped (no such attachment)"));
+  const set = (n: string) => c.sets.find((x) => x.startsWith(`set ${n} `)) ?? "";
+  assert(set("tag_web").includes("elements = { 10.250.0.11, 10.250.0.12 }"));
+  assert(set("tag_cluster").includes("elements = { 10.250.0.12, 10.250.0.20 }"));
+  assert(set("tag_empty_tag") !== "" && !set("tag_empty_tag").includes("elements"), "a tag nothing has is an empty set");
+  const fw = renderFirewall(NET, c.rules, c.sets);
+  assert(fw.indexOf("set tag_web") < fw.indexOf("chain forward"));
+  assert(fw.indexOf("tcp dport { 5432 } accept") < fw.indexOf('counter drop comment "default deny"'));
+});

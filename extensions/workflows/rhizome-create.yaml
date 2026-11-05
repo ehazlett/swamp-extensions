@@ -1,0 +1,80 @@
+id: 86452094-59f2-4a60-8000-4a3ea83dd371
+name: rhizome-create
+description: >-
+  Create (or update) a rhizome network: a named network with a DNS domain and
+  a subnet that spans hosts over WireGuard. What's attached to it (e.g. VMs)
+  keeps its address on any host, can't reach anything else on it unless a
+  rule allows it, reaches the outside through its host (unless internet is
+  off), and resolves as <name>.<domain> through the gateway (unless dns is
+  off). Hosts join with
+  rhizome-join. Re-running it with new settings (e.g. another domain) updates
+  the network and applies the change on every member host.
+tags:
+  domain: rhizome
+inputs:
+  type: object
+  required: [name, domain, subnet]
+  properties:
+    name:
+      type: string
+      description: Network name (1-11 lowercase letters/digits; bridge rz-<name>)
+    domain:
+      type: string
+      description: DNS domain; attachments resolve as <name>.<domain>
+    subnet:
+      type: string
+      description: IPv4 CIDR for the whole network, e.g. 10.250.0.0/16
+    port:
+      type: integer
+      default: 51820
+      description: WireGuard UDP port on every member host
+    mtu:
+      type: integer
+      default: 1420
+    internet:
+      type: boolean
+      default: true
+      description: Attachments may reach the outside (NAT through their host)
+    dns:
+      type: boolean
+      default: true
+      description: Member hosts answer <name>.<domain> (and <name>) on the gateway for the network's VMs
+jobs:
+  - name: create
+    steps:
+      - name: network
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/network"
+          behaviorName: ${{ "rhizome-" + inputs.name }}
+          methodName: create
+          globalArgs:
+            name: ${{ inputs.name }}
+            domain: ${{ inputs.domain }}
+            subnet: ${{ inputs.subnet }}
+            port: ${{ inputs.port }}
+            mtu: ${{ inputs.mtu }}
+            internet: ${{ inputs.internet }}
+            dns: ${{ inputs.dns }}
+  - name: apply
+    description: Bring every member host in line with the (possibly changed) settings
+    dependsOn:
+      - job: create
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.name + '"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.name + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.name }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1
