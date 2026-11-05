@@ -1,0 +1,34 @@
+id: d362d72e-77a2-42cc-9eda-f85f2bb590f8
+name: nat-network-apply
+description: >-
+  Re-apply a host's local NAT network (bridge, gateway, NAT, boot unit) with its
+  recorded settings, e.g. after nox changes how networks are set up (such as the
+  gateway's shared MAC). VMs on it may lose traffic for a moment while the
+  gateway's MAC changes.
+tags:
+  domain: network
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host: { type: string, description: Worker name of the host }
+    network: { type: string, default: lan, description: The network's name without the host (lan for lan-<host>) }
+target: ${{ inputs.host }}
+affinity: true
+writes: true
+jobs:
+  - name: apply
+    steps:
+      - name: ensure
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: ensure
+          globalArgs:
+            bridge: ${{ data.latest(inputs.network + "-" + inputs.host, "network").attributes.bridge }}
+            subnet: ${{ data.latest(inputs.network + "-" + inputs.host, "network").attributes.subnet }}
+            gateway: ${{ data.latest(inputs.network + "-" + inputs.host, "network").attributes.gateway }}
+            nat: ${{ data.latest(inputs.network + "-" + inputs.host, "network").attributes.nat }}
+            nameservers: ${{ data.latest(inputs.network + "-" + inputs.host, "network").attributes.nameservers }}
+version: 1
