@@ -360,6 +360,7 @@ Deno.test("vm: every VM gets a vsock device and the nox-agent install, without t
   assert(cmd.includes("--vsock cid=3,socket=/var/lib/nox/vms/a/vsock.sock"));
   assert(p.preStart.includes("vsock.sock") && p.postStop.includes("vsock.sock"), "a stale socket is cleared");
   const ud = renderUserData(p.cloudInit);
-  assert(ud.includes("nox-agent serve"), "installs and starts the agent");
+  assert(ud.includes("/usr/local/lib/nox-agent/start"), "starts the agent through its launcher");
+  assert(ud.includes("rolled back") && ud.includes("staged.sha256"), "the launcher applies staged updates and rolls back");
   assert(ud.length < 8000, "the binary is not inlined");
 });

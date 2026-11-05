@@ -19,7 +19,7 @@ import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName 
 import { chPaths, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { readHostConfig } from "./_lib/hostconfig.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
-import { agentRun } from "./_lib/noxagent.ts";
+import { agentCheckAndStage, agentRun } from "./_lib/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import { type ProcessStatus, type Supervisor, supervisorFor, type SupervisorHandle, SupervisorHandleSchema, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
@@ -83,6 +83,12 @@ const VmSchema = z.object({
   vmDir: z.string(),
   apiSocket: z.string(),
   vsockSocket: z.string().nullable().describe("Host unix socket for the VM's vsock (nox-agent); null for configs from before vsock"),
+  agent: z.object({
+    version: z.string(),
+    sha256: z.string(),
+    staged: z.string().nullable().describe("Update staged for the agent's next start (the guest's next boot)"),
+    current: z.boolean().describe("Running the host's build"),
+  }).nullable().optional().describe("nox-agent in the guest, as of the last sync (null: none answering)"),
   consoleLog: z.string(),
   disks: z.array(z.object({ path: z.string(), serial: z.string(), readonly: z.boolean() })),
   nics: z.array(z.object({ tap: z.string(), bridge: z.string(), mac: z.string(), ip: z.string().nullable() })),
@@ -980,7 +986,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.10",
+  version: "2026.11.04.11",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1017,6 +1023,11 @@ export const behavior = {
     {
       toVersion: "2026.11.04.10",
       description: "reboot and the pre-stop sync go through nox-agent when the guest has it; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.11",
+      description: "sync stages nox-agent updates; new VMs get the agent launcher (apply on boot, roll back); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1179,13 +1190,26 @@ export const behavior = {
       },
     },
     sync: {
-      description: "Refresh process/VMM state; captures the log tail when the VM has failed",
+      description:
+        "Refresh process/VMM state (captures the log tail when the VM has failed) and nox-agent's version, staging the host's build when the guest runs another",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
         const h = await requireHandle(ctx);
         const { sup } = deps(ctx, h.kind);
-        return await write(ctx, await observe(ctx, h, sup));
+        const data = await observe(ctx, h, sup);
+        // Keep nox-agent current: stage the host's build when the guest runs another (applies at its next boot).
+        if (data.state === "running" && data.vsockSocket) {
+          data.agent = await agentCheckAndStage(
+            data.vsockSocket,
+            (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null,
+            (msg, props) => ctx.logger.info(msg, props),
+          );
+        } else {
+          const prev = (await ctx.readResource("vm")) as VmData | null;
+          data.agent = prev?.agent ?? null;
+        }
+        return await write(ctx, data);
       },
     },
     addKey: {
