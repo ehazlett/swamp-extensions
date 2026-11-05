@@ -39,6 +39,8 @@ const NicSchema = z.looseObject({
   prefix: z.number().int().optional(),
   gateway: z.string().optional(),
   nameservers: z.array(z.string()).optional(),
+  mtu: z.number().int().min(576).max(9000).optional().describe("Guest MTU (overlay networks: 1420)"),
+  isolated: z.boolean().optional().describe("Isolate the bridge port: the VM reaches other VMs only through the host's router (overlay networks)"),
 });
 
 const CloudInitSchema = z.object({
@@ -256,6 +258,7 @@ export async function buildPlan(
     mac: n.mac,
     ip: n.ip ?? null,
   })));
+  const isolated = new Set(g.nics.flatMap((n, i) => (n.isolated ? [nics[i].tap] : [])));
   const vsockSocket = `${dir}/vsock.sock`;
   const command = [
     chBinary,
@@ -292,6 +295,7 @@ export async function buildPlan(
       `ip link del dev ${n.tap} 2>/dev/null || true`,
       `ip tuntap add dev ${n.tap} mode tap`,
       `ip link set dev ${n.tap} master ${n.bridge}`,
+      ...(isolated.has(n.tap) ? [`bridge link set dev ${n.tap} isolated on`] : []),
       `ip link set dev ${n.tap} up`,
     ]),
   ].join("\n");
@@ -315,6 +319,7 @@ export async function buildPlan(
     prefix: n.prefix,
     gateway: n.gateway,
     nameservers: n.nameservers,
+    mtu: n.mtu,
   }));
   const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
   const chRemote = g.chBinary ? g.chBinary.replace(/[^/]+$/, "ch-remote") : chPaths(sel.ch).remote;
@@ -990,7 +995,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.12",
+  version: "2026.11.04.13",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1037,6 +1042,11 @@ export const behavior = {
     {
       toVersion: "2026.11.04.12",
       description: "The config hash no longer includes the nox-agent install script's text (one-time hash change); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.13",
+      description: "NICs take optional mtu and isolated (overlay networks); no migration",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

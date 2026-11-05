@@ -1,7 +1,9 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import { behavior as network, renderNft, renderUp, resolveConfig } from "./network.ts";
 import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
-import { renderUserData } from "./_lib/cloudinit.ts";
+import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
+import { checkOverlaySubnet, renderFirewall, renderUp as renderOverlayUp, renderWgConf } from "./_lib/overlay.ts";
+import { parseWgDump } from "./overlay-member.ts";
 import { healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
@@ -429,4 +431,74 @@ Deno.test("vm: the nox-agent install script's text isn't part of the config hash
   assert(renderUserData(a.cloudInit).includes("nox-agent"), "the seed still installs the agent");
   const b = await buildPlan("a", { ...g, cloudInit: { ...g.cloudInit, runcmd: ["echo hi"] } }, "a-1", "x86_64", sel);
   assert(a.hash !== b.hash, "other user-data still counts");
+});
+
+const OV = { name: "lab", domain: "lab.nox", subnet: "10.250.0.0/16", port: 51820, mtu: 1420, internet: true, nameservers: ["1.1.1.1"] };
+
+Deno.test("overlay: subnets", () => {
+  assertEquals(checkOverlaySubnet("10.250.0.0/16").prefix, 16);
+  assertThrows(() => checkOverlaySubnet("10.250.0.0/30"));
+  assertThrows(() => checkOverlaySubnet("10.250.0.5/16"), Error, "network address");
+});
+
+Deno.test("overlay: wireguard peers carry their VMs as /32s, no private key", () => {
+  const c = renderWgConf(51820, [
+    { worker: "b", publicKey: "PB", endpoint: "10.89.1.3:51820", ips: ["10.250.0.20", "10.250.0.9"] },
+    { worker: "a", publicKey: "PA", endpoint: "10.89.1.2:51820", ips: [] },
+  ]);
+  assert(c.startsWith("ListenPort = 51820"));
+  assert(!/PrivateKey/.test(c));
+  assert(c.indexOf("PA") < c.indexOf("PB"), "peers in a stable order");
+  assert(c.includes("AllowedIPs = 10.250.0.20/32, 10.250.0.9/32"));
+  assert(!c.split("# a")[1].split("# b")[0].includes("AllowedIPs"), "a peer with no VMs gets no allowed-ips");
+});
+
+Deno.test("overlay: firewall denies traffic to VMs by default; internet toggles NAT", () => {
+  const on = renderFirewall(OV);
+  assert(on.includes('oifname "br-lab" ip daddr 10.250.0.0/16 ct state established,related accept'));
+  assert(on.includes('counter drop comment "default deny"'));
+  assert(on.includes("ip saddr 10.250.0.0/16 ip daddr != 10.250.0.0/16 masquerade"));
+  const off = renderFirewall({ ...OV, internet: false });
+  assert(!off.includes("masquerade") && off.includes('counter drop comment "internet off"'));
+  assert(on.startsWith("# Managed") && on.includes("delete table inet nox_ov_lab"), "replaced atomically");
+});
+
+Deno.test("overlay: up script — anycast gateway, proxy ARP for isolated ports, local /32s", () => {
+  const up = renderOverlayUp(OV, "/var/lib/nox/overlays/lab", "02:aa:bb:cc:dd:ee", ["10.250.0.11"]);
+  assert(up.includes("ip addr replace 10.250.0.1/32 dev br-lab"));
+  assert(up.includes("ip link set dev br-lab address 02:aa:bb:cc:dd:ee"));
+  assert(up.includes("proxy_arp=1") && up.includes("proxy_arp_pvlan=1"));
+  assert(up.includes("ip route replace 10.250.0.0/16 dev wg-lab"));
+  assert(up.includes('keep="10.250.0.11/32"'));
+  assert(up.includes("wg syncconf wg-lab"));
+  assert(up.indexOf("nft -f") < up.indexOf("ip link add name br-lab"), "the firewall loads before the bridge exists");
+});
+
+Deno.test("overlay: wg dump handshake ages", () => {
+  const now = 1_000_000_000_000;
+  const dump = "priv\tpub\t51820\toff\nPB\t(none)\t10.89.1.3:51820\t10.250.0.20/32\t999999990\t1\t2\t25\nPC\t(none)\t(none)\t(none)\t0\t0\t0\t25\n";
+  const a = parseWgDump(dump, now);
+  assertEquals(a.get("PB"), 10);
+  assertEquals(a.get("PC"), null);
+});
+
+Deno.test("vm: overlay NICs are isolated on the bridge and carry their MTU", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [{ bridge: "br-lab", mac: "02:00:00:00:00:01", ip: "10.250.0.11", prefix: 16, gateway: "10.250.0.1", mtu: 1420, isolated: true }],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const p = await buildPlan("a", g, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assert(p.preStart.includes(`bridge link set dev ${p.nics[0].tap} isolated on`));
+  const nc = JSON.parse(renderNetworkConfig(p.guestNics));
+  assertEquals(nc.ethernets.eth0.mtu, 1420);
+  assertEquals(nc.ethernets.eth0.addresses, ["10.250.0.11/16"]);
+  const plain = await buildPlan("a", { ...g, nics: [{ ...g.nics[0], isolated: undefined, mtu: undefined }] }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assert(!plain.preStart.includes("isolated"), "local networks are unchanged");
 });

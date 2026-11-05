@@ -18,6 +18,8 @@ export interface GuestNic {
   gateway?: string;
   /** DNS servers. */
   nameservers?: string[];
+  /** Interface MTU (overlay networks run below 1500). */
+  mtu?: number;
 }
 
 /** User-facing cloud-init options. */
@@ -190,6 +192,7 @@ export function renderNetworkConfig(nics: GuestNic[]): string {
       match: { macaddress: n.mac },
       "set-name": name,
     };
+    if (n.mtu) e.mtu = n.mtu;
     if (n.ip) {
       e.addresses = [`${n.ip}/${n.prefix ?? 24}`];
       if (n.gateway && !gatewaySet) {

@@ -23,6 +23,8 @@ export const DEBIAN_PACKAGES: Record<string, string> = {
   ssh: "openssh-client",
   "ssh-agent": "openssh-client",
   "ssh-add": "openssh-client",
+  wg: "wireguard-tools",
+  bridge: "iproute2",
   systemctl: "systemd",
   journalctl: "systemd",
 };
