@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertMatch, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import { allocateIp, defaultGateway, inSubnet, intToIp, ipToInt, macFor, parseCidr, tapName } from "./ipam.ts";
 import { renderMetaData, renderNetworkConfig, renderUserData, TRIM_SETUP } from "./cloudinit.ts";
-import { parseHttpResponse } from "./chapi.ts";
+import { ChClient, type ChTransport, parseHttpResponse } from "./chapi.ts";
 import { parseShow } from "./systemd.ts";
 import { renderDropIn, renderRunScript, unitName } from "./supervisor/systemd.ts";
 import { createBlank, grow, usage } from "./disk.ts";
@@ -176,4 +176,23 @@ Deno.test("cloud-init writes resolv.conf only when the guest has none", async ()
   const ud = JSON.parse(renderUserData({ hostname: "h", instanceId: "i", nameservers: ["1.1.1.1"] }).replace(/^#cloud-config\n/, ""));
   assertEquals(ud.bootcmd, [["sh", "-c", resolvConfBootcmd(["1.1.1.1"])]]);
   assertEquals(JSON.parse(renderUserData({ hostname: "h", instanceId: "i" }).replace(/^#cloud-config\n/, "")).bootcmd, undefined);
+});
+
+Deno.test("chapi: vsock hot-add and detection", async () => {
+  const calls: [string, string, string | undefined][] = [];
+  let vsock: unknown = null;
+  const fake: ChTransport = (_sock, method, endpoint, body) => {
+    calls.push([method, endpoint, body]);
+    if (endpoint === "vm.add-vsock") {
+      vsock = JSON.parse(body!);
+      return Promise.resolve({ status: 204, body: "" });
+    }
+    return Promise.resolve({ status: 200, body: JSON.stringify({ state: "Running", config: { vsock } }) });
+  };
+  const ch = new ChClient("/x/api.sock", fake);
+  assertEquals(await ch.hasVsock(), false);
+  await ch.addVsock(3, "/var/lib/nox/vms/a/vsock.sock");
+  assertEquals(calls[1], ["PUT", "vm.add-vsock", JSON.stringify({ cid: 3, socket: "/var/lib/nox/vms/a/vsock.sock" })]);
+  assertEquals(await ch.hasVsock(), true);
+  await assertRejects(() => ch.addVsock(2, "/s"), Error, "cid");
 });

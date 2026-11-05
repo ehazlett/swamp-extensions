@@ -158,6 +158,23 @@ export class ChClient {
   }
 
   /** ACPI power button (graceful guest shutdown). */
+  /**
+   * `PUT vm.add-vsock` — hot-add a hybrid vsock device to the running VM:
+   * the host reaches guest port P by connecting to `socket` and sending
+   * "CONNECT P". The device is gone at the next boot unless the VM's launch
+   * config has it too.
+   */
+  async addVsock(cid: number, socket: string): Promise<void> {
+    if (!Number.isInteger(cid) || cid < 3) throw new Error(`vsock cid must be an integer >= 3 (got ${cid})`);
+    await this.call("PUT", "vm.add-vsock", { cid, socket });
+  }
+
+  /** Whether the running VM has a vsock device (from `vm.info`'s config). */
+  async hasVsock(): Promise<boolean> {
+    const c = (await this.info()).config as { vsock?: unknown } | undefined;
+    return c?.vsock != null;
+  }
+
   async powerButton(): Promise<void> {
     await this.call("PUT", "vm.power-button");
   }
