@@ -35,6 +35,7 @@ import {
 import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
+import { MIGRATE_BIN } from "./_lib/migrate.ts";
 import { agentActive, installAgent } from "./_lib/consoleagent.ts";
 
 const GlobalArgsSchema = z.object({
@@ -95,6 +96,9 @@ const HostSchema = z.object({
       firmware: z.boolean(),
       usable: z.boolean(),
     }),
+    migration: z.object({
+      version: z.string().nullable().describe("nox-migrate's version (null: not installed; the console agent install adds it)"),
+    }).optional().describe("Live migration in or out of this host"),
   }),
   components: z.object({
     cloudHypervisor: z.object({
@@ -312,6 +316,8 @@ export async function collectHost(
   const rootExists = await pathExists(L.root);
   const storeExists = await pathExists(settings.storageDir);
   const statDir = storeExists ? settings.storageDir : rootExists ? L.root : "/";
+  const mv = (await pathExists(MIGRATE_BIN)) ? await runner.run(MIGRATE_BIN, ["version"], { allowFailure: true }) : null;
+  const migrateVersion = mv && mv.code === 0 ? mv.stdout.trim() || "unknown" : null;
   const fsType = (await runner.run("stat", ["-f", "-c", "%T", statDir])).stdout.trim();
   const df = (await runner.run("df", ["-B1", "--output=size,avail", statDir])).stdout.trim().split("\n").pop()!
     .trim().split(/\s+/).map(Number);
@@ -335,6 +341,7 @@ export async function collectHost(
     missingTools,
     capabilities: {
       kvm,
+      migration: { version: migrateVersion },
       cloudHypervisor: {
         version: chVersion,
         binary,
@@ -535,7 +542,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.04.6",
+  version: "2026.11.05.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -574,6 +581,11 @@ export const behavior = {
     {
       toVersion: "2026.11.04.6",
       description: "Adds the prune method (removes unused cloud-hypervisor/firmware); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.1",
+      description: "Host data reports nox-migrate (live migration); dot-dirs in vms/ aren't orphans; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -18,6 +18,8 @@ export interface AgentReply {
   /** hello: the running binary's SHA-256 and a staged update's. */
   sha256?: string;
   staged?: string;
+  /** trim: what fstrim reported. */
+  output?: string;
 }
 
 /** Read one '\n'-terminated line (bounded). */
@@ -76,8 +78,8 @@ export async function agentRequest(
   }
 }
 
-/** Ask nox-agent to run an action (sync, reboot, poweroff); true when it accepted. */
-export async function agentRun(socket: string, cmd: "sync" | "reboot" | "poweroff", timeoutMs?: number): Promise<AgentReply> {
+/** Ask nox-agent to run an action (sync, reboot, poweroff, trim); true when it accepted. */
+export async function agentRun(socket: string, cmd: "sync" | "reboot" | "poweroff" | "trim", timeoutMs?: number): Promise<AgentReply> {
   return await agentRequest(socket, { op: "run", cmd }, timeoutMs);
 }
 

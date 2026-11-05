@@ -974,6 +974,17 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   };
   const rz = args.peerKey ? rhizomeNic(cfg.nics ?? []) : null;
   const disks = await configDisks(dir);
+  // Free blocks the guest discards become holes here, so the copy skips them (best effort).
+  if (await pathExists(`${dir}/vsock.sock`)) {
+    ctx.logger.info("Trimming free space in the guest");
+    try {
+      const t = await agentRun(`${dir}/vsock.sock`, "trim", 120_000);
+      if (t.ok) ctx.logger.info("Trimmed: {out}", { out: (t.output ?? "").split("\n").slice(-3).join("; ") || "done" });
+      else ctx.logger.info("The guest didn't trim ({why}); copying as it is", { why: t.error ?? "no answer" });
+    } catch (err) {
+      ctx.logger.info("The guest didn't trim ({why}); copying as it is", { why: err instanceof Error ? err.message : String(err) });
+    }
+  }
   await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
   const tokenFile = `${dir}/${MIGRATE_DIR}/token-out`;
   await Deno.writeTextFile(tokenFile, args.token + "\n", { mode: 0o600 });
