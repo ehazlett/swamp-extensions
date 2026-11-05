@@ -33,6 +33,7 @@ import {
   type Migration,
   MigrationSchema,
   pickPort,
+  progressText,
   renderIncomingDropIn,
   sendOutcome,
 } from "./_lib/migrate.ts";
@@ -561,6 +562,7 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
   }
   const dir = layout(g.dataDir).vmDir(name);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+  await Deno.remove(`${layout(g.dataDir).vms}/.moved/${name}`).catch(() => {});
   let instanceId = await readText(`${dir}/instance-id`);
   if (!instanceId) {
     instanceId = `${name}-${crypto.randomUUID().slice(0, 8)}`;
@@ -729,6 +731,9 @@ const MigrateInArgs = z.object({
   worker: z.string().min(1).describe("This host's worker name (the VM's new worker)"),
   endpoint: z.string().min(1).describe("An address of this host the source can reach (a rhizome member endpoint; any port is dropped)"),
 });
+const MigrateCleanupArgs = z.object({
+  to: z.string().min(1).describe("Where the VM went (noted here, so a sync queued before the move leaves its record alone)"),
+});
 const MigrateOutArgs = z.object({
   address: z.string().regex(/^[A-Za-z0-9.:\[\]-]+:\d+$/).describe("The target's nox-migrate receive (host:port)"),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
@@ -772,6 +777,21 @@ async function removeHere(ctx: Ctx, h: SupervisorHandle, disks: string[]): Promi
     }
   }
   return removed;
+}
+
+/** Where this host notes that a VM moved away (so a sync queued before the move can't record it absent here). */
+function movedNote(ctx: Ctx): string {
+  return `${layout(ctx.globalArgs.dataDir).vms}/.moved/${vmName(ctx)}`;
+}
+
+/** The worker the VM moved to, when it left this host and isn't back. */
+async function movedAway(ctx: Ctx): Promise<string | null> {
+  if (await pathExists(vmDirOf(ctx))) return null;
+  try {
+    return String((JSON.parse(await Deno.readTextFile(movedNote(ctx))) as { to?: string }).to ?? "another host");
+  } catch {
+    return null;
+  }
 }
 
 function handleOf(ctx: Ctx, prev: VmData | null): SupervisorHandle {
@@ -843,6 +863,7 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   const avail = Number((await runner.run("df", ["-B1", "--output=avail", layout(g0.dataDir).volumes])).stdout.trim().split("\n").pop());
   if (avail < need) throw new Error(`needs ${(need / 1024 ** 3).toFixed(1)} GiB free for the disks; this host has ${(avail / 1024 ** 3).toFixed(1)} GiB`);
 
+  await Deno.remove(movedNote(ctx)).catch(() => {});
   // The VM's identity, as on the source: same instance-id (cloud-init sees the same instance), console key, host key.
   await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
   await Deno.writeTextFile(`${dir}/${INCOMING_MARKER}`, `${exp.source}\n`);
@@ -903,6 +924,28 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   };
 }
 
+/** Run a command, logging a readable line for each of its JSON progress lines as they come. */
+async function streamed(ctx: Ctx, cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = new Deno.Command(cmd, { args, stdout: "piped", stderr: "piped", signal: ctx.signal }).spawn();
+  const errText = new Response(child.stderr).text();
+  let all = "", buf = "";
+  for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+    all += chunk;
+    buf += chunk;
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      try {
+        const t = progressText(JSON.parse(line));
+        if (t) ctx.logger.info(t);
+      } catch { /* not a progress line */ }
+    }
+  }
+  const { code } = await child.status;
+  return { code, stdout: all, stderr: await errText };
+}
+
 /** Source: move the running VM to the target (nox-migrate send); returns once it runs there. */
 async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promise<Migration> {
   await requireHypervisorHost();
@@ -911,17 +954,20 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   const runner = ctx._runner ?? denoRunner;
   const dir = vmDirOf(ctx);
   if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here`);
-  const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { chVersion: string };
+  const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { chVersion: string; memoryMb?: number };
   const disks = await configDisks(dir);
   await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
   const tokenFile = `${dir}/${MIGRATE_DIR}/token-out`;
   await Deno.writeTextFile(tokenFile, args.token + "\n", { mode: 0o600 });
   try {
-    const r = await runner.run(MIGRATE_BIN, [
+    const argv = [
       "send", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile,
       "-api", `${dir}/api.sock`, "-ch-remote", chPaths(cfg.chVersion).remote, "-downtime-ms", String(args.downtimeMs),
+      "-memory-bytes", String((cfg.memoryMb ?? 0) * 1024 * 1024),
       ...disks.flatMap((d) => ["-disk", d]),
-    ], { allowFailure: true, signal: ctx.signal });
+    ];
+    // Stream progress into the run's log as it happens (the UI shows it); tests use the runner.
+    const r = ctx._runner ? await runner.run(MIGRATE_BIN, argv, { allowFailure: true, signal: ctx.signal }) : await streamed(ctx, MIGRATE_BIN, argv);
     const out = sendOutcome(r.stdout);
     if (r.code !== 0 || !out.done) {
       throw new Error(`migration failed (the VM keeps running here): ${out.error ?? (r.stderr || r.stdout).trim().slice(-1500)}`);
@@ -1504,6 +1550,11 @@ export const behavior = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
+        const moved = await movedAway(ctx);
+        if (moved) {
+          ctx.logger.info("{name} moved to {to}; nothing to record from this host", { name: vmName(ctx), to: moved });
+          return { dataHandles: [] };
+        }
         const h = await requireHandle(ctx);
         const { sup } = deps(ctx, h.kind);
         const data = await observe(ctx, h, sup);
@@ -1562,6 +1613,7 @@ export const behavior = {
       arguments: SyncKeysArgs,
       execute: async (args: z.infer<typeof SyncKeysArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
+        if (await movedAway(ctx)) return { dataHandles: [] };
         await requireHandle(ctx);
         const k = await loadKeys(ctx);
         const consolePub = (await readText(`${vmDirOf(ctx)}/${CONSOLE_PUB}`)) ?? "";
@@ -1620,14 +1672,16 @@ export const behavior = {
     },
     migrateCleanup: {
       description: "Live migration, on the source after migrateFinish: remove the VM's unit, files and disks from this host (refused while it runs here)",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+      arguments: MigrateCleanupArgs,
+      execute: async (args: z.infer<typeof MigrateCleanupArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
         const h = handleOf(ctx, (await ctx.readResource("vm")) as VmData | null);
         const { sup } = deps(ctx, h.kind);
         const st = (await sup.status(h)).state;
         if (st === "running" || st === "starting" || st === "stopping") throw new Error(`${vmName(ctx)} is ${st} on this host; not removing it`);
         const removed = await removeHere(ctx, h, await configDisks(vmDirOf(ctx)));
+        await Deno.mkdir(movedNote(ctx).replace(/\/[^/]+$/, ""), { recursive: true, mode: 0o700 });
+        await Deno.writeTextFile(movedNote(ctx), JSON.stringify({ to: args.to, at: new Date().toISOString() }) + "\n");
         ctx.logger.info("Removed {name} from this host ({n} disk files)", { name: vmName(ctx), n: removed.length });
         return { dataHandles: [await migrateRecord(ctx, emptyMigration("cleaned"))] };
       },

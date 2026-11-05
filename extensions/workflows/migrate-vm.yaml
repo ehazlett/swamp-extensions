@@ -116,6 +116,8 @@ jobs:
           behaviorType: "@ehazlett/nox/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateCleanup
+          inputs:
+            to: ${{ inputs.to }}
       - name: abort-incoming
         description: The target couldn't get ready; undo what it did
         dependsOn:

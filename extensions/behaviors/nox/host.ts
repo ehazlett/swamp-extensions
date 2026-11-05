@@ -249,7 +249,8 @@ async function checkVms(
   for (const name of await sup.list()) if (!known.has(name)) orphans.push({ name, kind: "unit" });
   try {
     for await (const e of Deno.readDir(vmsDir)) {
-      if (e.isDirectory && !known.has(e.name)) orphans.push({ name: e.name, kind: "dir" });
+      // Dot-dirs are nox's own bookkeeping (e.g. .moved, notes of VMs that migrated away), not VMs.
+      if (e.isDirectory && !e.name.startsWith(".") && !known.has(e.name)) orphans.push({ name: e.name, kind: "dir" });
     }
   } catch (err) {
     if (!(err instanceof Deno.errors.NotFound)) throw err;

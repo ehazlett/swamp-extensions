@@ -211,3 +211,13 @@ Deno.test("migrate: endpoint host, port pick, send outcome, incoming drop-in", a
   assertEquals(m.incomingDropInPath("nox-vm@rc.service"), "/run/systemd/system/nox-vm@rc.service.d/50-incoming.conf");
   assert("50-incoming.conf" > "10-launch.conf", "sorts after the launch drop-in");
 });
+
+Deno.test("migrate: progress lines read the way the UI parses them", async () => {
+  const { progressText } = await import("./migrate.ts");
+  assertEquals(progressText({ phase: "disk-full-progress", disk: "/v/rc-root.raw", done: 1.2e9, total: 2.4e9 }), "Copying rc-root.raw: 1.2 of 2.4 GB");
+  assertEquals(progressText({ phase: "memory-progress", passes: 12, bytes: 3.1e9 }), "Memory: 3.1 GB sent");
+  assertEquals(progressText({ phase: "memory-progress", passes: 61, bytes: 4.1e9, total: 4294967296 }), "Memory: 4.1 of 4.3 GB sent");
+  assertEquals(progressText({ phase: "memory-progress", passes: 70, bytes: 5e9, total: 4294967296 }), "Memory: 4.3 of 4.3 GB sent");
+  assertEquals(progressText({ phase: "done", pausedMs: 443, holdMs: 389 }), "Moved: paused 443 ms (389 ms of it for the disks)");
+  assertEquals(progressText({ phase: "listening" }), null);
+});

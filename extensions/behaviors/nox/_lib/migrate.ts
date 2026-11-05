@@ -96,3 +96,43 @@ export function sendOutcome(stdout: string): { done: Record<string, unknown> | n
   }
   return { done, error };
 }
+
+function size(n: number, unitOf = n): string {
+  return unitOf >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${(n / 1e6).toFixed(1)} MB`;
+}
+const base = (p: unknown) => String(p ?? "").replace(/^.*\//, "");
+
+/**
+ * A readable log line for one of nox-migrate send's progress lines (the UI's
+ * progress view reads these), or null for ones not worth a line.
+ */
+export function progressText(v: Record<string, unknown>): string | null {
+  const st = (v.stats ?? {}) as Record<string, number>;
+  const n = (k: string) => Number(v[k] ?? 0);
+  switch (v.phase) {
+    case "disk-full-progress":
+      return `Copying ${base(v.disk)}: ${size(n("done"), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))}`;
+    case "disk-running-progress":
+      return `Copying ${base(v.disk)}: ${size(n("done"), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))} (checking for changes)`;
+    case "disk-full":
+      return `Disk copied: ${base(v.disk)}, ${size(st.dataBytes ?? 0)} in ${((st.elapsedS as number) ?? 0).toFixed(1)} s (${size(st.wireBytes ?? 0)} sent)`;
+    case "disk-running":
+      return `Changes while running: ${base(v.disk)}, ${st.dataRecords ?? 0} blocks resent`;
+    case "memory":
+      return "Moving memory";
+    case "memory-progress":
+      // cloud-hypervisor sends the first pass in pieces, so count bytes, not requests. Later passes
+      // resend dirty pages, so the sent bytes can pass the VM's size.
+      return n("total") > 0
+        ? `Memory: ${size(Math.min(n("bytes"), n("total")), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))} sent`
+        : `Memory: ${size(n("bytes"))} sent`;
+    case "disk-final":
+      return `Paused: last disk changes for ${base(v.disk)}, ${st.dataRecords ?? 0} blocks`;
+    case "done":
+      return `Moved: paused ${n("pausedMs")} ms (${n("holdMs")} ms of it for the disks)`;
+    case "failed":
+      return `Failed: ${String(v.error ?? "")}`;
+    default:
+      return null;
+  }
+}
