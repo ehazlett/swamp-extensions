@@ -128,6 +128,8 @@ export function progressText(v: Record<string, unknown>): string | null {
         : `Memory: ${size(n("bytes"))} sent`;
     case "disk-final":
       return `Paused: last disk changes for ${base(v.disk)}, ${st.dataRecords ?? 0} blocks`;
+    case "switched":
+      return `Paused: ${String(v.ip ?? "its address")} now routes to the target`;
     case "done":
       return `Moved: paused ${n("pausedMs")} ms (${n("holdMs")} ms of it for the disks)`;
     case "failed":

@@ -739,7 +739,16 @@ const MigrateOutArgs = z.object({
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   token: z.string().regex(/^[0-9a-f]{64}$/),
   downtimeMs: z.number().int().min(50).max(10_000).default(300),
+  peerKey: z.string().regex(/^[A-Za-z0-9+/]{42,43}=$/).nullish().describe(
+    "The target's WireGuard key on the VM's rhizome network: at the pause this host routes the VM's address to it",
+  ),
 });
+
+/** The VM's rhizome NIC (bridge rz-<net>) and address, if it has one. */
+function rhizomeNic(nics: { bridge: string; ip?: string | null }[]): { bridge: string; wg: string; ip: string } | null {
+  const n = nics.find((x) => /^rz-[a-z][a-z0-9]{0,10}$/.test(x.bridge) && x.ip);
+  return n ? { bridge: n.bridge, wg: n.bridge.replace(/^rz-/, "rzw-"), ip: n.ip! } : null;
+}
 
 function migrateRecord(ctx: Ctx, m: Migration) {
   return ctx.writeResource("migration", "migration", MigrationSchema.parse(m));
@@ -901,6 +910,10 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
     "--unit", unit, "--collect", "-p", "RuntimeMaxSec=3600", "--",
     MIGRATE_BIN, "receive", "-listen", `0.0.0.0:${port}`, "-token-file", tokenFile, "-ready-file", ready,
     "-api", `${dir}/api.sock`, "-ch-remote", ch.remote, ...exp.disks.flatMap((d) => ["-disk", d.path]),
+    ...(() => {
+      const rz = rhizomeNic(spec.nics);
+      return rz ? ["-route-dev", rz.bridge, "-route-ip", rz.ip] : [];
+    })(),
   ]);
   let info: { fingerprint: string; port: string } | null = null;
   await waitFor(async () => {
@@ -954,7 +967,12 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   const runner = ctx._runner ?? denoRunner;
   const dir = vmDirOf(ctx);
   if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here`);
-  const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { chVersion: string; memoryMb?: number };
+  const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as {
+    chVersion: string;
+    memoryMb?: number;
+    nics?: { bridge: string; ip?: string | null }[];
+  };
+  const rz = args.peerKey ? rhizomeNic(cfg.nics ?? []) : null;
   const disks = await configDisks(dir);
   await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
   const tokenFile = `${dir}/${MIGRATE_DIR}/token-out`;
@@ -964,6 +982,7 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
       "send", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile,
       "-api", `${dir}/api.sock`, "-ch-remote", chPaths(cfg.chVersion).remote, "-downtime-ms", String(args.downtimeMs),
       "-memory-bytes", String((cfg.memoryMb ?? 0) * 1024 * 1024),
+      ...(rz ? ["-switch-dev", rz.bridge, "-switch-wg", rz.wg, "-switch-ip", rz.ip, "-switch-peer", args.peerKey!] : []),
       ...disks.flatMap((d) => ["-disk", d]),
     ];
     // Stream progress into the run's log as it happens (the UI shows it); tests use the runner.
@@ -1705,6 +1724,11 @@ export const behavior = {
         }
         const runner = ctx._runner ?? denoRunner;
         await runner.run("systemctl", ["stop", `nox-migrate-in-${name}`], { allowFailure: true });
+        // The VM stays on the source: drop any route to it here (the receiver routes it at the pause).
+        try {
+          const rz = rhizomeNic(GlobalArgsSchema.parse(JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`))).nics);
+          if (rz) await runner.run("ip", ["route", "del", `${rz.ip}/32`, "dev", rz.bridge, "proto", "static"], { allowFailure: true });
+        } catch { /* no spec: nothing was routed */ }
         const h = handleOf(ctx, null);
         const { sup } = deps(ctx, h.kind);
         await sup.kill(h).catch(() => {});

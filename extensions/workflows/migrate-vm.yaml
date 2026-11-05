@@ -71,6 +71,7 @@ jobs:
             fingerprint: ${{ steps.incoming.outputs.fingerprint }}
             token: ${{ steps.incoming.outputs.token }}
             downtimeMs: ${{ inputs.downtimeMs }}
+            peerKey: ${{ data.latest("rhizome-" + inputs.network + "-" + inputs.to, "member").attributes.publicKey }}
       - name: finish
         description: On the target, make the VM this host's and record it
         dependsOn:
@@ -83,9 +84,9 @@ jobs:
           behaviorName: ${{ inputs.name }}
           methodName: migrateFinish
       - name: place
-        description: Record on the network that the VM runs on the target
+        description: Record on the network that the VM runs on the target (it already routes there from the source and target)
         dependsOn:
-          - step: finish
+          - step: send
             condition: { type: succeeded }
         task:
           type: behavior
@@ -105,6 +106,25 @@ jobs:
           inputs:
             name: ${{ inputs.name }}
             host: ${{ inputs.to }}
+      - name: apply-${{ self.m.attributes.worker }}
+        description: Every member routes the VM's address to the target now
+        dependsOn:
+          - step: place
+            condition: { type: succeeded }
+        forEach:
+          item: m
+          in: '${{ data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'') }}'
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
       - name: cleanup
         description: On the source, remove the VM's files and disks
         dependsOn:
@@ -140,25 +160,4 @@ jobs:
           behaviorType: "@ehazlett/nox/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateAbort
-  - name: network
-    description: Every member routes the VM's address to the target now
-    dependsOn:
-      - job: move
-        condition: { type: succeeded }
-    steps:
-      - name: apply-${{ self.m.attributes.worker }}
-        forEach:
-          item: m
-          in: '${{ data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'') }}'
-        target: ${{ self.m.attributes.worker }}
-        queueTimeout: 120
-        allowFailure: true
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
-          methodName: apply
-          globalArgs:
-            network: ${{ inputs.network }}
-            worker: ${{ self.m.attributes.worker }}
 version: 1
