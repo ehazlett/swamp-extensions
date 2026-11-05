@@ -1,0 +1,42 @@
+id: efbb0116-ae05-4b00-9fc2-14b3daae7475
+name: host-remove
+description: >-
+  Take a host out of nox: nox-bootstrap leave on the machine (when it's
+  online; it stops the worker and console agent a few seconds later), then a
+  removal in its enrollment record. The nox UI then revokes the host's worker
+  token and deletes its host, network and image records (its enrollment
+  stays, as history). Refused on the host while VMs run there.
+tags:
+  domain: host
+inputs:
+  type: object
+  required: [host, by]
+  properties:
+    host: { type: string, description: Worker name of the host }
+    by: { type: string, description: The nox-ui user }
+writes: true
+jobs:
+  - name: remove
+    steps:
+      - name: leave
+        description: nox-bootstrap leave on the machine (skipped if it's offline)
+        target: ${{ inputs.host }}
+        queueTimeout: 60
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: bootstrapLeave
+      - name: removed
+        dependsOn:
+          - step: leave
+            condition: { type: completed }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/enrollment"
+          behaviorName: ${{ "enroll-" + inputs.host }}
+          methodName: removed
+          inputs:
+            by: ${{ inputs.by }}
+version: 1

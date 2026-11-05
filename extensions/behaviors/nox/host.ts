@@ -36,6 +36,9 @@ import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import { MIGRATE_BIN } from "./_lib/migrate.ts";
+
+/** nox-bootstrap on a host that joined through the UI's Connect. */
+const BOOTSTRAP_BIN = "/usr/local/bin/nox-bootstrap";
 import { agentActive, installAgent } from "./_lib/consoleagent.ts";
 
 const GlobalArgsSchema = z.object({
@@ -99,6 +102,9 @@ const HostSchema = z.object({
     migration: z.object({
       version: z.string().nullable().describe("nox-migrate's version (null: not installed; the console agent install adds it)"),
     }).optional().describe("Live migration in or out of this host"),
+    bootstrap: z.object({
+      version: z.string().nullable().describe("nox-bootstrap's version (null: the host joined before nox-bootstrap)"),
+    }).optional().describe("nox-bootstrap, which joined this host and updates or removes its nox components"),
   }),
   components: z.object({
     cloudHypervisor: z.object({
@@ -318,6 +324,8 @@ export async function collectHost(
   const statDir = storeExists ? settings.storageDir : rootExists ? L.root : "/";
   const mv = (await pathExists(MIGRATE_BIN)) ? await runner.run(MIGRATE_BIN, ["version"], { allowFailure: true }) : null;
   const migrateVersion = mv && mv.code === 0 ? mv.stdout.trim() || "unknown" : null;
+  const bv = (await pathExists(BOOTSTRAP_BIN)) ? await runner.run(BOOTSTRAP_BIN, ["version"], { allowFailure: true }) : null;
+  const bootstrapVersion = bv && bv.code === 0 ? bv.stdout.trim() || "unknown" : null;
   const fsType = (await runner.run("stat", ["-f", "-c", "%T", statDir])).stdout.trim();
   const df = (await runner.run("df", ["-B1", "--output=size,avail", statDir])).stdout.trim().split("\n").pop()!
     .trim().split(/\s+/).map(Number);
@@ -342,6 +350,7 @@ export async function collectHost(
     capabilities: {
       kvm,
       migration: { version: migrateVersion },
+      bootstrap: { version: bootstrapVersion },
       cloudHypervisor: {
         version: chVersion,
         binary,
@@ -542,7 +551,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.05.1",
+  version: "2026.11.05.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -586,6 +595,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.1",
       description: "Host data reports nox-migrate (live migration); dot-dirs in vms/ aren't orphans; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "bootstrapUpdate and bootstrapLeave (nox-bootstrap); host data reports its version; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -679,6 +693,36 @@ export const behavior = {
         await new Promise((r) => setTimeout(r, 2000));
         if (!(await agentActive(runner))) throw new Error("nox-console-agent did not stay up; see journalctl -u nox-console-agent");
         return await run(ctx, null);
+      },
+    },
+    bootstrapUpdate: {
+      description:
+        "Refresh this host's nox components (console agent, nox-migrate, nox-agent, nox-bootstrap) from the nox UI it joined through (nox-bootstrap update)",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't on this host (it joined before nox-bootstrap); reinstall the console agent instead`);
+        const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
+        if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-1500)}`);
+        ctx.logger.info("{out}", { out: r.stdout.trim().split("\n").slice(-3).join("; ") });
+        return await run(ctx, null);
+      },
+    },
+    bootstrapLeave: {
+      description:
+        "Take this machine out of nox: in a few seconds (so this step can report), nox-bootstrap leave stops and removes the worker and the console agent. VM disks and /opt/nox stay. Refused while VMs run here.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const running = (await runner.run("systemctl", ["list-units", "--state=active", "--no-legend", "--plain", "nox-vm@*"], { allowFailure: true })).stdout.trim();
+        if (running) throw new Error(`VMs still run here: ${running.split("\n").map((l) => l.split(" ")[0]).join(", ")}`);
+        if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't on this host; clean it up by hand`);
+        // Deferred: leaving stops this worker, which would cut this step off mid-run.
+        await runner.run("systemd-run", ["--unit", "nox-bootstrap-leave", "--collect", "--on-active=10s", BOOTSTRAP_BIN, "leave"]);
+        ctx.logger.info("nox-bootstrap leave runs in 10 s; the worker stops then");
+        return { dataHandles: [] };
       },
     },
     prune: {

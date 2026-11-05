@@ -13,13 +13,17 @@ behaviors:
   - nox/network.ts
   - nox/cloud-hypervisor.ts
   - nox/ssh-key.ts
+  - nox/enrollment.ts
 workflows:
   - check-hosts.yaml
   - console-agent.yaml
   - create-vm.yaml
   - delete-vm.yaml
   - host-add.yaml
+  - host-connect.yaml
   - host-configure.yaml
+  - host-remove.yaml
+  - host-update.yaml
   - host-upgrade.yaml
   - migrate-vm.yaml
   - ssh-key.yaml

@@ -14,14 +14,13 @@ inputs:
     host:
       type: string
       description: Worker name of the new host
-target: ${{ inputs.host }}
-affinity: true
 writes: true
 jobs:
   - name: setup
     steps:
       - name: install
         description: Data dirs and missing OS packages
+        target: ${{ inputs.host }}
         task:
           type: behavior
           behaviorType: "@ehazlett/nox/host"
@@ -37,6 +36,7 @@ jobs:
         dependsOn:
           - step: install
             condition: { type: succeeded }
+        target: ${{ inputs.host }}
         task:
           type: behavior
           behaviorType: "@ehazlett/nox/host"
@@ -44,4 +44,16 @@ jobs:
           methodName: upgrade
           globalArgs:
             worker: ${{ inputs.host }}
+      - name: joined
+        description: Record in the host's enrollment that it joined, with its component versions
+        dependsOn:
+          - step: upgrade
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/enrollment"
+          behaviorName: ${{ "enroll-" + inputs.host }}
+          methodName: joined
+          inputs:
+            components: '${{ {"cloudHypervisor": data.latest("host-" + inputs.host, "host").attributes.components.cloudHypervisor.selected, "firmware": data.latest("host-" + inputs.host, "host").attributes.components.firmware.selected, "noxMigrate": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?migration.?version.orValue("none")), "noxBootstrap": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?bootstrap.?version.orValue("none"))} }}'
 version: 1

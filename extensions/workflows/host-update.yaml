@@ -1,0 +1,36 @@
+id: 98f06932-e5c5-40bb-aba9-7b8673a516c6
+name: host-update
+description: >-
+  Refresh a host's nox components (console agent, nox-migrate, nox-agent,
+  nox-bootstrap) from the nox UI it joined through, and record it in its
+  enrollment.
+tags:
+  domain: host
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host: { type: string, description: Worker name of the host }
+writes: true
+jobs:
+  - name: update
+    steps:
+      - name: components
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: bootstrapUpdate
+      - name: updated
+        dependsOn:
+          - step: components
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/enrollment"
+          behaviorName: ${{ "enroll-" + inputs.host }}
+          methodName: updated
+          inputs:
+            components: '${{ {"cloudHypervisor": data.latest("host-" + inputs.host, "host").attributes.components.cloudHypervisor.selected, "firmware": data.latest("host-" + inputs.host, "host").attributes.components.firmware.selected, "noxMigrate": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?migration.?version.orValue("none")), "noxBootstrap": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?bootstrap.?version.orValue("none"))} }}'
+version: 1
