@@ -4,8 +4,9 @@ description: >-
   Live-migrate a running VM on a rhizome network to another host: copy its
   disks while it runs, then cloud-hypervisor moves its memory; at the pause
   the disks' last changes go across, and the VM resumes on the target with
-  the same IP, MAC and name. On any failure before that the VM keeps running
-  where it was and the target is cleaned up.
+  the same IP, MAC and name. A target that isn't on the VM's network yet joins
+  it first. On any failure before the hand-over the VM keeps running where it
+  was and the target is cleaned up.
 tags:
   domain: vm
 inputs:
@@ -20,7 +21,7 @@ inputs:
       description: Worker the VM runs on now (the VM's worker data)
     to:
       type: string
-      description: Worker to move it to; must be a member of the VM's network
+      description: Worker to move it to; joined to the VM's network first when it isn't a member
     network:
       type: string
       description: The VM's rhizome network
@@ -30,7 +31,48 @@ inputs:
       description: cloud-hypervisor's target for the memory part of the pause
 writes: true
 jobs:
+  - name: join
+    description: Put the target on the VM's rhizome network when it isn't on it yet (as network-join does)
+    steps:
+      - name: join
+        guard: ${{ data.latest("rhizome-" + inputs.network + "-" + inputs.to, "member") != null }}
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + inputs.to }}
+          methodName: join
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ inputs.to }}
+          inputs:
+            # The address other hosts already reach the target on (its endpoint on another rhizome
+            # network) when it has one; otherwise its default route's source.
+            address: '${{ size(data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
+      - name: peer-${{ self.w }}
+        description: After a join, every member and the new one peer with each other
+        dependsOn:
+          - step: join
+            condition: { type: succeeded }
+        # The members before the join, and the target (the list is made before join runs).
+        forEach:
+          item: w
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"').map(m, m.attributes.worker).filter(w, w != inputs.to) + [inputs.to] }}
+        target: ${{ self.w }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.w }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.w }}
   - name: move
+    dependsOn:
+      - job: join
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:
       - name: export
         description: On the source, record what the target needs to build the same VM
