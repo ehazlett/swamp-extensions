@@ -20,7 +20,15 @@ import {
   LATEST_CH_VERSION,
   LATEST_FW_TAG,
 } from "./_lib/artifacts.ts";
-import { checkStorageDir, type HostConfig, HostConfigSchema, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
+import {
+  checkRatio,
+  checkStorageDir,
+  effectiveCapacity,
+  type HostConfig,
+  HostConfigSchema,
+  readHostConfig,
+  writeHostConfig,
+} from "./_lib/hostconfig.ts";
 import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
@@ -120,6 +128,8 @@ const HostSchema = z.object({
   ),
   health: z.object({ ok: z.boolean(), issues: z.array(z.string()) }),
   committed: z.object({ vcpus: z.number(), memoryMb: z.number() }),
+  capacity: z.object({ vcpus: z.number(), memoryMb: z.number() })
+    .describe("What VMs may be given: the hardware times the host's oversubscription ratios"),
   syncedAt: z.string(),
 });
 type HostData = z.infer<typeof HostSchema>;
@@ -253,6 +263,14 @@ export function healthIssues(h: Omit<HostData, "health">): string[] {
   if (h.storage.totalBytes > 0 && h.storage.freeBytes / h.storage.totalBytes < 0.1) {
     issues.push(`low storage: ${Math.round(h.storage.freeBytes / 2 ** 30)} GiB free on ${h.storageDir}`);
   }
+  if (h.committed.vcpus > h.capacity.vcpus) {
+    issues.push(`over its CPU allocation: ${h.committed.vcpus} vCPUs committed, ${h.capacity.vcpus} allowed (${h.settings.overcommit.cpu}× ${h.cpus} cores)`);
+  }
+  if (h.committed.memoryMb > h.capacity.memoryMb) {
+    issues.push(
+      `over its memory allocation: ${Math.round(h.committed.memoryMb / 1024)} GiB committed, ${Math.round(h.capacity.memoryMb / 1024)} GiB allowed (${h.settings.overcommit.memory}×)`,
+    );
+  }
   for (const v of h.vms) if (v.drift) issues.push(`VM ${v.name}: data says ${v.state}, host shows ${v.observedState}`);
   for (const v of h.vms) {
     if (v.keys?.status === "error") issues.push(`VM ${v.name}: SSH keys not applied: ${v.keys.lastError ?? "unknown error"}`);
@@ -343,6 +361,7 @@ export async function collectHost(
       vcpus: active.reduce((n, v) => n + v.vcpus, 0),
       memoryMb: active.reduce((n, v) => n + v.memoryMb, 0),
     },
+    capacity: effectiveCapacity(navigator.hardwareConcurrency, mem.total, settings.overcommit),
     syncedAt: new Date().toISOString(),
   };
   const issues = healthIssues(host);
@@ -358,9 +377,11 @@ const InstallArgs = z.object({
 type InstallArgs = z.infer<typeof InstallArgs>;
 
 const ConfigureArgs = z.object({
-  storageDir: z.string().describe(
-    "Where new VM disks (<dir>/volumes) and base images (<dir>/images) go. Existing VMs stay where they are.",
+  storageDir: z.string().nullish().describe(
+    "Where new VM disks (<dir>/volumes) and base images (<dir>/images) go. Existing VMs stay where they are. Empty: unchanged.",
   ),
+  cpuOvercommit: z.number().nullish().describe("vCPUs per physical core VMs may be given (e.g. 1.5). 0 or empty: unchanged."),
+  memoryOvercommit: z.number().nullish().describe("Guest memory per byte of host memory (e.g. 1, or 0.9 for host headroom). 0 or empty: unchanged."),
 });
 type ConfigureArgs = z.infer<typeof ConfigureArgs>;
 
@@ -462,7 +483,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.04.4",
+  version: "2026.11.04.5",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -493,6 +514,11 @@ export const behavior = {
       description: "installConsoleAgent also fetches nox-agent (the in-guest agent) for new VMs; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.04.5",
+      description: "configure also sets CPU/memory oversubscription ratios (host data gains capacity); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -506,20 +532,30 @@ export const behavior = {
   methods: {
     configure: {
       description:
-        "Set where new VM disks and base images go (the directory is created and checked). Existing VMs keep their disks where they are.",
+        "Change the host's settings: where new VM disks and base images go (created and checked; existing VMs stay put) and its CPU/memory oversubscription ratios. Unset arguments are left as they are.",
       arguments: ConfigureArgs,
       execute: async (args: ConfigureArgs, ctx: Ctx) => {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
-        const dir = checkStorageDir(args.storageDir);
         const cfg = await readHostConfig(ctx.globalArgs.dataDir);
-        await prepareStorage(runner, dir);
-        if (cfg.storageDir !== dir) {
-          await writeHostConfig(ctx.globalArgs.dataDir, { ...cfg, storageDir: dir });
-          ctx.logger.info("Storage for new VMs: {from} -> {to}; existing VMs stay where they are", { from: cfg.storageDir, to: dir });
-        } else {
-          ctx.logger.info("Storage already {dir}", { dir });
+        const next = { ...cfg, overcommit: { ...cfg.overcommit } };
+        if (args.storageDir) {
+          const dir = checkStorageDir(args.storageDir);
+          await prepareStorage(runner, dir);
+          if (cfg.storageDir !== dir) {
+            next.storageDir = dir;
+            ctx.logger.info("Storage for new VMs: {from} -> {to}; existing VMs stay where they are", { from: cfg.storageDir, to: dir });
+          }
         }
+        if (args.cpuOvercommit) next.overcommit.cpu = checkRatio("cpu", args.cpuOvercommit);
+        if (args.memoryOvercommit) next.overcommit.memory = checkRatio("memory", args.memoryOvercommit);
+        for (const k of ["cpu", "memory"] as const) {
+          if (next.overcommit[k] !== cfg.overcommit[k]) {
+            ctx.logger.info("{k} oversubscription: {from}x -> {to}x", { k, from: cfg.overcommit[k], to: next.overcommit[k] });
+          }
+        }
+        if (JSON.stringify(next) !== JSON.stringify(cfg)) await writeHostConfig(ctx.globalArgs.dataDir, next);
+        else ctx.logger.info("Nothing to change");
         return await run(ctx, null);
       },
     },

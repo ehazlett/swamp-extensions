@@ -6,7 +6,7 @@ import { healthIssues, isDrift } from "./host.ts";
 import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
 import { CLOUD_HYPERVISOR, compareVersions, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, LATEST_CH_VERSION } from "./_lib/artifacts.ts";
-import { checkStorageDir, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
+import { checkRatio, checkStorageDir, effectiveCapacity, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
 
 const netGlobals = {
   bridge: "nox0",
@@ -171,7 +171,13 @@ Deno.test("host: health issues", () => {
     memoryAvailableBytes: 1,
     dataDir: "/var/lib/nox",
     storageDir: "/var/lib/nox",
-    settings: { storageDir: "/var/lib/nox", cloudHypervisorVersion: "v52.0", firmwareTag: "ch-97eeb7b09", updatedAt: null },
+    settings: {
+      storageDir: "/var/lib/nox",
+      cloudHypervisorVersion: "v52.0",
+      firmwareTag: "ch-97eeb7b09",
+      overcommit: { cpu: 1, memory: 1 },
+      updatedAt: null,
+    },
     storage: { fsType: "ext2/ext3", totalBytes: 100 * 2 ** 30, freeBytes: 50 * 2 ** 30, reflink: false },
     tools: {},
     missingTools: [],
@@ -188,9 +194,12 @@ Deno.test("host: health issues", () => {
     vms: [],
     orphans: [],
     committed: { vcpus: 0, memoryMb: 0 },
+    capacity: { vcpus: 4, memoryMb: 8192 },
     syncedAt: "",
   };
   assertEquals(healthIssues(base), []);
+  const over = healthIssues({ ...base, committed: { vcpus: 6, memoryMb: 4096 }, settings: { ...base.settings, overcommit: { cpu: 1, memory: 1 } } });
+  assertEquals(over, ["over its CPU allocation: 6 vCPUs committed, 4 allowed (1× 4 cores)"]);
   const bad = healthIssues({
     ...base,
     storage: { ...base.storage, freeBytes: 5 * 2 ** 30 },
@@ -277,7 +286,13 @@ Deno.test("hostconfig: defaults without host.json, values from it", async () => 
   const dir = await Deno.makeTempDir();
   try {
     const d = await readHostConfig(dir);
-    assertEquals(d, { storageDir: dir, cloudHypervisorVersion: DEFAULT_CH_VERSION, firmwareTag: DEFAULT_FW_TAG, updatedAt: null });
+    assertEquals(d, {
+      storageDir: dir,
+      cloudHypervisorVersion: DEFAULT_CH_VERSION,
+      firmwareTag: DEFAULT_FW_TAG,
+      overcommit: { cpu: 1, memory: 1 },
+      updatedAt: null,
+    });
     await writeHostConfig(dir, { ...d, storageDir: "/srv/nox", cloudHypervisorVersion: "v54.0" });
     const r = await readHostConfig(dir);
     assertEquals([r.storageDir, r.cloudHypervisorVersion, r.firmwareTag], ["/srv/nox", "v54.0", DEFAULT_FW_TAG]);
@@ -363,4 +378,23 @@ Deno.test("vm: every VM gets a vsock device and the nox-agent install, without t
   assert(ud.includes("/usr/local/lib/nox-agent/start"), "starts the agent through its launcher");
   assert(ud.includes("rolled back") && ud.includes("staged.sha256"), "the launcher applies staged updates and rolls back");
   assert(ud.length < 8000, "the binary is not inlined");
+});
+
+Deno.test("hostconfig: oversubscription ratios", async () => {
+  assertEquals(checkRatio("cpu", 1.5), 1.5);
+  assertEquals(checkRatio("cpu", 1.234), 1.23);
+  assertThrows(() => checkRatio("cpu", 0.2));
+  assertThrows(() => checkRatio("memory", 8));
+  assertEquals(effectiveCapacity(8, 16 * 2 ** 30, { cpu: 1.5, memory: 0.9 }), { vcpus: 12, memoryMb: 14745 });
+  const dir = await Deno.makeTempDir();
+  try {
+    // A host.json from before ratios existed reads with 1x.
+    await Deno.writeTextFile(`${dir}/host.json`, JSON.stringify({ storageDir: "/srv/nox" }));
+    assertEquals((await readHostConfig(dir)).overcommit, { cpu: 1, memory: 1 });
+    const c = await readHostConfig(dir);
+    await writeHostConfig(dir, { ...c, overcommit: { cpu: 2, memory: 1 } });
+    assertEquals((await readHostConfig(dir)).overcommit, { cpu: 2, memory: 1 });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
