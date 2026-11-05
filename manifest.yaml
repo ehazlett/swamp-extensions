@@ -20,6 +20,7 @@ workflows:
   - delete-vm.yaml
   - host-configure.yaml
   - host-upgrade.yaml
+  - migrate-vm.yaml
   - ssh-key.yaml
   - vm-action.yaml
   - vm-keys.yaml

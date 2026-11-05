@@ -196,3 +196,18 @@ Deno.test("chapi: vsock hot-add and detection", async () => {
   assertEquals(await ch.hasVsock(), true);
   await assertRejects(() => ch.addVsock(2, "/s"), Error, "cid");
 });
+
+Deno.test("migrate: endpoint host, port pick, send outcome, incoming drop-in", async () => {
+  const m = await import("./migrate.ts");
+  assertEquals(m.endpointHost("10.89.1.3:51822"), "10.89.1.3");
+  assertEquals(m.endpointHost("[fd00::5]:51820"), "fd00::5");
+  assertEquals(m.pickPort("LISTEN 0 4096 0.0.0.0:7460 0.0.0.0:*\nLISTEN 0 4096 [::]:22 [::]:*\n"), 7461);
+  assertEquals(m.pickPort(""), 7460);
+  const out = m.sendOutcome('{"phase":"disk-full"}\nnoise\n{"phase":"done","pausedMs":443}\n');
+  assertEquals(out.done?.pausedMs, 443);
+  assertEquals(m.sendOutcome('{"phase":"failed","error":"boom"}').error, "boom");
+  const d = m.renderIncomingDropIn("/opt/nox/cloud-hypervisor/v54.0/cloud-hypervisor", "/var/lib/nox/vms/rc");
+  assert(d.includes("ExecStart=\nExecStart=/opt/nox/cloud-hypervisor/v54.0/cloud-hypervisor --api-socket path=/var/lib/nox/vms/rc/api.sock"));
+  assertEquals(m.incomingDropInPath("nox-vm@rc.service"), "/run/systemd/system/nox-vm@rc.service.d/50-incoming.conf");
+  assert("50-incoming.conf" > "10-launch.conf", "sorts after the launch drop-in");
+});

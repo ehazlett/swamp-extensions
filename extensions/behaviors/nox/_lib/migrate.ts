@@ -1,0 +1,98 @@
+/**
+ * Live migration helpers: nox-migrate (the host binary that moves the disks
+ * and relays cloud-hypervisor's migration stream), the target's "incoming"
+ * unit override, and parsing nox-migrate's progress.
+ *
+ * @module
+ */
+import { z } from "npm:zod@4";
+
+/** nox-migrate on every host (installed with the console agent). */
+export const MIGRATE_BIN = "/opt/nox/nox-migrate/nox-migrate";
+/** First port nox-migrate receive tries; it takes the next free one up to MIGRATE_PORT_LAST. */
+export const MIGRATE_PORT_FIRST = 7460;
+export const MIGRATE_PORT_LAST = 7469;
+/** Marker in a VM dir while a migration into this host is unfinished. */
+export const INCOMING_MARKER = ".migrate-incoming";
+/** Per-migration state (token, ready file) in the VM dir. */
+export const MIGRATE_DIR = ".migrate";
+
+/** What the source hands the target: enough to build the same VM there. */
+export const ExportSchema = z.object({
+  source: z.string().describe("Worker the VM is moving from"),
+  spec: z.record(z.string(), z.unknown()).describe("The VM's effective arguments (its spec.json)"),
+  instanceId: z.string(),
+  consolePub: z.string().nullable(),
+  knownHosts: z.string().nullable(),
+  chVersion: z.string().nullable(),
+  firmwareTag: z.string().nullable(),
+  disks: z.array(z.object({ path: z.string(), sizeBytes: z.number(), allocatedBytes: z.number() })),
+});
+export type Export = z.infer<typeof ExportSchema>;
+
+/** The migration record (resource `migration`). */
+export const MigrationSchema = z.object({
+  phase: z.enum(["exported", "incoming", "sent", "finished", "cleaned", "aborted"]),
+  source: z.string().nullable(),
+  target: z.string().nullable(),
+  export: ExportSchema.nullable().describe("Set by migrateExport"),
+  address: z.string().nullable().describe("host:port of the target's nox-migrate receive"),
+  fingerprint: z.string().nullable(),
+  token: z.string().nullable().describe("One-time token for this migration's connections (the receiver exits after it)"),
+  result: z.record(z.string(), z.unknown()).nullable().describe("nox-migrate send's summary"),
+  at: z.string(),
+});
+export type Migration = z.infer<typeof MigrationSchema>;
+
+export function emptyMigration(phase: Migration["phase"]): Migration {
+  return { phase, source: null, target: null, export: null, address: null, fingerprint: null, token: null, result: null, at: new Date().toISOString() };
+}
+
+/** Where the target's incoming override goes (a runtime drop-in: a reboot drops it). */
+export function incomingDropInPath(unit: string): string {
+  return `/run/systemd/system/${unit}.d/50-incoming.conf`;
+}
+
+/**
+ * The target's unit runs cloud-hypervisor with no VM, waiting for the
+ * migration; the persistent drop-in's prestart (taps) and stop scripts still
+ * apply. Sorts after 10-launch.conf, so its ExecStart wins.
+ */
+export function renderIncomingDropIn(chBinary: string, dir: string): string {
+  return `# Managed by @ehazlett/nox — a live migration into this host; removed when it finishes.
+[Service]
+ExecStart=
+ExecStart=${chBinary} --api-socket path=${dir}/api.sock --log-file ${dir}/hypervisor.log
+`;
+}
+
+/** The host part of a rhizome member endpoint ("10.0.0.5:51821" → "10.0.0.5"). */
+export function endpointHost(endpoint: string): string {
+  const h = endpoint.trim().replace(/:\d+$/, "").replace(/^\[(.*)\]$/, "$1");
+  if (!/^[A-Za-z0-9.:-]{1,253}$/.test(h)) throw new Error(`bad host endpoint ${endpoint}`);
+  return h;
+}
+
+/** First port in the range that isn't listening (from `ss -Hltn` output). */
+export function pickPort(ssOut: string): number {
+  const used = new Set(
+    ssOut.split("\n").map((l) => l.trim().split(/\s+/)[3] ?? "").map((a) => Number(a.slice(a.lastIndexOf(":") + 1))),
+  );
+  for (let p = MIGRATE_PORT_FIRST; p <= MIGRATE_PORT_LAST; p++) if (!used.has(p)) return p;
+  throw new Error(`no free migration port in ${MIGRATE_PORT_FIRST}-${MIGRATE_PORT_LAST}`);
+}
+
+/** nox-migrate's JSON lines; the summary of a send, or the error that ended it. */
+export function sendOutcome(stdout: string): { done: Record<string, unknown> | null; error: string | null } {
+  let done: Record<string, unknown> | null = null;
+  let error: string | null = null;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const v = JSON.parse(line) as Record<string, unknown>;
+      if (v.phase === "done") done = v;
+      if (v.phase === "failed" && typeof v.error === "string") error = v.error;
+    } catch { /* not ours */ }
+  }
+  return { done, error };
+}

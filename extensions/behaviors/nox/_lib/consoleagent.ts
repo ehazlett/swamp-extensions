@@ -7,6 +7,7 @@
  */
 import { pathExists, type Runner, writeFileAtomic } from "./exec.ts";
 import { hostArch } from "./artifacts.ts";
+import { MIGRATE_BIN } from "./migrate.ts";
 
 export const AGENT_BIN = "/usr/local/bin/nox-console-agent";
 export const AGENT_ETC = "/etc/nox-console-agent";
@@ -101,6 +102,26 @@ export async function installAgent(runner: Runner, a: AgentInstall): Promise<str
   } else {
     await Deno.remove(gtmp).catch(() => {});
     changed.push(`nox-agent not available from ${a.url} (${g.stderr.trim().slice(0, 120)})`);
+  }
+  // nox-migrate, for live migration (optional: a nox-ui without it still installs the agent).
+  await Deno.mkdir(MIGRATE_BIN.replace(/\/[^/]+$/, ""), { recursive: true, mode: 0o755 });
+  const mtmp = `${MIGRATE_BIN}.download`;
+  const mg = await runner.run("curl", [
+    "-fsSL",
+    "--retry",
+    "3",
+    ...(a.caCert.trim() ? ["--cacert", ca] : []),
+    "-o",
+    mtmp,
+    `${a.url}/api/v1/agent/download/migrate/${arch}`,
+  ], { allowFailure: true });
+  if (mg.code === 0) {
+    await Deno.chmod(mtmp, 0o755);
+    await Deno.rename(mtmp, MIGRATE_BIN);
+    changed.push(`${MIGRATE_BIN} (${arch})`);
+  } else {
+    await Deno.remove(mtmp).catch(() => {});
+    changed.push(`nox-migrate not available from ${a.url} (${mg.stderr.trim().slice(0, 120)})`);
   }
   await writeFileAtomic(
     `${AGENT_ETC}/config.json`,

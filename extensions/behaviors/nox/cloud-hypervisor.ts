@@ -21,6 +21,21 @@ import { readHostConfig } from "./_lib/hostconfig.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
 import { agentCheckAndStage, agentRun } from "./_lib/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
+import {
+  emptyMigration,
+  endpointHost,
+  type Export,
+  ExportSchema,
+  INCOMING_MARKER,
+  incomingDropInPath,
+  MIGRATE_BIN,
+  MIGRATE_DIR,
+  type Migration,
+  MigrationSchema,
+  pickPort,
+  renderIncomingDropIn,
+  sendOutcome,
+} from "./_lib/migrate.ts";
 import { type ProcessStatus, type Supervisor, supervisorFor, type SupervisorHandle, SupervisorHandleSchema, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
 const NoComma = z.string().refine((s) => !s.includes(","), "must not contain ','");
@@ -451,7 +466,7 @@ async function observe(
   return {
     name,
     host: Deno.hostname(),
-    worker: g.worker ?? prev?.worker ?? Deno.hostname(),
+    worker: (await specWorker(dir)) ?? g.worker ?? prev?.worker ?? Deno.hostname(),
     state,
     vmmState,
     pid: ps.pid ?? null,
@@ -585,8 +600,11 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
     0o600,
   );
   await writeIfChanged(`${dir}/config.hash`, plan.hash + "\n");
-  // The effective arguments, so resize can change one field without the full definition.
-  await writeIfChanged(`${dir}/${SPEC_FILE}`, JSON.stringify(g, null, 2) + "\n", 0o600);
+  // The effective arguments, so resize can change one field without the full definition. The
+  // worker already recorded here wins: after a live migration the definition still names the
+  // old host (a workflow can't rewrite it), but this host's spec names this one.
+  const worker = (await specWorker(dir)) ?? g.worker;
+  await writeIfChanged(`${dir}/${SPEC_FILE}`, JSON.stringify({ ...g, worker }, null, 2) + "\n", 0o600);
   const handle = await sup.prepare({
     name,
     workDir: dir,
@@ -608,6 +626,16 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
 }
 
 const SPEC_FILE = "spec.json";
+
+/** The worker named by the spec saved in this host's VM dir, if any. */
+async function specWorker(dir: string): Promise<string | undefined> {
+  try {
+    const w = (JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)) as { worker?: unknown }).worker;
+    return typeof w === "string" && w ? w : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const ResizeArgs = z.object({
   vcpus: z.number().int().min(1).max(254).nullish().describe("New vCPU count (omit to keep)"),
@@ -691,6 +719,257 @@ async function doStart(ctx: Ctx, args: z.infer<typeof StartArgs>): Promise<VmDat
   if (data.state === "failed" || data.state === "stopped") {
     throw new Error(`VM ${data.name} failed to start: ${data.lastError ?? data.state}`);
   }
+  return data;
+}
+
+// ---- live migration (docs/design/live-migration.md) ------------------------
+
+const MigrateInArgs = z.object({
+  export: ExportSchema.describe("migrateExport's record from the source (${{ steps.export.outputs.export }})"),
+  worker: z.string().min(1).describe("This host's worker name (the VM's new worker)"),
+  endpoint: z.string().min(1).describe("An address of this host the source can reach (a rhizome member endpoint; any port is dropped)"),
+});
+const MigrateOutArgs = z.object({
+  address: z.string().regex(/^[A-Za-z0-9.:\[\]-]+:\d+$/).describe("The target's nox-migrate receive (host:port)"),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  token: z.string().regex(/^[0-9a-f]{64}$/),
+  downtimeMs: z.number().int().min(50).max(10_000).default(300),
+});
+
+function migrateRecord(ctx: Ctx, m: Migration) {
+  return ctx.writeResource("migration", "migration", MigrationSchema.parse(m));
+}
+
+/** Disks named by this host's vm-config.json. */
+async function configDisks(dir: string): Promise<string[]> {
+  try {
+    const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { disks?: { path: string }[] };
+    return (cfg.disks ?? []).map((d) => d.path).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** Remove a VM's files from this host: unit, VM dir, and its disks (only ones under the data dir's volumes). */
+async function removeHere(ctx: Ctx, h: SupervisorHandle, disks: string[]): Promise<string[]> {
+  const { sup } = deps(ctx, h.kind);
+  const vols = layout(ctx.globalArgs.dataDir).volumes + "/";
+  const removed: string[] = [];
+  await sup.remove(h);
+  await Deno.remove(incomingDropInPath(h.ref)).catch(() => {});
+  await Deno.remove(incomingDropInPath(h.ref).replace(/\/[^/]+$/, "")).catch(() => {}); // only if empty
+  await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx)), { recursive: true }).catch(() => {});
+  for (const d of disks) {
+    if (!d.startsWith(vols) || d.includes("/../")) {
+      ctx.logger.warning("Left {path} alone: not under {vols}", { path: d, vols });
+      continue;
+    }
+    for (const p of [d, `${d}.partial`]) {
+      if (await pathExists(p)) {
+        await Deno.remove(p);
+        removed.push(p);
+      }
+    }
+  }
+  return removed;
+}
+
+function handleOf(ctx: Ctx, prev: VmData | null): SupervisorHandle {
+  return prev?.supervisor ?? { kind: ctx.globalArgs.supervisor, ref: unitName(vmName(ctx)) };
+}
+
+/** Source: what the target needs to build the same VM. Read-only. */
+async function migrateExport(ctx: Ctx): Promise<Migration> {
+  await requireHypervisorHost();
+  const h = await requireHandle(ctx);
+  const { sup } = deps(ctx, h.kind);
+  if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here; only a running VM moves live`);
+  const dir = vmDirOf(ctx);
+  const spec = JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)) as Record<string, unknown>;
+  const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { chVersion?: string | null; firmwareTag?: string | null };
+  const disks = [];
+  for (const path of await configDisks(dir)) {
+    const st = await Deno.stat(path);
+    disks.push({ path, sizeBytes: st.size, allocatedBytes: (st.blocks ?? 0) * 512 });
+  }
+  const source = (await specWorker(dir)) ?? ctx.globalArgs.worker ?? Deno.hostname();
+  const exp: Export = {
+    source,
+    spec,
+    instanceId: (await readText(`${dir}/instance-id`)) ?? "",
+    consolePub: await readText(`${dir}/${CONSOLE_PUB}`),
+    knownHosts: await readText(`${dir}/known_hosts`),
+    chVersion: cfg.chVersion ?? null,
+    firmwareTag: cfg.firmwareTag ?? null,
+    disks,
+  };
+  if (!exp.instanceId) throw new Error(`${dir}/instance-id is missing`);
+  if (!exp.chVersion || !exp.firmwareTag) throw new Error("VMs with an override cloud-hypervisor binary or firmware can't move");
+  return { ...emptyMigration("exported"), source, export: exp };
+}
+
+/**
+ * Target: build the VM here from the source's export, start its
+ * cloud-hypervisor empty (waiting for the migration) and nox-migrate receive.
+ */
+async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise<Migration> {
+  await requireHypervisorHost();
+  const name = vmName(ctx);
+  const exp = args.export;
+  const runner = ctx._runner ?? denoRunner;
+  const g0 = ctx.globalArgs;
+  const dir = layout(g0.dataDir).vmDir(name);
+  const h = handleOf(ctx, null);
+  const { sup } = deps(ctx, h.kind);
+  if (exp.source === args.worker) throw new Error(`${name} already runs on ${args.worker}`);
+  const here = await sup.status(h);
+  if (here.state === "running" || here.state === "starting") throw new Error(`${unitName(name)} is already ${here.state} on this host`);
+  const host = await readHostConfig(g0.dataDir);
+  if (host.cloudHypervisorVersion !== exp.chVersion || host.firmwareTag !== exp.firmwareTag) {
+    throw new Error(
+      `the VM runs cloud-hypervisor ${exp.chVersion} with firmware ${exp.firmwareTag}; this host has ${host.cloudHypervisorVersion} and ${host.firmwareTag} selected. Upgrade the hosts to the same versions first.`,
+    );
+  }
+  const ch = chPaths(exp.chVersion!);
+  for (const p of [ch.vmm, ch.remote, MIGRATE_BIN]) if (!(await pathExists(p))) throw new Error(`${p} not found on this host`);
+  const spec = GlobalArgsSchema.parse({ ...exp.spec, worker: args.worker, dataDir: g0.dataDir });
+  for (const n of spec.nics) {
+    if ((await runner.run("ip", ["link", "show", "dev", n.bridge], { allowFailure: true })).code !== 0) {
+      throw new Error(`bridge ${n.bridge} doesn't exist here; join this host to the VM's network first`);
+    }
+  }
+  const need = exp.disks.reduce((a, d) => a + d.allocatedBytes, 0) + 1024 ** 3;
+  await Deno.mkdir(layout(g0.dataDir).volumes, { recursive: true });
+  const avail = Number((await runner.run("df", ["-B1", "--output=avail", layout(g0.dataDir).volumes])).stdout.trim().split("\n").pop());
+  if (avail < need) throw new Error(`needs ${(need / 1024 ** 3).toFixed(1)} GiB free for the disks; this host has ${(avail / 1024 ** 3).toFixed(1)} GiB`);
+
+  // The VM's identity, as on the source: same instance-id (cloud-init sees the same instance), console key, host key.
+  await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
+  await Deno.writeTextFile(`${dir}/${INCOMING_MARKER}`, `${exp.source}\n`);
+  await Deno.remove(`${dir}/${SPEC_FILE}`).catch(() => {});
+  await Deno.writeTextFile(`${dir}/instance-id`, exp.instanceId + "\n");
+  if (exp.consolePub) await writeIfChanged(`${dir}/${CONSOLE_PUB}`, exp.consolePub + "\n", 0o644);
+  if (exp.knownHosts) await writeIfChanged(`${dir}/known_hosts`, exp.knownHosts + "\n", 0o644);
+  // Disks start as empty sparse files of the right size; the migration fills them.
+  for (const d of exp.disks) {
+    if (await pathExists(d.path)) throw new Error(`${d.path} already exists on this host`);
+    const f = await Deno.open(d.path, { write: true, createNew: true, mode: 0o600 });
+    await f.truncate(d.sizeBytes);
+    f.close();
+  }
+  await applyConfig({ ...ctx, globalArgs: spec });
+  // Not at boot until it's finished here: a reboot mid-migration mustn't start a half-copied VM.
+  await sup.setAutostart(h, false);
+  await Deno.mkdir(incomingDropInPath(h.ref).replace(/\/[^/]+$/, ""), { recursive: true });
+  await Deno.writeTextFile(incomingDropInPath(h.ref), renderIncomingDropIn(ch.vmm, dir));
+  await runner.run("systemctl", ["daemon-reload"]);
+  await sup.start(h);
+  const api = ctx._ch ?? new ChClient(`${dir}/api.sock`);
+  if (!(await waitFor(() => api.ping(), 15_000, ctx.signal))) throw new Error("the incoming cloud-hypervisor didn't come up");
+
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const tokenFile = `${dir}/${MIGRATE_DIR}/token`;
+  const ready = `${dir}/${MIGRATE_DIR}/ready.json`;
+  await Deno.writeTextFile(tokenFile, token + "\n", { mode: 0o600 });
+  await Deno.remove(ready).catch(() => {});
+  const port = pickPort((await runner.run("ss", ["-Hltn"], { allowFailure: true })).stdout);
+  const unit = `nox-migrate-in-${name}`;
+  await runner.run("systemctl", ["stop", unit], { allowFailure: true });
+  await runner.run("systemctl", ["reset-failed", unit], { allowFailure: true });
+  await runner.run("systemd-run", [
+    "--unit", unit, "--collect", "-p", "RuntimeMaxSec=3600", "--",
+    MIGRATE_BIN, "receive", "-listen", `0.0.0.0:${port}`, "-token-file", tokenFile, "-ready-file", ready,
+    "-api", `${dir}/api.sock`, "-ch-remote", ch.remote, ...exp.disks.flatMap((d) => ["-disk", d.path]),
+  ]);
+  let info: { fingerprint: string; port: string } | null = null;
+  await waitFor(async () => {
+    try {
+      info = JSON.parse(await Deno.readTextFile(ready));
+      return true;
+    } catch {
+      return false;
+    }
+  }, 10_000, ctx.signal);
+  if (!info) throw new Error(`nox-migrate receive didn't start (see journalctl -u ${unit})`);
+  const i = info as { fingerprint: string; port: string };
+  ctx.logger.info("{name}: waiting for the migration from {src} on port {port}", { name, src: exp.source, port: i.port });
+  return {
+    ...emptyMigration("incoming"),
+    source: exp.source,
+    target: args.worker,
+    address: `${endpointHost(args.endpoint)}:${i.port}`,
+    fingerprint: i.fingerprint,
+    token,
+  };
+}
+
+/** Source: move the running VM to the target (nox-migrate send); returns once it runs there. */
+async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promise<Migration> {
+  await requireHypervisorHost();
+  const h = await requireHandle(ctx);
+  const { sup } = deps(ctx, h.kind);
+  const runner = ctx._runner ?? denoRunner;
+  const dir = vmDirOf(ctx);
+  if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here`);
+  const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { chVersion: string };
+  const disks = await configDisks(dir);
+  await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
+  const tokenFile = `${dir}/${MIGRATE_DIR}/token-out`;
+  await Deno.writeTextFile(tokenFile, args.token + "\n", { mode: 0o600 });
+  try {
+    const r = await runner.run(MIGRATE_BIN, [
+      "send", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile,
+      "-api", `${dir}/api.sock`, "-ch-remote", chPaths(cfg.chVersion).remote, "-downtime-ms", String(args.downtimeMs),
+      ...disks.flatMap((d) => ["-disk", d]),
+    ], { allowFailure: true, signal: ctx.signal });
+    const out = sendOutcome(r.stdout);
+    if (r.code !== 0 || !out.done) {
+      throw new Error(`migration failed (the VM keeps running here): ${out.error ?? (r.stderr || r.stdout).trim().slice(-1500)}`);
+    }
+    ctx.logger.info("{name} moved to {to}: paused {p} ms ({hold} ms of it for the disks)", {
+      name: vmName(ctx),
+      to: args.address,
+      p: out.done.pausedMs,
+      hold: out.done.holdMs,
+    });
+    return { ...emptyMigration("sent"), address: args.address, result: out.done };
+  } finally {
+    await Deno.remove(`${dir}/${MIGRATE_DIR}`, { recursive: true }).catch(() => {});
+  }
+}
+
+/** Target: the VM runs here now; drop the incoming override and record it. */
+async function migrateFinish(ctx: Ctx): Promise<VmData> {
+  await requireHypervisorHost();
+  const name = vmName(ctx);
+  const runner = ctx._runner ?? denoRunner;
+  const dir = vmDirOf(ctx);
+  const prev = (await ctx.readResource("vm")) as VmData | null;
+  const h = handleOf(ctx, prev);
+  const { sup } = deps(ctx, h.kind);
+  if (!(await pathExists(`${dir}/${INCOMING_MARKER}`))) throw new Error(`no migration into this host is waiting to finish for ${name}`);
+  const api = ctx._ch ?? new ChClient(`${dir}/api.sock`);
+  const running = await waitFor(async () => {
+    try {
+      return (await api.info()).state === "Running";
+    } catch {
+      return false;
+    }
+  }, 30_000, ctx.signal);
+  if (!running) throw new Error(`${name} isn't running here after the migration`);
+  await runner.run("systemctl", ["stop", `nox-migrate-in-${name}`], { allowFailure: true });
+  await Deno.remove(incomingDropInPath(h.ref)).catch(() => {});
+  await Deno.remove(incomingDropInPath(h.ref).replace(/\/[^/]+$/, "")).catch(() => {}); // only if empty
+  await runner.run("systemctl", ["daemon-reload"]);
+  // The running process launched this config (the drop-in only swapped how it started).
+  const hash = await readText(`${dir}/config.hash`);
+  if (hash) await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
+  const spec = GlobalArgsSchema.parse(JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)));
+  await sup.setAutostart(h, spec.autostart);
+  await Deno.remove(`${dir}/${MIGRATE_DIR}`, { recursive: true }).catch(() => {});
+  await Deno.remove(`${dir}/${INCOMING_MARKER}`);
+  const data = await observe({ ...ctx, globalArgs: spec }, h, sup);
+  ctx.logger.info("{name} now runs on {worker}", { name, worker: data.worker });
   return data;
 }
 
@@ -995,7 +1274,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.04.13",
+  version: "2026.11.05.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1049,6 +1328,11 @@ export const behavior = {
       description: "NICs take optional mtu and isolated (rhizome networks); no migration",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.05.1",
+      description: "Live migration methods (migrateExport/In/Out/Finish/Cleanup/Abort); the worker recorded in the host's spec wins over the definition's; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -1064,6 +1348,12 @@ export const behavior = {
       vaultName: CONSOLE_KEY_VAULT,
       lifetime: "infinite",
       garbageCollection: 2,
+    },
+    migration: {
+      description: "The VM's last live migration step on this behavior (export, incoming address and token, result)",
+      schema: MigrationSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
     },
     keys: {
       description: "User SSH keys kept in the guest's authorized_keys, and whether the guest has them",
@@ -1112,7 +1402,7 @@ export const behavior = {
         await requireHandle(ctx);
         const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
         // Keep identity/placement arguments from the definition; the rest from the saved spec.
-        const next: GlobalArgs = { ...spec, worker: ctx.globalArgs.worker ?? spec.worker, dataDir: ctx.globalArgs.dataDir };
+        const next: GlobalArgs = { ...spec, worker: spec.worker ?? ctx.globalArgs.worker, dataDir: ctx.globalArgs.dataDir };
         const { data } = await applyConfig({ ...ctx, globalArgs: next });
         ctx.logger.info("{name}: config uses cloud-hypervisor {ch}, firmware {fw}{restart}", {
           name: vmName(ctx),
@@ -1302,6 +1592,72 @@ export const behavior = {
         const text = `== serial console (${dir}/console.log) ==\n${consoleTail}\n\n== supervisor log ==\n${journal}\n`;
         const handle = await ctx.createFileWriter("console", "console").writeText(text);
         return { dataHandles: [handle] };
+      },
+    },
+    migrateExport: {
+      description: "Live migration, on the source: record what the target needs to build the same VM (read-only)",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => ({ dataHandles: [await migrateRecord(ctx, await migrateExport(ctx))] }),
+    },
+    migrateIn: {
+      description:
+        "Live migration, on the target: build the VM here, start its cloud-hypervisor waiting for the migration, and nox-migrate receive",
+      arguments: MigrateInArgs,
+      execute: async (args: z.infer<typeof MigrateInArgs>, ctx: Ctx) => ({ dataHandles: [await migrateRecord(ctx, await migrateIn(ctx, args))] }),
+    },
+    migrateOut: {
+      description: "Live migration, on the source: move the running VM to the target; on failure it keeps running here",
+      arguments: MigrateOutArgs,
+      execute: async (args: z.infer<typeof MigrateOutArgs>, ctx: Ctx) => ({ dataHandles: [await migrateRecord(ctx, await migrateOut(ctx, args))] }),
+    },
+    migrateFinish: {
+      description: "Live migration, on the target: the VM runs here; make it this host's (unit, boot start) and record it",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        const data = await migrateFinish(ctx);
+        return { dataHandles: [await ctx.writeResource("vm", "vm", data), await migrateRecord(ctx, { ...emptyMigration("finished"), target: data.worker })] };
+      },
+    },
+    migrateCleanup: {
+      description: "Live migration, on the source after migrateFinish: remove the VM's unit, files and disks from this host (refused while it runs here)",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const h = handleOf(ctx, (await ctx.readResource("vm")) as VmData | null);
+        const { sup } = deps(ctx, h.kind);
+        const st = (await sup.status(h)).state;
+        if (st === "running" || st === "starting" || st === "stopping") throw new Error(`${vmName(ctx)} is ${st} on this host; not removing it`);
+        const removed = await removeHere(ctx, h, await configDisks(vmDirOf(ctx)));
+        ctx.logger.info("Removed {name} from this host ({n} disk files)", { name: vmName(ctx), n: removed.length });
+        return { dataHandles: [await migrateRecord(ctx, emptyMigration("cleaned"))] };
+      },
+    },
+    migrateAbort: {
+      description:
+        "Live migration, on the target after a failure: undo migrateIn (stop the waiting cloud-hypervisor, remove the files and disks). Refused once the VM runs here.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const name = vmName(ctx);
+        const dir = vmDirOf(ctx);
+        if (!(await pathExists(`${dir}/${INCOMING_MARKER}`))) {
+          ctx.logger.info("No unfinished migration of {name} into this host", { name });
+          return { dataHandles: [] };
+        }
+        const api = ctx._ch ?? new ChClient(`${dir}/api.sock`);
+        const state = await api.info().then((i) => i.state).catch(() => null);
+        if (state === "Running" || state === "Paused") {
+          throw new Error(`${name} is ${state} here: the migration completed. Run migrateFinish here, not abort.`);
+        }
+        const runner = ctx._runner ?? denoRunner;
+        await runner.run("systemctl", ["stop", `nox-migrate-in-${name}`], { allowFailure: true });
+        const h = handleOf(ctx, null);
+        const { sup } = deps(ctx, h.kind);
+        await sup.kill(h).catch(() => {});
+        const removed = await removeHere(ctx, h, await configDisks(dir));
+        await runner.run("systemctl", ["daemon-reload"]);
+        ctx.logger.info("Undid the migration of {name} into this host ({n} disk files removed)", { name, n: removed.length });
+        return { dataHandles: [await migrateRecord(ctx, emptyMigration("aborted"))] };
       },
     },
     delete: {
