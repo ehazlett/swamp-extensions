@@ -414,8 +414,8 @@ const ConsoleAgentArgs = z.object({
   url: z.string().url().describe("nox UI URL the agent dials (it also serves the agent binary)"),
   enrollToken: z.string().min(16).meta({ sensitive: true }).describe("One-time enrollment token from the nox UI"),
   caCert: z.string().default("").describe("PEM of the CA for the UI's certificate (empty when publicly trusted)"),
-  allow: z.array(z.string().regex(/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/)).min(1)
-    .describe("VM subnets the agent may relay SSH to"),
+  allow: z.array(z.string().regex(/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/)).default([])
+    .describe("VM subnets the agent may relay SSH to, besides the VMs it finds routed on this host's nox bridges (may be empty)"),
 });
 type ConsoleAgentArgs = z.infer<typeof ConsoleAgentArgs>;
 
@@ -551,7 +551,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.05.2",
+  version: "2026.11.05.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -600,6 +600,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.2",
       description: "bootstrapUpdate and bootstrapLeave (nox-bootstrap); host data reports its version; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.3",
+      description: "installConsoleAgent's allow list may be empty (the agent relays to VMs it finds routed here); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
