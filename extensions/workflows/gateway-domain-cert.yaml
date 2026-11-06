@@ -56,6 +56,8 @@ jobs:
             email: ${{ inputs.domain.email }}
             server: ${{ inputs.domain.acmeServer }}
             dnsProvider: route53
+            # Check propagation against public DNS: a LAN resolver may answer for the zone itself (split horizon) or not at all.
+            dnsResolvers: ["1.1.1.1:53", "8.8.8.8:53"]
             dnsEnv: ${{ inputs.domain.providerEnv }}
             dnsSecretEnv:
               AWS_ACCESS_KEY_ID: ${{ vault.get("nox-gateway", inputs.secretKeys.AWS_ACCESS_KEY_ID) }}
