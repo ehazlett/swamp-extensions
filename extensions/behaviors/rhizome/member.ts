@@ -35,7 +35,7 @@ import {
 } from "./_lib/net.ts";
 import { AbsPath, ensurePackages, requireLinuxRoot } from "./_lib/host.ts";
 import { Systemd } from "./_lib/systemd.ts";
-import type { Lease } from "./network.ts";
+import { type Lease, leaseKind } from "./network.ts";
 import { compileRules, type Rule } from "./_lib/rules.ts";
 
 const GlobalArgsSchema = z.object({
@@ -54,6 +54,8 @@ const MemberSchema = z.object({
   endpoint: z.string(),
   /** Addresses of this host's attachments on the network. */
   vms: z.array(z.string()),
+  /** This host's own address on the network (an edge proxying into it), if it has one. */
+  edgeAddress: z.string().nullish(),
   peers: z.array(z.object({
     worker: z.string(),
     endpoint: z.string(),
@@ -200,7 +202,8 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   const dir = netDir(g.stateDir, g.network);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
 
-  const local = leases.filter((l) => l.host === g.worker).map((l) => l.ip);
+  const local = leases.filter((l) => l.host === g.worker && leaseKind(l) === "attachment").map((l) => l.ip);
+  const edgeIp = leases.find((l) => l.host === g.worker && leaseKind(l) === "edge")?.ip ?? null;
   const peers: Peer[] = members.map((m) => ({
     worker: m.worker,
     publicKey: m.publicKey,
@@ -211,7 +214,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   await writeFileAtomic(`${dir}/wg.conf`, renderWgConf(cfg.port, peers), 0o600);
   const compiled = compileRules(await rulesOf(ctx), leases, cfg.subnet);
   await writeFileAtomic(`${dir}/fw.nft`, renderFirewall(cfg, compiled.rules, compiled.sets), 0o600);
-  await writeFileAtomic(`${dir}/up.sh`, renderUp(cfg, dir, await gatewayMac(g.network), local), 0o755);
+  await writeFileAtomic(`${dir}/up.sh`, renderUp(cfg, dir, await gatewayMac(g.network), local, edgeIp), 0o755);
   await writeFileAtomic(`${dir}/down.sh`, renderDown(cfg), 0o755);
   const sd = new Systemd(runner);
   if (await sd.writeUnit(unitOf(g.network), renderUnit(g.network, dir))) await sd.daemonReload();
@@ -227,15 +230,17 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     publicKey: me?.publicKey ?? "",
     endpoint: withPort(endpointOverride ?? me!.endpoint, cfg.port),
     vms: local,
+    edgeAddress: edgeIp,
     peers: peers.map((p) => ({ worker: p.worker, endpoint: p.endpoint, vms: p.ips.length, handshakeAgeSeconds: ages.get(p.publicKey) ?? null })),
     up: true,
     dns,
     appliedAt: new Date().toISOString(),
     checkedAt: new Date().toISOString(),
   };
-  ctx.logger.info("{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s)", {
+  ctx.logger.info("{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s){edge}", {
     net: g.network,
     host: g.worker,
+    edge: edgeIp ? `, edge address ${edgeIp}` : "",
     vms: local.length,
     peers: peers.length,
     rules: compiled.rules.filter((r) => !r.startsWith("#")).length,
@@ -284,7 +289,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.05.4",
+  version: "2026.11.06.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -304,6 +309,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.4",
       description: "join accepts an address with a port (another network's endpoint) and drops the port; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.06.1",
+      description: "Edge addresses: apply puts this host's edge lease on its bridge and sources routes from it; member data adds edgeAddress",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -387,7 +397,8 @@ export const behavior = {
         const runner = ctx._runner ?? denoRunner;
         const g = ctx.globalArgs;
         requireOwnHost((await ctx.readResource("member")) as Member | null, g.worker);
-        const local = (await leasesOf(ctx)).filter((l) => l.host === g.worker);
+        // Its edge address goes with it (network-leave releases the lease); attachments must move first.
+        const local = (await leasesOf(ctx)).filter((l) => l.host === g.worker && leaseKind(l) === "attachment");
         if (local.length) throw new Error(`${local.map((l) => l.name).join(", ")} still run here on ${g.network}; move or delete them first`);
         const dir = netDir(g.stateDir, g.network);
         const sd = new Systemd(runner);

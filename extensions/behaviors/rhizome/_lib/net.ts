@@ -131,9 +131,11 @@ ${cfg.internet ? `    ip saddr ${cfg.subnet} ip daddr != ${cfg.subnet} masquerad
 }
 
 /** The up script: idempotent, run by `apply` and by the boot unit. */
-export function renderUp(cfg: NetConfig, dir: string, gwMac: string, localIps: string[]): string {
+export function renderUp(cfg: NetConfig, dir: string, gwMac: string, localIps: string[], edgeIp: string | null = null): string {
   const br = bridgeOf(cfg.name), wg = wgOf(cfg.name), gw = gatewayOf(cfg.subnet);
   const keep = localIps.map((ip) => `${ip}/32`).join(" ");
+  // With an edge address, this host's own connections into the network come from it, so replies find their way back here.
+  const src = edgeIp ? ` src ${edgeIp}` : "";
   return `#!/bin/sh
 # Managed by @ehazlett/rhizome — do not edit. Network ${cfg.name}.
 set -eu
@@ -143,6 +145,12 @@ sysctl -qw net.ipv4.ip_forward=1
 ip link show dev ${br} >/dev/null 2>&1 || ip link add name ${br} type bridge
 ip link set dev ${br} address ${gwMac}
 ip addr replace ${gw}/32 dev ${br}
+# This host's edge address, if it has one (other members route it here); drop any other.
+edge="${edgeIp ?? ""}"
+for a in $(ip -4 -o addr show dev ${br} | awk '{print $4}'); do
+  case "$a" in ${gw}/32) ;; "$edge/32") ;; *) ip addr del "$a" dev ${br} ;; esac
+done
+[ -z "$edge" ] || ip addr replace "$edge/32" dev ${br}
 sysctl -qw net.ipv4.conf.${br}.proxy_arp=1 net.ipv4.conf.${br}.proxy_arp_pvlan=1
 ip link set dev ${br} up
 ip link show dev ${wg} >/dev/null 2>&1 || ip link add dev ${wg} type wireguard
@@ -153,13 +161,13 @@ trap 'rm -f "$conf"' EXIT
 { printf '[Interface]\nPrivateKey = %s\n' "$(cat ${keyPath(cfg.name)})"; cat ${dir}/wg.conf; } > "$conf"
 wg syncconf ${wg} "$conf"
 ip link set dev ${wg} mtu ${cfg.mtu} up
-ip route replace ${cfg.subnet} dev ${wg}
+ip route replace ${cfg.subnet} dev ${wg}${src}
 # This host's VMs: /32s on the bridge (more specific than the subnet route into WireGuard).
 keep="${keep}"
 for r in $(ip -4 route show dev ${br} proto static | awk '{print $1}'); do
   case " $keep " in *" $r "*) ;; *) ip route del "$r" dev ${br} proto static ;; esac
 done
-for r in $keep; do ip route replace "$r" dev ${br} proto static; done
+for r in $keep; do ip route replace "$r" dev ${br} proto static${src}; done
 `;
 }
 

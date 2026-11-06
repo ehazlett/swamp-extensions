@@ -56,8 +56,18 @@ export const LeaseSchema = z.object({
   isolated: z.boolean(),
   tags: z.array(z.string()),
   allocatedAt: z.string(),
+  /**
+   * attachment: something on the network (a VM). edge: a member host's own
+   * address, so a host that proxies into the network (a gateway edge) gets
+   * replies back; it sits on the host's bridge, other members route it to the
+   * host, and only the `edge` rule source matches it. Missing on older leases: attachment.
+   */
+  kind: z.enum(["attachment", "edge"]).default("attachment"),
 });
 export type Lease = z.infer<typeof LeaseSchema>;
+
+/** A lease's kind (older leases have none: attachments). */
+export const leaseKind = (l: { kind?: string }) => (l.kind === "edge" ? "edge" : "attachment");
 
 /** The network's firewall rules (see _lib/rules.ts). */
 export const RulesSchema = z.object({
@@ -112,6 +122,7 @@ const AllocateArgs = z.object({
   host: z.string().min(1).describe("Worker of the host it will run on"),
   ip: z.string().nullish().describe("Request a specific address (empty = next free)"),
   tags: z.array(z.string().regex(TAG_RE)).default([]).describe("Firewall tags"),
+  kind: z.enum(["attachment", "edge"]).default("attachment").describe("edge: the host's own address on the network (name edge-<worker>)"),
 });
 const TagArgs = z.object({
   name: ResourceName,
@@ -126,7 +137,7 @@ const ReleaseArgs = z.object({ name: ResourceName });
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/rhizome/network",
-  version: "2026.11.05.2",
+  version: "2026.11.06.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -137,6 +148,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.2",
       description: "Adds delete; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.06.1",
+      description: "Leases have a kind (attachment or edge); allocate takes kind; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -186,8 +202,12 @@ export const behavior = {
         const g = ctx.globalArgs;
         const { cidr, gateway } = config(g);
         const leaseName = `lease-${args.name}`;
+        if (args.kind === "edge" && (args.name !== `edge-${args.host}` || args.tags.length)) {
+          throw new Error(`an edge lease is named edge-<worker> (edge-${args.host}) and has no tags`);
+        }
         const existing = (await ctx.readResource(leaseName)) as Lease | null;
         if (existing) {
+          if (leaseKind(existing) !== args.kind) throw new Error(`${args.name} on ${g.name} is a${args.kind === "edge" ? "n attachment" : "n edge"} lease already`);
           if (args.ip && args.ip !== existing.ip) throw new Error(`${args.name} already holds ${existing.ip} on ${g.name}; release it first`);
           const same = { ...existing, host: args.host, tags: args.tags.length ? args.tags : existing.tags };
           return { dataHandles: [await ctx.writeResource("lease", leaseName, same)] };
@@ -217,6 +237,7 @@ export const behavior = {
           isolated: true,
           tags: args.tags,
           allocatedAt: new Date().toISOString(),
+          kind: args.kind,
         };
         ctx.logger.info("Leased {ip} on {net} to {name} (on {host})", { ip, net: g.name, name: args.name, host: args.host });
         return { dataHandles: [await ctx.writeResource("lease", leaseName, lease)] };
@@ -267,7 +288,7 @@ export const behavior = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const net = ctx.globalArgs.name;
-        const leases = await readLeases(ctx);
+        const leases = (await readLeases(ctx)).filter((l) => leaseKind(l) === "attachment");
         if (leases.length) throw new Error(`${leases.map((l) => l.name).join(", ")} still attached to ${net}; delete or move them first`);
         const members = (await ctx.queryData(
           `modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "${net}"`,

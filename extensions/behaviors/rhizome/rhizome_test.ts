@@ -186,3 +186,27 @@ Deno.test("endpoints take the network's port (a changed port applies in one pass
   assertEquals(withPort("10.89.1.3:51820", 51831), "10.89.1.3:51831");
   assertEquals(withPort("10.89.1.3", 51831), "10.89.1.3:51831");
 });
+
+Deno.test("edge: a source only, compiled to the edge addresses; vm: never matches an edge lease", () => {
+  assertThrows(() => checkRules([{ from: "web", to: "edge", ports: "all" }]), Error, "source only");
+  const leases = [
+    { name: "web1", ip: "10.250.0.2", tags: ["web"] },
+    { name: "edge-starlight", ip: "10.250.0.3", tags: [], kind: "edge" },
+    { name: "edge-other", ip: "10.250.0.9", tags: [], kind: "edge" },
+  ];
+  const c = compileRules(checkRules([{ from: "edge", to: "vm:web1", ports: "tcp 80" }, { from: "web", to: "vm:edge-starlight", ports: "all" }]), leases, NET.subnet);
+  assertEquals(c.rules[0], `ip saddr @edge_addrs ip daddr 10.250.0.2 tcp dport { 80 } accept comment "edge -> vm:web1 : tcp 80"`);
+  assert(c.rules[1].startsWith("# skipped"));
+  assert(c.sets.some((x) => x.includes("set edge_addrs") && x.includes("10.250.0.3, 10.250.0.9")));
+});
+
+Deno.test("up script: an edge address goes on the bridge and sources the network's routes", () => {
+  const up = renderUp(NET, "/var/lib/rhizome/lab", "02:00:00:00:00:01", ["10.250.0.5"], "10.250.0.3");
+  assert(up.includes(`edge="10.250.0.3"`));
+  assert(up.includes(`[ -z "$edge" ] || ip addr replace "$edge/32" dev rz-lab`));
+  assert(up.includes("ip route replace 10.250.0.0/16 dev rzw-lab src 10.250.0.3"));
+  assert(up.includes(`ip route replace "$r" dev rz-lab proto static src 10.250.0.3`));
+  const plain = renderUp(NET, "/var/lib/rhizome/lab", "02:00:00:00:00:01", []);
+  assert(plain.includes("ip route replace 10.250.0.0/16 dev rzw-lab\n"));
+  assert(plain.includes(`edge=""`));
+});
