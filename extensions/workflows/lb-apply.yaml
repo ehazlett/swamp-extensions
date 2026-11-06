@@ -14,6 +14,7 @@ inputs:
   properties:
     name: { type: string, default: "", description: One load balancer; empty for all }
     bootSeconds: { type: integer, default: 20, description: How long to wait for the LB VM's nox-agent (a new VM is still booting) }
+    refresh: { type: boolean, default: false, description: "Fetch nox-gateway again from the nox UI and send it to the LB (a rolling update)" }
     failOnError: { type: boolean, default: false, description: "Fail the run when an LB can't be applied (lb-create and lb-update); the schedule carries on past one"}
 writes: true
 jobs:
@@ -36,6 +37,7 @@ jobs:
             vsockSocket: ${{ data.latest("lb-" + self.n, "vm").attributes.vsockSocket }}
             worker: ${{ data.latest("lb-" + self.n, "vm").attributes.worker }}
             bootSeconds: ${{ inputs.bootSeconds }}
+            refresh: ${{ inputs.refresh }}
       - name: apply-strict-${{ self.n }}
         forEach:
           item: n
@@ -52,4 +54,5 @@ jobs:
             vsockSocket: ${{ data.latest("lb-" + self.n, "vm").attributes.vsockSocket }}
             worker: ${{ data.latest("lb-" + self.n, "vm").attributes.worker }}
             bootSeconds: ${{ inputs.bootSeconds }}
+            refresh: ${{ inputs.refresh }}
 version: 1
