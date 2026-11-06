@@ -1,0 +1,72 @@
+id: a062bf4b-e159-483b-b3f4-00e223a3e5ad
+name: lb-delete
+description: >-
+  Delete a load balancer: remove its edge route, delete its VM, set the
+  network's rules without its own, and forget it.
+tags:
+  domain: lb
+inputs:
+  type: object
+  required: [name, network]
+  properties:
+    name: { type: string }
+    network: { type: string }
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "The network's rule list without the LB's: [{network, rules}]"
+writes: true
+vaults: [nox-gateway, nox-vm-keys]
+jobs:
+  - name: unroute
+    steps:
+      - name: remove
+        guard: '${{ data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == "lb-" + inputs.name)) == 0 }}'
+        task:
+          type: workflow
+          workflowIdOrName: gateway-route-remove
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+  - name: vm
+    dependsOn:
+      - job: unroute
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: delete
+        guard: ${{ data.latest("lb-" + inputs.name, "vm") == null }}
+        task:
+          type: workflow
+          workflowIdOrName: delete-vm
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+            host: ${{ data.latest("lb-" + inputs.name, "vm").attributes.worker }}
+            overlay: ${{ inputs.network }}
+  - name: rules
+    dependsOn:
+      - job: vm
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: rules-${{ self.r.network }}
+        description: The LB's rules (edge → LB, LB → its pools)
+        forEach:
+          item: r
+          in: ${{ inputs.networkRules }}
+        task:
+          type: workflow
+          workflowIdOrName: network-rules
+          inputs:
+            network: ${{ self.r.network }}
+            rules: ${{ self.r.rules }}
+  - name: forget
+    dependsOn:
+      - job: rules
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: delete
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/load-balancer"
+          behaviorName: ${{ "loadbalancer-" + inputs.name }}
+          methodName: delete
+version: 1
