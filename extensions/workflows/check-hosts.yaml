@@ -1,7 +1,7 @@
 id: d2ee02f6-2e56-405b-9e81-a34076928de4
 name: check-hosts
 description: >-
-  Health check for every hypervisor host, every 5 minutes. Refreshes each VM's
+  Health check for every hypervisor host, every minute. Refreshes each VM's
   recorded state on its host, then its SSH keys (only VMs that are running and
   whose keys changed or were last checked over an hour ago are logged into),
   then each host's facts and health (drift between data and the host, orphaned
@@ -10,7 +10,7 @@ description: >-
 tags:
   domain: vm
 trigger:
-  schedule: "*/5 * * * *"
+  schedule: "* * * * *"
 writes: true
 jobs:
   - name: vms
