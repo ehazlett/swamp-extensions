@@ -72,9 +72,12 @@ const InstallArgs = z.object({
   https: z.string().default(":443"),
   status: z.string().default("127.0.0.1:7491"),
 });
+const HostPortArg = z.string().regex(/^[A-Za-z0-9.-]+:\d{1,5}$/, "host:port");
+
 const ApplyArgs = z.object({
   routes: z.array(RouteSchema).default([]),
   certificates: z.array(ApplyCertSchema).default([]).describe("Every issued certificate's chain and key; the ones routes use are written"),
+  acmeHttp01: HostPortArg.or(z.literal("")).nullish().describe("Where the edge forwards ACME HTTP-01 challenges (the ACME client on serve, host:port); null: not forwarded"),
 });
 
 function requireLinux() {
@@ -186,9 +189,10 @@ async function journalTail(runner: Runner): Promise<string> {
 
 export const behavior = {
   type: "@ehazlett/nox/gateway",
-  version: "2026.11.05.1",
+  version: "2026.11.06.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: GlobalArgs,
   resources: {
@@ -269,7 +273,7 @@ export const behavior = {
         if (!listen) throw new Error("nox-gateway isn't installed here (run install)");
         const group = await gid(runner);
         const certs: ApplyCert[] = a.certificates;
-        const cfg = renderConfig(listen, a.routes, certs);
+        const cfg = renderConfig(listen, a.routes, certs, a.acmeHttp01 || null);
         const used = new Set(usedCertificates(a.routes));
         // A renewed certificate or a new upstream CA changes files, not the config: reload for those too.
         let filesChanged = false;

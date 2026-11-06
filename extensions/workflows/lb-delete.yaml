@@ -11,6 +11,11 @@ inputs:
   properties:
     name: { type: string }
     network: { type: string }
+    hostRoutes:
+      type: array
+      default: []
+      items: { type: string }
+      description: Its custom hostnames' routes (h-<slug>), removed with it
     networkRules:
       type: array
       default: []
@@ -28,8 +33,21 @@ jobs:
           workflowIdOrName: gateway-route-remove
           inputs:
             name: ${{ "lb-" + inputs.name }}
+  - name: unhost
+    steps:
+      - name: remove-${{ self.r }}
+        forEach:
+          item: r
+          in: ${{ inputs.hostRoutes }}
+        task:
+          type: workflow
+          workflowIdOrName: gateway-route-remove
+          inputs:
+            name: ${{ self.r }}
   - name: vm
     dependsOn:
+      - job: unhost
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
       - job: unroute
         condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:

@@ -1,0 +1,36 @@
+id: 93bf6de5-b178-4138-9f6b-78df6b9948d2
+name: gateway-custom
+description: >-
+  Set up custom hostnames' certificates (Settings → Domains): the ACME
+  contact and server, and where edges forward HTTP-01 challenges (lego on
+  serve answers them), then push that to every edge.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [custom]
+  properties:
+    custom: { type: object, description: "{email, acmeServer, http01 (serve host:port)}" }
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: set
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-domains"
+          behaviorName: gateway-domains
+          methodName: setCustom
+          inputs:
+            custom: ${{ inputs.custom }}
+  - name: apply
+    dependsOn:
+      - job: set
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+version: 1

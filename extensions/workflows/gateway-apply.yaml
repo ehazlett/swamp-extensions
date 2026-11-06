@@ -73,5 +73,6 @@ jobs:
             worker: ${{ self.w }}
           inputs:
             routes: '${{ data.latest("gateway-routes", "routes") != null ? data.latest("gateway-routes", "routes").attributes.routes : [] }}'
-            certificates: '${{ data.query(''modelType == "@ehazlett/nox/certificate" && name == "certificate"'').map(c, {"name": c.attributes.name, "chain": c.attributes.chain, "key": c.attributes.key}) + data.query(''modelType == "@zts/lego-certificate" && name == "certificate"'').map(c, {"name": c.modelName, "chain": c.attributes.certificatePem + c.attributes.chainPem, "key": c.attributes.privateKeyPem}) }}'
+            certificates: '${{ data.query(''modelType == "@ehazlett/nox/certificate" && name == "certificate"'').map(c, {"name": c.attributes.name, "chain": c.attributes.chain, "key": c.attributes.key}) + data.query(''modelType == "@zts/lego-certificate" && name == "certificate"'').map(c, {"name": c.modelName, "chain": c.attributes.certificatePem + c.attributes.chainPem, "key": c.attributes.privateKeyPem}) + data.query(''modelType == "@ehazlett/nox/acme-certificate" && name == "certificate"'').map(c, {"name": c.attributes.name, "chain": c.attributes.chain, "key": c.attributes.key}) }}'
+            acmeHttp01: '${{ data.latest("gateway-domains", "domains").?attributes.?custom.?http01.orValue("") }}'
 version: 1

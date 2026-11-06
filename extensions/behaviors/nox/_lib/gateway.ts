@@ -42,6 +42,7 @@ export const RouteSchema = z.object({
   upstreamServerName: z.string().nullish().describe("The name to verify the upstream's certificate against"),
   holdSeconds: z.number().int().min(0).max(120).nullish().describe("How long a request waits for a restarting upstream (default 10)"),
   system: z.boolean().default(false).describe("A system route (nox-ui, an old ingress) rather than a load balancer's"),
+  parent: Name.nullish().describe("A custom hostname's route: the route it was added to (same upstream, its own certificate)"),
 }).superRefine((r, ctx) => {
   if (r.kind === "http") {
     if (!/^https?:\/\/[^/\s]+\/?$/.test(r.upstream)) ctx.addIssue({ code: "custom", message: "upstream must be http(s)://host:port", path: ["upstream"] });
@@ -72,11 +73,11 @@ export function usedCertificates(routes: GatewayRoute[]): string[] {
  * files are named by certificate and route. Throws when a route's
  * certificate wasn't handed over.
  */
-export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs: ApplyCert[]): string {
+export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs: ApplyCert[], acmeHttp01: string | null = null): string {
   const have = new Set(certs.map((c) => c.name));
   for (const n of usedCertificates(routes)) if (!have.has(n)) throw new Error(`certificate ${n} isn't issued (cert-${n} has no data)`);
   const used = new Set(usedCertificates(routes));
-  const cfg = {
+  const cfg: Record<string, unknown> = {
     listen: { http: listen.http ?? "", https: listen.https, status: listen.status },
     certificates: [...used].map((n) => ({ name: n, certFile: `${GATEWAY_CERTS}/${n}.crt`, keyFile: `${GATEWAY_CERTS}/${n}.key` })),
     routes: [...routes].sort((a, b) => a.name.localeCompare(b.name)).map((r) => {
@@ -89,6 +90,8 @@ export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs
       return o;
     }),
   };
+  // Only when set: an edge on an older nox-gateway refuses fields it doesn't know.
+  if (acmeHttp01) cfg.acme = { http01: acmeHttp01 };
   return JSON.stringify(cfg, null, 2) + "\n";
 }
 

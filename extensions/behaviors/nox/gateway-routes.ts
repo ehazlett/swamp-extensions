@@ -48,9 +48,10 @@ const RemoveArgs = z.object({ name: z.string().min(1) });
 
 export const behavior = {
   type: "@ehazlett/nox/gateway-routes",
-  version: "2026.11.05.1",
+  version: "2026.11.06.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.06.1", description: "Routes may have a parent (custom hostnames)", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: z.object({}),
   resources: {

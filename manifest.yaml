@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.11.06.1
+version: 2026.11.06.2
 license: MIT
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
 additionalFiles:
@@ -20,6 +20,7 @@ behaviors:
   - nox/gateway-domains.ts
   - nox/gateway.ts
   - nox/load-balancer.ts
+  - nox/acme-certificate.ts
 workflows:
   - check-hosts.yaml
   - console-agent.yaml
@@ -29,6 +30,8 @@ workflows:
   - gateway-apply.yaml
   - gateway-disconnect.yaml
   - gateway-ca.yaml
+  - gateway-custom.yaml
+  - gateway-hostname.yaml
   - gateway-domain.yaml
   - gateway-domain-cert.yaml
   - gateway-domain-remove.yaml

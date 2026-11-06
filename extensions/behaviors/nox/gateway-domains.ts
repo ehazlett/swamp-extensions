@@ -11,8 +11,16 @@
 import { z } from "npm:zod@4";
 import { domainCertificate, DomainSchema, DOMAINS_RESOURCE, domainSlug, RELEASE_DAYS } from "./_lib/domains.ts";
 
+/** How custom hostnames (names outside the managed domains) get certificates: ACME HTTP-01, answered by lego on serve. */
+export const CustomSchema = z.object({
+  email: z.string().email().describe("The ACME account contact"),
+  acmeServer: z.string().url().describe("The ACME directory URL"),
+  http01: z.string().regex(/^[A-Za-z0-9.-]+:\d{1,5}$/).describe("Where edges forward HTTP-01 challenges: serve's host and the port lego answers on (host:port)"),
+});
+
 const DomainsSchema = z.object({
   domains: z.array(DomainSchema),
+  custom: CustomSchema.nullish().describe("Custom hostnames' certificates (null: not set up)"),
   released: z.array(z.object({ name: z.string(), at: z.string() })).describe(`Generated names released in the last ${RELEASE_DAYS} days`),
   updatedAt: z.string(),
   history: z.array(z.object({ at: z.string(), change: z.string() })).describe("The last 50 changes"),
@@ -65,6 +73,7 @@ async function save(ctx: Ctx, prev: Domains | null, next: Partial<Domains>, chan
   const at = new Date().toISOString();
   const data = DomainsSchema.parse({
     domains: next.domains ?? prev?.domains ?? [],
+    custom: next.custom !== undefined ? next.custom : prev?.custom ?? null,
     released: next.released ?? prev?.released ?? [],
     updatedAt: at,
     history: [...(prev?.history ?? []), { at, change }].slice(-50),
@@ -78,13 +87,15 @@ const RemoveArgs = z.object({
   name: z.string().min(1),
   routes: z.array(z.object({ name: z.string(), hosts: z.array(z.string()) })).default([]).describe("The route table, to refuse removing a domain in use"),
 });
+const CustomArgs = z.object({ custom: CustomSchema });
 const ReleaseArgs = z.object({ hosts: z.array(z.string()).describe("A removed route's hosts; those under a managed domain are released") });
 
 export const behavior = {
   type: "@ehazlett/nox/gateway-domains",
-  version: "2026.11.05.1",
+  version: "2026.11.06.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.06.1", description: "Adds setCustom (custom hostnames' ACME settings)", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -131,6 +142,18 @@ export const behavior = {
         const used = a.routes.filter((r) => r.hosts.some((h) => h.endsWith(`.${a.name}`)));
         if (used.length) throw new Error(`${a.name} is used by ${used.map((r) => r.name).join(", ")}; remove or rename those routes first`);
         return await save(ctx, prev, { domains: withDefault(prev.domains.filter((d) => d.name !== a.name)) }, `removed ${a.name}`);
+      },
+    },
+    setCustom: {
+      description: "Set up custom hostnames' certificates: the ACME contact, server, and where edges forward HTTP-01 challenges",
+      arguments: CustomArgs,
+      execute: async (a: z.infer<typeof CustomArgs>, ctx: Ctx) => {
+        const prev = await load(ctx);
+        if (JSON.stringify(prev?.custom) === JSON.stringify(a.custom)) {
+          ctx.logger.info("Custom hostnames' settings are unchanged");
+          return { dataHandles: [] };
+        }
+        return await save(ctx, prev, { custom: a.custom }, `custom hostnames: ${a.custom.acmeServer.includes("staging") ? "staging" : "production"} ACME, challenges to ${a.custom.http01}`);
       },
     },
     release: {
