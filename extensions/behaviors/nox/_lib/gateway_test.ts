@@ -101,3 +101,19 @@ Deno.test("renameRoute: the route and its custom hostnames move to the new name 
   assertThrows(() => renameRoute([lb, other], "lb-shop", "ui", "x"), Error, "exists");
   assertThrows(() => renameRoute([other], "lb-shop", "lb-store", "x"), Error, "no route");
 });
+
+Deno.test("renderConfig: the SSH jump host only when it's on (old gateways refuse the field)", () => {
+  const listen = { http: ":80", https: ":443", status: "127.0.0.1:7491" };
+  const ssh = {
+    enabled: true,
+    listen: "auto",
+    users: [{ name: "bob", keys: ["ssh-ed25519 AAAA b"] }, { name: "alice", keys: ["ssh-ed25519 AAAA a"] }],
+    targets: [{ name: "web", network: "lab", address: "10.250.0.2" }],
+  };
+  const on = JSON.parse(renderConfig(listen, [], [], null, ssh));
+  assertEquals(on.ssh.listen, "auto");
+  assertEquals(on.ssh.hostKey, "/etc/nox/gateway/ssh_host_key");
+  assertEquals(on.ssh.users.map((u: { name: string }) => u.name), ["alice", "bob"]);
+  assertEquals(JSON.parse(renderConfig(listen, [], [], null, { ...ssh, enabled: false })).ssh, undefined);
+  assertEquals(JSON.parse(renderConfig(listen, [], [])).ssh, undefined);
+});

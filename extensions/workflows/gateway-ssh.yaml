@@ -1,0 +1,64 @@
+id: 9e69c188-c2a3-454b-a1dc-42aafd478084
+name: gateway-ssh
+description: >-
+  Set the edges' SSH jump host (on or off, its port, the users who may use it
+  with their keys, and the VMs it reaches; its host key is made the first
+  time), give the edges an address on the VMs' networks and let them reach
+  port 22, then push it to every edge.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [enabled]
+  properties:
+    enabled: { type: boolean }
+    listen: { type: string, default: auto, description: "host:port, or auto (:22 when it's free, else :2222)" }
+    users:
+      type: array
+      default: []
+      items: { type: object, properties: { name: { type: string }, keys: { type: array, items: { type: string } } } }
+      description: "Who may use it: [{name, keys}] (authorized_keys lines)"
+    targets:
+      type: array
+      default: []
+      items: { type: object, properties: { name: { type: string }, network: { type: string }, address: { type: string } } }
+      description: "VMs it reaches: [{name, network, address}]"
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on a rhizome network first: [{network, host}]"
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "Rhizome networks' new allow rules (edge → VMs on tcp 22), whole rule lists: [{network, rules}]"
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: set
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: ssh
+          inputs:
+            enabled: ${{ inputs.enabled }}
+            listen: ${{ inputs.listen }}
+            users: ${{ inputs.users }}
+            targets: ${{ inputs.targets }}
+  - name: apply
+    dependsOn:
+      - job: set
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+          inputs:
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+            networkRules: ${{ inputs.networkRules }}
+version: 1

@@ -28,6 +28,7 @@ import {
   GATEWAY_CONFIG,
   GATEWAY_ETC,
   GATEWAY_LISTEN,
+  GATEWAY_SSH_HOST_KEY,
   GATEWAY_UNIT,
   GATEWAY_UPSTREAM_CAS,
   GATEWAY_USER,
@@ -36,6 +37,7 @@ import {
   type ListenConfig,
   ListenSchema,
   renderConfig,
+  SshConfigSchema,
   renderUnit,
   RouteSchema,
   usedCertificates,
@@ -78,6 +80,8 @@ const ApplyArgs = z.object({
   routes: z.array(RouteSchema).default([]),
   certificates: z.array(ApplyCertSchema).default([]).describe("Every issued certificate's chain and key; the ones routes use are written"),
   acmeHttp01: HostPortArg.or(z.literal("")).nullish().describe("Where the edge forwards ACME HTTP-01 challenges (the ACME client on serve, host:port); null: not forwarded"),
+  ssh: SshConfigSchema.nullish().describe("The SSH jump host (users, VMs); null or disabled: none"),
+  sshHostKey: z.string().nullish().meta({ sensitive: true }).describe("The jump host's private key (the same on every edge)"),
 });
 
 function requireLinux() {
@@ -189,10 +193,11 @@ async function journalTail(runner: Runner): Promise<string> {
 
 export const behavior = {
   type: "@ehazlett/nox/gateway",
-  version: "2026.11.06.1",
+  version: "2026.11.06.2",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.06.2", description: "apply takes ssh and sshHostKey (the SSH jump host)", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: GlobalArgs,
   resources: {
@@ -273,7 +278,9 @@ export const behavior = {
         if (!listen) throw new Error("nox-gateway isn't installed here (run install)");
         const group = await gid(runner);
         const certs: ApplyCert[] = a.certificates;
-        const cfg = renderConfig(listen, a.routes, certs, a.acmeHttp01 || null);
+        const ssh = a.ssh?.enabled && a.sshHostKey ? a.ssh : null;
+        if (a.ssh?.enabled && !a.sshHostKey) ctx.logger.info("The SSH jump host has no host key yet; leaving it off");
+        const cfg = renderConfig(listen, a.routes, certs, a.acmeHttp01 || null, ssh);
         const used = new Set(usedCertificates(a.routes));
         // A renewed certificate or a new upstream CA changes files, not the config: reload for those too.
         let filesChanged = false;
@@ -289,6 +296,10 @@ export const behavior = {
             await writeSecret(key, c.key, group);
             filesChanged = true;
           }
+        }
+        if (ssh && (await differs(GATEWAY_SSH_HOST_KEY, a.sshHostKey!))) {
+          await writeSecret(GATEWAY_SSH_HOST_KEY, a.sshHostKey!, group);
+          filesChanged = true;
         }
         for (const r of a.routes) {
           const pem = `${GATEWAY_UPSTREAM_CAS}/${r.name}.pem`;

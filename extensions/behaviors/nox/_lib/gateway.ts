@@ -18,6 +18,8 @@ export const GATEWAY_LISTEN = `${GATEWAY_ETC}/listen.json`;
 export const GATEWAY_CERTS = `${GATEWAY_ETC}/certs`;
 export const GATEWAY_UPSTREAM_CAS = `${GATEWAY_ETC}/upstream-ca`;
 export const GATEWAY_UNIT = "nox-gateway.service";
+/** The SSH jump host's key (the same on every edge). */
+export const GATEWAY_SSH_HOST_KEY = `${GATEWAY_ETC}/ssh_host_key`;
 export const GATEWAY_USER = "nox-gateway";
 
 const HostPort = z.string().regex(/^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]*):\d{1,5}$/, "host:port (host may be empty for every address)");
@@ -55,6 +57,22 @@ export const RouteSchema = z.object({
 });
 export type GatewayRoute = z.infer<typeof RouteSchema>;
 
+/** The SSH jump host: who may use it and which VMs it reaches (see host/nox-gateway ssh.go). */
+export const SshConfigSchema = z.object({
+  enabled: z.boolean(),
+  listen: z.string().regex(/^auto$|^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]*):\d{1,5}$/).default("auto").describe("host:port, or auto: :22 when it's free, else :2222"),
+  users: z.array(z.object({
+    name: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/),
+    keys: z.array(z.string().min(1)).describe("authorized_keys lines"),
+  })).default([]),
+  targets: z.array(z.object({
+    name: z.string().min(1),
+    network: z.string().min(1),
+    address: z.string().min(1).describe("Its IP on the network (port 22)"),
+  })).default([]),
+});
+export type SshConfig = z.infer<typeof SshConfigSchema>;
+
 /** A certificate handed to apply: its chain and key (from the certificate's data). */
 export const ApplyCertSchema = z.object({
   name: Name,
@@ -73,7 +91,7 @@ export function usedCertificates(routes: GatewayRoute[]): string[] {
  * files are named by certificate and route. Throws when a route's
  * certificate wasn't handed over.
  */
-export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs: ApplyCert[], acmeHttp01: string | null = null): string {
+export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs: ApplyCert[], acmeHttp01: string | null = null, ssh: SshConfig | null = null): string {
   const have = new Set(certs.map((c) => c.name));
   for (const n of usedCertificates(routes)) if (!have.has(n)) throw new Error(`certificate ${n} isn't issued (cert-${n} has no data)`);
   const used = new Set(usedCertificates(routes));
@@ -92,6 +110,14 @@ export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs
   };
   // Only when set: an edge on an older nox-gateway refuses fields it doesn't know.
   if (acmeHttp01) cfg.acme = { http01: acmeHttp01 };
+  if (ssh?.enabled) {
+    cfg.ssh = {
+      listen: ssh.listen,
+      hostKey: GATEWAY_SSH_HOST_KEY,
+      users: [...ssh.users].sort((a, b) => a.name.localeCompare(b.name)),
+      targets: [...ssh.targets].sort((a, b) => `${a.name}.${a.network}`.localeCompare(`${b.name}.${b.network}`)),
+    };
+  }
   return JSON.stringify(cfg, null, 2) + "\n";
 }
 

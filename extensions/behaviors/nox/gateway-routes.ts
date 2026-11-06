@@ -6,7 +6,17 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { type GatewayRoute, RouteSchema } from "./_lib/gateway.ts";
+import { GATEWAY_VAULT, type GatewayRoute, RouteSchema, SshConfigSchema } from "./_lib/gateway.ts";
+import { generateSshKeypair } from "./_lib/sshkey.ts";
+
+const SshSchema = SshConfigSchema.extend({ updatedAt: z.string() });
+type Ssh = z.infer<typeof SshSchema>;
+
+const SshHostKeySchema = z.object({
+  publicKey: z.string().describe("authorized_keys form; clients' known_hosts"),
+  privateKey: z.string().meta({ sensitive: true }).describe("OpenSSH private key; stored in the nox-gateway vault"),
+  createdAt: z.string(),
+});
 
 const RoutesSchema = z.object({
   routes: z.array(RouteSchema),
@@ -57,6 +67,7 @@ async function load(ctx: Ctx): Promise<Routes | null> {
 }
 
 const SetArgs = z.object({ route: RouteSchema });
+const SshArgs = SshConfigSchema;
 const RemoveArgs = z.object({ name: z.string().min(1) });
 const RenameArgs = z.object({
   from: z.string().min(1),
@@ -66,11 +77,12 @@ const RenameArgs = z.object({
 
 export const behavior = {
   type: "@ehazlett/nox/gateway-routes",
-  version: "2026.11.06.2",
+  version: "2026.11.06.3",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "Routes may have a parent (custom hostnames)", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.2", description: "rename method (renaming a load balancer)", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.06.3", description: "ssh method: the edges' SSH jump host (users, VMs, a shared host key)", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -80,8 +92,43 @@ export const behavior = {
       lifetime: "infinite",
       garbageCollection: 20,
     },
+    ssh: {
+      description: "The edges' SSH jump host: on or off, its port, who may use it (keys) and the VMs it reaches",
+      schema: SshSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    sshHostKey: {
+      description: "The jump host's key, the same on every edge (so clients see one host); the private half is in the nox-gateway vault",
+      schema: SshHostKeySchema,
+      vaultName: GATEWAY_VAULT,
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
   },
   methods: {
+    ssh: {
+      description: "Set the SSH jump host's users and VMs (and make its host key the first time); gateway-apply pushes it to the edges",
+      arguments: SshArgs,
+      execute: async (a: z.infer<typeof SshArgs>, ctx: Ctx) => {
+        const handles: { name: string }[] = [];
+        if (a.enabled && !(await ctx.readResource("sshHostKey"))) {
+          const kp = await generateSshKeypair("nox-gateway");
+          handles.push(await ctx.writeResource("sshHostKey", "sshHostKey", SshHostKeySchema.parse({ publicKey: kp.publicKey, privateKey: kp.privateKey, createdAt: new Date().toISOString() })));
+          ctx.logger.info("Made the jump host's key: {key}", { key: kp.publicKey });
+        }
+        const prev = SshSchema.safeParse(await ctx.readResource("ssh"));
+        const strip = (x: Ssh) => JSON.stringify({ ...x, updatedAt: "" });
+        const next = SshSchema.parse({ ...a, updatedAt: new Date().toISOString() });
+        if (prev.success && strip(prev.data) === strip(next)) {
+          ctx.logger.info("SSH jump host unchanged");
+          return { dataHandles: handles };
+        }
+        ctx.logger.info("SSH jump host {state}: {u} users, {t} VMs", { state: a.enabled ? "on" : "off", u: a.users.length, t: a.targets.length });
+        handles.push(await ctx.writeResource("ssh", "ssh", next));
+        return { dataHandles: handles };
+      },
+    },
     set: {
       description: "Add a route or replace the one with the same name",
       arguments: SetArgs,
