@@ -15,6 +15,16 @@ inputs:
     https: { type: string, default: ":443", description: TLS listen address }
     status: { type: string, default: "127.0.0.1:7491", description: Loopback address for nox-gateway status }
     upgrade: { type: boolean, default: false, description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses) }
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on a rhizome network first (a route's upstream is on it): [{network, host}]"
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "Rhizome networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
 writes: true
 vaults: [nox-gateway]
 jobs:
@@ -45,6 +55,8 @@ jobs:
           workflowIdOrName: gateway-apply
           inputs:
             host: ${{ inputs.host }}
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+            networkRules: ${{ inputs.networkRules }}
   - name: joined
     description: Record in the machine's enrollment that it joined as an edge (machines connected from the UI have one)
     dependsOn:

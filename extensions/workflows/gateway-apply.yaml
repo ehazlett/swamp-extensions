@@ -10,10 +10,52 @@ inputs:
   type: object
   properties:
     host: { type: string, default: "", description: Only this edge (a worker name); empty for every installed edge }
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on a rhizome network first (a route's upstream is on it): [{network, host}]"
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "Rhizome networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
 writes: true
 vaults: [nox-gateway]
 jobs:
+  - name: edges
+    steps:
+      - name: edge-${{ self.e.host }}-${{ self.e.network }}
+        description: The edge joins an upstream's rhizome network with an edge address
+        forEach:
+          item: e
+          in: ${{ inputs.edgeNetworks }}
+        task:
+          type: workflow
+          workflowIdOrName: network-edge
+          inputs:
+            network: ${{ self.e.network }}
+            host: ${{ self.e.host }}
+  - name: rules
+    dependsOn:
+      - job: edges
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: rules-${{ self.r.network }}
+        description: Let the edges reach the upstreams (edge → each on its port)
+        forEach:
+          item: r
+          in: ${{ inputs.networkRules }}
+        task:
+          type: workflow
+          workflowIdOrName: network-rules
+          inputs:
+            network: ${{ self.r.network }}
+            rules: ${{ self.r.rules }}
   - name: apply
+    dependsOn:
+      - job: rules
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:
       - name: apply-${{ self.w }}
         forEach:
