@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.11.05.1
+version: 2026.11.05.2
 license: MIT
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
 additionalFiles:
@@ -17,6 +17,7 @@ behaviors:
   - nox/certificate-authority.ts
   - nox/certificate.ts
   - nox/gateway-routes.ts
+  - nox/gateway-domains.ts
   - nox/gateway.ts
 workflows:
   - check-hosts.yaml
@@ -27,6 +28,9 @@ workflows:
   - gateway-apply.yaml
   - gateway-disconnect.yaml
   - gateway-ca.yaml
+  - gateway-domain.yaml
+  - gateway-domain-cert.yaml
+  - gateway-domain-remove.yaml
   - gateway-remove.yaml
   - gateway-renew.yaml
   - gateway-route.yaml
@@ -47,6 +51,7 @@ workflows:
   - vm-resize.yaml
 dependencies:
   - "@ehazlett/rhizome"
+  - "@zts/lego-certificate"
 platforms:
   - linux-x86_64
   - linux-aarch64

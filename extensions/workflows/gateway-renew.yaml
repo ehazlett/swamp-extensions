@@ -2,7 +2,7 @@ id: 3efda92e-a468-4f06-bb35-b20af8051b18
 name: gateway-renew
 description: >-
   Renew every gateway certificate that is due (a third of its lifetime left) or
-  whose CA changed, from the CA that issued it, then push them to every edge.
+  whose CA changed, from the CA that issued it, and each acme domain's wildcard, then push them to every edge.
   Certificates that aren't due are left alone. Runs daily.
 tags:
   domain: gateway
@@ -33,9 +33,25 @@ jobs:
             caCertificate: ${{ data.latest(data.latest("cert-" + self.c, "certificate").attributes.issuer, "ca").attributes.certificate }}
             caKey: ${{ data.latest(data.latest("cert-" + self.c, "certificate").attributes.issuer, "ca").attributes.key }}
             force: ${{ inputs.force }}
+  - name: domains
+    steps:
+      - name: domain-${{ self.d }}
+        description: Each acme domain's wildcard; lego renews only when it's due
+        forEach:
+          item: d
+          in: '${{ data.latest("gateway-domains", "domains") != null ? data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.certificates == "acme").map(d, d.name) : [] }}'
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: gateway-domain-cert
+          inputs:
+            domain: ${{ data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == self.d)[0] }}
+            force: ${{ inputs.force }}
   - name: apply
     dependsOn:
       - job: renew
+        condition: { type: completed }
+      - job: domains
         condition: { type: completed }
     steps:
       - name: apply
