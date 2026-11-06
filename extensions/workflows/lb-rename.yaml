@@ -1,0 +1,91 @@
+id: 6bd8190b-ad64-460b-a4ac-67e18eb0453b
+name: lb-rename
+description: >-
+  Rename a load balancer without dropping traffic: create the new one beside
+  it (VM lb-<to>, its rules, its config), move the edge route and its custom
+  hostnames to it in one edge reload, then delete the old one.
+tags:
+  domain: lb
+inputs:
+  type: object
+  required: [from, to, network, host, pools, routes, imageUrls]
+  properties:
+    from: { type: string, description: The current name }
+    to: { type: string, description: The new name }
+    network: { type: string }
+    hostnames: { type: array, items: { type: string }, default: [] }
+    pools: { type: array, items: { type: object } }
+    routes: { type: array, items: { type: object } }
+    certificate: { type: string, default: "" }
+    host: { type: string, description: The host to run the new LB VM on }
+    imageUrls:
+      type: object
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "The network's rules with both LBs' (while both run): [{network, rules}]"
+    finalRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "The network's rules without the old LB's: [{network, rules}]"
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+writes: true
+vaults: [nox-gateway, nox-vm-keys]
+jobs:
+  - name: create
+    steps:
+      - name: create
+        description: The new LB, serving beside the old one (no edge route yet)
+        task:
+          type: workflow
+          workflowIdOrName: lb-create
+          inputs:
+            name: ${{ inputs.to }}
+            network: ${{ inputs.network }}
+            hostnames: ${{ inputs.hostnames }}
+            pools: ${{ inputs.pools }}
+            routes: ${{ inputs.routes }}
+            certificate: ${{ inputs.certificate }}
+            networkRules: ${{ inputs.networkRules }}
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+            host: ${{ inputs.host }}
+            imageUrls: ${{ inputs.imageUrls }}
+            skipRoute: true
+  - name: switch
+    description: Edges move to the new LB in one reload, with its custom hostnames
+    dependsOn:
+      - job: create
+        condition: { type: succeeded }
+    steps:
+      - name: route
+        guard: '${{ data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == "lb-" + inputs.from)) == 0 }}'
+        task:
+          type: workflow
+          workflowIdOrName: gateway-route-rename
+          inputs:
+            from: ${{ "lb-" + inputs.from }}
+            to: ${{ "lb-" + inputs.to }}
+            upstream: ${{ "http://" + data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.to).attributes.ip + ":80" }}
+  - name: retire
+    description: Delete the old LB (its route already moved)
+    dependsOn:
+      - job: switch
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: delete
+        task:
+          type: workflow
+          workflowIdOrName: lb-delete
+          inputs:
+            name: ${{ inputs.from }}
+            network: ${{ inputs.network }}
+            networkRules: ${{ inputs.finalRules }}
+version: 1

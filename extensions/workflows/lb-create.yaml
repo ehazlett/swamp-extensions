@@ -27,6 +27,7 @@ inputs:
       items: { type: object, properties: { network: { type: string }, host: { type: string } } }
       description: "Edges to give an address on the network first: [{network, host}]"
     host: { type: string, description: The host to run the LB VM on }
+    skipRoute: { type: boolean, default: false, description: "Don't route its hostnames (lb-rename moves the old LB's route to it instead)" }
     vcpus: { type: integer, default: 1 }
     memoryMb: { type: integer, default: 256 }
     diskGb: { type: integer, default: 1 }
@@ -106,7 +107,7 @@ jobs:
     steps:
       - name: route
         description: The edge route for the LB's hostnames (skipped when it has none)
-        guard: ${{ size(inputs.hostnames) == 0 }}
+        guard: ${{ size(inputs.hostnames) == 0 || inputs.skipRoute == true }}
         task:
           type: workflow
           workflowIdOrName: gateway-route

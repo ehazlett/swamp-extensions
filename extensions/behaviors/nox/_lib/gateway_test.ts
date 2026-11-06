@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertMatch, assertThrows } from "jsr:@std/assert@1.0.19";
 import { certInfo, createCA, issue, needsRenewal } from "./pki.ts";
 import { configHash, type GatewayRoute, renderConfig, RouteSchema, usedCertificates } from "./gateway.ts";
-import { setRoute } from "../gateway-routes.ts";
+import { renameRoute, setRoute } from "../gateway-routes.ts";
 
 Deno.test("CA signs a server certificate that chains to it", async () => {
   const ca = await createCA("test CA", 365);
@@ -85,4 +85,19 @@ Deno.test("route table: replace by name, refuse a host another route has", () =>
   t = setRoute(t, { ...ui, upstream: "https://10.0.0.6:7444" });
   assertEquals(t.find((r) => r.name === "ui")?.upstream, "https://10.0.0.6:7444");
   assertThrows(() => setRoute(t, { ...old, name: "other", hosts: ["nox.example.test"] }), Error, "already routed by ui");
+});
+
+Deno.test("renameRoute: the route and its custom hostnames move to the new name and upstream together", () => {
+  const lb = { name: "lb-shop", hosts: ["shop.a.example"], kind: "http" as const, upstream: "http://10.250.0.5:80", certificate: "wild-a-example", system: false };
+  const kid = { name: "h-www-shop-com", hosts: ["www.shop.com"], kind: "http" as const, upstream: "http://10.250.0.5:80", certificate: "h-www-shop-com", system: false, parent: "lb-shop" };
+  const other = { name: "ui", hosts: ["ui.a.example"], kind: "http" as const, upstream: "https://10.0.0.1:7444", certificate: "ui", system: true };
+  const t = renameRoute([lb, kid, other], "lb-shop", "lb-store", "http://10.250.0.9:80");
+  assertEquals(t.map((r) => r.name), ["h-www-shop-com", "lb-store", "ui"]);
+  assertEquals(t.find((r) => r.name === "lb-store")!.upstream, "http://10.250.0.9:80");
+  assertEquals(t.find((r) => r.name === "lb-store")!.hosts, ["shop.a.example"]);
+  assertEquals(t.find((r) => r.name === "h-www-shop-com")!.parent, "lb-store");
+  assertEquals(t.find((r) => r.name === "h-www-shop-com")!.upstream, "http://10.250.0.9:80");
+  assertEquals(t.find((r) => r.name === "ui")!.upstream, "https://10.0.0.1:7444");
+  assertThrows(() => renameRoute([lb, other], "lb-shop", "ui", "x"), Error, "exists");
+  assertThrows(() => renameRoute([other], "lb-shop", "lb-store", "x"), Error, "no route");
 });

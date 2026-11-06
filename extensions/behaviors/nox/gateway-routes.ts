@@ -31,6 +31,19 @@ export function setRoute(table: GatewayRoute[], r: GatewayRoute): GatewayRoute[]
   return [...table.filter((o) => o.name !== r.name), r].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * Rename a route and point it at a new upstream, with its custom hostnames'
+ * routes (parent) following: one table change, so edges switch in one reload.
+ * Exported for tests.
+ */
+export function renameRoute(table: GatewayRoute[], from: string, to: string, upstream: string): GatewayRoute[] {
+  if (!table.some((r) => r.name === from)) throw new Error(`no route ${from}`);
+  if (from !== to && table.some((r) => r.name === to)) throw new Error(`route ${to} exists`);
+  return table
+    .map((r) => r.name === from ? { ...r, name: to, upstream } : r.parent === from ? { ...r, parent: to, upstream } : r)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 async function save(ctx: Ctx, prev: Routes | null, routes: GatewayRoute[], change: string) {
   const at = new Date().toISOString();
   const next = RoutesSchema.parse({ routes, updatedAt: at, history: [...(prev?.history ?? []), { at, change }].slice(-50) });
@@ -45,13 +58,19 @@ async function load(ctx: Ctx): Promise<Routes | null> {
 
 const SetArgs = z.object({ route: RouteSchema });
 const RemoveArgs = z.object({ name: z.string().min(1) });
+const RenameArgs = z.object({
+  from: z.string().min(1),
+  to: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  upstream: z.string().min(1).describe("Where the route (and its custom hostnames) now go"),
+});
 
 export const behavior = {
   type: "@ehazlett/nox/gateway-routes",
-  version: "2026.11.06.1",
+  version: "2026.11.06.2",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "Routes may have a parent (custom hostnames)", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.06.2", description: "rename method (renaming a load balancer)", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -75,6 +94,15 @@ export const behavior = {
         }
         const routes = setRoute(prev?.routes ?? [], a.route);
         return await save(ctx, prev, routes, `${old ? "changed" : "added"} ${a.route.name} (${a.route.hosts.join(", ")} → ${a.route.upstream})`);
+      },
+    },
+    rename: {
+      description: "Rename a route and point it (and its custom hostnames' routes) at a new upstream, in one change",
+      arguments: RenameArgs,
+      execute: async (a: z.infer<typeof RenameArgs>, ctx: Ctx) => {
+        const prev = await load(ctx);
+        const routes = renameRoute(prev?.routes ?? [], a.from, a.to, a.upstream);
+        return await save(ctx, prev, routes, `renamed ${a.from} to ${a.to} (→ ${a.upstream})`);
       },
     },
     remove: {
