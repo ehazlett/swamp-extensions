@@ -555,7 +555,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.05.4",
+  version: "2026.11.05.5",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -614,6 +614,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.4",
       description: "install turns on IP forwarding persistently (/etc/sysctl.d/90-nox.conf); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.5",
+      description: "installConsoleAgent also fetches nox-gateway (run only where the gateway behavior installs it); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

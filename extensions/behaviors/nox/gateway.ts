@@ -1,0 +1,386 @@
+/**
+ * `@ehazlett/nox/gateway` (behavior `gateway-<worker>`): nox-gateway on one
+ * edge host — every inbound connection lands here. Its methods run on that
+ * host's worker:
+ *
+ * - `install`: the unit, an unprivileged user that may bind low ports, the
+ *   listen addresses; starts it with no routes.
+ * - `apply`: writes the route table and certificates, checks the config, and
+ *   reloads in place (open connections and sockets stay). A config the
+ *   gateway refuses is never put in place.
+ * - `status`, `remove`.
+ *
+ * The binary comes with the host's nox components (nox-bootstrap update).
+ *
+ * @module
+ */
+import { z } from "npm:zod@4";
+import { denoRunner, pathExists, type Runner, sleep, writeFileAtomic, writeIfChanged } from "./_lib/exec.ts";
+import { Systemd } from "./_lib/systemd.ts";
+import { agentSource, fetchGateway } from "./_lib/consoleagent.ts";
+import { certInfo } from "./_lib/pki.ts";
+import {
+  type ApplyCert,
+  ApplyCertSchema,
+  configHash,
+  GATEWAY_BIN,
+  GATEWAY_CERTS,
+  GATEWAY_CONFIG,
+  GATEWAY_ETC,
+  GATEWAY_LISTEN,
+  GATEWAY_UNIT,
+  GATEWAY_UPSTREAM_CAS,
+  GATEWAY_USER,
+  type GatewayStatus,
+  GatewayStatusSchema,
+  type ListenConfig,
+  ListenSchema,
+  renderConfig,
+  renderUnit,
+  RouteSchema,
+  usedCertificates,
+} from "./_lib/gateway.ts";
+
+const BOOTSTRAP_BIN = "/usr/local/bin/nox-bootstrap";
+
+const GlobalArgs = z.object({ worker: z.string().min(1).describe("The edge host's worker name") });
+
+const GatewaySchema = z.object({
+  worker: z.string(),
+  installed: z.boolean(),
+  active: z.boolean(),
+  listen: ListenSchema.nullable(),
+  version: z.string().nullable(),
+  config: z.string().nullable().describe("Hash of the config being served"),
+  appliedAt: z.string().nullable(),
+  status: GatewayStatusSchema.nullable(),
+  checkedAt: z.string(),
+});
+type Gateway = z.infer<typeof GatewaySchema>;
+
+type Ctx = {
+  globalArgs: z.infer<typeof GlobalArgs>;
+  logger: { info(msg: string, props?: Record<string, unknown>): void };
+  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  _runner?: Runner;
+};
+
+const InstallArgs = z.object({
+  upgrade: z.boolean().default(false).describe("Fetch nox-gateway again from the nox UI and restart onto it"),
+  http: z.string().nullable().default(":80"),
+  https: z.string().default(":443"),
+  status: z.string().default("127.0.0.1:7491"),
+});
+const ApplyArgs = z.object({
+  routes: z.array(RouteSchema).default([]),
+  certificates: z.array(ApplyCertSchema).default([]).describe("Every issued certificate's chain and key; the ones routes use are written"),
+});
+
+function requireLinux() {
+  if (Deno.build.os !== "linux") throw new Error("nox-gateway runs on Linux hosts");
+}
+
+async function gid(runner: Runner): Promise<number> {
+  const r = await runner.run("getent", ["group", GATEWAY_USER], { allowFailure: true });
+  const g = Number(r.stdout.split(":")[2]);
+  if (r.code !== 0 || !Number.isInteger(g)) throw new Error(`group ${GATEWAY_USER} is missing; run install`);
+  return g;
+}
+
+/** Write a file only the gateway's group can read (keys). */
+async function writeSecret(path: string, text: string, group: number) {
+  const tmp = `${path}.nox-tmp`;
+  await Deno.writeTextFile(tmp, text, { mode: 0o600 });
+  await Deno.chown(tmp, 0, group);
+  await Deno.chmod(tmp, 0o640);
+  await Deno.rename(tmp, path);
+}
+
+async function readListen(): Promise<ListenConfig | null> {
+  try {
+    return ListenSchema.parse(JSON.parse(await Deno.readTextFile(GATEWAY_LISTEN)));
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return null;
+    throw e;
+  }
+}
+
+async function readStatus(runner: Runner, listen: ListenConfig | null): Promise<GatewayStatus | null> {
+  const args = ["status", "--config", GATEWAY_CONFIG];
+  if (listen) args.push("--addr", listen.status);
+  const r = await runner.run(GATEWAY_BIN, args, { allowFailure: true });
+  if (r.code !== 0) return null;
+  return GatewayStatusSchema.parse(JSON.parse(r.stdout));
+}
+
+async function record(ctx: Ctx, runner: Runner, patch: Partial<Gateway> = {}) {
+  const sd = new Systemd(runner);
+  const listen = await readListen();
+  const unit = await sd.show(GATEWAY_UNIT).catch(() => null);
+  const active = unit?.activeState === "active";
+  const status = active ? await readStatus(runner, listen) : null;
+  const prev = GatewaySchema.safeParse(await ctx.readResource("gateway"));
+  const g = GatewaySchema.parse({
+    worker: ctx.globalArgs.worker,
+    installed: listen !== null && (await pathExists(`${sd.unitDir}/${GATEWAY_UNIT}`)),
+    active,
+    listen,
+    version: status?.version ?? null,
+    config: status?.config ?? null,
+    appliedAt: prev.success ? prev.data.appliedAt : null,
+    status,
+    checkedAt: new Date().toISOString(),
+    ...patch,
+  });
+  return { dataHandles: [await ctx.writeResource("gateway", "gateway", g)] };
+}
+
+/** Who holds a TCP port (from `ss -Hltnp`), other than nox-gateway. */
+async function portHolder(runner: Runner, addr: string): Promise<string | null> {
+  const port = addr.slice(addr.lastIndexOf(":") + 1);
+  const r = await runner.run("ss", ["-Hltnp", `sport = :${port}`], { allowFailure: true });
+  const line = r.stdout.split("\n").find((l) => l.trim());
+  if (!line || line.includes('"nox-gateway"')) return null;
+  return line.match(/users:\(\("([^"]+)"/)?.[1] ?? "another process";
+}
+
+/**
+ * Fetch nox-gateway from the nox UI this host joined through: with
+ * nox-bootstrap when it's here, else from the UI the console agent uses.
+ * `refresh` fetches it even when a copy is here (an upgrade).
+ */
+async function ensureBinary(ctx: Ctx, runner: Runner, refresh: boolean) {
+  if (!refresh && (await pathExists(GATEWAY_BIN))) return;
+  if (await pathExists(BOOTSTRAP_BIN)) {
+    ctx.logger.info("Fetching nox components (nox-bootstrap update) for nox-gateway");
+    const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
+    if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-800)}`);
+  } else {
+    const src = await agentSource();
+    if (!src) throw new Error(`${GATEWAY_BIN} is missing, and neither nox-bootstrap nor the console agent is here to fetch it`);
+    ctx.logger.info("{line}", { line: await fetchGateway(runner, src.url, src.caFile) });
+  }
+  if (!(await pathExists(GATEWAY_BIN))) throw new Error("the nox UI this host joined through doesn't serve nox-gateway yet (update it)");
+}
+
+/**
+ * Wait for the gateway to serve the config with this hash (loaded after
+ * `since`, when given: a reload of the same file re-reads its certificates),
+ * or say why it doesn't.
+ */
+async function awaitConfig(runner: Runner, listen: ListenConfig, hash: string, since?: string): Promise<GatewayStatus> {
+  let last: GatewayStatus | null = null;
+  for (let i = 0; i < 50; i++) {
+    last = await readStatus(runner, listen);
+    if (last?.config === hash && (!since || last.loadedAt !== since)) return last;
+    if (last?.reloadError) throw new Error(`the gateway refused the config: ${last.reloadError}`);
+    await sleep(200);
+  }
+  throw new Error(`the gateway didn't load config ${hash} (serving ${last?.config ?? "nothing"})`);
+}
+
+async function journalTail(runner: Runner): Promise<string> {
+  return (await new Systemd(runner).journal(GATEWAY_UNIT, 15)).trim().split("\n").slice(-6).join("; ");
+}
+
+export const behavior = {
+  type: "@ehazlett/nox/gateway",
+  version: "2026.11.05.1",
+  upgrades: [
+    { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+  ],
+  globalArguments: GlobalArgs,
+  resources: {
+    gateway: {
+      description: "This edge's gateway: installed, running, listen addresses, the config it serves, routes and certificates",
+      schema: GatewaySchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+  },
+  methods: {
+    install: {
+      description:
+        "Install nox-gateway as a service (user nox-gateway, may bind low ports), with these listen addresses and no routes yet. Changing an address restarts it.",
+      arguments: InstallArgs,
+      execute: async (a: z.infer<typeof InstallArgs>, ctx: Ctx) => {
+        requireLinux();
+        const runner = ctx._runner ?? denoRunner;
+        const sd = new Systemd(runner);
+        const listen = ListenSchema.parse({ http: a.http || null, https: a.https, status: a.status });
+        const before = (await pathExists(GATEWAY_BIN)) ? (await runner.run(GATEWAY_BIN, ["version"], { allowFailure: true })).stdout.trim() : null;
+        await ensureBinary(ctx, runner, a.upgrade);
+        const after = (await runner.run(GATEWAY_BIN, ["version"])).stdout.trim();
+        const upgraded = before !== null && before !== after;
+        if (upgraded) ctx.logger.info("nox-gateway {from} → {to}", { from: before, to: after });
+        for (const addr of [listen.https, listen.http].filter((x): x is string => !!x)) {
+          const who = await portHolder(runner, addr);
+          if (who) throw new Error(`${addr} is in use by ${who}`);
+        }
+        if ((await runner.run("getent", ["passwd", GATEWAY_USER], { allowFailure: true })).code !== 0) {
+          await runner.run("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", GATEWAY_USER]);
+          ctx.logger.info("Created user {u}", { u: GATEWAY_USER });
+        }
+        const group = await gid(runner);
+        for (const d of [GATEWAY_ETC, GATEWAY_CERTS, GATEWAY_UPSTREAM_CAS]) {
+          await Deno.mkdir(d, { recursive: true });
+          await Deno.chown(d, 0, group);
+          await Deno.chmod(d, 0o750);
+        }
+        const prevListen = await readListen();
+        const listenChanged = await writeIfChanged(GATEWAY_LISTEN, JSON.stringify(listen, null, 2) + "\n", 0o644);
+        // Keep the routes the edge already serves; a first install serves none.
+        let routesCfg: { certificates: unknown[]; routes: unknown[] } = { certificates: [], routes: [] };
+        try {
+          const cur = JSON.parse(await Deno.readTextFile(GATEWAY_CONFIG));
+          routesCfg = { certificates: cur.certificates ?? [], routes: cur.routes ?? [] };
+        } catch { /* first install */ }
+        const cfg = JSON.stringify({ listen: { http: listen.http ?? "", https: listen.https, status: listen.status }, ...routesCfg }, null, 2) + "\n";
+        await writeSecret(GATEWAY_CONFIG, cfg, group);
+        const unitChanged = await sd.writeUnit(GATEWAY_UNIT, renderUnit());
+        if (unitChanged) await sd.daemonReload();
+        const st = await sd.show(GATEWAY_UNIT);
+        if (st.activeState !== "active") {
+          await sd.systemctl("enable", "--now", GATEWAY_UNIT);
+        } else if (unitChanged || upgraded || (listenChanged && prevListen !== null)) {
+          ctx.logger.info("Restarting nox-gateway (its binary, unit or listen addresses changed)");
+          await sd.systemctl("restart", GATEWAY_UNIT);
+        } else {
+          await sd.systemctl("enable", GATEWAY_UNIT);
+        }
+        try {
+          await awaitConfig(runner, listen, await configHash(cfg));
+        } catch (e) {
+          throw new Error(`${(e as Error).message}; journal: ${await journalTail(runner)}`);
+        }
+        ctx.logger.info("nox-gateway runs: https {https}, http {http}", { https: listen.https, http: listen.http ?? "off" });
+        return await record(ctx, runner);
+      },
+    },
+    apply: {
+      description:
+        "Serve this route table: write the certificates its routes use, check the config with nox-gateway, then reload in place. A refused config leaves the running one alone.",
+      arguments: ApplyArgs,
+      execute: async (a: z.infer<typeof ApplyArgs>, ctx: Ctx) => {
+        requireLinux();
+        const runner = ctx._runner ?? denoRunner;
+        const listen = await readListen();
+        if (!listen) throw new Error("nox-gateway isn't installed here (run install)");
+        const group = await gid(runner);
+        const certs: ApplyCert[] = a.certificates;
+        const cfg = renderConfig(listen, a.routes, certs);
+        const used = new Set(usedCertificates(a.routes));
+        // A renewed certificate or a new upstream CA changes files, not the config: reload for those too.
+        let filesChanged = false;
+        const differs = async (path: string, text: string) => (await Deno.readTextFile(path).catch(() => null)) !== text;
+        for (const c of certs) {
+          if (!used.has(c.name)) continue;
+          const crt = `${GATEWAY_CERTS}/${c.name}.crt`, key = `${GATEWAY_CERTS}/${c.name}.key`;
+          if (await differs(crt, c.chain)) {
+            await writeFileAtomic(crt, c.chain, 0o644);
+            filesChanged = true;
+          }
+          if (await differs(key, c.key)) {
+            await writeSecret(key, c.key, group);
+            filesChanged = true;
+          }
+        }
+        for (const r of a.routes) {
+          const pem = `${GATEWAY_UPSTREAM_CAS}/${r.name}.pem`;
+          if (r.upstreamCA && (await differs(pem, r.upstreamCA))) {
+            await writeFileAtomic(pem, r.upstreamCA, 0o644);
+            filesChanged = true;
+          }
+        }
+        const next = `${GATEWAY_CONFIG}.next`;
+        await writeSecret(next, cfg, group);
+        const chk = await runner.run(GATEWAY_BIN, ["check", "--config", next], { allowFailure: true });
+        if (chk.code !== 0) {
+          await Deno.remove(next).catch(() => {});
+          throw new Error(`nox-gateway refused the config (still serving the old one): ${(chk.stderr || chk.stdout).trim()}`);
+        }
+        const hash = await configHash(cfg);
+        let changed = true;
+        try {
+          changed = (await Deno.readTextFile(GATEWAY_CONFIG)) !== cfg;
+        } catch { /* none yet */ }
+        await Deno.rename(next, GATEWAY_CONFIG);
+        // What the edge serves can differ from the files (a reload that didn't happen): compare expiry.
+        const serving = await readStatus(runner, listen);
+        if (serving) {
+          for (const c of certs) {
+            if (!used.has(c.name)) continue;
+            const live = serving.certificates.find((x) => x.name === c.name);
+            if (!live || Date.parse(live.notAfter) !== Date.parse((await certInfo(c.chain)).notAfter)) filesChanged = true;
+          }
+        }
+        const sd = new Systemd(runner);
+        let since: string | undefined;
+        if ((await sd.show(GATEWAY_UNIT)).activeState !== "active") await sd.systemctl("start", GATEWAY_UNIT);
+        else if (changed || filesChanged) {
+          since = (await readStatus(runner, listen))?.loadedAt;
+          await sd.systemctl("reload", GATEWAY_UNIT);
+        }
+        const st = await awaitConfig(runner, listen, hash, since);
+        // Files no route uses any more.
+        const keep = new Set([...used].flatMap((n) => [`${n}.crt`, `${n}.key`]));
+        for await (const e of Deno.readDir(GATEWAY_CERTS)) if (!keep.has(e.name)) await Deno.remove(`${GATEWAY_CERTS}/${e.name}`);
+        const keepCA = new Set(a.routes.filter((r) => r.upstreamCA).map((r) => `${r.name}.pem`));
+        for await (const e of Deno.readDir(GATEWAY_UPSTREAM_CAS)) if (!keepCA.has(e.name)) await Deno.remove(`${GATEWAY_UPSTREAM_CAS}/${e.name}`);
+        ctx.logger.info("{what}: config {hash}, {n} routes, {c} certificates", {
+          what: changed ? "Reloaded" : filesChanged ? "Reloaded (certificates changed)" : "Unchanged",
+          hash,
+          n: st.routes.length,
+          c: st.certificates.length,
+        });
+        if (st.restartNeeded) ctx.logger.info("Listen addresses changed since start; run install to restart");
+        return await record(ctx, runner, { appliedAt: new Date().toISOString() });
+      },
+    },
+    status: {
+      description: "Record whether the gateway runs, the config it serves, each route's traffic and last error, and certificate expiry",
+      arguments: z.object({}),
+      execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        requireLinux();
+        return await record(ctx, ctx._runner ?? denoRunner);
+      },
+    },
+    disconnect: {
+      description:
+        "Take an edge-only machine out of nox: remove nox-gateway, then in a few seconds (so this step can report) nox-bootstrap leave stops and removes the worker. Refused while VMs run here (a hypervisor host leaves through host-remove).",
+      arguments: z.object({}),
+      execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        requireLinux();
+        const runner = ctx._runner ?? denoRunner;
+        const running = (await runner.run("systemctl", ["list-units", "--state=active", "--no-legend", "--plain", "nox-vm@*"], { allowFailure: true })).stdout.trim();
+        if (running) throw new Error(`VMs run here (${running.split("\n").map((l) => l.split(" ")[0]).join(", ")}); remove it as a host instead`);
+        if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't here; stop nox-worker by hand`);
+        const sd = new Systemd(runner);
+        await runner.run("systemctl", ["disable", "--now", GATEWAY_UNIT], { allowFailure: true });
+        if (await sd.removeUnitPath(GATEWAY_UNIT)) await sd.daemonReload();
+        await Deno.remove(GATEWAY_ETC, { recursive: true }).catch(() => {});
+        await runner.run("userdel", [GATEWAY_USER], { allowFailure: true });
+        // Deferred: leaving stops this worker, which would cut this step off mid-run.
+        await runner.run("systemd-run", ["--unit", "nox-bootstrap-leave", "--collect", "--on-active=10s", BOOTSTRAP_BIN, "leave"]);
+        ctx.logger.info("Removed nox-gateway; nox-bootstrap leave runs in 10 s and the worker stops then");
+        return await record(ctx, runner, { appliedAt: null, installed: false, active: false });
+      },
+    },
+    remove: {
+      description: "Stop and remove nox-gateway from this host: its unit, config, certificates and user (the binary stays with the host's components)",
+      arguments: z.object({}),
+      execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        requireLinux();
+        const runner = ctx._runner ?? denoRunner;
+        const sd = new Systemd(runner);
+        await runner.run("systemctl", ["disable", "--now", GATEWAY_UNIT], { allowFailure: true });
+        if (await sd.removeUnitPath(GATEWAY_UNIT)) await sd.daemonReload();
+        await Deno.remove(GATEWAY_ETC, { recursive: true }).catch(() => {});
+        await runner.run("userdel", [GATEWAY_USER], { allowFailure: true });
+        ctx.logger.info("Removed nox-gateway");
+        return await record(ctx, runner, { appliedAt: null });
+      },
+    },
+  },
+};

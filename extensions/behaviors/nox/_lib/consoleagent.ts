@@ -123,6 +123,8 @@ export async function installAgent(runner: Runner, a: AgentInstall): Promise<str
     await Deno.remove(mtmp).catch(() => {});
     changed.push(`nox-migrate not available from ${a.url} (${mg.stderr.trim().slice(0, 120)})`);
   }
+  // nox-gateway (optional; it only runs where the gateway behavior installs it).
+  changed.push(await fetchGateway(runner, a.url, a.caCert.trim() ? ca : null));
   await writeFileAtomic(
     `${AGENT_ETC}/config.json`,
     JSON.stringify({ url: a.url, worker: a.worker, allow: a.allow }, null, 2) + "\n",
@@ -148,4 +150,50 @@ export async function installAgent(runner: Runner, a: AgentInstall): Promise<str
 export async function agentActive(runner: Runner): Promise<boolean> {
   const r = await runner.run("systemctl", ["is-active", AGENT_UNIT], { allowFailure: true });
   return r.stdout.trim() === "active";
+}
+
+/** Where nox-gateway's binary goes (with the host's other nox components). */
+export const GATEWAY_BINARY = "/opt/nox/nox-gateway/nox-gateway";
+
+/**
+ * Download nox-gateway from a nox UI (the one the console agent uses) and put
+ * it in place. Returns a line for the log; never throws for a UI that doesn't
+ * serve it.
+ */
+export async function fetchGateway(runner: Runner, url: string, caFile: string | null): Promise<string> {
+  await Deno.mkdir(GATEWAY_BINARY.replace(/\/[^/]+$/, ""), { recursive: true, mode: 0o755 });
+  const tmp = `${GATEWAY_BINARY}.download`;
+  const r = await runner.run("curl", [
+    "-fsSL",
+    "--retry",
+    "3",
+    ...(caFile ? ["--cacert", caFile] : []),
+    "-o",
+    tmp,
+    `${url}/api/v1/agent/download/gateway/${hostArch()}`,
+  ], { allowFailure: true });
+  if (r.code !== 0) {
+    await Deno.remove(tmp).catch(() => {});
+    return `nox-gateway not available from ${url} (${r.stderr.trim().slice(0, 120)})`;
+  }
+  await Deno.chmod(tmp, 0o755);
+  await Deno.rename(tmp, GATEWAY_BINARY);
+  return `${GATEWAY_BINARY} (${hostArch()})`;
+}
+
+/** The nox UI URL and CA file the console agent was installed with, if it's here. */
+export async function agentSource(): Promise<{ url: string; caFile: string | null } | null> {
+  try {
+    const c = JSON.parse(await Deno.readTextFile(`${AGENT_ETC}/config.json`));
+    if (typeof c.url !== "string") return null;
+    let caFile: string | null = `${AGENT_ETC}/ca.crt`;
+    try {
+      await Deno.stat(caFile);
+    } catch {
+      caFile = null;
+    }
+    return { url: c.url, caFile };
+  } catch {
+    return null;
+  }
 }
