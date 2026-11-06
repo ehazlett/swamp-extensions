@@ -36,6 +36,7 @@ jobs:
           inputs:
             domain: ${{ data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == inputs.domain.name)[0] }}
             force: ${{ inputs.force }}
+            secretKeys: '${{ {"AWS_ACCESS_KEY_ID": "dns-" + data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == inputs.domain.name)[0].slug + "-aws-access-key-id", "AWS_SECRET_ACCESS_KEY": "dns-" + data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == inputs.domain.name)[0].slug + "-aws-secret-access-key"} }}'
   - name: apply
     dependsOn:
       - job: wildcard

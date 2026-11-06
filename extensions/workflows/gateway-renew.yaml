@@ -33,6 +33,7 @@ jobs:
             caCertificate: ${{ data.latest(data.latest("cert-" + self.c, "certificate").attributes.issuer, "ca").attributes.certificate }}
             caKey: ${{ data.latest(data.latest("cert-" + self.c, "certificate").attributes.issuer, "ca").attributes.key }}
             force: ${{ inputs.force }}
+            secretKeys: '${{ {"AWS_ACCESS_KEY_ID": "dns-" + data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == self.d)[0].slug + "-aws-access-key-id", "AWS_SECRET_ACCESS_KEY": "dns-" + data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == self.d)[0].slug + "-aws-secret-access-key"} }}'
   - name: domains
     steps:
       - name: domain-${{ self.d }}

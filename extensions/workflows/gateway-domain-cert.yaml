@@ -14,6 +14,13 @@ inputs:
   properties:
     domain: { type: object, description: "The domain as gateway-domains keeps it (with slug and certificate)" }
     force: { type: boolean, default: false, description: Re-issue now }
+    secretKeys:
+      type: object
+      default: {}
+      description: >-
+        The provider's credentials: vault key names in nox-gateway, by environment variable
+        (e.g. AWS_ACCESS_KEY_ID → dns-<slug>-aws-access-key-id). Passed in because vault.get
+        takes its key as written, not as an expression.
 writes: true
 vaults: [nox-gateway]
 jobs:
@@ -51,8 +58,8 @@ jobs:
             dnsProvider: route53
             dnsEnv: ${{ inputs.domain.providerEnv }}
             dnsSecretEnv:
-              AWS_ACCESS_KEY_ID: ${{ vault.get("nox-gateway", "dns-" + inputs.domain.slug + "-aws-access-key-id") }}
-              AWS_SECRET_ACCESS_KEY: ${{ vault.get("nox-gateway", "dns-" + inputs.domain.slug + "-aws-secret-access-key") }}
+              AWS_ACCESS_KEY_ID: ${{ vault.get("nox-gateway", inputs.secretKeys.AWS_ACCESS_KEY_ID) }}
+              AWS_SECRET_ACCESS_KEY: ${{ vault.get("nox-gateway", inputs.secretKeys.AWS_SECRET_ACCESS_KEY) }}
           inputs:
             forceRenew: ${{ inputs.force }}
       - name: acme-exec
