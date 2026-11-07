@@ -751,7 +751,8 @@ const MigrateOutArgs = z.object({
 
 /** The VM's rhizome NIC (bridge rz-<net>) and address, if it has one. */
 function rhizomeNic(nics: { bridge: string; ip?: string | null }[]): { bridge: string; wg: string; ip: string } | null {
-  const n = nics.find((x) => /^rz-[a-z][a-z0-9]{0,10}$/.test(x.bridge) && x.ip);
+  // rhizome bridges: rz-<name>, or rz-x-<hash> for a long or dashed name.
+  const n = nics.find((x) => /^rz-(x-[0-9a-z]{7}|[a-z][a-z0-9]{0,10})$/.test(x.bridge) && x.ip);
   return n ? { bridge: n.bridge, wg: n.bridge.replace(/^rz-/, "rzw-"), ip: n.ip! } : null;
 }
 
@@ -1418,7 +1419,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.05.3",
+  version: "2026.11.07.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1485,6 +1486,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.3",
       description: "Migration cleanup also removes disks under the host's storage path; a disk left by an earlier move away is replaced; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.1",
+      description: "Recognises rhizome bridges of long or dashed network names (rz-x-<hash>); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

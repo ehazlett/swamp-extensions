@@ -55,7 +55,7 @@ export const RouteSpecSchema = z.object({
 
 export const LbSpecSchema = z.object({
   name: LbName,
-  network: z.string().regex(/^[a-z][a-z0-9]{0,10}$/),
+  network: z.string().regex(/^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/),
   /** The LB's VM (lb-<name>). */
   vm: z.string(),
   /** Hostnames the edge routes to it (the edge route is named lb-<name>). */

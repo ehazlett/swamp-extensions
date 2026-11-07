@@ -167,12 +167,17 @@ const ApplyArgs = VmArgs.extend({
 
 export const behavior = {
   type: "@ehazlett/nox/load-balancer",
-  version: "2026.11.07.1",
+  version: "2026.11.07.2",
   upgrades: [
     { toVersion: "2026.11.06.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     {
       toVersion: "2026.11.07.1",
       description: "The spec takes TCP/UDP listeners and tcp health checks, and may have no HTTP routes; state records listeners' traffic",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.2",
+      description: "The spec's network may be any DNS-label network name (dashes, up to 63); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
