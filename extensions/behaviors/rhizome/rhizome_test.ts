@@ -233,3 +233,35 @@ Deno.test("network names: DNS labels; interfaces named by the name when short, e
   }
   assert(ifaceId("prism-workers") !== ifaceId("prism-worker"));
 });
+
+Deno.test("network.json says what the up script does; the unit runs nox-host with it where it can", async () => {
+  const { renderNetJson, renderUnit, renderUp, renderWgConf, gatewayMac } = await import("./_lib/net.ts");
+  const cfg = { name: "prism-workers", domain: "prism.internal", subnet: "10.251.0.0/20", port: 51830, mtu: 1420, internet: true, nameservers: [], dns: true };
+  const mac = await gatewayMac(cfg.name);
+  const peers = [{ worker: "hv2", publicKey: "k2", endpoint: "10.0.0.2:51830", ips: ["10.251.0.9", "10.251.0.3"] }];
+  const j = JSON.parse(renderNetJson(cfg, "/var/lib/rhizome/prism-workers", mac, ["10.251.0.5", "10.251.0.2"], "10.251.0.7", peers));
+  assertEquals(j, {
+    version: 1,
+    name: "prism-workers",
+    bridge: "rz-x-8x0pr6c",
+    wg: "rzw-x-8x0pr6c",
+    mac,
+    gateway: "10.251.0.1",
+    subnet: "10.251.0.0/20",
+    mtu: 1420,
+    edge: "10.251.0.7",
+    local: ["10.251.0.2", "10.251.0.5"],
+    fwFile: "/var/lib/rhizome/prism-workers/fw.nft",
+    fwTable: "rhizome_x_8x0pr6c",
+    keyFile: "/etc/rhizome/wg/prism-workers.key",
+    listenPort: 51830,
+    peers: [{ name: "hv2", publicKey: "k2", endpoint: "10.0.0.2:51830", allowedIps: ["10.251.0.3/32", "10.251.0.9/32"], keepalive: 25 }],
+  });
+  // The same things the scripts use.
+  const up = renderUp(cfg, "/var/lib/rhizome/prism-workers", mac, ["10.251.0.5", "10.251.0.2"], "10.251.0.7");
+  for (const s of [`ip link set dev ${j.bridge} address ${mac}`, `ip addr replace ${j.gateway}/32 dev ${j.bridge}`, `ip link set dev ${j.wg} mtu 1420 up`, `ip route replace ${j.subnet} dev ${j.wg} src 10.251.0.7`]) assert(up.includes(s), s);
+  const wg = renderWgConf(cfg.port, peers);
+  assert(wg.includes("AllowedIPs = 10.251.0.3/32, 10.251.0.9/32") && wg.includes("PersistentKeepalive = 25"));
+  assert(renderUnit(cfg.name, "/d", "/opt/nox/nox-host/nox-host").includes("ExecStart=/opt/nox/nox-host/nox-host net up /d/network.json"));
+  assert(renderUnit(cfg.name, "/d").includes("ExecStart=/d/up.sh"));
+});

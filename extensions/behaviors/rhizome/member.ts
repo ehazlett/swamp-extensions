@@ -28,12 +28,13 @@ import {
   renderFirewall,
   renderHosts,
   renderUnit,
+  renderNetJson,
   renderUp,
   renderWgConf,
   unitOf,
   wgOf,
 } from "./_lib/net.ts";
-import { AbsPath, ensurePackages, requireLinuxRoot } from "./_lib/host.ts";
+import { AbsPath, ensurePackages, HOST_BIN, hostRunsNets, requireLinuxRoot } from "./_lib/host.ts";
 import { Systemd } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
 import { compileRules, type Rule } from "./_lib/rules.ts";
@@ -67,6 +68,10 @@ const MemberSchema = z.object({
   /** This host's resolver for the network is running. */
   dns: z.boolean(),
   appliedAt: z.string(),
+  /** What applies the network here: nox-host (network.json) or the generated scripts. */
+  appliedBy: z.enum(["nox-host", "scripts"]).optional(),
+  /** On scripts with nox-host present: what `nox-host net check` would still change (why it hasn't switched). */
+  hostCheck: z.array(z.string()).optional(),
   /** When up/dns/handshake ages were last read (apply or sync); a handshake happened checkedAt − age. */
   checkedAt: z.string().optional(),
 });
@@ -82,6 +87,7 @@ type Ctx = {
   readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
   queryData: (predicate: string) => Promise<unknown[]>;
   _runner?: Runner;
+  _hostBin?: string;
 };
 
 const MEMBER_TYPE = "@ehazlett/rhizome/member";
@@ -214,12 +220,12 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   await writeFileAtomic(`${dir}/wg.conf`, renderWgConf(cfg.port, peers), 0o600);
   const compiled = compileRules(await rulesOf(ctx), leases, cfg.subnet);
   await writeFileAtomic(`${dir}/fw.nft`, renderFirewall(cfg, compiled.rules, compiled.sets), 0o600);
-  await writeFileAtomic(`${dir}/up.sh`, renderUp(cfg, dir, await gatewayMac(g.network), local, edgeIp), 0o755);
+  const gwMac = await gatewayMac(g.network);
+  await writeFileAtomic(`${dir}/up.sh`, renderUp(cfg, dir, gwMac, local, edgeIp), 0o755);
   await writeFileAtomic(`${dir}/down.sh`, renderDown(cfg), 0o755);
+  await writeFileAtomic(`${dir}/network.json`, renderNetJson(cfg, dir, gwMac, local, edgeIp, peers), 0o600);
   const sd = new Systemd(runner);
-  if (await sd.writeUnit(unitOf(g.network), renderUnit(g.network, dir))) await sd.daemonReload();
-  await sd.systemctl("enable", unitOf(g.network)).catch(() => {});
-  await runner.run(`${dir}/up.sh`, []);
+  const { appliedBy, hostCheck } = await bringUp(ctx, runner, sd, dir);
   const dns = await applyDns(runner, sd, { ...cfg, dns: cfg.dns ?? true }, leases);
 
   const ages = parseWgDump((await runner.run("wg", ["show", wgOf(g.network), "dump"], { allowFailure: true })).stdout);
@@ -235,6 +241,8 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     up: true,
     dns,
     appliedAt: new Date().toISOString(),
+    appliedBy,
+    ...(hostCheck ? { hostCheck } : {}),
     checkedAt: new Date().toISOString(),
   };
   ctx.logger.info("{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s){edge}", {
@@ -246,6 +254,51 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     rules: compiled.rules.filter((r) => !r.startsWith("#")).length,
   });
   return member;
+}
+
+/** Does the network's unit already run nox-host? */
+async function unitUsesHost(sd: Systemd, net: string): Promise<boolean> {
+  const text = await Deno.readTextFile(`${sd.unitDir}/${unitOf(net)}`).catch(() => "");
+  return /^ExecStart=\S*nox-host net up /m.test(text);
+}
+
+/**
+ * Bring the network up with what this host has. A unit already on nox-host
+ * runs `nox-host net up`. On scripts, the up script runs as before; then, where
+ * nox-host can apply networks, `nox-host net check` must find nothing more to
+ * change (it sees the host as the scripts left it) before the unit switches to
+ * it. Otherwise the unit stays on scripts and the differences are recorded.
+ */
+async function bringUp(ctx: Ctx, runner: Runner, sd: Systemd, dir: string): Promise<{ appliedBy: "nox-host" | "scripts"; hostCheck?: string[] }> {
+  const net = ctx.globalArgs.network, unit = unitOf(net);
+  const bin = ctx._hostBin ?? HOST_BIN;
+  const can = await hostRunsNets(runner, bin);
+  const enable = async (hostBin: string | null) => {
+    if (await sd.writeUnit(unit, renderUnit(net, dir, hostBin))) await sd.daemonReload();
+    await sd.systemctl("enable", unit).catch(() => {});
+  };
+  if (can && (await unitUsesHost(sd, net))) {
+    await enable(bin);
+    await runner.run(bin, ["net", "up", `${dir}/network.json`]);
+    return { appliedBy: "nox-host" };
+  }
+  await enable(null);
+  await runner.run(`${dir}/up.sh`, []);
+  if (!can) return { appliedBy: "scripts" };
+  const r = await runner.run(bin, ["net", "check", `${dir}/network.json`], { allowFailure: true });
+  let changes: string[];
+  try {
+    changes = r.code === 0 ? (JSON.parse(r.stdout) as { changes: string[] }).changes : [`check failed: ${(r.stderr || r.stdout).trim()}`];
+  } catch {
+    changes = [`check printed ${r.stdout.trim().slice(0, 200)}`];
+  }
+  if (changes.length) {
+    ctx.logger.warning("{net}: staying on the scripts; nox-host would still change: {changes}", { net, changes: changes.join("; ") });
+    return { appliedBy: "scripts", hostCheck: changes };
+  }
+  await enable(bin);
+  ctx.logger.info("{net}: nox-host checked the network the scripts set up (nothing to change); the unit now runs nox-host", { net });
+  return { appliedBy: "nox-host" };
 }
 
 /**
@@ -289,7 +342,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.07.1",
+  version: "2026.11.07.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -319,6 +372,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.1",
       description: "Network names may be any DNS label; interfaces and the firewall table use the network's interface id (the name when short, so existing networks are unchanged)",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.2",
+      description: "apply writes network.json; where nox-host can apply networks and its check finds nothing more to change, the unit runs `nox-host net up` instead of up.sh; member data adds appliedBy and hostCheck; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -410,11 +468,17 @@ export const behavior = {
         await sd.systemctl("disable", "--now", dnsUnitOf(g.network)).catch(() => {});
         if (await sd.removeUnitPath(dnsUnitOf(g.network))) await sd.daemonReload();
         await Deno.remove(dnsDir(g.network), { recursive: true }).catch(() => {});
+        const viaHost = (await unitUsesHost(sd, g.network)) && (await pathExists(`${dir}/network.json`));
         await sd.systemctl("disable", unitOf(g.network)).catch(() => {});
         if (await sd.removeUnitPath(unitOf(g.network))) await sd.daemonReload();
-        const cfg = await networkConfig(ctx).catch(() => null);
-        if (cfg) await writeIfChanged(`${dir}/down.sh`, renderDown(cfg), 0o755);
-        if (await pathExists(`${dir}/down.sh`)) await runner.run(`${dir}/down.sh`, [], { allowFailure: true });
+        const bin = ctx._hostBin ?? HOST_BIN;
+        if (viaHost && (await hostRunsNets(runner, bin))) {
+          await runner.run(bin, ["net", "down", `${dir}/network.json`], { allowFailure: true });
+        } else {
+          const cfg = await networkConfig(ctx).catch(() => null);
+          if (cfg) await writeIfChanged(`${dir}/down.sh`, renderDown(cfg), 0o755);
+          if (await pathExists(`${dir}/down.sh`)) await runner.run(`${dir}/down.sh`, [], { allowFailure: true });
+        }
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await Deno.remove(keyPath(g.network)).catch(() => {});
         await ctx.deleteResource("member");

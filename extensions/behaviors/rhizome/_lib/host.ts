@@ -5,7 +5,26 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { commandExists, type Runner } from "./exec.ts";
+import { commandExists, pathExists, type Runner } from "./exec.ts";
+
+/**
+ * nox-host, where a nox host has it: it applies a network from network.json
+ * (`nox-host net up|down|check`) instead of the generated scripts.
+ */
+export const HOST_BIN = "/opt/nox/nox-host/nox-host";
+
+/** Does this host's nox-host offer `net up|down|check` (`nox-host caps`)? */
+export async function hostRunsNets(runner: Runner, bin = HOST_BIN): Promise<boolean> {
+  if (!(await pathExists(bin))) return false;
+  const r = await runner.run(bin, ["caps"], { allowFailure: true });
+  if (r.code !== 0) return false;
+  try {
+    const net = (JSON.parse(r.stdout) as { areas?: Record<string, string[]> }).areas?.net ?? [];
+    return ["up", "down", "check"].every((c) => net.includes(c));
+  } catch {
+    return false;
+  }
+}
 
 /** Absolute host path. */
 export const AbsPath = z.string().regex(/^\//, "must be an absolute path");

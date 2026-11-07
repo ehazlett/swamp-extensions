@@ -194,6 +194,37 @@ for r in $keep; do ip route replace "$r" dev ${br} proto static${src}; done
 `;
 }
 
+/**
+ * network.json: what `nox-host net up|down|check` applies, the same as the up
+ * script (the peers as data instead of wg.conf; the private key stays in its
+ * file).
+ */
+export function renderNetJson(cfg: NetConfig, dir: string, gwMac: string, localIps: string[], edgeIp: string | null, peers: Peer[]): string {
+  return JSON.stringify({
+    version: 1,
+    name: cfg.name,
+    bridge: bridgeOf(cfg.name),
+    wg: wgOf(cfg.name),
+    mac: gwMac,
+    gateway: gatewayOf(cfg.subnet),
+    subnet: cfg.subnet,
+    mtu: cfg.mtu,
+    ...(edgeIp ? { edge: edgeIp } : {}),
+    local: [...localIps].sort(),
+    fwFile: `${dir}/fw.nft`,
+    fwTable: tableOf(cfg.name),
+    keyFile: keyPath(cfg.name),
+    listenPort: cfg.port,
+    peers: [...peers].sort((a, b) => a.worker.localeCompare(b.worker)).map((p) => ({
+      name: p.worker,
+      publicKey: p.publicKey,
+      endpoint: p.endpoint,
+      allowedIps: [...p.ips].sort().map((ip) => `${ip}/32`),
+      keepalive: 25,
+    })),
+  }, null, 2) + "\n";
+}
+
 /** The down script (leave): remove everything the up script made. */
 export function renderDown(cfg: NetConfig): string {
   return `#!/bin/sh
@@ -204,8 +235,11 @@ ip link del dev ${bridgeOf(cfg.name)} 2>/dev/null || true
 `;
 }
 
-/** systemd unit that brings the network up at boot (before VMs start). */
-export function renderUnit(net: string, dir: string): string {
+/**
+ * systemd unit that brings the network up at boot (before VMs start): with
+ * nox-host when `hostBin` is given, else the up script.
+ */
+export function renderUnit(net: string, dir: string, hostBin?: string | null): string {
   return `# Managed by @ehazlett/rhizome — do not edit.
 [Unit]
 Description=rhizome network ${net}
@@ -216,7 +250,7 @@ Before=multi-user.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=${dir}/up.sh
+ExecStart=${hostBin ? `${hostBin} net up ${dir}/network.json` : `${dir}/up.sh`}
 
 [Install]
 WantedBy=multi-user.target
