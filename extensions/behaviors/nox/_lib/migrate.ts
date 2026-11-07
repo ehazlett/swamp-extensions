@@ -9,6 +9,8 @@ import { z } from "npm:zod@4";
 
 /** nox-migrate on every host (installed with the console agent). */
 export const MIGRATE_BIN = "/opt/nox/nox-migrate/nox-migrate";
+/** nox-host: applies this host's networks and runs the steps around a VM's cloud-hypervisor (installed by nox-bootstrap). */
+export const HOST_BIN = "/opt/nox/nox-host/nox-host";
 /** First port nox-migrate receive tries; it takes the next free one up to MIGRATE_PORT_LAST. */
 export const MIGRATE_PORT_FIRST = 7460;
 export const MIGRATE_PORT_LAST = 7469;

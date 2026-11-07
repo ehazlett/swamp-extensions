@@ -35,7 +35,7 @@ import {
 import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
-import { MIGRATE_BIN } from "./_lib/migrate.ts";
+import { HOST_BIN, MIGRATE_BIN } from "./_lib/migrate.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
 
 /** A file's SHA-256 (hex), or null if it isn't there. */
@@ -116,6 +116,9 @@ const HostSchema = z.object({
     bootstrap: z.object({
       version: z.string().nullable().describe("nox-bootstrap's version (null: the host joined before nox-bootstrap)"),
     }).optional().describe("nox-bootstrap, which joined this host and updates or removes its nox components"),
+    noxHost: z.object({
+      version: z.string().nullable().describe("nox-host's version (null: not installed yet; host update adds it)"),
+    }).optional().describe("nox-host, which applies networks and runs the steps around VMs (behaviors use the generated scripts where it's missing)"),
     guestAgent: z.object({
       sha256: z.string().nullable().describe("SHA-256 of the host's nox-agent copy (null: none); new and rebooted VMs get this build"),
     }).optional().describe("The in-guest agent (nox-agent) this host gives its VMs"),
@@ -340,6 +343,8 @@ export async function collectHost(
   const migrateVersion = mv && mv.code === 0 ? mv.stdout.trim() || "unknown" : null;
   const bv = (await pathExists(BOOTSTRAP_BIN)) ? await runner.run(BOOTSTRAP_BIN, ["version"], { allowFailure: true }) : null;
   const bootstrapVersion = bv && bv.code === 0 ? bv.stdout.trim() || "unknown" : null;
+  const hv = (await pathExists(HOST_BIN)) ? await runner.run(HOST_BIN, ["version"], { allowFailure: true }) : null;
+  const noxHostVersion = hv && hv.code === 0 ? hv.stdout.trim() || "unknown" : null;
   const guestSha = await fileSha256(GUEST_AGENT);
   const fsType = (await runner.run("stat", ["-f", "-c", "%T", statDir])).stdout.trim();
   const df = (await runner.run("df", ["-B1", "--output=size,avail", statDir])).stdout.trim().split("\n").pop()!
@@ -366,6 +371,7 @@ export async function collectHost(
       kvm,
       migration: { version: migrateVersion },
       bootstrap: { version: bootstrapVersion },
+      noxHost: { version: noxHostVersion },
       guestAgent: { sha256: guestSha },
       cloudHypervisor: {
         version: chVersion,
@@ -571,7 +577,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.07.1",
+  version: "2026.11.07.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -645,6 +651,16 @@ export const behavior = {
     {
       toVersion: "2026.11.07.1",
       description: "bootstrapUpdate on a host without nox-bootstrap says to run nox-bootstrap adopt; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.2",
+      description: "Host data reports nox-host's version (capabilities.noxHost); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.3",
+      description: "bootstrapUpdate runs nox-bootstrap update again when the first replaced nox-bootstrap (so a new component list, e.g. nox-host, applies at once); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -742,15 +758,27 @@ export const behavior = {
     },
     bootstrapUpdate: {
       description:
-        "Refresh this host's nox components (console agent, nox-migrate, nox-agent, nox-bootstrap) from the nox UI it joined through (nox-bootstrap update)",
+        "Refresh this host's nox components (console agent, nox-migrate, nox-agent, nox-host, nox-bootstrap) from the nox UI it joined through (nox-bootstrap update)",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
         if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't on this host (it joined before nox-bootstrap); fetch nox-bootstrap from its nox UI (/api/v1/agent/download/bootstrap/<arch>) and run nox-bootstrap adopt on it once`);
-        const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
-        if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-1500)}`);
-        ctx.logger.info("{out}", { out: r.stdout.trim().split("\n").slice(-3).join("; ") });
+        const ver = async () => (await runner.run(BOOTSTRAP_BIN, ["version"], { allowFailure: true })).stdout.trim();
+        const update = async () => {
+          const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
+          if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-1500)}`);
+          ctx.logger.info("{out}", { out: r.stdout.trim().split("\n").slice(-3).join("; ") });
+        };
+        const before = await ver();
+        await update();
+        // An update that replaced nox-bootstrap itself ran the old one's component list; the new
+        // one may know more (nox-host), so it runs once more.
+        const after = await ver();
+        if (after !== before) {
+          ctx.logger.info("nox-bootstrap {from} → {to}; updating again with the new one", { from: before, to: after });
+          await update();
+        }
         return await run(ctx, null);
       },
     },

@@ -7,7 +7,7 @@
  */
 import { pathExists, type Runner, writeFileAtomic } from "./exec.ts";
 import { hostArch } from "./artifacts.ts";
-import { MIGRATE_BIN } from "./migrate.ts";
+import { HOST_BIN, MIGRATE_BIN } from "./migrate.ts";
 
 export const AGENT_BIN = "/usr/local/bin/nox-console-agent";
 export const AGENT_ETC = "/etc/nox-console-agent";
@@ -122,6 +122,26 @@ export async function installAgent(runner: Runner, a: AgentInstall): Promise<str
   } else {
     await Deno.remove(mtmp).catch(() => {});
     changed.push(`nox-migrate not available from ${a.url} (${mg.stderr.trim().slice(0, 120)})`);
+  }
+  // nox-host (optional: behaviors use their generated scripts on a host without it).
+  await Deno.mkdir(HOST_BIN.replace(/\/[^/]+$/, ""), { recursive: true, mode: 0o755 });
+  const htmp = `${HOST_BIN}.download`;
+  const hg = await runner.run("curl", [
+    "-fsSL",
+    "--retry",
+    "3",
+    ...(a.caCert.trim() ? ["--cacert", ca] : []),
+    "-o",
+    htmp,
+    `${a.url}/api/v1/agent/download/host/${arch}`,
+  ], { allowFailure: true });
+  if (hg.code === 0) {
+    await Deno.chmod(htmp, 0o755);
+    await Deno.rename(htmp, HOST_BIN);
+    changed.push(`${HOST_BIN} (${arch})`);
+  } else {
+    await Deno.remove(htmp).catch(() => {});
+    changed.push(`nox-host not available from ${a.url} (${hg.stderr.trim().slice(0, 120)})`);
   }
   // nox-gateway (optional; it only runs where the gateway behavior installs it).
   changed.push(await fetchGateway(runner, a.url, a.caCert.trim() ? ca : null));
