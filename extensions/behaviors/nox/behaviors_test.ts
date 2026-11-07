@@ -517,3 +517,27 @@ Deno.test("vm: hostRunsVms reads nox-host caps; a build without caps (phase 0) o
   assertEquals(await hostRunsVms(fake({ code: 0, stdout: "not json" }), bin), false);
   await Deno.remove(dir, { recursive: true });
 });
+
+Deno.test("network: nat.json says what up.sh does; the unit calls nox-host nat with it where it can", async () => {
+  const { gatewayMac, renderNatJson } = await import("./network.ts");
+  const { renderNetDropIn } = await import("./_lib/netunit.ts");
+  const c = resolveConfig("lan-hv1", netGlobals);
+  const mac = await gatewayMac(c);
+  const j = JSON.parse(renderNatJson(c, mac));
+  assertEquals(j, {
+    version: 1,
+    name: "lan-hv1",
+    bridge: "nox0",
+    mac,
+    address: "10.210.0.1/24",
+    nat: true,
+    nftFile: "/var/lib/nox/networks/lan-hv1/nat.nft",
+    nftTable: "nox_lan_hv1",
+  });
+  assert(renderUp(c, mac).includes(`ip addr replace ${j.address} dev ${j.bridge}`));
+  assert(renderNft(c).includes(`table ip ${j.nftTable} {`));
+  const viaHost = renderNetDropIn(c.dir, "/opt/nox/nox-host/nox-host");
+  assert(viaHost.includes("ExecStart=/opt/nox/nox-host/nox-host nat up /var/lib/nox/networks/lan-hv1/nat.json"));
+  assert(viaHost.includes("ExecStop=/opt/nox/nox-host/nox-host nat down /var/lib/nox/networks/lan-hv1/nat.json"));
+  assert(renderNetDropIn(c.dir, null).includes("ExecStart=/var/lib/nox/networks/lan-hv1/up.sh"), "without nox-host: the scripts");
+});

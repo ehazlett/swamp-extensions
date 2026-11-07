@@ -30,12 +30,15 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 `;
 
-/** Per-network drop-in. */
-export function renderNetDropIn(dir: string): string {
+/** Per-network drop-in: `nox-host nat up|down` with nat.json when `hostBin` is given, else the scripts. */
+export function renderNetDropIn(dir: string, hostBin?: string | null): string {
+  const [start, stop] = hostBin
+    ? [`${hostBin} nat up ${dir}/nat.json`, `${hostBin} nat down ${dir}/nat.json`]
+    : [`${dir}/up.sh`, `${dir}/down.sh`];
   return `# Managed by @ehazlett/nox — do not edit.
 [Service]
-ExecStart=${dir}/up.sh
-ExecStop=${dir}/down.sh
+ExecStart=${start}
+ExecStop=${stop}
 `;
 }
 

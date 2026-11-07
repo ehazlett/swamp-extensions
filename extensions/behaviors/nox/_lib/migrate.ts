@@ -6,11 +6,28 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { pathExists, type Runner } from "./exec.ts";
 
 /** nox-migrate on every host (installed with the console agent). */
 export const MIGRATE_BIN = "/opt/nox/nox-migrate/nox-migrate";
 /** nox-host: applies this host's networks and runs the steps around a VM's cloud-hypervisor (installed by nox-bootstrap). */
 export const HOST_BIN = "/opt/nox/nox-host/nox-host";
+
+/**
+ * Does this host's nox-host offer all of an area's commands (`nox-host caps`)?
+ * A build without `caps` (phase 0's), or no nox-host at all, offers nothing.
+ */
+export async function hostCan(runner: Runner, area: string, commands: string[], bin = HOST_BIN): Promise<boolean> {
+  if (!(await pathExists(bin))) return false;
+  const r = await runner.run(bin, ["caps"], { allowFailure: true });
+  if (r.code !== 0) return false;
+  try {
+    const have = (JSON.parse(r.stdout) as { areas?: Record<string, string[]> }).areas?.[area] ?? [];
+    return commands.every((c) => have.includes(c));
+  } catch {
+    return false;
+  }
+}
 /** First port nox-migrate receive tries; it takes the next free one up to MIGRATE_PORT_LAST. */
 export const MIGRATE_PORT_FIRST = 7460;
 export const MIGRATE_PORT_LAST = 7469;

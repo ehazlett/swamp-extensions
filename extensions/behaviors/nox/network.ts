@@ -11,6 +11,7 @@ import { allocateIp, defaultGateway, inSubnet, ipToInt, macFor, parseCidr } from
 import { installNetTemplate, netUnitName, renderNetDropIn } from "./_lib/netunit.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
 import { Systemd } from "./_lib/systemd.ts";
+import { HOST_BIN, hostCan } from "./_lib/migrate.ts";
 
 const IfName = z.string().regex(/^[a-zA-Z0-9_-]{1,15}$/, "interface names are 1-15 chars [a-zA-Z0-9_-]");
 
@@ -62,6 +63,7 @@ type Ctx = {
   readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
   _runner?: Runner;
   _unitDir?: string;
+  _hostBin?: string;
 };
 
 const AllocateArgs = z.object({
@@ -159,6 +161,23 @@ export function renderUp(c: NetConfig, mac?: string): string {
   return lines.join("\n") + "\n";
 }
 
+/** Render `nat.json`, what `nox-host nat up|down|check` applies (the same as up.sh/down.sh). */
+export function renderNatJson(c: NetConfig, mac?: string): string {
+  return JSON.stringify({
+    version: 1,
+    name: c.name,
+    bridge: c.bridge,
+    ...(mac ? { mac } : {}),
+    address: `${c.gateway}/${c.prefix}`,
+    nat: c.nat,
+    nftFile: `${c.dir}/nat.nft`,
+    nftTable: c.nftTable,
+  }, null, 2) + "\n";
+}
+
+/** The nat commands a host's nox-host must offer before a network's unit uses it. */
+const HOST_NAT_COMMANDS = ["up", "down", "check"];
+
 /** Render `down.sh`. */
 export function renderDown(c: NetConfig): string {
   return [
@@ -244,7 +263,7 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/network",
-  version: "2026.11.05.3",
+  version: "2026.11.07.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -266,6 +285,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.3",
       description: "ensure re-runs up.sh in place on a running network instead of restarting its unit (which deleted the bridge and cut VMs off); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.1",
+      description: "Where nox-host can apply NAT networks (nox-host caps), the unit calls `nox-host nat up|down` with nat.json instead of up.sh/down.sh; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -298,18 +322,22 @@ export const behavior = {
         changed = (await writeIfChanged(`${c.dir}/up.sh`, renderUp(c, await gatewayMac(c)), 0o755)) || changed;
         changed = (await writeIfChanged(`${c.dir}/down.sh`, renderDown(c), 0o755)) || changed;
         changed = (await writeIfChanged(`${c.dir}/nat.nft`, renderNft(c))) || changed;
+        changed = (await writeIfChanged(`${c.dir}/nat.json`, renderNatJson(c, await gatewayMac(c)))) || changed;
+        // The unit runs nox-host where it can (`nox-host caps`), else the scripts (still written either way).
+        const host = (await hostCan(runner, "nat", HOST_NAT_COMMANDS, ctx._hostBin)) ? (ctx._hostBin ?? HOST_BIN) : null;
+        const up: [string, string[]] = host ? [host, ["nat", "up", `${c.dir}/nat.json`]] : [`${c.dir}/up.sh`, []];
         const sd = new Systemd(runner, ctx._unitDir);
         const unit = netUnitName(c.name);
         const t = await installNetTemplate(runner, ctx._unitDir);
-        const d = await sd.writeUnit(`${unit}.d/10-scripts.conf`, renderNetDropIn(c.dir));
+        const d = await sd.writeUnit(`${unit}.d/10-scripts.conf`, renderNetDropIn(c.dir, host));
         if (t || d) await sd.daemonReload();
         await sd.systemctl("enable", "--quiet", unit);
-        // Never restart a running network's unit: its stop (down.sh) deletes the bridge, which cuts
-        // every VM on it off (their taps lose their master). up.sh only adds what's missing, so a
-        // changed config is applied by re-running it in place.
+        // Never restart a running network's unit: its stop (down) deletes the bridge, which cuts
+        // every VM on it off (their taps lose their master). up only adds what's missing, so a
+        // changed config (or the unit moving to nox-host) is applied by running it again in place.
         const active = (await runner.run("systemctl", ["is-active", "--quiet", unit], { allowFailure: true })).code === 0;
         if (!active) await sd.systemctl("start", unit);
-        else if (changed || t || d) await runner.run(`${c.dir}/up.sh`, []);
+        else if (changed || t || d) await runner.run(up[0], up[1]);
         ctx.logger.info("Network {name}: {bridge} {gw}/{prefix} nat={nat}", {
           name: c.name,
           bridge: c.bridge,

@@ -8,7 +8,7 @@
 import type { Runner } from "../exec.ts";
 import { pathExists, shQuote, writeIfChanged } from "../exec.ts";
 import { Systemd } from "../systemd.ts";
-import { HOST_BIN } from "../migrate.ts";
+import { HOST_BIN, hostCan } from "../migrate.ts";
 import type {
   LaunchSpec,
   ProcessState,
@@ -80,16 +80,8 @@ export function renderLaunch(spec: LaunchSpec): string {
 const HOST_VM_STEPS = ["prestart", "run", "stop", "poststop", "afterstop"];
 
 /** Can this host's nox-host run a VM's steps? (`nox-host caps`; a build without it can't.) */
-export async function hostRunsVms(runner: Runner, bin = HOST_BIN): Promise<boolean> {
-  if (!(await pathExists(bin))) return false;
-  const r = await runner.run(bin, ["caps"], { allowFailure: true });
-  if (r.code !== 0) return false;
-  try {
-    const vm = (JSON.parse(r.stdout) as { areas?: Record<string, string[]> }).areas?.vm ?? [];
-    return HOST_VM_STEPS.every((s) => vm.includes(s));
-  } catch {
-    return false;
-  }
+export function hostRunsVms(runner: Runner, bin = HOST_BIN): Promise<boolean> {
+  return hostCan(runner, "vm", HOST_VM_STEPS, bin);
 }
 
 /** Render `run.sh`, which execs the VMM so systemd supervises it directly. */

@@ -6,6 +6,7 @@
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "jsr:@std/internal@^1.0.14": "1.0.14",
     "jsr:@std/path@^1.1.4": "1.1.6",
+    "jsr:@std/yaml@1.0.5": "1.0.5",
     "jsr:@swamp-club/swamp-testing@*": "0.20261030.68",
     "npm:@marcbachmann/cel-js@7.6.1": "7.6.1",
     "npm:@peculiar/x509@2.2.0": "2.2.0",
@@ -28,6 +29,9 @@
       "dependencies": [
         "jsr:@std/internal@^1.0.14"
       ]
+    },
+    "@std/yaml@1.0.5": {
+      "integrity": "71ba3d334305ee2149391931508b2c293a8490f94a337eef3a09cade1a2a2742"
     },
     "@swamp-club/swamp-testing@0.20261030.68": {
       "integrity": "726e9b2f4db47720a93b30b150c8aa074f64a02436c5c961d9485b8780cf99f1",
