@@ -189,13 +189,24 @@ async function awaitConfig(runner: Runner, listen: ListenConfig, hash: string, s
   throw new Error(`the gateway didn't load config ${hash} (serving ${last?.config ?? "nothing"})`);
 }
 
+/** Wait for the gateway to report this version (after an upgrade in place). */
+async function awaitVersion(runner: Runner, listen: ListenConfig, version: string): Promise<void> {
+  let last: string | null = null;
+  for (let i = 0; i < 60; i++) {
+    last = (await readStatus(runner, listen))?.version ?? null;
+    if (last === version) return;
+    await sleep(500);
+  }
+  throw new Error(`nox-gateway didn't come up as ${version} (it reports ${last ?? "nothing"})`);
+}
+
 async function journalTail(runner: Runner): Promise<string> {
   return (await new Systemd(runner).journal(GATEWAY_UNIT, 15)).trim().split("\n").slice(-6).join("; ");
 }
 
 export const behavior = {
   type: "@ehazlett/nox/gateway",
-  version: "2026.11.07.1",
+  version: "2026.11.07.2",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
@@ -208,6 +219,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.1",
       description: "apply takes ports (published TCP/UDP ports relayed to load balancers); edge status records them",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.2",
+      description: "install upgrades in place without a gap (SIGUSR2 handoff, notify unit) and keeps the whole served config; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -251,19 +267,29 @@ export const behavior = {
         }
         const prevListen = await readListen();
         const listenChanged = await writeIfChanged(GATEWAY_LISTEN, JSON.stringify(listen, null, 2) + "\n", 0o644);
-        // Keep the routes the edge already serves; a first install serves none.
-        let routesCfg: { certificates: unknown[]; routes: unknown[] } = { certificates: [], routes: [] };
+        // Keep everything the edge already serves (routes, certificates, ports, the
+        // jump host, ACME forwarding); only the listen addresses are install's. A
+        // first install serves nothing.
+        let served: Record<string, unknown> = { certificates: [], routes: [] };
         try {
-          const cur = JSON.parse(await Deno.readTextFile(GATEWAY_CONFIG));
-          routesCfg = { certificates: cur.certificates ?? [], routes: cur.routes ?? [] };
+          const { listen: _l, ...cur } = JSON.parse(await Deno.readTextFile(GATEWAY_CONFIG));
+          served = { certificates: [], routes: [], ...cur };
         } catch { /* first install */ }
-        const cfg = JSON.stringify({ listen: { http: listen.http ?? "", https: listen.https, status: listen.status }, ...routesCfg }, null, 2) + "\n";
+        const cfg = JSON.stringify({ listen: { http: listen.http ?? "", https: listen.https, status: listen.status }, ...served }, null, 2) + "\n";
         await writeSecret(GATEWAY_CONFIG, cfg, group);
         const unitChanged = await sd.writeUnit(GATEWAY_UNIT, renderUnit());
         if (unitChanged) await sd.daemonReload();
         const st = await sd.show(GATEWAY_UNIT);
+        const running = st.activeState === "active" ? await readStatus(runner, prevListen ?? listen) : null;
         if (st.activeState !== "active") {
           await sd.systemctl("enable", "--now", GATEWAY_UNIT);
+        } else if (upgraded && !unitChanged && !(listenChanged && prevListen !== null) && running?.handoff === true) {
+          // Upgrade in place: the new binary takes the sockets, so the edge never stops accepting.
+          ctx.logger.info("Upgrading nox-gateway in place (the new binary takes the listening sockets)");
+          await sd.systemctl("kill", "--kill-whom=main", "--signal=SIGUSR2", GATEWAY_UNIT);
+          await awaitVersion(runner, listen, after).catch(async (e) => {
+            throw new Error(`${(e as Error).message}; journal: ${await journalTail(runner)}`);
+          });
         } else if (unitChanged || upgraded || (listenChanged && prevListen !== null)) {
           ctx.logger.info("Restarting nox-gateway (its binary, unit or listen addresses changed)");
           await sd.systemctl("restart", GATEWAY_UNIT);

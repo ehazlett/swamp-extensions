@@ -148,6 +148,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# notify: an upgrade hands the sockets to the new binary (SIGUSR2), which
+# tells systemd it is the main process now; the old one drains and exits.
+Type=notify
+NotifyAccess=all
+# The serving process pings it; it restarts the edge if that process is gone
+# (or hung), whichever process a handoff left serving.
+WatchdogSec=30
 User=${GATEWAY_USER}
 Group=${GATEWAY_USER}
 ExecStartPre=${GATEWAY_BIN} check --config ${GATEWAY_CONFIG}
@@ -155,7 +162,7 @@ ExecStart=${GATEWAY_BIN} run --role edge --config ${GATEWAY_CONFIG}
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
-TimeoutStopSec=40
+TimeoutStopSec=8
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
@@ -182,6 +189,7 @@ export const GatewayStatusSchema = z.object({
   loadedAt: z.string(),
   reloadError: z.string().optional(),
   restartNeeded: z.boolean(),
+  handoff: z.boolean().optional().describe("SIGUSR2 upgrades it in place without a gap (nox-gateway with handoff, under the notify unit)"),
   routes: z.array(z.object({
     name: z.string(),
     kind: z.string(),
