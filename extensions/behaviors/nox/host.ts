@@ -36,6 +36,17 @@ import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import { MIGRATE_BIN } from "./_lib/migrate.ts";
+import { GUEST_AGENT } from "./_lib/consoleagent.ts";
+
+/** A file's SHA-256 (hex), or null if it isn't there. */
+async function fileSha256(path: string): Promise<string | null> {
+  try {
+    const d = await crypto.subtle.digest("SHA-256", await Deno.readFile(path));
+    return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
 
 /** nox-bootstrap on a host that joined through the UI's Connect. */
 const BOOTSTRAP_BIN = "/usr/local/bin/nox-bootstrap";
@@ -105,6 +116,9 @@ const HostSchema = z.object({
     bootstrap: z.object({
       version: z.string().nullable().describe("nox-bootstrap's version (null: the host joined before nox-bootstrap)"),
     }).optional().describe("nox-bootstrap, which joined this host and updates or removes its nox components"),
+    guestAgent: z.object({
+      sha256: z.string().nullable().describe("SHA-256 of the host's nox-agent copy (null: none); new and rebooted VMs get this build"),
+    }).optional().describe("The in-guest agent (nox-agent) this host gives its VMs"),
   }),
   components: z.object({
     cloudHypervisor: z.object({
@@ -326,6 +340,7 @@ export async function collectHost(
   const migrateVersion = mv && mv.code === 0 ? mv.stdout.trim() || "unknown" : null;
   const bv = (await pathExists(BOOTSTRAP_BIN)) ? await runner.run(BOOTSTRAP_BIN, ["version"], { allowFailure: true }) : null;
   const bootstrapVersion = bv && bv.code === 0 ? bv.stdout.trim() || "unknown" : null;
+  const guestSha = await fileSha256(GUEST_AGENT);
   const fsType = (await runner.run("stat", ["-f", "-c", "%T", statDir])).stdout.trim();
   const df = (await runner.run("df", ["-B1", "--output=size,avail", statDir])).stdout.trim().split("\n").pop()!
     .trim().split(/\s+/).map(Number);
@@ -351,6 +366,7 @@ export async function collectHost(
       kvm,
       migration: { version: migrateVersion },
       bootstrap: { version: bootstrapVersion },
+      guestAgent: { sha256: guestSha },
       cloudHypervisor: {
         version: chVersion,
         binary,
@@ -555,7 +571,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.05.5",
+  version: "2026.11.06.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -619,6 +635,11 @@ export const behavior = {
     {
       toVersion: "2026.11.05.5",
       description: "installConsoleAgent also fetches nox-gateway (run only where the gateway behavior installs it); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.06.1",
+      description: "Host data reports the SHA-256 of its nox-agent copy, so the UI can tell when it's behind; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
