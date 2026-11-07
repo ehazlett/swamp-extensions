@@ -193,11 +193,16 @@ async function journalTail(runner: Runner): Promise<string> {
 
 export const behavior = {
   type: "@ehazlett/nox/gateway",
-  version: "2026.11.06.2",
+  version: "2026.11.06.3",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.2", description: "apply takes ssh and sshHostKey (the SSH jump host)", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.06.3",
+      description: "Edge status keeps each route's lastOkAt (when its upstream last answered); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgs,
   resources: {

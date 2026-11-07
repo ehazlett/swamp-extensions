@@ -179,6 +179,7 @@ export const GatewayStatusSchema = z.object({
     total: z.number(),
     lastError: z.string().optional(),
     lastErrorAt: z.string().optional(),
+    lastOkAt: z.string().optional().describe("When the upstream last answered; a later success outdates lastError"),
   })),
   certificates: z.array(z.object({ name: z.string(), dnsNames: z.array(z.string()).nullable(), issuer: z.string(), notAfter: z.string() })),
 }).passthrough();
