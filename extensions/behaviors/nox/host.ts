@@ -571,7 +571,7 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 /** Host behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.06.1",
+  version: "2026.11.07.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -640,6 +640,11 @@ export const behavior = {
     {
       toVersion: "2026.11.06.1",
       description: "Host data reports the SHA-256 of its nox-agent copy, so the UI can tell when it's behind; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.1",
+      description: "bootstrapUpdate on a host without nox-bootstrap says to run nox-bootstrap adopt; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -742,7 +747,7 @@ export const behavior = {
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
-        if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't on this host (it joined before nox-bootstrap); reinstall the console agent instead`);
+        if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't on this host (it joined before nox-bootstrap); fetch nox-bootstrap from its nox UI (/api/v1/agent/download/bootstrap/<arch>) and run nox-bootstrap adopt on it once`);
         const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
         if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-1500)}`);
         ctx.logger.info("{out}", { out: r.stdout.trim().split("\n").slice(-3).join("; ") });
