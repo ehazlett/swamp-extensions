@@ -20,6 +20,7 @@ import { Systemd } from "./_lib/systemd.ts";
 import { agentSource, fetchGateway } from "./_lib/consoleagent.ts";
 import { certInfo } from "./_lib/pki.ts";
 import { EdgePortSchema } from "./_lib/lb.ts";
+import { HOST_BIN } from "./_lib/migrate.ts";
 import {
   type ApplyCert,
   ApplyCertSchema,
@@ -54,6 +55,8 @@ const GatewaySchema = z.object({
   active: z.boolean(),
   listen: ListenSchema.nullable(),
   version: z.string().nullable(),
+  /** nox-host's version here (null: not installed); an edge needs it for its overlay networks. */
+  noxHost: z.string().nullable().optional(),
   config: z.string().nullable().describe("Hash of the config being served"),
   appliedAt: z.string().nullable(),
   status: GatewayStatusSchema.nullable(),
@@ -136,6 +139,7 @@ async function record(ctx: Ctx, runner: Runner, patch: Partial<Gateway> = {}) {
     active,
     listen,
     version: status?.version ?? null,
+    noxHost: await noxHostVersion(runner),
     config: status?.config ?? null,
     appliedAt: prev.success ? prev.data.appliedAt : null,
     status,
@@ -143,6 +147,13 @@ async function record(ctx: Ctx, runner: Runner, patch: Partial<Gateway> = {}) {
     ...patch,
   });
   return { dataHandles: [await ctx.writeResource("gateway", "gateway", g)] };
+}
+
+/** nox-host's version on this machine (null: not installed). */
+async function noxHostVersion(runner: Runner): Promise<string | null> {
+  if (!(await pathExists(HOST_BIN))) return null;
+  const r = await runner.run(HOST_BIN, ["version"], { allowFailure: true });
+  return r.code === 0 ? r.stdout.trim() || "unknown" : null;
 }
 
 /** Who holds a TCP port (from `ss -Hltnp`), other than nox-gateway. */
@@ -163,8 +174,20 @@ async function ensureBinary(ctx: Ctx, runner: Runner, refresh: boolean) {
   if (!refresh && (await pathExists(GATEWAY_BIN))) return;
   if (await pathExists(BOOTSTRAP_BIN)) {
     ctx.logger.info("Fetching nox components (nox-bootstrap update) for nox-gateway");
-    const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
-    if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-800)}`);
+    const ver = async () => (await runner.run(BOOTSTRAP_BIN, ["version"], { allowFailure: true })).stdout.trim();
+    const update = async () => {
+      const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
+      if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-800)}`);
+    };
+    const before = await ver();
+    await update();
+    // An update that replaced nox-bootstrap itself ran the old one's component list (an edge's
+    // didn't include nox-host); the new one fetches what this role gets now.
+    const after = await ver();
+    if (before && after && before !== after) {
+      ctx.logger.info("nox-bootstrap {from} → {to}; updating again with the new one", { from: before, to: after });
+      await update();
+    }
   } else {
     const src = await agentSource();
     if (!src) throw new Error(`${GATEWAY_BIN} is missing, and neither nox-bootstrap nor the console agent is here to fetch it`);
@@ -206,7 +229,7 @@ async function journalTail(runner: Runner): Promise<string> {
 
 export const behavior = {
   type: "@ehazlett/nox/gateway",
-  version: "2026.11.07.2",
+  version: "2026.11.07.3",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
@@ -224,6 +247,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.2",
       description: "install upgrades in place without a gap (SIGUSR2 handoff, notify unit) and keeps the whole served config; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.3",
+      description: "Edge data reports nox-host's version (noxHost); an upgrade runs nox-bootstrap update again when the first replaced nox-bootstrap, so an edge gets nox-host at once; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
