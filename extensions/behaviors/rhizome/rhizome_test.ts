@@ -1,7 +1,12 @@
-import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
+import { assert, assertEquals, assertMatch, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import {
+  bridgeOf,
   checkSubnet,
+  ifaceId,
   type NetConfig,
+  NetName,
+  tableOf,
+  wgOf,
   renderDnsmasq,
   renderDnsUnit,
   renderFirewall,
@@ -209,4 +214,22 @@ Deno.test("up script: an edge address goes on the bridge and sources the network
   const plain = renderUp(NET, "/var/lib/rhizome/lab", "02:00:00:00:00:01", []);
   assert(plain.includes("ip route replace 10.250.0.0/16 dev rzw-lab\n"));
   assert(plain.includes(`edge=""`));
+});
+
+Deno.test("network names: DNS labels; interfaces named by the name when short, else a hash", () => {
+  for (const ok of ["apps", "lab", "prism-workers", "a", "web-01-eu-west", "x".padEnd(63, "y")]) NetName.parse(ok);
+  for (const bad of ["Apps", "1lab", "prism-", "-x", "a_b", "a.b", "x".padEnd(64, "y"), ""]) assertThrows(() => NetName.parse(bad));
+  // Every network from before keeps its interfaces and table.
+  assertEquals([bridgeOf("apps"), wgOf("apps"), tableOf("apps")], ["rz-apps", "rzw-apps", "rhizome_apps"]);
+  assertEquals(ifaceId("abcdefghijk"), "abcdefghijk");
+  // Longer or dashed names: x- and a stable hash, within Linux's 15 characters, never equal to a short name.
+  const id = ifaceId("prism-workers");
+  assertMatch(id, /^x-[0-9a-z]{7}$/);
+  assertEquals(ifaceId("prism-workers"), id);
+  assertEquals(ifaceId("abcdefghijkl").length, 9);
+  for (const n of ["prism-workers", "abcdefghijkl", "x".padEnd(63, "y")]) {
+    assert(wgOf(n).length <= 15 && bridgeOf(n).length <= 15, wgOf(n));
+    assertMatch(tableOf(n), /^rhizome_x_[0-9a-z]{7}$/);
+  }
+  assert(ifaceId("prism-workers") !== ifaceId("prism-worker"));
 });

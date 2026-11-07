@@ -17,7 +17,7 @@ inputs:
   properties:
     name:
       type: string
-      description: Network name (1-11 lowercase letters/digits; bridge rz-<name>)
+      description: "Network name: a DNS label, 1-63 lowercase letters, digits and dashes (bridge rz-<name>, or rz-x-<hash> for a name longer than 11 or with dashes)"
     domain:
       type: string
       description: DNS domain; attachments resolve as <name>.<domain>

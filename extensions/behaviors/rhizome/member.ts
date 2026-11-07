@@ -289,7 +289,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.06.1",
+  version: "2026.11.07.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -314,6 +314,11 @@ export const behavior = {
     {
       toVersion: "2026.11.06.1",
       description: "Edge addresses: apply puts this host's edge lease on its bridge and sources routes from it; member data adds edgeAddress",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.1",
+      description: "Network names may be any DNS label; interfaces and the firewall table use the network's interface id (the name when short, so existing networks are unchanged)",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

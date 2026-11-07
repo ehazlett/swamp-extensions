@@ -10,7 +10,8 @@ VM NICs) and keep their address wherever they run.
   leaves the host) and publishes its public key and endpoint. Peers' allowed
   IPs are the addresses each host currently holds, so moving an attachment to
   another host is a route change.
-- **Same gateway on every host.** Each member has a bridge (`rz-<net>`) with the
+- **Same gateway on every host.** Each member has a bridge (`rz-<id>`: the network's name when it's 11 letters
+  and digits or fewer, else `x-` and a hash of it) with the
   network's gateway address and the same MAC everywhere. Ports are isolated and
   the bridge answers ARP for the subnet, so all traffic goes through the host's
   router.

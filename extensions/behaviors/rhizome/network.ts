@@ -15,7 +15,7 @@ import { ResourceName } from "./_lib/host.ts";
 import { checkRules, RuleSchema, TAG_RE } from "./_lib/rules.ts";
 
 const GlobalArgsSchema = z.object({
-  name: NetName.describe("Network name (bridge rz-<name>, WireGuard rzw-<name>)"),
+  name: NetName.describe("Network name (a DNS label; interfaces rz-<id>, rzw-<id>, where the id is the name when it's 11 letters and digits or fewer)"),
   domain: NetConfigSchema.shape.domain,
   subnet: z.string().describe("IPv4 CIDR for the whole network, e.g. 10.250.0.0/16"),
   port: z.number().int().min(1024).max(65535).default(51820).describe("WireGuard UDP port on every member host"),
@@ -137,7 +137,7 @@ const ReleaseArgs = z.object({ name: ResourceName });
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/rhizome/network",
-  version: "2026.11.06.1",
+  version: "2026.11.07.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -153,6 +153,11 @@ export const behavior = {
     {
       toVersion: "2026.11.06.1",
       description: "Leases have a kind (attachment or edge); allocate takes kind; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.1",
+      description: "Network names may be any DNS label (dashes, up to 63); longer names get interfaces named by a hash; existing networks keep theirs",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

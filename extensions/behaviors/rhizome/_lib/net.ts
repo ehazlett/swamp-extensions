@@ -14,11 +14,34 @@
 import { z } from "npm:zod@4";
 import { defaultGateway, inSubnet, ipToInt, macFor, parseCidr } from "./ipam.ts";
 
-/** Network names become interface names (`rz-<net>`, `rzw-<net>`, max 15 chars). */
+/**
+ * Network names are DNS labels: 1-63 lowercase letters, digits and dashes,
+ * starting with a letter and not ending with a dash. A name can't be another
+ * network's followed by a dash (prism and prism-web), because a member's
+ * behavior is rhizome-<network>-<worker> and those would collide; nox checks
+ * that when a network is created.
+ */
 export const NetName = z.string().regex(
-  /^[a-z][a-z0-9]{0,10}$/,
-  "network names are 1-11 lowercase letters/digits, starting with a letter",
+  /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/,
+  "network names are 1-63 lowercase letters, digits and dashes, starting with a letter and not ending with a dash",
 );
+
+/** Names that fit Linux's 15-character interface names as they are (`rzw-` + 11). */
+const SHORT_NAME = /^[a-z][a-z0-9]{0,10}$/;
+
+/**
+ * The id a network's interfaces and firewall table are named by: the name
+ * itself when it fits (every network from before longer names), else `x-` and
+ * seven characters of a hash of the name. The dash means a hashed id never
+ * equals a short name. Exported for tests.
+ */
+export function ifaceId(net: string): string {
+  if (SHORT_NAME.test(net)) return net;
+  // FNV-1a (64-bit) of the name, in base 36.
+  let h = 0xcbf29ce484222325n;
+  for (const b of new TextEncoder().encode(net)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  return `x-${h.toString(36).padStart(7, "0").slice(-7)}`;
+}
 
 export const NetConfigSchema = z.object({
   name: NetName,
@@ -41,9 +64,9 @@ export function checkSubnet(subnet: string) {
   return c;
 }
 
-export const bridgeOf = (net: string) => `rz-${net}`;
-export const wgOf = (net: string) => `rzw-${net}`;
-export const tableOf = (net: string) => `rhizome_${net}`;
+export const bridgeOf = (net: string) => `rz-${ifaceId(net)}`;
+export const wgOf = (net: string) => `rzw-${ifaceId(net)}`;
+export const tableOf = (net: string) => `rhizome_${ifaceId(net).replace(/-/g, "_")}`;
 export const unitOf = (net: string) => `rhizome-${net}.service`;
 export const dnsUnitOf = (net: string) => `rhizome-${net}-dns.service`;
 /** The network's behavior name (one per network). */
