@@ -6,8 +6,9 @@
  * @module
  */
 import type { Runner } from "../exec.ts";
-import { shQuote, writeIfChanged } from "../exec.ts";
+import { pathExists, shQuote, writeIfChanged } from "../exec.ts";
 import { Systemd } from "../systemd.ts";
+import { HOST_BIN } from "../migrate.ts";
 import type {
   LaunchSpec,
   ProcessState,
@@ -42,16 +43,53 @@ export function unitName(vm: string): string {
   return `${VM_UNIT_PREFIX}${vm}.service`;
 }
 
-/** Render the per-instance drop-in. */
-export function renderDropIn(spec: LaunchSpec): string {
+/**
+ * Render the per-instance drop-in: with `hostBin`, each step is
+ * `nox-host vm <step> launch.json`; without, the generated scripts.
+ */
+export function renderDropIn(spec: LaunchSpec, hostBin: string | null = null): string {
+  const step = hostBin
+    ? (s: string) => `${hostBin} vm ${s} ${spec.workDir}/launch.json`
+    : (s: string) => `${spec.workDir}/${s}.sh`;
   return `# Managed by @ehazlett/nox — do not edit.
 [Service]
 WorkingDirectory=${spec.workDir}
-ExecStartPre=${spec.workDir}/prestart.sh
-ExecStart=${spec.workDir}/run.sh
-${spec.gracefulStop ? `ExecStop=${spec.workDir}/stop.sh\n` : ""}ExecStopPost=${spec.workDir}/poststop.sh
-${spec.afterStop ? `ExecStopPost=${spec.workDir}/afterstop.sh\n` : ""}TimeoutStopSec=${spec.stopTimeoutSeconds}
+ExecStartPre=${step("prestart")}
+ExecStart=${step("run")}
+${spec.gracefulStop ? `ExecStop=${step("stop")}\n` : ""}ExecStopPost=${step("poststop")}
+${spec.afterStop ? `ExecStopPost=${step("afterstop")}\n` : ""}TimeoutStopSec=${spec.stopTimeoutSeconds}
 `;
+}
+
+/** launch.json for nox-host (host/nox-host vm.go Launch). */
+export function renderLaunch(spec: LaunchSpec): string {
+  const l = spec.launch!;
+  return JSON.stringify({
+    version: 1,
+    name: spec.name,
+    command: spec.command,
+    apiSocket: l.apiSocket,
+    vsockSocket: l.vsockSocket,
+    nics: l.nics,
+    stopTimeoutSeconds: l.stopTimeoutSeconds,
+    disks: l.disks,
+  }, null, 2) + "\n";
+}
+
+/** The VM steps nox-host must offer before a unit uses it. */
+const HOST_VM_STEPS = ["prestart", "run", "stop", "poststop", "afterstop"];
+
+/** Can this host's nox-host run a VM's steps? (`nox-host caps`; a build without it can't.) */
+export async function hostRunsVms(runner: Runner, bin = HOST_BIN): Promise<boolean> {
+  if (!(await pathExists(bin))) return false;
+  const r = await runner.run(bin, ["caps"], { allowFailure: true });
+  if (r.code !== 0) return false;
+  try {
+    const vm = (JSON.parse(r.stdout) as { areas?: Record<string, string[]> }).areas?.vm ?? [];
+    return HOST_VM_STEPS.every((s) => vm.includes(s));
+  } catch {
+    return false;
+  }
 }
 
 /** Render `run.sh`, which execs the VMM so systemd supervises it directly. */
@@ -93,10 +131,19 @@ export class SystemdSupervisor implements Supervisor {
   /** Supervisor kind. */
   readonly kind = "systemd" as const;
   private readonly sd: Systemd;
+  private readonly runner: Runner;
+  private hostBin: Promise<string | null> | null = null;
 
-  /** Create a systemd supervisor; `unitDir` is overridable for tests. */
-  constructor(runner: Runner, unitDir?: string) {
+  /** Create a systemd supervisor; `unitDir` is overridable for tests, as is nox-host's path. */
+  constructor(runner: Runner, unitDir?: string, private readonly hostBinPath: string = HOST_BIN) {
     this.sd = new Systemd(runner, unitDir);
+    this.runner = runner;
+  }
+
+  /** nox-host's path when it can run VMs' steps here, else null (asked once per supervisor). */
+  private noxHost(): Promise<string | null> {
+    this.hostBin ??= hostRunsVms(this.runner, this.hostBinPath).then((ok) => (ok ? this.hostBinPath : null));
+    return this.hostBin;
   }
 
   private unit(h: SupervisorHandle): string {
@@ -118,9 +165,12 @@ export class SystemdSupervisor implements Supervisor {
     // Not set -e: a stop helper must never fail the stop.
     if (spec.gracefulStop) await writeIfChanged(`${spec.workDir}/stop.sh`, lenient(spec.gracefulStop), 0o755);
     if (spec.afterStop) await writeIfChanged(`${spec.workDir}/afterstop.sh`, lenient(spec.afterStop), 0o755);
+    // The same steps for nox-host, used where it can run them (the scripts stay for a host without).
+    const host = spec.launch ? await this.noxHost() : null;
+    if (spec.launch) await writeIfChanged(`${spec.workDir}/launch.json`, renderLaunch(spec), 0o600);
     const unit = unitName(spec.name);
     const t = await this.sd.writeUnit(`${VM_UNIT_PREFIX}.service`, VM_TEMPLATE_UNIT);
-    const d = await this.sd.writeUnit(`${unit}.d/10-launch.conf`, renderDropIn(spec));
+    const d = await this.sd.writeUnit(`${unit}.d/10-launch.conf`, renderDropIn(spec, host));
     if (t || d) await this.sd.daemonReload();
     const h: SupervisorHandle = { kind: "systemd", ref: unit };
     await this.setAutostart(h, spec.autostart);

@@ -21,6 +21,7 @@ import { readHostConfig } from "./_lib/hostconfig.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
 import { agentCheckAndStage, agentRequest, agentRun, agentSetIp } from "./_lib/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
+import type { LaunchConfig } from "./_lib/supervisor/types.ts";
 import {
   emptyMigration,
   endpointHost,
@@ -233,6 +234,8 @@ export interface Plan {
   gracefulStop: string;
   /** After-stop body: flush the disk files. Not in `hash`. */
   afterStop: string;
+  /** The same steps as data, for nox-host. Not in `hash`: the scripts' text above already is. */
+  launch: LaunchConfig;
   /** The host-selected versions in this plan (null where an override path is used). */
   chVersion: string | null;
   firmwareTag: string | null;
@@ -383,6 +386,13 @@ export async function buildPlan(
     firmware,
     gracefulStop,
     afterStop,
+    launch: {
+      apiSocket,
+      vsockSocket,
+      nics: nics.map((n) => ({ tap: n.tap, bridge: n.bridge, isolated: isolated.has(n.tap) })),
+      disks: disks.map((d) => d.path),
+      stopTimeoutSeconds: g.stopTimeoutSeconds,
+    },
     chVersion: g.chBinary ? null : sel.ch,
     firmwareTag: g.firmware ? null : sel.fw,
   };
@@ -615,6 +625,7 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
     postStop: plan.postStop,
     gracefulStop: plan.gracefulStop,
     afterStop: plan.afterStop,
+    launch: plan.launch,
     autostart: g.autostart,
     // The graceful stop waits up to stopTimeoutSeconds; leave room for the signal after it.
     stopTimeoutSeconds: g.stopTimeoutSeconds + 15,
@@ -1419,7 +1430,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.07.1",
+  version: "2026.11.07.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1491,6 +1502,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.1",
       description: "Recognises rhizome bridges of long or dashed network names (rz-x-<hash>); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.2",
+      description: "Where nox-host can run VMs (nox-host caps), the unit's steps call it with launch.json instead of the generated scripts; arguments and the config hash unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -43,9 +43,27 @@ export interface LaunchSpec {
   gracefulStop?: string;
   /** Shell script body run after postStop (e.g. flush the VM's disk files). */
   afterStop?: string;
+  /**
+   * The same steps as data, for nox-host (`nox-host vm …` reads them from
+   * launch.json in workDir). Where nox-host can run VMs the unit calls it;
+   * elsewhere the shell script bodies above are used.
+   */
+  launch?: LaunchConfig;
   /** Start automatically at host boot. */
   autostart: boolean;
   /** Seconds the supervisor waits after SIGTERM before SIGKILL. */
+  stopTimeoutSeconds: number;
+}
+
+/** What nox-host needs to run a VM's steps (written to launch.json beside the command). */
+export interface LaunchConfig {
+  apiSocket: string;
+  vsockSocket: string;
+  /** Each NIC's tap, the bridge it goes on, and whether its port is isolated. */
+  nics: { tap: string; bridge: string; isolated: boolean }[];
+  /** Disk files flushed after the VMM stops. */
+  disks: string[];
+  /** How long a graceful stop waits for the guest to power off. */
   stopTimeoutSeconds: number;
 }
 

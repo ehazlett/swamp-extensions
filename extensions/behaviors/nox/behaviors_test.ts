@@ -3,7 +3,7 @@ import { behavior as network, renderNft, renderUp, resolveConfig } from "./netwo
 import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { healthIssues, inUse, isDrift } from "./host.ts";
-import { renderDropIn, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
+import { hostRunsVms, renderDropIn, renderLaunch, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
 import { CLOUD_HYPERVISOR, compareVersions, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, LATEST_CH_VERSION } from "./_lib/artifacts.ts";
 import { checkRatio, checkStorageDir, effectiveCapacity, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
@@ -471,4 +471,49 @@ Deno.test("network: the gateway's MAC is the same on every host with that subnet
   assert(renderUp(a, await gatewayMac(a)).includes(`ip link set dev nox0 address ${await gatewayMac(a)}`));
   const other = resolveConfig("lab-hv1", { bridge: "nox1", subnet: "10.211.0.0/24", nat: true, nameservers: [], dataDir: "/var/lib/nox" });
   assert((await gatewayMac(other)) !== (await gatewayMac(a)));
+});
+
+Deno.test("vm: units call nox-host where it can run VMs, with launch.json; the scripts elsewhere", async () => {
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/srv/nox/volumes/a-root.raw", readonly: false }],
+    nics: [{ bridge: "rz-x-8x0pr6c", mac: "02:00:00:00:00:01", ip: "10.251.0.2", prefix: 20, isolated: true }],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  } as unknown as Parameters<typeof buildPlan>[1];
+  const a = await buildPlan("a", g, "a-1", "x86_64", sel);
+  assertEquals(a.launch.nics.length, 1);
+  assertEquals({ ...a.launch.nics[0], tap: "" }, { tap: "", bridge: "rz-x-8x0pr6c", isolated: true });
+  assertEquals(a.launch.disks, ["/srv/nox/volumes/a-root.raw"]);
+  assertEquals(a.launch.stopTimeoutSeconds, 60);
+  const spec = { name: "a", workDir: "/w", command: a.command, preStart: a.preStart, postStop: a.postStop, gracefulStop: a.gracefulStop, afterStop: a.afterStop, launch: a.launch, autostart: true, stopTimeoutSeconds: 75 };
+  const viaHost = renderDropIn(spec, "/opt/nox/nox-host/nox-host");
+  for (const step of ["ExecStartPre=/opt/nox/nox-host/nox-host vm prestart /w/launch.json", "ExecStart=/opt/nox/nox-host/nox-host vm run /w/launch.json", "ExecStop=/opt/nox/nox-host/nox-host vm stop /w/launch.json", "ExecStopPost=/opt/nox/nox-host/nox-host vm poststop /w/launch.json", "ExecStopPost=/opt/nox/nox-host/nox-host vm afterstop /w/launch.json", "TimeoutStopSec=75"]) {
+    assert(viaHost.includes(step), step);
+  }
+  assert(renderDropIn(spec).includes("ExecStart=/w/run.sh"), "without nox-host: the scripts");
+  const l = JSON.parse(renderLaunch(spec));
+  assertEquals([l.version, l.name, l.command[0], l.apiSocket, l.nics[0].bridge, l.stopTimeoutSeconds], [1, "a", a.command[0], a.apiSocket, "rz-x-8x0pr6c", 60]);
+  // Moving to nox-host doesn't change the plan's hash, so running VMs aren't marked "restart required".
+  assertEquals((await buildPlan("a", g, "a-1", "x86_64", sel)).hash, a.hash);
+});
+
+Deno.test("vm: hostRunsVms reads nox-host caps; a build without caps (phase 0) or without vm can't", async () => {
+  const dir = await Deno.makeTempDir();
+  const bin = `${dir}/nox-host`;
+  const fake = (caps: { code: number; stdout: string }) => ({
+    run: () => Promise.resolve({ ...caps, stderr: "" }),
+  }) as unknown as typeof denoRunner;
+  assertEquals(await hostRunsVms(fake({ code: 0, stdout: "{}" }), bin), false, "not installed");
+  await Deno.writeTextFile(bin, "");
+  assertEquals(await hostRunsVms(fake({ code: 0, stdout: JSON.stringify({ areas: { vm: ["prestart", "run", "stop", "poststop", "afterstop"] } }) }), bin), true);
+  assertEquals(await hostRunsVms(fake({ code: 2, stdout: "" }), bin), false, "phase 0 has no caps");
+  assertEquals(await hostRunsVms(fake({ code: 0, stdout: JSON.stringify({ areas: { net: ["up"] } }) }), bin), false);
+  assertEquals(await hostRunsVms(fake({ code: 0, stdout: "not json" }), bin), false);
+  await Deno.remove(dir, { recursive: true });
 });
