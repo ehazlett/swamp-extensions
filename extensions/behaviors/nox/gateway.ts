@@ -19,6 +19,7 @@ import { denoRunner, pathExists, type Runner, sleep, writeFileAtomic, writeIfCha
 import { Systemd } from "./_lib/systemd.ts";
 import { agentSource, fetchGateway } from "./_lib/consoleagent.ts";
 import { certInfo } from "./_lib/pki.ts";
+import { EdgePortSchema } from "./_lib/lb.ts";
 import {
   type ApplyCert,
   ApplyCertSchema,
@@ -82,6 +83,7 @@ const ApplyArgs = z.object({
   acmeHttp01: HostPortArg.or(z.literal("")).nullish().describe("Where the edge forwards ACME HTTP-01 challenges (the ACME client on serve, host:port); null: not forwarded"),
   ssh: SshConfigSchema.nullish().describe("The SSH jump host (users, VMs); null or disabled: none"),
   sshHostKey: z.string().nullish().meta({ sensitive: true }).describe("The jump host's private key (the same on every edge)"),
+  ports: z.array(EdgePortSchema).default([]).describe("Published TCP/UDP ports, each relayed to a load balancer's listener"),
 });
 
 function requireLinux() {
@@ -193,7 +195,7 @@ async function journalTail(runner: Runner): Promise<string> {
 
 export const behavior = {
   type: "@ehazlett/nox/gateway",
-  version: "2026.11.06.3",
+  version: "2026.11.07.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
@@ -201,6 +203,11 @@ export const behavior = {
     {
       toVersion: "2026.11.06.3",
       description: "Edge status keeps each route's lastOkAt (when its upstream last answered); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.1",
+      description: "apply takes ports (published TCP/UDP ports relayed to load balancers); edge status records them",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -285,7 +292,7 @@ export const behavior = {
         const certs: ApplyCert[] = a.certificates;
         const ssh = a.ssh?.enabled && a.sshHostKey ? a.ssh : null;
         if (a.ssh?.enabled && !a.sshHostKey) ctx.logger.info("The SSH jump host has no host key yet; leaving it off");
-        const cfg = renderConfig(listen, a.routes, certs, a.acmeHttp01 || null, ssh);
+        const cfg = renderConfig(listen, a.routes, certs, a.acmeHttp01 || null, ssh, a.ports);
         const used = new Set(usedCertificates(a.routes));
         // A renewed certificate or a new upstream CA changes files, not the config: reload for those too.
         let filesChanged = false;

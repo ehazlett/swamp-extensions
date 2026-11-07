@@ -1,6 +1,7 @@
 /**
  * `@ehazlett/nox/gateway-routes` (behavior `gateway-routes`): the route table
- * every edge serves — hostnames and where they go. Pure data, so its methods
+ * every edge serves — hostnames and where they go — and the published TCP/UDP
+ * ports, each relayed to a load balancer's listener. Pure data, so its methods
  * run on serve; `gateway-apply` pushes it to the edges.
  *
  * @module
@@ -8,6 +9,26 @@
 import { z } from "npm:zod@4";
 import { GATEWAY_VAULT, type GatewayRoute, RouteSchema, SshConfigSchema } from "./_lib/gateway.ts";
 import { generateSshKeypair } from "./_lib/sshkey.ts";
+import { type EdgePort, EdgePortSchema, LbName, ListenerSpecSchema, publishedPorts } from "./_lib/lb.ts";
+
+const PortsSchema = z.object({
+  ports: z.array(EdgePortSchema),
+  updatedAt: z.string(),
+});
+
+/**
+ * The port table with one LB's published ports replaced (and, for a rename,
+ * the old name's dropped). Refused when another LB has one of its ports.
+ * Exported for tests.
+ */
+export function setPorts(table: EdgePort[], lb: string, mine: EdgePort[], from = ""): EdgePort[] {
+  const rest = table.filter((p) => p.lb !== lb && p.lb !== from);
+  for (const p of mine) {
+    const o = rest.find((x) => x.port === p.port);
+    if (o) throw new Error(`port ${p.port} is already published by load balancer ${o.lb} (${o.listener})`);
+  }
+  return [...rest, ...mine].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
+}
 
 const SshSchema = SshConfigSchema.extend({ updatedAt: z.string() });
 type Ssh = z.infer<typeof SshSchema>;
@@ -67,6 +88,12 @@ async function load(ctx: Ctx): Promise<Routes | null> {
 }
 
 const SetArgs = z.object({ route: RouteSchema });
+const PortsArgs = z.object({
+  lb: LbName,
+  address: z.string().describe("The LB VM's address on its network (empty when it publishes nothing)"),
+  listeners: z.array(ListenerSpecSchema).default([]).describe("Its listeners (the published ones get edge ports)"),
+  from: z.string().default("").describe("A rename: the old name, whose ports move to lb"),
+});
 const SshArgs = SshConfigSchema;
 const RemoveArgs = z.object({ name: z.string().min(1) });
 const RenameArgs = z.object({
@@ -77,12 +104,13 @@ const RenameArgs = z.object({
 
 export const behavior = {
   type: "@ehazlett/nox/gateway-routes",
-  version: "2026.11.06.3",
+  version: "2026.11.07.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "Routes may have a parent (custom hostnames)", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.2", description: "rename method (renaming a load balancer)", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.3", description: "ssh method: the edges' SSH jump host (users, VMs, a shared host key)", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.07.1", description: "ports method and resource: published TCP/UDP ports relayed to load balancers", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -98,6 +126,12 @@ export const behavior = {
       lifetime: "infinite",
       garbageCollection: 20,
     },
+    ports: {
+      description: "Published TCP/UDP ports on every edge (28000-29999), each relayed to a load balancer's listener",
+      schema: PortsSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
     sshHostKey: {
       description: "The jump host's key, the same on every edge (so clients see one host); the private half is in the nox-gateway vault",
       schema: SshHostKeySchema,
@@ -107,6 +141,23 @@ export const behavior = {
     },
   },
   methods: {
+    ports: {
+      description: "Set one load balancer's published TCP/UDP ports (replacing its old ones); gateway-apply pushes them to the edges",
+      arguments: PortsArgs,
+      execute: async (a: z.infer<typeof PortsArgs>, ctx: Ctx) => {
+        const prev = PortsSchema.safeParse(await ctx.readResource("ports"));
+        const table = prev.success ? prev.data.ports : [];
+        const mine = publishedPorts({ name: a.lb, listeners: a.listeners }, a.address);
+        if (mine.length && !/^[0-9.]+$/.test(a.address)) throw new Error(`${a.lb} publishes ports but has no address yet`);
+        const next = setPorts(table, a.lb, mine, a.from);
+        if (JSON.stringify(next) === JSON.stringify(table)) {
+          ctx.logger.info("{lb}'s published ports are unchanged", { lb: a.lb });
+          return { dataHandles: [] };
+        }
+        ctx.logger.info("{lb} publishes {list}; {n} ports on the edges", { lb: a.lb, list: mine.map((p) => `${p.protocol} ${p.port} → ${p.upstream}`).join(", ") || "nothing", n: next.length });
+        return { dataHandles: [await ctx.writeResource("ports", "ports", PortsSchema.parse({ ports: next, updatedAt: new Date().toISOString() }))] };
+      },
+    },
     ssh: {
       description: "Set the SSH jump host's users and VMs (and make its host key the first time); gateway-apply pushes it to the edges",
       arguments: SshArgs,

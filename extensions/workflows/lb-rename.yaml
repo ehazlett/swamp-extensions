@@ -16,6 +16,7 @@ inputs:
     hostnames: { type: array, items: { type: string }, default: [] }
     pools: { type: array, items: { type: object } }
     routes: { type: array, items: { type: object } }
+    listeners: { type: array, items: { type: object }, default: [] }
     certificate: { type: string, default: "" }
     host: { type: string, description: The host to run the new LB VM on }
     imageUrls:
@@ -53,17 +54,45 @@ jobs:
             hostnames: ${{ inputs.hostnames }}
             pools: ${{ inputs.pools }}
             routes: ${{ inputs.routes }}
+            listeners: ${{ inputs.listeners }}
             certificate: ${{ inputs.certificate }}
             networkRules: ${{ inputs.networkRules }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
             host: ${{ inputs.host }}
             imageUrls: ${{ inputs.imageUrls }}
             skipRoute: true
-  - name: switch
-    description: Edges move to the new LB in one reload, with its custom hostnames
+  - name: ports
+    description: The old LB's published ports move to the new one (same port numbers), in one edge reload
     dependsOn:
       - job: create
         condition: { type: succeeded }
+    steps:
+      - name: set
+        guard: '${{ size(inputs.listeners.filter(l, l.publish == true)) == 0 && size(data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).filter(p, p.lb == inputs.from)) == 0 }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: ports
+          inputs:
+            lb: ${{ inputs.to }}
+            from: ${{ inputs.from }}
+            address: ${{ data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.to).attributes.ip }}
+            listeners: ${{ inputs.listeners }}
+      - name: apply
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+          inputs:
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+  - name: switch
+    description: Edges move to the new LB in one reload, with its custom hostnames
+    dependsOn:
+      - job: ports
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:
       - name: route
         guard: '${{ data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == "lb-" + inputs.from)) == 0 }}'

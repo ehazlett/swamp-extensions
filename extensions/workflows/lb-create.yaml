@@ -15,6 +15,7 @@ inputs:
     hostnames: { type: array, items: { type: string }, default: [], description: Hostnames the edge routes to it }
     pools: { type: array, items: { type: object }, description: "[{name, select (tag or vm:<name>), port, check: {path, intervalSeconds, timeoutSeconds, rise, fall}}]" }
     routes: { type: array, items: { type: object }, description: "[{name, path, pool, hosts?}]" }
+    listeners: { type: array, items: { type: object }, default: [], description: "TCP/UDP listeners: [{name, protocol, port, pool, publish, publicPort, proxyProtocol, idleSeconds}]" }
     certificate: { type: string, default: "", description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the nox CA" }
     networkRules:
       type: array
@@ -49,7 +50,7 @@ jobs:
           behaviorName: ${{ "loadbalancer-" + inputs.name }}
           methodName: set
           inputs:
-            spec: '${{ {"name": inputs.name, "network": inputs.network, "vm": "lb-" + inputs.name, "hostnames": inputs.hostnames, "pools": inputs.pools, "routes": inputs.routes} }}'
+            spec: '${{ {"name": inputs.name, "network": inputs.network, "vm": "lb-" + inputs.name, "hostnames": inputs.hostnames, "pools": inputs.pools, "routes": inputs.routes, "listeners": inputs.listeners} }}'
   - name: vm
     dependsOn:
       - job: spec
@@ -100,10 +101,36 @@ jobs:
             name: ${{ inputs.name }}
             bootSeconds: 240
             failOnError: true
-  - name: route
+  - name: ports
+    description: The edges' published ports for its TCP/UDP listeners (skipped when it has none, now or before)
     dependsOn:
       - job: apply
         condition: { type: succeeded }
+    steps:
+      - name: set
+        guard: '${{ inputs.skipRoute == true || (size(inputs.listeners.filter(l, l.publish == true)) == 0 && size(data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).filter(p, p.lb == inputs.name)) == 0) }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: ports
+          inputs:
+            lb: ${{ inputs.name }}
+            address: '${{ data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.name).?attributes.?ip.orValue("") }}'
+            listeners: ${{ inputs.listeners }}
+      - name: apply
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+          inputs:
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+  - name: route
+    dependsOn:
+      - job: ports
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:
       - name: route
         description: The edge route for the LB's hostnames (skipped when it has none)

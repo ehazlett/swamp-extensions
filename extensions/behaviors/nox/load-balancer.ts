@@ -3,7 +3,8 @@
  * small VM (`lb-<name>`) on a rhizome network running `nox-gateway --role lb`.
  * The edge ends TLS for its hostnames and forwards plain HTTP to it; it routes
  * by host and path to pools of the network's attachments (picked by tag or
- * VM) and health-checks them.
+ * VM) and health-checks them. TCP and UDP listeners send connections and
+ * flows to a pool; published ones are also relayed from the edges' ports.
  *
  * `set` records the spec (pure data). `apply` runs on the VM's host: it
  * compiles the spec against the network's leases (so a VM tagged into a pool
@@ -36,6 +37,15 @@ const StateSchema = z.object({
       lastError: z.string().nullable(),
     })),
   })),
+  listeners: z.array(z.object({
+    name: z.string(),
+    protocol: z.string(),
+    active: z.number().describe("Open connections, or UDP flows"),
+    total: z.number(),
+    bytesIn: z.number(),
+    bytesOut: z.number(),
+    error: z.string().nullable().describe("Why it isn't listening"),
+  })).default([]),
   gatewayVersion: z.string().nullable(),
   /** The LB is serving this state's config. */
   serving: z.boolean(),
@@ -134,6 +144,10 @@ function record(s: LbSpec, worker: string, config: string, hash: string, pools: 
         }),
       };
     }),
+    listeners: s.listeners.map((l) => {
+      const live = st?.listeners?.find((x) => x.name === l.name);
+      return { name: l.name, protocol: l.protocol, active: live?.active ?? 0, total: live?.total ?? 0, bytesIn: live?.bytesIn ?? 0, bytesOut: live?.bytesOut ?? 0, error: live?.error ?? null };
+    }),
     gatewayVersion: st?.version ?? null,
     serving: st?.config === hash,
     reloadError: st?.reloadError ?? null,
@@ -153,9 +167,14 @@ const ApplyArgs = VmArgs.extend({
 
 export const behavior = {
   type: "@ehazlett/nox/load-balancer",
-  version: "2026.11.06.1",
+  version: "2026.11.07.1",
   upgrades: [
     { toVersion: "2026.11.06.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.07.1",
+      description: "The spec takes TCP/UDP listeners and tcp health checks, and may have no HTTP routes; state records listeners' traffic",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -200,20 +219,29 @@ export const behavior = {
         const c = compile(s, await leases(ctx, s.network));
         const hash = await configHash(c.config);
         await awaitAgent(a.vsockSocket, a.bootSeconds * 1000);
-        const want = await hostGateway(ctx, runner, a.refresh);
-        const before = await gatewayStatus(a.vsockSocket);
-        if (a.refresh || before?.version !== want) {
-          ctx.logger.info("Sending nox-gateway {v} to {vm} (it runs {old})", { v: want, vm: s.vm, old: before?.version ?? "none" });
-          await send(a.vsockSocket, "binary", await Deno.readFile(GATEWAY_BINARY));
+        const attempt = async (refresh: boolean) => {
+          const want = await hostGateway(ctx, runner, refresh);
+          const before = await gatewayStatus(a.vsockSocket);
+          if (refresh || before?.version !== want) {
+            ctx.logger.info("Sending nox-gateway {v} to {vm} (it runs {old})", { v: want, vm: s.vm, old: before?.version ?? "none" });
+            await send(a.vsockSocket, "binary", await Deno.readFile(GATEWAY_BINARY));
+          }
+          const out = await send(a.vsockSocket, "config", new TextEncoder().encode(c.config)).catch((err: Error) => err.message);
+          let st: LbGatewayStatus | null = null;
+          for (let i = 0; i < 25; i++) {
+            st = await gatewayStatus(a.vsockSocket);
+            if (st?.config === hash) break;
+            await sleep(200);
+          }
+          return { st, why: st?.reloadError ?? out ?? "no status" };
+        };
+        let { st, why } = await attempt(a.refresh);
+        if (st?.config !== hash && !a.refresh && s.listeners.length) {
+          // TCP/UDP listeners need a newer nox-gateway than this host may have kept.
+          ctx.logger.info("{vm} refused the config ({why}); fetching nox-gateway from the nox UI and trying again", { vm: s.vm, why });
+          ({ st, why } = await attempt(true));
         }
-        const out = await send(a.vsockSocket, "config", new TextEncoder().encode(c.config));
-        let st: LbGatewayStatus | null = null;
-        for (let i = 0; i < 25; i++) {
-          st = await gatewayStatus(a.vsockSocket);
-          if (st?.config === hash) break;
-          await sleep(200);
-        }
-        if (st?.config !== hash) throw new Error(`the LB isn't serving the new config (${st?.reloadError ?? out ?? "no status"})`);
+        if (st?.config !== hash) throw new Error(`the LB isn't serving the new config (${why})`);
         for (const p of c.pools) {
           ctx.logger.info("pool {pool}: {n} backend(s) {list}", { pool: p.name, n: p.backends.length, list: p.backends.map((b) => `${b.vm} ${b.address}`).join(", ") || "(none: nothing on the network matches)" });
         }

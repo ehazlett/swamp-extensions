@@ -77,4 +77,5 @@ jobs:
             acmeHttp01: '${{ data.latest("gateway-domains", "domains").?attributes.?custom.?http01.orValue("") }}'
             ssh: '${{ data.latest("gateway-routes", "ssh").?attributes.orValue(null) }}'
             sshHostKey: '${{ data.latest("gateway-routes", "sshHostKey").?attributes.?privateKey.orValue("") }}'
+            ports: '${{ data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]) }}'
 version: 1

@@ -5,6 +5,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import type { EdgePort } from "./lb.ts";
 import { DNS_NAME } from "./pki.ts";
 
 /** Vault for the gateway's private keys (CA and certificates). */
@@ -91,7 +92,7 @@ export function usedCertificates(routes: GatewayRoute[]): string[] {
  * files are named by certificate and route. Throws when a route's
  * certificate wasn't handed over.
  */
-export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs: ApplyCert[], acmeHttp01: string | null = null, ssh: SshConfig | null = null): string {
+export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs: ApplyCert[], acmeHttp01: string | null = null, ssh: SshConfig | null = null, ports: EdgePort[] = []): string {
   const have = new Set(certs.map((c) => c.name));
   for (const n of usedCertificates(routes)) if (!have.has(n)) throw new Error(`certificate ${n} isn't issued (cert-${n} has no data)`);
   const used = new Set(usedCertificates(routes));
@@ -110,6 +111,17 @@ export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs
   };
   // Only when set: an edge on an older nox-gateway refuses fields it doesn't know.
   if (acmeHttp01) cfg.acme = { http01: acmeHttp01 };
+  if (ports.length) {
+    // Published TCP/UDP ports, relayed to load balancers with PROXY v2 (they always parse it from the edges).
+    cfg.ports = [...ports].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol)).map((p) => ({
+      name: p.name,
+      protocol: p.protocol,
+      listen: `:${p.port}`,
+      upstream: p.upstream,
+      proxyProtocol: true,
+      ...(p.idleSeconds ? { idleSeconds: p.idleSeconds } : {}),
+    }));
+  }
   if (ssh?.enabled) {
     cfg.ssh = {
       listen: ssh.listen,
@@ -182,5 +194,19 @@ export const GatewayStatusSchema = z.object({
     lastOkAt: z.string().optional().describe("When the upstream last answered; a later success outdates lastError"),
   })),
   certificates: z.array(z.object({ name: z.string(), dnsNames: z.array(z.string()).nullable(), issuer: z.string(), notAfter: z.string() })),
+  ports: z.array(z.object({
+    name: z.string(),
+    protocol: z.string(),
+    listen: z.string(),
+    upstream: z.string(),
+    active: z.number(),
+    total: z.number(),
+    bytesIn: z.number(),
+    bytesOut: z.number(),
+    error: z.string().optional(),
+    lastError: z.string().optional(),
+    lastErrorAt: z.string().optional(),
+    lastOkAt: z.string().optional(),
+  })).optional().describe("Published TCP/UDP ports (nox-gateway with listeners)"),
 }).passthrough();
 export type GatewayStatus = z.infer<typeof GatewayStatusSchema>;

@@ -1,8 +1,8 @@
 id: a062bf4b-e159-483b-b3f4-00e223a3e5ad
 name: lb-delete
 description: >-
-  Delete a load balancer: remove its edge route, delete its VM, set the
-  network's rules without its own, and forget it.
+  Delete a load balancer: remove its edge route and published ports, delete
+  its VM, set the network's rules without its own, and forget it.
 tags:
   domain: lb
 inputs:
@@ -44,11 +44,34 @@ jobs:
           workflowIdOrName: gateway-route-remove
           inputs:
             name: ${{ self.r }}
+  - name: unport
+    description: Stop publishing its TCP/UDP ports on the edges (skipped when it has none)
+    steps:
+      - name: set
+        guard: '${{ size(data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).filter(p, p.lb == inputs.name)) == 0 }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: ports
+          inputs:
+            lb: ${{ inputs.name }}
+            address: ""
+            listeners: []
+      - name: apply
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
   - name: vm
     dependsOn:
       - job: unhost
         condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
       - job: unroute
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+      - job: unport
         condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:
       - name: delete
