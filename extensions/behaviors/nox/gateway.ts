@@ -229,7 +229,7 @@ async function journalTail(runner: Runner): Promise<string> {
 
 export const behavior = {
   type: "@ehazlett/nox/gateway",
-  version: "2026.11.07.3",
+  version: "2026.11.08.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
@@ -254,6 +254,7 @@ export const behavior = {
       description: "Edge data reports nox-host's version (noxHost); an upgrade runs nox-bootstrap update again when the first replaced nox-bootstrap, so an edge gets nox-host at once; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    { toVersion: "2026.11.08.1", description: "The public port pool is 28000-32678 (was 28000-29999); arguments and data otherwise unchanged", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: GlobalArgs,
   resources: {

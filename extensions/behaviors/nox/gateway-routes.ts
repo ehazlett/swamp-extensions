@@ -104,13 +104,14 @@ const RenameArgs = z.object({
 
 export const behavior = {
   type: "@ehazlett/nox/gateway-routes",
-  version: "2026.11.07.1",
+  version: "2026.11.08.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "Routes may have a parent (custom hostnames)", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.2", description: "rename method (renaming a load balancer)", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.3", description: "ssh method: the edges' SSH jump host (users, VMs, a shared host key)", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.07.1", description: "ports method and resource: published TCP/UDP ports relayed to load balancers", upgradeAttributes: (old: Record<string, unknown>) => old },
+    { toVersion: "2026.11.08.1", description: "The public port pool is 28000-32678 (was 28000-29999); arguments and data otherwise unchanged", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -127,7 +128,7 @@ export const behavior = {
       garbageCollection: 20,
     },
     ports: {
-      description: "Published TCP/UDP ports on every edge (28000-29999), each relayed to a load balancer's listener",
+      description: "Published TCP/UDP ports on every edge (28000-32678), each relayed to a load balancer's listener",
       schema: PortsSchema,
       lifetime: "infinite",
       garbageCollection: 20,

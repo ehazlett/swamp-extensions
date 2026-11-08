@@ -167,7 +167,7 @@ const ApplyArgs = VmArgs.extend({
 
 export const behavior = {
   type: "@ehazlett/nox/load-balancer",
-  version: "2026.11.07.2",
+  version: "2026.11.08.1",
   upgrades: [
     { toVersion: "2026.11.06.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     {
@@ -180,6 +180,7 @@ export const behavior = {
       description: "The spec's network may be any DNS-label network name (dashes, up to 63); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    { toVersion: "2026.11.08.1", description: "The public port pool is 28000-32678 (was 28000-29999); arguments and data otherwise unchanged", upgradeAttributes: (old: Record<string, unknown>) => old },
   ],
   globalArguments: z.object({}),
   resources: {

@@ -32,7 +32,7 @@ export const PoolSpecSchema = z.object({
 export type PoolSpec = z.infer<typeof PoolSpecSchema>;
 
 /** The edges' published port pool (TCP and UDP). */
-export const PUBLIC_PORTS = { min: 28000, max: 29999 };
+export const PUBLIC_PORTS = { min: 28000, max: 32678 };
 
 export const ListenerSpecSchema = z.object({
   name: Name,
