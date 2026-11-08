@@ -547,7 +547,8 @@ async function waitFor(
  * Write config + seed + supervisor launch files. Shared by create, update and
  * resize; `create` also makes the console key (returned as `newKey`).
  */
-async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; newKey: z.infer<typeof ConsoleKeySchema> | null }> {
+/** `quiet`: the caller brings the running VM in line itself (setPrefix), so no "restart" warning. */
+async function applyConfig(ctx: Ctx, mintKey = false, quiet = false): Promise<{ data: VmData; newKey: z.infer<typeof ConsoleKeySchema> | null }> {
   await requireHypervisorHost();
   const g = ctx.globalArgs;
   const name = vmName(ctx);
@@ -625,7 +626,7 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
   });
   const data = await observe(ctx, handle, sup);
   if (data.state === "stopped" || data.state === "absent") data.state = "created";
-  if (data.restartRequired) {
+  if (data.restartRequired && !quiet) {
     ctx.logger.warning("VM {name} is running an older config; run `restart` to apply", { name });
   }
   return { data, newKey };
@@ -641,6 +642,63 @@ async function specWorker(dir: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+const SetPrefixArgs = z.object({
+  bridge: z.string().min(1).describe("The bridge of the NIC whose network was resized (e.g. rz-apps)"),
+  prefix: z.number().int().min(8).max(30).describe("The network's new prefix length (e.g. 20 for a /20)"),
+});
+
+/**
+ * A NIC's network was resized: its saved spec and seed get the new prefix and,
+ * when the VM runs, its nox-agent changes the guest's netmask in place (the
+ * address and everything else stay). The VMM's command doesn't change, so the
+ * running VM then matches its config and needs no restart.
+ */
+async function setPrefix(ctx: Ctx, args: z.infer<typeof SetPrefixArgs>): Promise<VmData> {
+  await requireHypervisorHost();
+  const h = await requireHandle(ctx);
+  const { sup } = deps(ctx, h.kind);
+  const dir = vmDirOf(ctx);
+  const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
+  const nics = spec.nics.filter((n) => n.bridge === args.bridge);
+  if (!nics.length) throw new Error(`${vmName(ctx)} has no NIC on ${args.bridge}`);
+  const change = nics.filter((n) => n.prefix !== args.prefix);
+  if (!change.length) {
+    ctx.logger.info("{name}: its {bridge} NIC already has /{prefix}", { name: vmName(ctx), bridge: args.bridge, prefix: args.prefix });
+    return await observe(ctx, h, sup);
+  }
+  const running = (await sup.status(h)).state === "running";
+  if (running) {
+    const caps = await agentRequest(`${dir}/vsock.sock`, { op: "hello" }, 5_000).then((r) => r.caps ?? []).catch(() => [] as string[]);
+    if (!caps.includes("setprefix")) {
+      throw new Error(`${vmName(ctx)}'s nox-agent can't change its netmask in place; update its nox-agent first (Rolling Update), then run this again`);
+    }
+  }
+  const next: GlobalArgs = {
+    ...spec,
+    worker: spec.worker ?? ctx.globalArgs.worker,
+    dataDir: ctx.globalArgs.dataDir,
+    nics: spec.nics.map((n) => (n.bridge === args.bridge ? { ...n, prefix: args.prefix } : n)),
+  };
+  const launchedBefore = await readText(`${dir}/launched.hash`);
+  const hashBefore = await readText(`${dir}/config.hash`);
+  const { data } = await applyConfig({ ...ctx, globalArgs: next }, false, running);
+  if (!running) {
+    ctx.logger.info("{name}: {bridge} is /{prefix} from its next start", { name: vmName(ctx), bridge: args.bridge, prefix: args.prefix });
+    return data;
+  }
+  for (const n of change) {
+    if (!n.ip) continue;
+    const r = await agentSetIp(`${dir}/vsock.sock`, { old: n.ip, new: n.ip, prefix: args.prefix, gateway: n.gateway ?? "" });
+    if (!r.ok) throw new Error(`the guest didn't take /${args.prefix} on ${n.ip}: ${r.error ?? "no answer"} (its config has it; a restart applies it)`);
+    ctx.logger.info("{name}: {ip}/{from} -> /{to} in the guest{out}", { name: vmName(ctx), ip: n.ip, from: n.prefix ?? "?", to: args.prefix, out: r.output ? ` (${r.output.split("\n").join("; ")})` : "" });
+  }
+  // The guest now runs what its config says. Only when it ran the config from before this change:
+  // a VM already waiting for a restart keeps waiting.
+  const hash = await readText(`${dir}/config.hash`);
+  if (hash && launchedBefore !== null && launchedBefore === hashBefore) await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
+  return await observe(ctx, h, sup);
 }
 
 const ResizeArgs = z.object({
@@ -1423,7 +1481,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.08.1",
+  version: "2026.11.08.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1505,6 +1563,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.1",
       description: "nox-host only: a VM's unit always calls nox-host with launch.json (create, update and reapply need it and remove the old step scripts; a running VM's unit switches in place); arguments and the config hash unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.2",
+      description: "Adds setPrefix (a NIC's network was resized: new prefix in spec, seed and the running guest, no restart); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1601,6 +1664,12 @@ export const behavior = {
         });
         return await write(ctx, (await applyConfig({ ...ctx, globalArgs: next })).data);
       },
+    },
+    setPrefix: {
+      description:
+        "The network of one of the VM's NICs was resized: save the new prefix in its spec and seed, and change the running guest's netmask in place (nox-agent setprefix). No restart.",
+      arguments: SetPrefixArgs,
+      execute: async (args: z.infer<typeof SetPrefixArgs>, ctx: Ctx) => await write(ctx, await setPrefix(ctx, args)),
     },
     start: {
       description: "Start the VM and wait for the VMM to report Running",
