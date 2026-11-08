@@ -28,6 +28,13 @@ export async function hostCan(runner: Runner, area: string, commands: string[], 
     return false;
   }
 }
+/** Refuse to go on without a nox-host offering an area's commands (`hostCan`). */
+export async function requireHost(runner: Runner, area: string, commands: string[], bin = HOST_BIN): Promise<void> {
+  if (!(await hostCan(runner, area, commands, bin))) {
+    throw new Error(`${bin} is missing here or too old to run ${area} ${commands.join("/")}; update this host's nox components first (Rolling Update)`);
+  }
+}
+
 /** First port nox-migrate receive tries; it takes the next free one up to MIGRATE_PORT_LAST. */
 export const MIGRATE_PORT_FIRST = 7460;
 export const MIGRATE_PORT_LAST = 7469;
@@ -76,8 +83,8 @@ export function incomingDropInPath(unit: string): string {
 
 /**
  * The target's unit runs cloud-hypervisor with no VM, waiting for the
- * migration; the persistent drop-in's prestart (taps) and stop scripts still
- * apply. Sorts after 10-launch.conf, so its ExecStart wins.
+ * migration; the persistent drop-in's other steps (nox-host prestart for the
+ * taps, stop, poststop) still apply. Sorts after 10-launch.conf, so its ExecStart wins.
  */
 export function renderIncomingDropIn(chBinary: string, dir: string): string {
   return `# Managed by @ehazlett/nox — a live migration into this host; removed when it finishes.

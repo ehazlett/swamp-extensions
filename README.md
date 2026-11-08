@@ -25,8 +25,8 @@ Everything lives under `dataDir` (default `/var/lib/nox`):
 /var/lib/nox/
   images/<image>.raw          sparse base images
   volumes/<volume>.raw        sparse VM disks (TRIM punches holes)
-  networks/<net>/             up.sh, down.sh, nat.nft
-  vms/<vm>/                   run.sh, prestart.sh, poststop.sh, cloudinit.iso,
+  networks/<net>/             nat.json, nat.nft (nox-host nat up|down)
+  vms/<vm>/                   launch.json (nox-host vm <step>), cloudinit.iso,
                               vm-config.json, spec.json, api.sock, console.log,
                               hypervisor.log
 ```

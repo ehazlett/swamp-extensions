@@ -8,10 +8,10 @@
 import { z } from "npm:zod@4";
 import { denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
 import { allocateIp, defaultGateway, inSubnet, ipToInt, macFor, parseCidr } from "./_lib/ipam.ts";
-import { installNetTemplate, netUnitName, renderNetDropIn } from "./_lib/netunit.ts";
+import { installNetTemplate, NET_DROPIN, netUnitName, OLD_NET_DROPIN, renderNetDropIn } from "./_lib/netunit.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
 import { Systemd } from "./_lib/systemd.ts";
-import { HOST_BIN, hostCan } from "./_lib/migrate.ts";
+import { HOST_BIN, requireHost } from "./_lib/migrate.ts";
 
 const IfName = z.string().regex(/^[a-zA-Z0-9_-]{1,15}$/, "interface names are 1-15 chars [a-zA-Z0-9_-]");
 
@@ -142,26 +142,7 @@ export function gatewayMac(c: Pick<NetConfig, "subnet" | "gateway">): Promise<st
   return macFor(`nox-gateway/${c.subnet}/${c.gateway}`);
 }
 
-/** Render `up.sh`. */
-export function renderUp(c: NetConfig, mac?: string): string {
-  const lines = [
-    "#!/bin/sh",
-    "# Managed by @ehazlett/nox — do not edit.",
-    "set -eu",
-    `ip link show dev ${c.bridge} >/dev/null 2>&1 || ip link add name ${c.bridge} type bridge`,
-    ...(mac ? [`ip link set dev ${c.bridge} address ${mac}`] : []),
-    `ip addr replace ${c.gateway}/${c.prefix} dev ${c.bridge}`,
-    `ip link set dev ${c.bridge} up`,
-  ];
-  if (c.nat) {
-    lines.push("sysctl -qw net.ipv4.ip_forward=1", `nft -f ${c.dir}/nat.nft`);
-  } else {
-    lines.push(`nft delete table ip ${c.nftTable} 2>/dev/null || true`);
-  }
-  return lines.join("\n") + "\n";
-}
-
-/** Render `nat.json`, what `nox-host nat up|down|check` applies (the same as up.sh/down.sh). */
+/** Render `nat.json`, what `nox-host nat up|down|check` applies. */
 export function renderNatJson(c: NetConfig, mac?: string): string {
   return JSON.stringify({
     version: 1,
@@ -177,16 +158,6 @@ export function renderNatJson(c: NetConfig, mac?: string): string {
 
 /** The nat commands a host's nox-host must offer before a network's unit uses it. */
 const HOST_NAT_COMMANDS = ["up", "down", "check"];
-
-/** Render `down.sh`. */
-export function renderDown(c: NetConfig): string {
-  return [
-    "#!/bin/sh",
-    "# Managed by @ehazlett/nox — do not edit.",
-    `nft delete table ip ${c.nftTable} 2>/dev/null || true`,
-    `ip link del dev ${c.bridge} 2>/dev/null || true`,
-  ].join("\n") + "\n";
-}
 
 /** Render the nftables ruleset (atomic replace of our own table only). */
 export function renderNft(c: NetConfig): string {
@@ -222,7 +193,8 @@ function parseCidrLoose(s: string): { start: number; end: number } {
 
 /** Refuse a bridge name or subnet already used by something else on the host. */
 async function checkConflicts(runner: Runner, c: NetConfig): Promise<void> {
-  const managed = await pathExists(`${c.dir}/up.sh`);
+  // nat.json, or up.sh from before nox-host: this network made the bridge.
+  const managed = (await pathExists(`${c.dir}/nat.json`)) || (await pathExists(`${c.dir}/up.sh`));
   const link = await runner.run("ip", ["-j", "link", "show", "dev", c.bridge], { allowFailure: true });
   if (link.code === 0 && !managed) {
     throw new Error(`interface ${c.bridge} already exists and is not managed by network ${c.name}`);
@@ -263,7 +235,7 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/network",
-  version: "2026.11.07.1",
+  version: "2026.11.08.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -290,6 +262,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.1",
       description: "Where nox-host can apply NAT networks (nox-host caps), the unit calls `nox-host nat up|down` with nat.json instead of up.sh/down.sh; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.1",
+      description: "nox-host only: ensure and delete need it; the unit's drop-in is 10-nox-host.conf (ensure removes the old 10-scripts.conf, up.sh and down.sh); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -319,25 +296,25 @@ export const behavior = {
         await checkConflicts(runner, c);
         await Deno.mkdir(c.dir, { recursive: true });
         let changed = false;
-        changed = (await writeIfChanged(`${c.dir}/up.sh`, renderUp(c, await gatewayMac(c)), 0o755)) || changed;
-        changed = (await writeIfChanged(`${c.dir}/down.sh`, renderDown(c), 0o755)) || changed;
         changed = (await writeIfChanged(`${c.dir}/nat.nft`, renderNft(c))) || changed;
         changed = (await writeIfChanged(`${c.dir}/nat.json`, renderNatJson(c, await gatewayMac(c)))) || changed;
-        // The unit runs nox-host where it can (`nox-host caps`), else the scripts (still written either way).
-        const host = (await hostCan(runner, "nat", HOST_NAT_COMMANDS, ctx._hostBin)) ? (ctx._hostBin ?? HOST_BIN) : null;
-        const up: [string, string[]] = host ? [host, ["nat", "up", `${c.dir}/nat.json`]] : [`${c.dir}/up.sh`, []];
+        const host = ctx._hostBin ?? HOST_BIN;
+        await requireHost(runner, "nat", HOST_NAT_COMMANDS, host);
         const sd = new Systemd(runner, ctx._unitDir);
         const unit = netUnitName(c.name);
         const t = await installNetTemplate(runner, ctx._unitDir);
-        const d = await sd.writeUnit(`${unit}.d/10-scripts.conf`, renderNetDropIn(c.dir, host));
-        if (t || d) await sd.daemonReload();
+        const d = await sd.writeUnit(`${unit}.d/${NET_DROPIN}`, renderNetDropIn(c.dir, host));
+        // A network from before nox-host: its scripts drop-in and scripts go.
+        const old = await sd.removeUnitPath(`${unit}.d/${OLD_NET_DROPIN}`);
+        if (t || d || old) await sd.daemonReload();
+        for (const f of ["up.sh", "down.sh"]) await Deno.remove(`${c.dir}/${f}`).catch(() => {});
         await sd.systemctl("enable", "--quiet", unit);
         // Never restart a running network's unit: its stop (down) deletes the bridge, which cuts
         // every VM on it off (their taps lose their master). up only adds what's missing, so a
         // changed config (or the unit moving to nox-host) is applied by running it again in place.
         const active = (await runner.run("systemctl", ["is-active", "--quiet", unit], { allowFailure: true })).code === 0;
         if (!active) await sd.systemctl("start", unit);
-        else if (changed || t || d) await runner.run(up[0], up[1]);
+        else if (changed || t || d || old) await runner.run(host, ["nat", "up", `${c.dir}/nat.json`]);
         ctx.logger.info("Network {name}: {bridge} {gw}/{prefix} nat={nat}", {
           name: c.name,
           bridge: c.bridge,
@@ -426,8 +403,9 @@ export const behavior = {
         const st = await sd.show(unit);
         if (st.loadState !== "not-found") {
           await sd.systemctl("disable", "--now", "--quiet", unit);
-        } else if (await pathExists(`${c.dir}/down.sh`)) {
-          await runner.run(`${c.dir}/down.sh`, []);
+        } else if (await pathExists(`${c.dir}/nat.json`)) {
+          await requireHost(runner, "nat", HOST_NAT_COMMANDS, ctx._hostBin ?? HOST_BIN);
+          await runner.run(ctx._hostBin ?? HOST_BIN, ["nat", "down", `${c.dir}/nat.json`]);
         }
         if (await sd.removeUnitPath(`${unit}.d`)) await sd.daemonReload();
         await Deno.remove(c.dir, { recursive: true }).catch(() => {});

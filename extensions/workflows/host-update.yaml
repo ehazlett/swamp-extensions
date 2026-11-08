@@ -2,8 +2,10 @@ id: 98f06932-e5c5-40bb-aba9-7b8673a516c6
 name: host-update
 description: >-
   Refresh a host's nox components (console agent, nox-migrate, nox-agent,
-  nox-bootstrap) from the nox UI it joined through, and record it in its
-  enrollment.
+  nox-host, nox-bootstrap) from the nox UI it joined through, and record it in
+  its enrollment. Then re-apply what runs on it (its rhizome networks, its
+  local NAT network, its VMs' units), so all of it runs with this nox-host:
+  each changes in place, nothing restarts.
 tags:
   domain: host
 inputs:
@@ -33,4 +35,58 @@ jobs:
           methodName: updated
           inputs:
             components: '${{ {"cloudHypervisor": data.latest("host-" + inputs.host, "host").attributes.components.cloudHypervisor.selected, "firmware": data.latest("host-" + inputs.host, "host").attributes.components.firmware.selected, "noxMigrate": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?migration.?version.orValue("none")), "noxBootstrap": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?bootstrap.?version.orValue("none"))} }}'
+  - name: networks
+    dependsOn:
+      - job: update
+        condition: { type: succeeded }
+    steps:
+      - name: rhizome-${{ self.m.attributes.network }}
+        description: The host's part of a rhizome network, with nox-host
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "' + inputs.host + '"') }}
+        target: ${{ inputs.host }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + self.m.attributes.network + "-" + inputs.host }}
+          methodName: apply
+          globalArgs:
+            network: ${{ self.m.attributes.network }}
+            worker: ${{ inputs.host }}
+      - name: nat-${{ self.n.modelName }}
+        description: The host's local NAT network (lan-<host>), with nox-host
+        forEach:
+          item: n
+          in: ${{ data.query('modelType == "@ehazlett/nox/network" && name == "network" && modelName == "lan-' + inputs.host + '"') }}
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ self.n.modelName }}
+          methodName: ensure
+          globalArgs:
+            bridge: ${{ self.n.attributes.bridge }}
+            subnet: ${{ self.n.attributes.subnet }}
+            gateway: ${{ self.n.attributes.gateway }}
+            nat: ${{ self.n.attributes.nat }}
+            nameservers: ${{ self.n.attributes.nameservers }}
+  - name: vms
+    dependsOn:
+      - job: networks
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: reapply-${{ self.vm.attributes.name }}
+        description: Rewrite the VM's unit and launch.json (a running VM keeps running)
+        forEach:
+          item: vm
+          in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
+        target: ${{ inputs.host }}
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ self.vm.attributes.name }}
+          methodName: reapply
 version: 1

@@ -118,7 +118,8 @@ const HostSchema = z.object({
     }).optional().describe("nox-bootstrap, which joined this host and updates or removes its nox components"),
     noxHost: z.object({
       version: z.string().nullable().describe("nox-host's version (null: not installed yet; host update adds it)"),
-    }).optional().describe("nox-host, which applies networks and runs the steps around VMs (behaviors use the generated scripts where it's missing)"),
+      scriptUnits: z.array(z.string()).optional().describe("Units still running the shell scripts from before nox-host (host update moves them to it)"),
+    }).optional().describe("nox-host, which applies networks and runs the steps around VMs"),
     guestAgent: z.object({
       sha256: z.string().nullable().describe("SHA-256 of the host's nox-agent copy (null: none); new and rebooted VMs get this build"),
     }).optional().describe("The in-guest agent (nox-agent) this host gives its VMs"),
@@ -345,6 +346,7 @@ export async function collectHost(
   const bootstrapVersion = bv && bv.code === 0 ? bv.stdout.trim() || "unknown" : null;
   const hv = (await pathExists(HOST_BIN)) ? await runner.run(HOST_BIN, ["version"], { allowFailure: true }) : null;
   const noxHostVersion = hv && hv.code === 0 ? hv.stdout.trim() || "unknown" : null;
+  const scriptUnits = await unitsOnScripts();
   const guestSha = await fileSha256(GUEST_AGENT);
   const fsType = (await runner.run("stat", ["-f", "-c", "%T", statDir])).stdout.trim();
   const df = (await runner.run("df", ["-B1", "--output=size,avail", statDir])).stdout.trim().split("\n").pop()!
@@ -371,7 +373,7 @@ export async function collectHost(
       kvm,
       migration: { version: migrateVersion },
       bootstrap: { version: bootstrapVersion },
-      noxHost: { version: noxHostVersion },
+      noxHost: { version: noxHostVersion, scriptUnits },
       guestAgent: { sha256: guestSha },
       cloudHypervisor: {
         version: chVersion,
@@ -575,9 +577,32 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
 }
 
 /** Host behavior definition. */
+/**
+ * The units on this host still running the shell scripts from before nox-host:
+ * a VM whose drop-in runs run.sh, a NAT network with its scripts drop-in, a
+ * rhizome network whose unit runs up.sh. Host update moves each to nox-host
+ * in place. Exported for tests.
+ */
+export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<string[]> {
+  const out: string[] = [];
+  const read = (p: string) => Deno.readTextFile(p).catch(() => "");
+  try {
+    for await (const e of Deno.readDir(unitDir)) {
+      const vm = e.name.match(/^(nox-vm@.+\.service)\.d$/);
+      if (vm && /^ExecStart=\S*\/run\.sh$/m.test(await read(`${unitDir}/${e.name}/10-launch.conf`))) out.push(vm[1]);
+      const net = e.name.match(/^(nox-net@.+\.service)\.d$/);
+      if (net && /^ExecStart=\S*\/up\.sh$/m.test(await read(`${unitDir}/${e.name}/10-scripts.conf`))) out.push(net[1]);
+      if (/^rhizome-.+\.service$/.test(e.name) && /^ExecStart=\S*\/up\.sh$/m.test(await read(`${unitDir}/${e.name}`))) out.push(e.name);
+    }
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  return out.sort();
+}
+
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.07.3",
+  version: "2026.11.08.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -661,6 +686,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.3",
       description: "bootstrapUpdate runs nox-bootstrap update again when the first replaced nox-bootstrap (so a new component list, e.g. nox-host, applies at once); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.1",
+      description: "Host data reports units still on the old shell scripts (capabilities.noxHost.scriptUnits); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

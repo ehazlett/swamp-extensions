@@ -221,8 +221,6 @@ export interface Plan {
   consoleLog: string;
   seedIso: string;
   command: string[];
-  preStart: string;
-  postStop: string;
   disks: VmData["disks"];
   nics: VmData["nics"];
   cloudInit: CloudInitOptions;
@@ -230,11 +228,7 @@ export interface Plan {
   hash: string;
   chBinary: string;
   firmware: string;
-  /** ExecStop body: ACPI shutdown, then wait for the VMM to exit. Not in `hash` (read at stop time). */
-  gracefulStop: string;
-  /** After-stop body: flush the disk files. Not in `hash`. */
-  afterStop: string;
-  /** The same steps as data, for nox-host. Not in `hash`: the scripts' text above already is. */
+  /** The steps around the VMM (taps, graceful stop, cleanup, disk sync), for nox-host. Not in `hash`: legacyStepText's text stands in for it. */
   launch: LaunchConfig;
   /** The host-selected versions in this plan (null where an override path is used). */
   chVersion: string | null;
@@ -250,6 +244,37 @@ export interface HostSelection {
 async function sha256(s: string): Promise<string> {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The text of the shell steps a VM's unit ran before nox-host (frozen): only
+ * an input to the config hash, never written or run. A VM's hash covers what
+ * its taps are (these strings say it), and it must not change for VMs that
+ * launched with the scripts, or every VM would show "restart required".
+ * Exported for tests.
+ */
+export function legacyStepText(
+  apiSocket: string,
+  vsockSocket: string,
+  nics: { tap: string; bridge: string }[],
+  isolated: Set<string>,
+): { preStart: string; postStop: string } {
+  const preStart = [
+    `rm -f ${apiSocket} ${vsockSocket}`,
+    ...nics.flatMap((n) => [
+      `i=0; while ! ip link show dev ${n.bridge} >/dev/null 2>&1; do i=$((i+1)); if [ "$i" -ge 30 ]; then echo "bridge ${n.bridge} not found" >&2; exit 1; fi; sleep 1; done`,
+      `ip link del dev ${n.tap} 2>/dev/null || true`,
+      `ip tuntap add dev ${n.tap} mode tap`,
+      `ip link set dev ${n.tap} master ${n.bridge}`,
+      ...(isolated.has(n.tap) ? [`bridge link set dev ${n.tap} isolated on`] : []),
+      `ip link set dev ${n.tap} up`,
+    ]),
+  ].join("\n");
+  const postStop = [
+    ...nics.map((n) => `ip link del dev ${n.tap} 2>/dev/null || true`),
+    `rm -f ${apiSocket} ${vsockSocket}`,
+  ].join("\n");
+  return { preStart, postStop };
 }
 
 /** Build the launch plan. Pure apart from hashing; exported for tests. */
@@ -307,21 +332,6 @@ export async function buildPlan(
     "--log-file",
     `${dir}/hypervisor.log`,
   ];
-  const preStart = [
-    `rm -f ${apiSocket} ${vsockSocket}`,
-    ...nics.flatMap((n) => [
-      `i=0; while ! ip link show dev ${n.bridge} >/dev/null 2>&1; do i=$((i+1)); if [ "$i" -ge 30 ]; then echo "bridge ${n.bridge} not found" >&2; exit 1; fi; sleep 1; done`,
-      `ip link del dev ${n.tap} 2>/dev/null || true`,
-      `ip tuntap add dev ${n.tap} mode tap`,
-      `ip link set dev ${n.tap} master ${n.bridge}`,
-      ...(isolated.has(n.tap) ? [`bridge link set dev ${n.tap} isolated on`] : []),
-      `ip link set dev ${n.tap} up`,
-    ]),
-  ].join("\n");
-  const postStop = [
-    ...nics.map((n) => `ip link del dev ${n.tap} 2>/dev/null || true`),
-    `rm -f ${apiSocket} ${vsockSocket}`,
-  ].join("\n");
   const cloudInit: CloudInitOptions = {
     hostname: g.cloudInit.hostname ?? name,
     instanceId,
@@ -340,22 +350,7 @@ export async function buildPlan(
     nameservers: n.nameservers,
     mtu: n.mtu,
   }));
-  const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
-  const chRemote = g.chBinary ? g.chBinary.replace(/[^/]+$/, "ch-remote") : chPaths(sel.ch).remote;
-  // A stop from systemd (host shutdown, systemctl stop) asks the guest first, so it can sync and
-  // unmount; only a guest that ignores it is signalled when this returns.
-  const gracefulStop = [
-    `[ -n "\${MAINPID:-}" ] || exit 0`,
-    `[ -S ${q(apiSocket)} ] && ${q(chRemote)} --api-socket ${q(apiSocket)} power-button 2>/dev/null || exit 0`,
-    `i=0`,
-    // Press again every 8s: a guest still booting may not handle ACPI yet.
-    `while kill -0 "$MAINPID" 2>/dev/null && [ "$i" -lt ${g.stopTimeoutSeconds} ]; do`,
-    `  sleep 1; i=$((i + 1))`,
-    `  [ $((i % 8)) -eq 0 ] && ${q(chRemote)} --api-socket ${q(apiSocket)} power-button 2>/dev/null`,
-    `done`,
-  ].join("\n");
-  // Whatever the VMM wrote reaches stable storage, however it stopped.
-  const afterStop = disks.length ? `sync ${disks.map((d) => q(d.path)).join(" ")} 2>/dev/null || sync` : "sync";
+  const { preStart, postStop } = legacyStepText(apiSocket, vsockSocket, nics, isolated);
   const hash = await sha256(JSON.stringify({
     command,
     preStart,
@@ -375,8 +370,6 @@ export async function buildPlan(
     consoleLog,
     seedIso,
     command,
-    preStart,
-    postStop,
     disks,
     nics,
     cloudInit,
@@ -384,8 +377,6 @@ export async function buildPlan(
     hash,
     chBinary,
     firmware,
-    gracefulStop,
-    afterStop,
     launch: {
       apiSocket,
       vsockSocket,
@@ -487,7 +478,8 @@ async function observe(
     memoryMb: cfg?.memoryMb ?? g.memoryMb,
     vmDir: dir,
     apiSocket: `${dir}/api.sock`,
-    vsockSocket: (await readText(`${dir}/run.sh`))?.includes("--vsock") ? `${dir}/vsock.sock` : null,
+    // The command the VM launches with (launch.json; run.sh before nox-host) says if it has nox-agent's vsock.
+    vsockSocket: ((await readText(`${dir}/launch.json`)) ?? (await readText(`${dir}/run.sh`)))?.includes("--vsock") ? `${dir}/vsock.sock` : null,
     consoleLog: `${dir}/console.log`,
     disks: cfg?.disks ?? [],
     nics,
@@ -592,6 +584,11 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
   if (prevHash !== plan.hash || !(await pathExists(plan.seedIso))) {
     const agent = (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null;
     if (!agent) ctx.logger.warning("No nox-agent on this host ({path}); {name} won't have it. Install the console agent from the host page.", { path: GUEST_AGENT, name });
+    // The first-boot snippet runs `nox-agent install`; an older build lacks it and the VM would boot
+    // without its agent. The host shares the guest's architecture, so the build answers here.
+    if (agent && (await runner.run(agent, ["install", "-check"], { allowFailure: true })).code !== 0) {
+      throw new Error(`this host's nox-agent (${agent}) predates \`nox-agent install\`; update the host's nox components first (Rolling Update)`);
+    }
     await buildSeedIso(runner, `${dir}/cloud-init`, plan.seedIso, plan.cloudInit, plan.guestNics, agent);
   }
   await writeIfChanged(
@@ -621,10 +618,6 @@ async function applyConfig(ctx: Ctx, mintKey = false): Promise<{ data: VmData; n
     name,
     workDir: dir,
     command: plan.command,
-    preStart: plan.preStart,
-    postStop: plan.postStop,
-    gracefulStop: plan.gracefulStop,
-    afterStop: plan.afterStop,
     launch: plan.launch,
     autostart: g.autostart,
     // The graceful stop waits up to stopTimeoutSeconds; leave room for the signal after it.
@@ -1430,7 +1423,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.07.2",
+  version: "2026.11.08.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1507,6 +1500,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.2",
       description: "Where nox-host can run VMs (nox-host caps), the unit's steps call it with launch.json instead of the generated scripts; arguments and the config hash unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.1",
+      description: "nox-host only: a VM's unit always calls nox-host with launch.json (create, update and reapply need it and remove the old step scripts; a running VM's unit switches in place); arguments and the config hash unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -1,6 +1,6 @@
 /**
  * Boot persistence for networks: a oneshot template unit `nox-net@.service`
- * plus a per-network drop-in that runs the generated up/down scripts.
+ * plus a per-network drop-in that runs `nox-host nat up|down`.
  *
  * @module
  */
@@ -30,15 +30,16 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 `;
 
-/** Per-network drop-in: `nox-host nat up|down` with nat.json when `hostBin` is given, else the scripts. */
-export function renderNetDropIn(dir: string, hostBin?: string | null): string {
-  const [start, stop] = hostBin
-    ? [`${hostBin} nat up ${dir}/nat.json`, `${hostBin} nat down ${dir}/nat.json`]
-    : [`${dir}/up.sh`, `${dir}/down.sh`];
+/** The per-network drop-in's file (an older one, 10-scripts.conf, ran up.sh/down.sh). */
+export const NET_DROPIN = "10-nox-host.conf";
+export const OLD_NET_DROPIN = "10-scripts.conf";
+
+/** Per-network drop-in: `nox-host nat up|down` with nat.json. */
+export function renderNetDropIn(dir: string, hostBin: string): string {
   return `# Managed by @ehazlett/nox — do not edit.
 [Service]
-ExecStart=${start}
-ExecStop=${stop}
+ExecStart=${hostBin} nat up ${dir}/nat.json
+ExecStop=${hostBin} nat down ${dir}/nat.json
 `;
 }
 

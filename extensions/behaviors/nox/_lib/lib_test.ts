@@ -3,7 +3,7 @@ import { allocateIp, defaultGateway, inSubnet, intToIp, ipToInt, macFor, parseCi
 import { renderMetaData, renderNetworkConfig, renderUserData, TRIM_SETUP } from "./cloudinit.ts";
 import { ChClient, type ChTransport, parseHttpResponse } from "./chapi.ts";
 import { parseShow } from "./systemd.ts";
-import { renderDropIn, renderRunScript, unitName } from "./supervisor/systemd.ts";
+import { renderDropIn, unitName } from "./supervisor/systemd.ts";
 import { createBlank, grow, usage } from "./disk.ts";
 import { shQuote } from "./exec.ts";
 
@@ -97,15 +97,11 @@ Deno.test("systemd: parseShow and unit rendering", () => {
     name: "web01",
     workDir: "/var/lib/nox/vms/web01",
     command: [],
-    preStart: "",
-    postStop: "",
+    launch: { apiSocket: "/a", vsockSocket: "/v", nics: [], disks: [], stopTimeoutSeconds: 30 },
     autostart: true,
     stopTimeoutSeconds: 30,
-  });
-  assert(d.includes("ExecStart=/var/lib/nox/vms/web01/run.sh"));
-  const run = renderRunScript(["cloud-hypervisor", "--cpus", "boot=2", "it's"]);
-  assert(run.includes("exec cloud-hypervisor"));
-  assert(run.includes(`'it'\\''s'`));
+  }, "/opt/nox/nox-host/nox-host");
+  assert(d.includes("ExecStart=/opt/nox/nox-host/nox-host vm run /var/lib/nox/vms/web01/launch.json"));
 });
 
 Deno.test("exec: shQuote", () => {

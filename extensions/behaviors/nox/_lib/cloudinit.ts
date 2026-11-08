@@ -45,8 +45,9 @@ export interface CloudInitOptions {
 /**
  * First-boot install of nox-agent. The binary rides on the seed ISO as a
  * plain file (not in user-data, so a new agent build doesn't change the VM's
- * config); this copies it in and starts it under systemd or OpenRC. A seed
- * without the file (the host had no agent) installs nothing. Exported for tests.
+ * config); this copies it in and runs `nox-agent install`, which sets up its
+ * service (systemd or OpenRC) and starts it. A seed without the file (the host
+ * had no agent) installs nothing. Exported for tests.
  */
 export const NOX_AGENT_SETUP = `set -u
 dev=$(blkid -L cidata 2>/dev/null || blkid -L CIDATA 2>/dev/null || findfs LABEL=cidata 2>/dev/null || true)
@@ -61,71 +62,7 @@ if mount -o ro "$dev" "$m" 2>/dev/null; then
 fi
 rmdir "$m"
 [ -x /usr/local/bin/nox-agent ] || exit 0
-mkdir -p /usr/local/lib/nox-agent /var/lib/nox-agent
-chmod 0700 /var/lib/nox-agent
-cat > /usr/local/lib/nox-agent/start <<'LAUNCH'
-#!/bin/sh
-# nox-agent launcher (managed by nox). Applies an update the host staged, keeps
-# the previous binary, and puts it back if the update fails to start 3 times
-# (nox-agent clears the trial once it has run for 30 s).
-B=/usr/local/bin/nox-agent
-D=/var/lib/nox-agent
-mkdir -p "$D"
-if [ -f "$D/staged" ] && [ -f "$D/staged.sha256" ]; then
-  if [ "$(sha256sum "$D/staged" | cut -d' ' -f1)" = "$(cat "$D/staged.sha256")" ]; then
-    cp -p "$B" "$D/prev" 2>/dev/null
-    chmod 0755 "$D/staged" && mv -f "$D/staged" "$B" && echo 0 > "$D/trial"
-    echo "nox-agent: applied staged update" >&2
-  fi
-  rm -f "$D/staged" "$D/staged.sha256"
-fi
-if [ -f "$D/trial" ]; then
-  n=$(( $(cat "$D/trial" 2>/dev/null || echo 0) + 1 ))
-  echo "$n" > "$D/trial"
-  if [ "$n" -gt 3 ] && [ -f "$D/prev" ]; then
-    sha256sum "$B" | cut -d' ' -f1 > "$D/rejected"
-    mv -f "$D/prev" "$B" && rm -f "$D/trial"
-    echo "nox-agent: the update failed to start 3 times; rolled back" >&2
-  fi
-fi
-exec "$B" serve
-LAUNCH
-chmod 0755 /usr/local/lib/nox-agent/start
-modprobe vmw_vsock_virtio_transport 2>/dev/null || true
-if command -v systemctl >/dev/null 2>&1; then
-  cat > /etc/systemd/system/nox-agent.service <<'UNIT'
-[Unit]
-Description=nox agent (host access over vsock)
-After=local-fs.target
-StartLimitIntervalSec=0
-
-[Service]
-ExecStart=/usr/local/lib/nox-agent/start
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload
-  systemctl enable --now nox-agent.service
-elif command -v rc-update >/dev/null 2>&1; then
-  cat > /etc/init.d/nox-agent <<'RC'
-#!/sbin/openrc-run
-name="nox-agent"
-description="nox agent (host access over vsock)"
-command=/usr/local/lib/nox-agent/start
-supervisor=supervise-daemon
-respawn_delay=2
-respawn_max=0
-output_log=/var/log/nox-agent.log
-error_log=/var/log/nox-agent.log
-depend() { need localmount; }
-RC
-  chmod 0755 /etc/init.d/nox-agent
-  rc-update add nox-agent default
-  rc-service nox-agent start
-fi`;
+exec /usr/local/bin/nox-agent install`;
 
 /**
  * Write /etc/resolv.conf when the guest has none. netplan-style nameservers in

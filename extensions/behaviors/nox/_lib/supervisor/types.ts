@@ -28,27 +28,15 @@ export type SupervisorHandle = z.infer<typeof SupervisorHandleSchema>;
 export interface LaunchSpec {
   /** Instance name (VM name). */
   name: string;
-  /** Working directory; launch scripts are written here. */
+  /** Working directory; launch.json is written here. */
   workDir: string;
   /** argv; argv[0] is the binary. */
   command: string[];
-  /** Shell script body run (as root) before the process starts. */
-  preStart: string;
-  /** Shell script body run after the process exits (always). */
-  postStop: string;
   /**
-   * Shell script body run to stop the process gracefully before it is
-   * signalled (e.g. ACPI shutdown, then wait). $MAINPID is the process.
+   * The steps around the process, as data for nox-host (`nox-host vm
+   * prestart|run|stop|poststop|afterstop` reads them from launch.json).
    */
-  gracefulStop?: string;
-  /** Shell script body run after postStop (e.g. flush the VM's disk files). */
-  afterStop?: string;
-  /**
-   * The same steps as data, for nox-host (`nox-host vm …` reads them from
-   * launch.json in workDir). Where nox-host can run VMs the unit calls it;
-   * elsewhere the shell script bodies above are used.
-   */
-  launch?: LaunchConfig;
+  launch: LaunchConfig;
   /** Start automatically at host boot. */
   autostart: boolean;
   /** Seconds the supervisor waits after SIGTERM before SIGKILL. */
@@ -100,9 +88,9 @@ export interface Supervisor {
   prepare(spec: LaunchSpec): Promise<SupervisorHandle>;
   /** Start the process. No-op when already running. */
   start(h: SupervisorHandle): Promise<void>;
-  /** Stop the process: gracefulStop, then SIGTERM, then SIGKILL after the configured timeout. */
+  /** Stop the process: a graceful stop (nox-host vm stop), then SIGTERM, then SIGKILL after the configured timeout. */
   stop(h: SupervisorHandle): Promise<void>;
-  /** Stop the process now, skipping gracefulStop (SIGTERM, then SIGKILL after a few seconds). */
+  /** Stop the process now, skipping the graceful stop (SIGTERM, then SIGKILL after a few seconds). */
   kill(h: SupervisorHandle): Promise<void>;
   /** Current status. */
   status(h: SupervisorHandle): Promise<ProcessStatus>;
