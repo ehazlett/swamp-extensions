@@ -36,6 +36,8 @@ jobs:
           inputs:
             components: '${{ {"cloudHypervisor": data.latest("host-" + inputs.host, "host").attributes.components.cloudHypervisor.selected, "firmware": data.latest("host-" + inputs.host, "host").attributes.components.firmware.selected, "noxMigrate": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?migration.?version.orValue("none")), "noxBootstrap": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?bootstrap.?version.orValue("none"))} }}'
   - name: networks
+    # One at a time: every step runs on the same worker, and on a busy host each takes a while.
+    concurrency: 1
     dependsOn:
       - job: update
         condition: { type: succeeded }
@@ -46,7 +48,8 @@ jobs:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "' + inputs.host + '"') }}
         target: ${{ inputs.host }}
-        queueTimeout: 120
+        queueTimeout: 600
+        concurrency: 1
         task:
           type: behavior
           behaviorType: "@ehazlett/rhizome/member"
@@ -61,6 +64,8 @@ jobs:
           item: n
           in: ${{ data.query('modelType == "@ehazlett/nox/network" && name == "network" && modelName == "lan-' + inputs.host + '"') }}
         target: ${{ inputs.host }}
+        queueTimeout: 600
+        concurrency: 1
         task:
           type: behavior
           behaviorType: "@ehazlett/nox/network"
@@ -73,6 +78,7 @@ jobs:
             nat: ${{ self.n.attributes.nat }}
             nameservers: ${{ self.n.attributes.nameservers }}
   - name: vms
+    concurrency: 1
     dependsOn:
       - job: networks
         condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
@@ -83,6 +89,8 @@ jobs:
           item: vm
           in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
         target: ${{ inputs.host }}
+        queueTimeout: 600
+        concurrency: 1
         allowFailure: true
         task:
           type: behavior
