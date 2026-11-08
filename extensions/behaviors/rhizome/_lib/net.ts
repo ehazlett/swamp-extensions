@@ -74,7 +74,7 @@ export const networkBehavior = (net: string) => `rhizome-${net}`;
 /** A member's behavior name (one per network × host). */
 export const memberBehavior = (net: string, worker: string) => `rhizome-${net}-${worker}`;
 
-/** Where a member host keeps the network's files (scripts, WireGuard config, firewall); root-only. */
+/** Where a member host keeps the network's files (network.json, firewall, DNS); root-only. */
 export function netDir(stateDir: string, net: string): string {
   return `${stateDir.replace(/\/+$/, "")}/${net}`;
 }
@@ -111,21 +111,6 @@ export interface Peer {
 }
 
 /**
- * WireGuard config without the private key (the up script adds it from the key
- * file in a root-only temp file and applies the whole thing with `wg syncconf`,
- * which keeps live sessions). Starts inside the [Interface] section.
- */
-export function renderWgConf(port: number, peers: Peer[]): string {
-  const lines = [`ListenPort = ${port}`, ""];
-  for (const p of [...peers].sort((a, b) => a.worker.localeCompare(b.worker))) {
-    lines.push(`# ${p.worker}`, "[Peer]", `PublicKey = ${p.publicKey}`, `Endpoint = ${p.endpoint}`);
-    if (p.ips.length) lines.push(`AllowedIPs = ${[...p.ips].sort().map((ip) => `${ip}/32`).join(", ")}`);
-    lines.push("PersistentKeepalive = 25", "");
-  }
-  return lines.join("\n");
-}
-
-/**
  * The firewall: traffic toward the network's VMs is dropped unless it's a
  * reply (rules from tags come later, ahead of the drop); VMs reach the
  * outside only when `internet` is on, NAT'd through this host. The host's own
@@ -153,51 +138,9 @@ ${cfg.internet ? `    ip saddr ${cfg.subnet} ip daddr != ${cfg.subnet} masquerad
 `;
 }
 
-/** The up script: idempotent, run by `apply` and by the boot unit. */
-export function renderUp(cfg: NetConfig, dir: string, gwMac: string, localIps: string[], edgeIp: string | null = null): string {
-  const br = bridgeOf(cfg.name), wg = wgOf(cfg.name), gw = gatewayOf(cfg.subnet);
-  const keep = localIps.map((ip) => `${ip}/32`).join(" ");
-  // With an edge address, this host's own connections into the network come from it, so replies find their way back here.
-  const src = edgeIp ? ` src ${edgeIp}` : "";
-  return `#!/bin/sh
-# Managed by @ehazlett/rhizome — do not edit. Network ${cfg.name}.
-set -eu
-# Firewall first: default-deny is in place before the bridge exists, so no VM can attach without it.
-nft -f ${dir}/fw.nft
-sysctl -qw net.ipv4.ip_forward=1
-ip link show dev ${br} >/dev/null 2>&1 || ip link add name ${br} type bridge
-ip link set dev ${br} address ${gwMac}
-ip addr replace ${gw}/32 dev ${br}
-# This host's edge address, if it has one (other members route it here); drop any other.
-edge="${edgeIp ?? ""}"
-for a in $(ip -4 -o addr show dev ${br} | awk '{print $4}'); do
-  case "$a" in ${gw}/32) ;; "$edge/32") ;; *) ip addr del "$a" dev ${br} ;; esac
-done
-[ -z "$edge" ] || ip addr replace "$edge/32" dev ${br}
-sysctl -qw net.ipv4.conf.${br}.proxy_arp=1 net.ipv4.conf.${br}.proxy_arp_pvlan=1
-ip link set dev ${br} up
-ip link show dev ${wg} >/dev/null 2>&1 || ip link add dev ${wg} type wireguard
-# Under /etc/wireguard: distros with an AppArmor profile for wg (e.g. Ubuntu 26.04) only let it read there.
-install -d -m 0700 /etc/wireguard
-conf=$(mktemp /etc/wireguard/.rhizome-${cfg.name}.XXXXXX)
-trap 'rm -f "$conf"' EXIT
-{ printf '[Interface]\nPrivateKey = %s\n' "$(cat ${keyPath(cfg.name)})"; cat ${dir}/wg.conf; } > "$conf"
-wg syncconf ${wg} "$conf"
-ip link set dev ${wg} mtu ${cfg.mtu} up
-ip route replace ${cfg.subnet} dev ${wg}${src}
-# This host's VMs: /32s on the bridge (more specific than the subnet route into WireGuard).
-keep="${keep}"
-for r in $(ip -4 route show dev ${br} proto static | awk '{print $1}'); do
-  case " $keep " in *" $r "*) ;; *) ip route del "$r" dev ${br} proto static ;; esac
-done
-for r in $keep; do ip route replace "$r" dev ${br} proto static${src}; done
-`;
-}
-
 /**
- * network.json: what `nox-host net up|down|check` applies, the same as the up
- * script (the peers as data instead of wg.conf; the private key stays in its
- * file).
+ * network.json: what `nox-host net up|down|check` applies (the private key
+ * stays in its file).
  */
 export function renderNetJson(cfg: NetConfig, dir: string, gwMac: string, localIps: string[], edgeIp: string | null, peers: Peer[]): string {
   return JSON.stringify({
@@ -225,21 +168,8 @@ export function renderNetJson(cfg: NetConfig, dir: string, gwMac: string, localI
   }, null, 2) + "\n";
 }
 
-/** The down script (leave): remove everything the up script made. */
-export function renderDown(cfg: NetConfig): string {
-  return `#!/bin/sh
-# Managed by @ehazlett/rhizome — do not edit.
-nft delete table inet ${tableOf(cfg.name)} 2>/dev/null || true
-ip link del dev ${wgOf(cfg.name)} 2>/dev/null || true
-ip link del dev ${bridgeOf(cfg.name)} 2>/dev/null || true
-`;
-}
-
-/**
- * systemd unit that brings the network up at boot (before VMs start): with
- * nox-host when `hostBin` is given, else the up script.
- */
-export function renderUnit(net: string, dir: string, hostBin?: string | null): string {
+/** systemd unit that brings the network up at boot (before VMs start) with nox-host. */
+export function renderUnit(net: string, dir: string, hostBin: string): string {
   return `# Managed by @ehazlett/rhizome — do not edit.
 [Unit]
 Description=rhizome network ${net}
@@ -250,7 +180,7 @@ Before=multi-user.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=${hostBin ? `${hostBin} net up ${dir}/network.json` : `${dir}/up.sh`}
+ExecStart=${hostBin} net up ${dir}/network.json
 
 [Install]
 WantedBy=multi-user.target

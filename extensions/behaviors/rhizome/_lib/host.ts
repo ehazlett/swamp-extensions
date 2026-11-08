@@ -7,10 +7,7 @@
 import { z } from "npm:zod@4";
 import { commandExists, pathExists, type Runner } from "./exec.ts";
 
-/**
- * nox-host, where a nox host has it: it applies a network from network.json
- * (`nox-host net up|down|check`) instead of the generated scripts.
- */
+/** nox-host: it applies a network from network.json (`nox-host net up|down|check`). */
 export const HOST_BIN = "/opt/nox/nox-host/nox-host";
 
 /** Does this host's nox-host offer `net up|down|check` (`nox-host caps`)? */
@@ -23,6 +20,13 @@ export async function hostRunsNets(runner: Runner, bin = HOST_BIN): Promise<bool
     return ["up", "down", "check"].every((c) => net.includes(c));
   } catch {
     return false;
+  }
+}
+
+/** Refuse to go on without a nox-host that can apply networks. */
+export async function requireHostNets(runner: Runner, bin = HOST_BIN): Promise<void> {
+  if (!(await hostRunsNets(runner, bin))) {
+    throw new Error(`${bin} is missing here or too old to apply networks; update this host's nox components first (Rolling Update)`);
   }
 }
 

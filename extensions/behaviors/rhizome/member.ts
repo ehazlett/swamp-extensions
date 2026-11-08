@@ -24,17 +24,14 @@ import {
   type Peer,
   renderDnsmasq,
   renderDnsUnit,
-  renderDown,
   renderFirewall,
   renderHosts,
   renderUnit,
   renderNetJson,
-  renderUp,
-  renderWgConf,
   unitOf,
   wgOf,
 } from "./_lib/net.ts";
-import { AbsPath, ensurePackages, HOST_BIN, hostRunsNets, requireLinuxRoot } from "./_lib/host.ts";
+import { AbsPath, ensurePackages, HOST_BIN, requireHostNets, requireLinuxRoot } from "./_lib/host.ts";
 import { Systemd } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
 import { compileRules, type Rule } from "./_lib/rules.ts";
@@ -68,9 +65,9 @@ const MemberSchema = z.object({
   /** This host's resolver for the network is running. */
   dns: z.boolean(),
   appliedAt: z.string(),
-  /** What applies the network here: nox-host (network.json) or the generated scripts. */
+  /** What applies the network here: nox-host (network.json); "scripts" only in data from before 2026.11.08.2. */
   appliedBy: z.enum(["nox-host", "scripts"]).optional(),
-  /** On scripts with nox-host present: what `nox-host net check` would still change (why it hasn't switched). */
+  /** Data from before 2026.11.08.2 only: what `nox-host net check` would still have changed then. */
   hostCheck: z.array(z.string()).optional(),
   /** When up/dns/handshake ages were last read (apply or sync); a handshake happened checkedAt − age. */
   checkedAt: z.string().optional(),
@@ -142,13 +139,22 @@ async function underlayAddress(runner: Runner, given: string | null | undefined)
 
 /**
  * Another rhizome network on this host already listening on `port`, or null.
- * Reads the other networks' WireGuard configs under `stateDir`. Exported for tests.
+ * Reads the other networks' network.json under `stateDir` (or the wg.conf an
+ * apply before nox-host left). Exported for tests.
  */
 export async function portTakenBy(stateDir: string, net: string, port: number): Promise<string | null> {
   try {
     for await (const e of Deno.readDir(stateDir)) {
       if (!e.isDirectory || e.name === net) continue;
-      const conf = await Deno.readTextFile(`${netDir(stateDir, e.name)}/wg.conf`).catch(() => "");
+      const dir = netDir(stateDir, e.name);
+      const json = await Deno.readTextFile(`${dir}/network.json`).catch(() => null);
+      if (json !== null) {
+        try {
+          if ((JSON.parse(json) as { listenPort?: number }).listenPort === port) return e.name;
+        } catch { /* a broken file isn't a listener */ }
+        continue;
+      }
+      const conf = await Deno.readTextFile(`${dir}/wg.conf`).catch(() => "");
       if (new RegExp(`^ListenPort\\s*=\\s*${port}\\s*$`, "m").test(conf)) return e.name;
     }
   } catch (e) {
@@ -217,15 +223,12 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     endpoint: withPort(m.endpoint, cfg.port),
     ips: leases.filter((l) => l.host === m.worker).map((l) => l.ip),
   }));
-  await writeFileAtomic(`${dir}/wg.conf`, renderWgConf(cfg.port, peers), 0o600);
   const compiled = compileRules(await rulesOf(ctx), leases, cfg.subnet);
   await writeFileAtomic(`${dir}/fw.nft`, renderFirewall(cfg, compiled.rules, compiled.sets), 0o600);
   const gwMac = await gatewayMac(g.network);
-  await writeFileAtomic(`${dir}/up.sh`, renderUp(cfg, dir, gwMac, local, edgeIp), 0o755);
-  await writeFileAtomic(`${dir}/down.sh`, renderDown(cfg), 0o755);
   await writeFileAtomic(`${dir}/network.json`, renderNetJson(cfg, dir, gwMac, local, edgeIp, peers), 0o600);
   const sd = new Systemd(runner);
-  const { appliedBy, hostCheck } = await bringUp(ctx, runner, sd, dir);
+  await bringUp(ctx, runner, sd, dir);
   const dns = await applyDns(runner, sd, { ...cfg, dns: cfg.dns ?? true }, leases);
 
   const ages = parseWgDump((await runner.run("wg", ["show", wgOf(g.network), "dump"], { allowFailure: true })).stdout);
@@ -241,8 +244,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     up: true,
     dns,
     appliedAt: new Date().toISOString(),
-    appliedBy,
-    ...(hostCheck ? { hostCheck } : {}),
+    appliedBy: "nox-host",
     checkedAt: new Date().toISOString(),
   };
   ctx.logger.info("{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s){edge}", {
@@ -256,49 +258,22 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   return member;
 }
 
-/** Does the network's unit already run nox-host? */
-async function unitUsesHost(sd: Systemd, net: string): Promise<boolean> {
-  const text = await Deno.readTextFile(`${sd.unitDir}/${unitOf(net)}`).catch(() => "");
-  return /^ExecStart=\S*nox-host net up /m.test(text);
-}
+/** The files an apply before nox-host wrote (nox-host doesn't use them). */
+const SCRIPT_FILES = ["up.sh", "down.sh", "wg.conf"];
 
 /**
- * Bring the network up with what this host has. A unit already on nox-host
- * runs `nox-host net up`. On scripts, the up script runs as before; then, where
- * nox-host can apply networks, `nox-host net check` must find nothing more to
- * change (it sees the host as the scripts left it) before the unit switches to
- * it. Otherwise the unit stays on scripts and the differences are recorded.
+ * Bring the network up with nox-host: the unit runs `nox-host net up` at boot,
+ * and apply runs it now. A network the scripts set up switches here: nox-host
+ * changes only what differs, and the scripts' files go.
  */
-async function bringUp(ctx: Ctx, runner: Runner, sd: Systemd, dir: string): Promise<{ appliedBy: "nox-host" | "scripts"; hostCheck?: string[] }> {
+async function bringUp(ctx: Ctx, runner: Runner, sd: Systemd, dir: string): Promise<void> {
   const net = ctx.globalArgs.network, unit = unitOf(net);
   const bin = ctx._hostBin ?? HOST_BIN;
-  const can = await hostRunsNets(runner, bin);
-  const enable = async (hostBin: string | null) => {
-    if (await sd.writeUnit(unit, renderUnit(net, dir, hostBin))) await sd.daemonReload();
-    await sd.systemctl("enable", unit).catch(() => {});
-  };
-  if (can && (await unitUsesHost(sd, net))) {
-    await enable(bin);
-    await runner.run(bin, ["net", "up", `${dir}/network.json`]);
-    return { appliedBy: "nox-host" };
-  }
-  await enable(null);
-  await runner.run(`${dir}/up.sh`, []);
-  if (!can) return { appliedBy: "scripts" };
-  const r = await runner.run(bin, ["net", "check", `${dir}/network.json`], { allowFailure: true });
-  let changes: string[];
-  try {
-    changes = r.code === 0 ? (JSON.parse(r.stdout) as { changes: string[] }).changes : [`check failed: ${(r.stderr || r.stdout).trim()}`];
-  } catch {
-    changes = [`check printed ${r.stdout.trim().slice(0, 200)}`];
-  }
-  if (changes.length) {
-    ctx.logger.warning("{net}: staying on the scripts; nox-host would still change: {changes}", { net, changes: changes.join("; ") });
-    return { appliedBy: "scripts", hostCheck: changes };
-  }
-  await enable(bin);
-  ctx.logger.info("{net}: nox-host checked the network the scripts set up (nothing to change); the unit now runs nox-host", { net });
-  return { appliedBy: "nox-host" };
+  await requireHostNets(runner, bin);
+  if (await sd.writeUnit(unit, renderUnit(net, dir, bin))) await sd.daemonReload();
+  await sd.systemctl("enable", unit).catch(() => {});
+  await runner.run(bin, ["net", "up", `${dir}/network.json`]);
+  for (const f of SCRIPT_FILES) await Deno.remove(`${dir}/${f}`).catch(() => {});
 }
 
 /**
@@ -342,7 +317,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.08.1",
+  version: "2026.11.08.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -384,6 +359,11 @@ export const behavior = {
       description: "join without an address keeps the member's address from before (detects one only on a first join); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.08.2",
+      description: "nox-host only: join, apply and leave need it (no up.sh, down.sh or wg.conf; apply removes them and switches a scripts unit to nox-host); appliedBy is always nox-host; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -407,6 +387,8 @@ export const behavior = {
           throw new Error(`name the behavior rhizome-${g.network}-${g.worker} (got ${ctx.definition.name})`);
         }
         const cfg = await networkConfig(ctx);
+        // Before anything is published: without nox-host, nothing here could bring the network up.
+        await requireHostNets(runner, ctx._hostBin ?? HOST_BIN);
         await requireFreePort(runner, g, cfg.port);
         const pkgs = await ensurePackages(runner, ["wg", "bridge", "nft"]);
         if (pkgs.length) ctx.logger.info("Installed {pkgs}", { pkgs: pkgs.join(" ") });
@@ -475,17 +457,18 @@ export const behavior = {
         await sd.systemctl("disable", "--now", dnsUnitOf(g.network)).catch(() => {});
         if (await sd.removeUnitPath(dnsUnitOf(g.network))) await sd.daemonReload();
         await Deno.remove(dnsDir(g.network), { recursive: true }).catch(() => {});
-        const viaHost = (await unitUsesHost(sd, g.network)) && (await pathExists(`${dir}/network.json`));
+        const bin = ctx._hostBin ?? HOST_BIN;
+        await requireHostNets(runner, bin);
         await sd.systemctl("disable", unitOf(g.network)).catch(() => {});
         if (await sd.removeUnitPath(unitOf(g.network))) await sd.daemonReload();
-        const bin = ctx._hostBin ?? HOST_BIN;
-        if (viaHost && (await hostRunsNets(runner, bin))) {
-          await runner.run(bin, ["net", "down", `${dir}/network.json`], { allowFailure: true });
-        } else {
+        // network.json names what to remove; one that's missing (or a network whose config is gone)
+        // is rendered from the names alone.
+        if (!(await pathExists(`${dir}/network.json`))) {
           const cfg = await networkConfig(ctx).catch(() => null);
-          if (cfg) await writeIfChanged(`${dir}/down.sh`, renderDown(cfg), 0o755);
-          if (await pathExists(`${dir}/down.sh`)) await runner.run(`${dir}/down.sh`, [], { allowFailure: true });
+          if (cfg) await writeFileAtomic(`${dir}/network.json`, renderNetJson(cfg, dir, await gatewayMac(g.network), [], null, []), 0o600);
         }
+        if (await pathExists(`${dir}/network.json`)) await runner.run(bin, ["net", "down", `${dir}/network.json`], { allowFailure: true });
+        else ctx.logger.warning("{net}: no network.json or network config here; its links and firewall table may remain", { net: g.network });
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await Deno.remove(keyPath(g.network)).catch(() => {});
         await ctx.deleteResource("member");

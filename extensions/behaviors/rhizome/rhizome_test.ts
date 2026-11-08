@@ -11,8 +11,7 @@ import {
   renderDnsUnit,
   renderFirewall,
   renderHosts,
-  renderUp,
-  renderWgConf,
+  renderNetJson,
 } from "./_lib/net.ts";
 import { checkRules, compileRules, parsePorts } from "./_lib/rules.ts";
 import { parseWgDump, portTakenBy, requireFreePort, withPort } from "./member.ts";
@@ -42,18 +41,6 @@ Deno.test("subnets", () => {
   assertThrows(() => checkSubnet("10.250.0.5/16"), Error, "network address");
 });
 
-Deno.test("wireguard peers carry their attachments as /32s, no private key", () => {
-  const c = renderWgConf(51820, [
-    { worker: "b", publicKey: "PB", endpoint: "10.89.1.3:51820", ips: ["10.250.0.20", "10.250.0.9"] },
-    { worker: "a", publicKey: "PA", endpoint: "10.89.1.2:51820", ips: [] },
-  ]);
-  assert(c.startsWith("ListenPort = 51820"));
-  assert(!/PrivateKey/.test(c));
-  assert(c.indexOf("PA") < c.indexOf("PB"), "peers in a stable order");
-  assert(c.includes("AllowedIPs = 10.250.0.20/32, 10.250.0.9/32"));
-  assert(!c.split("# a")[1].split("# b")[0].includes("AllowedIPs"), "a peer with nothing attached gets no allowed-ips");
-});
-
 Deno.test("firewall denies traffic to attachments by default; internet toggles NAT", () => {
   const on = renderFirewall(NET);
   assert(on.includes('oifname "rz-lab" ip daddr 10.250.0.0/16 ct state established,related accept'));
@@ -62,18 +49,6 @@ Deno.test("firewall denies traffic to attachments by default; internet toggles N
   assert(on.includes("delete table inet rhizome_lab"), "replaced atomically");
   const off = renderFirewall({ ...NET, internet: false });
   assert(!off.includes("masquerade") && off.includes('counter drop comment "internet off"'));
-});
-
-Deno.test("up script: firewall first, anycast gateway, proxy ARP, local /32s", () => {
-  const up = renderUp(NET, "/var/lib/rhizome/lab", "02:aa:bb:cc:dd:ee", ["10.250.0.11"]);
-  assert(up.indexOf("nft -f") < up.indexOf("ip link add name rz-lab"), "the firewall loads before the bridge exists");
-  assert(up.includes("ip addr replace 10.250.0.1/32 dev rz-lab"));
-  assert(up.includes("ip link set dev rz-lab address 02:aa:bb:cc:dd:ee"));
-  assert(up.includes("proxy_arp=1") && up.includes("proxy_arp_pvlan=1"));
-  assert(up.includes("ip route replace 10.250.0.0/16 dev rzw-lab"));
-  assert(up.includes('keep="10.250.0.11/32"'));
-  assert(up.includes("wg syncconf rzw-lab") && up.includes("/etc/rhizome/wg/lab.key"));
-  assert(up.includes("mktemp /etc/wireguard/.rhizome-lab."), "wg's AppArmor profile only allows /etc/wireguard");
 });
 
 Deno.test("wg dump handshake ages", () => {
@@ -141,10 +116,14 @@ Deno.test("join refuses a WireGuard port another network on the host listens on"
   try {
     assertEquals(await portTakenBy(`${dir}/missing`, "edge", 51820), null);
     await Deno.mkdir(`${dir}/lab`);
-    await Deno.writeTextFile(`${dir}/lab/wg.conf`, renderWgConf(51820, []));
+    await Deno.writeTextFile(`${dir}/lab/network.json`, renderNetJson(NET, `${dir}/lab`, "02:00:00:00:00:01", [], null, []));
     assertEquals(await portTakenBy(dir, "edge", 51820), "lab");
     assertEquals(await portTakenBy(dir, "edge", 51821), null);
     assertEquals(await portTakenBy(dir, "lab", 51820), null, "its own config isn't a clash");
+    // A network an apply before nox-host left: its wg.conf.
+    await Deno.mkdir(`${dir}/old`);
+    await Deno.writeTextFile(`${dir}/old/wg.conf`, "ListenPort = 51825\n\n");
+    assertEquals(await portTakenBy(dir, "edge", 51825), "old");
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -205,17 +184,6 @@ Deno.test("edge: a source only, compiled to the edge addresses; vm: never matche
   assert(c.sets.some((x) => x.includes("set edge_addrs") && x.includes("10.250.0.3, 10.250.0.9")));
 });
 
-Deno.test("up script: an edge address goes on the bridge and sources the network's routes", () => {
-  const up = renderUp(NET, "/var/lib/rhizome/lab", "02:00:00:00:00:01", ["10.250.0.5"], "10.250.0.3");
-  assert(up.includes(`edge="10.250.0.3"`));
-  assert(up.includes(`[ -z "$edge" ] || ip addr replace "$edge/32" dev rz-lab`));
-  assert(up.includes("ip route replace 10.250.0.0/16 dev rzw-lab src 10.250.0.3"));
-  assert(up.includes(`ip route replace "$r" dev rz-lab proto static src 10.250.0.3`));
-  const plain = renderUp(NET, "/var/lib/rhizome/lab", "02:00:00:00:00:01", []);
-  assert(plain.includes("ip route replace 10.250.0.0/16 dev rzw-lab\n"));
-  assert(plain.includes(`edge=""`));
-});
-
 Deno.test("network names: DNS labels; interfaces named by the name when short, else a hash", () => {
   for (const ok of ["apps", "lab", "prism-workers", "a", "web-01-eu-west", "x".padEnd(63, "y")]) NetName.parse(ok);
   for (const bad of ["Apps", "1lab", "prism-", "-x", "a_b", "a.b", "x".padEnd(64, "y"), ""]) assertThrows(() => NetName.parse(bad));
@@ -234,8 +202,8 @@ Deno.test("network names: DNS labels; interfaces named by the name when short, e
   assert(ifaceId("prism-workers") !== ifaceId("prism-worker"));
 });
 
-Deno.test("network.json says what the up script does; the unit runs nox-host with it where it can", async () => {
-  const { renderNetJson, renderUnit, renderUp, renderWgConf, gatewayMac } = await import("./_lib/net.ts");
+Deno.test("network.json describes the network; the unit runs nox-host with it", async () => {
+  const { renderUnit, gatewayMac } = await import("./_lib/net.ts");
   const cfg = { name: "prism-workers", domain: "prism.internal", subnet: "10.251.0.0/20", port: 51830, mtu: 1420, internet: true, nameservers: [], dns: true };
   const mac = await gatewayMac(cfg.name);
   const peers = [{ worker: "hv2", publicKey: "k2", endpoint: "10.0.0.2:51830", ips: ["10.251.0.9", "10.251.0.3"] }];
@@ -257,11 +225,5 @@ Deno.test("network.json says what the up script does; the unit runs nox-host wit
     listenPort: 51830,
     peers: [{ name: "hv2", publicKey: "k2", endpoint: "10.0.0.2:51830", allowedIps: ["10.251.0.3/32", "10.251.0.9/32"], keepalive: 25 }],
   });
-  // The same things the scripts use.
-  const up = renderUp(cfg, "/var/lib/rhizome/prism-workers", mac, ["10.251.0.5", "10.251.0.2"], "10.251.0.7");
-  for (const s of [`ip link set dev ${j.bridge} address ${mac}`, `ip addr replace ${j.gateway}/32 dev ${j.bridge}`, `ip link set dev ${j.wg} mtu 1420 up`, `ip route replace ${j.subnet} dev ${j.wg} src 10.251.0.7`]) assert(up.includes(s), s);
-  const wg = renderWgConf(cfg.port, peers);
-  assert(wg.includes("AllowedIPs = 10.251.0.3/32, 10.251.0.9/32") && wg.includes("PersistentKeepalive = 25"));
   assert(renderUnit(cfg.name, "/d", "/opt/nox/nox-host/nox-host").includes("ExecStart=/opt/nox/nox-host/nox-host net up /d/network.json"));
-  assert(renderUnit(cfg.name, "/d").includes("ExecStart=/d/up.sh"));
 });
