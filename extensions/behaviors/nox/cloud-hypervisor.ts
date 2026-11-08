@@ -7,6 +7,7 @@
  *
  * @module
  */
+import { worthWriting } from "./_lib/worthwriting.ts";
 import { z } from "npm:zod@4";
 import { denoRunner, pathExists, type Runner, sleep, writeIfChanged } from "./_lib/exec.ts";
 import { ChClient } from "./_lib/chapi.ts";
@@ -1487,7 +1488,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.08.3",
+  version: "2026.11.08.4",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1579,6 +1580,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.3",
       description: "Methods other than sync keep the agent info sync last recorded (reapply, setPrefix and the like no longer clear it); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.4",
+      description: "sync writes a new version only when something besides syncedAt changed, or every 10 minutes; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1776,6 +1782,11 @@ export const behavior = {
         } else {
           const prev = (await ctx.readResource("vm")) as VmData | null;
           data.agent = prev?.agent ?? null;
+        }
+        // Most syncs find nothing new: no new version then (besides a heartbeat now and then).
+        const prev = (await ctx.readResource("vm")) as VmData | null;
+        if (!worthWriting(prev as Record<string, unknown> | null, data as unknown as Record<string, unknown>, ["syncedAt"], "syncedAt")) {
+          return { dataHandles: [] };
         }
         return await write(ctx, data);
       },

@@ -217,3 +217,13 @@ Deno.test("migrate: progress lines read the way the UI parses them", async () =>
   assertEquals(progressText({ phase: "done", pausedMs: 443, holdMs: 389 }), "Moved: paused 443 ms (389 ms of it for the disks)");
   assertEquals(progressText({ phase: "listening" }), null);
 });
+
+Deno.test("worthWriting: on change (volatile fields aside), or after the heartbeat", async () => {
+  const { worthWriting } = await import("./worthwriting.ts");
+  const now = Date.parse("2026-11-08T18:00:00Z");
+  const prev = { state: "running", agent: { v: "a" }, syncedAt: "2026-11-08T17:59:00Z" };
+  assertEquals(worthWriting(null, prev, ["syncedAt"], "syncedAt", now), true, "first");
+  assertEquals(worthWriting(prev, { agent: { v: "a" }, state: "running", syncedAt: "2026-11-08T18:00:00Z" }, ["syncedAt"], "syncedAt", now), false, "only the stamp (and key order)");
+  assertEquals(worthWriting(prev, { ...prev, state: "stopped" }, ["syncedAt"], "syncedAt", now), true);
+  assertEquals(worthWriting({ ...prev, syncedAt: "2026-11-08T17:49:00Z" }, prev, ["syncedAt"], "syncedAt", now), true, "heartbeat");
+});
