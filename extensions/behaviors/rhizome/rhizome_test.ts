@@ -245,3 +245,21 @@ Deno.test("network create: a resize keeps the gateway and every lease", async ()
   await assertRejects(() => checkResize(ctx("10.250.0.0/16", [...leases, { name: "far", ip: "10.250.200.9" }])), Error, "far (10.250.200.9) is outside 10.250.0.0/20");
   await assertRejects(() => checkResize({ ...ctx("10.250.0.0/16"), globalArgs: { ...g, subnet: "10.250.16.0/20" } } as unknown as Parameters<typeof checkResize>[0]), Error, "would move apps's gateway");
 });
+
+Deno.test("member sync writes only when up, dns or a peer's freshness changed, or after the heartbeat", async () => {
+  const { syncWorthWriting, withFresh } = await import("./member.ts");
+  const now = Date.parse("2026-11-08T18:00:00Z");
+  const base = {
+    network: "lab", worker: "h1", hostname: "h1", publicKey: "k", endpoint: "10.0.0.1:51820", vms: [], edgeAddress: null,
+    up: true, dns: true, appliedAt: "", checkedAt: "2026-11-08T17:59:00Z",
+    peers: [withFresh({ worker: "h2", endpoint: "10.0.0.2:51820", vms: 1, handshakeAgeSeconds: 40 })],
+  };
+  assertEquals(base.peers[0].fresh, true);
+  const later = { ...base, checkedAt: "2026-11-08T18:00:00Z", peers: [withFresh({ ...base.peers[0], handshakeAgeSeconds: 100 })] };
+  assertEquals(syncWorthWriting(base as never, later as never, now), false, "only the age moved");
+  const stale = { ...later, peers: [withFresh({ ...base.peers[0], handshakeAgeSeconds: 400 })] };
+  assertEquals(syncWorthWriting(base as never, stale as never, now), true, "the peer went stale");
+  assertEquals(syncWorthWriting(base as never, { ...later, dns: false } as never, now), true);
+  assertEquals(syncWorthWriting({ ...base, checkedAt: "2026-11-08T17:45:00Z" } as never, later as never, now), true, "heartbeat");
+  assertEquals(withFresh({ handshakeAgeSeconds: null }).fresh, false);
+});

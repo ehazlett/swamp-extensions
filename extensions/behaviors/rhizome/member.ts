@@ -58,8 +58,10 @@ const MemberSchema = z.object({
     worker: z.string(),
     endpoint: z.string(),
     vms: z.number(),
-    /** Seconds since the last WireGuard handshake (null: never). */
+    /** Seconds since the last WireGuard handshake when the record was written (null: never). */
     handshakeAgeSeconds: z.number().nullable(),
+    /** A handshake within HANDSHAKE_FRESH_S when the record was written (records from before 2026.11.08.3 lack it). */
+    fresh: z.boolean().optional(),
   })),
   up: z.boolean(),
   /** This host's resolver for the network is running. */
@@ -186,6 +188,29 @@ export async function requireFreePort(runner: Runner, g: { stateDir: string; net
   }
 }
 
+/** A handshake this recent means the tunnel to that peer works (WireGuard rekeys every 2 minutes; nox-ui calls older stale). */
+export const HANDSHAKE_FRESH_S = 300;
+
+/** A peer record with its `fresh` flag. */
+export function withFresh<T extends { handshakeAgeSeconds: number | null }>(p: T): T & { fresh: boolean } {
+  return { ...p, fresh: p.handshakeAgeSeconds !== null && p.handshakeAgeSeconds <= HANDSHAKE_FRESH_S };
+}
+
+/** How old a member record may get before sync writes it anyway. */
+export const SYNC_HEARTBEAT_MS = 10 * 60_000;
+
+/**
+ * Should sync write a new version? When up, dns or any peer (its endpoint,
+ * attachments, freshness) changed, or the record is older than the heartbeat:
+ * every write is a version kept until data gc. Exported for tests.
+ */
+export function syncWorthWriting(prev: Member, next: Member, now = Date.now()): boolean {
+  const at = Date.parse(prev.checkedAt ?? "");
+  if (!Number.isFinite(at) || now - at >= SYNC_HEARTBEAT_MS) return true;
+  const view = (m: Member) => JSON.stringify({ up: m.up, dns: m.dns, peers: m.peers.map((p) => [p.worker, p.endpoint, p.vms, p.fresh ?? null]) });
+  return view(prev) !== view(next);
+}
+
 /** `addr:port` with the network's port. Exported for tests. */
 export const withPort = (endpoint: string, port: number) => `${endpoint.replace(/:\d+$/, "")}:${port}`;
 
@@ -240,7 +265,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     endpoint: withPort(endpointOverride ?? me!.endpoint, cfg.port),
     vms: local,
     edgeAddress: edgeIp,
-    peers: peers.map((p) => ({ worker: p.worker, endpoint: p.endpoint, vms: p.ips.length, handshakeAgeSeconds: ages.get(p.publicKey) ?? null })),
+    peers: peers.map((p) => withFresh({ worker: p.worker, endpoint: p.endpoint, vms: p.ips.length, handshakeAgeSeconds: ages.get(p.publicKey) ?? null })),
     up: true,
     dns,
     appliedAt: new Date().toISOString(),
@@ -317,7 +342,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.08.2",
+  version: "2026.11.08.3",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -362,6 +387,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.2",
       description: "nox-host only: join, apply and leave need it (no up.sh, down.sh or wg.conf; apply removes them and switches a scripts unit to nox-host); appliedBy is always nox-host; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.3",
+      description: "Peers carry fresh (a handshake within 300 s); sync writes a new version only when up, dns or a peer changed, or every 10 minutes; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -490,9 +520,12 @@ export const behavior = {
         const ages = parseWgDump((await runner.run("wg", ["show", wgOf(g.network), "dump"], { allowFailure: true })).stdout);
         const members = await membersOf(ctx);
         const byWorker = new Map(members.map((m) => [m.worker, m]));
-        const peers = me.peers.map((p) => ({ ...p, handshakeAgeSeconds: ages.get(byWorker.get(p.worker)?.publicKey ?? "") ?? null }));
+        const peers = me.peers.map((p) => withFresh({ ...p, handshakeAgeSeconds: ages.get(byWorker.get(p.worker)?.publicKey ?? "") ?? null }));
         const dns = (await runner.run("systemctl", ["is-active", dnsUnitOf(g.network)], { allowFailure: true })).stdout.trim() === "active";
-        return { dataHandles: [await ctx.writeResource("member", "member", { ...me, up, dns, peers, checkedAt: new Date().toISOString() })] };
+        const next = { ...me, up, dns, peers, checkedAt: new Date().toISOString() };
+        // Handshake ages change every check; what matters is whether each peer is fresh (and up, dns).
+        if (!syncWorthWriting(me, next)) return { dataHandles: [] };
+        return { dataHandles: [await ctx.writeResource("member", "member", next)] };
       },
     },
   },
