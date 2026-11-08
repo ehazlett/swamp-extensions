@@ -3,9 +3,11 @@ name: host-update
 description: >-
   Refresh a host's nox components (console agent, nox-migrate, nox-agent,
   nox-host, nox-bootstrap) from the nox UI it joined through, and record it in
-  its enrollment. Then re-apply what runs on it (its rhizome networks, its
-  local NAT network, its VMs' units), so all of it runs with this nox-host:
-  each changes in place, nothing restarts.
+  its enrollment. When units on it still run the old shell scripts (host data
+  capabilities.noxHost.scriptUnits), it then re-applies what runs on it (its
+  rhizome networks, its local NAT network, its VMs' units), so all of it runs
+  with nox-host: each changes in place, nothing restarts. Otherwise those
+  steps are skipped.
 tags:
   domain: host
 inputs:
@@ -44,6 +46,7 @@ jobs:
     steps:
       - name: rhizome-${{ self.m.attributes.network }}
         description: The host's part of a rhizome network, with nox-host
+        guard: '${{ size(data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?scriptUnits.orValue([])) == 0 }}'
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "' + inputs.host + '"') }}
@@ -60,6 +63,7 @@ jobs:
             worker: ${{ inputs.host }}
       - name: nat-${{ self.n.modelName }}
         description: The host's local NAT network (lan-<host>), with nox-host
+        guard: '${{ size(data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?scriptUnits.orValue([])) == 0 }}'
         forEach:
           item: n
           in: ${{ data.query('modelType == "@ehazlett/nox/network" && name == "network" && modelName == "lan-' + inputs.host + '"') }}
@@ -85,6 +89,7 @@ jobs:
     steps:
       - name: reapply-${{ self.vm.attributes.name }}
         description: Rewrite the VM's unit and launch.json (a running VM keeps running)
+        guard: '${{ size(data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?scriptUnits.orValue([])) == 0 }}'
         forEach:
           item: vm
           in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}

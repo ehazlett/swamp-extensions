@@ -521,6 +521,12 @@ async function ensureConsoleKey(ctx: Ctx, dir: string): Promise<z.infer<typeof C
 }
 
 async function write(ctx: Ctx, data: VmData) {
+  // Only sync asks the guest's nox-agent; the other methods keep what it last said (else the VM
+  // would look agentless, e.g. to Rolling Update, until the next sync).
+  if (data.agent === undefined) {
+    const prev = (await ctx.readResource("vm")) as VmData | null;
+    data = { ...data, agent: prev?.agent ?? null };
+  }
   return { dataHandles: [await ctx.writeResource("vm", "vm", data)] };
 }
 
@@ -1481,7 +1487,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.08.2",
+  version: "2026.11.08.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1568,6 +1574,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.2",
       description: "Adds setPrefix (a NIC's network was resized: new prefix in spec, seed and the running guest, no restart); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.3",
+      description: "Methods other than sync keep the agent info sync last recorded (reapply, setPrefix and the like no longer clear it); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
