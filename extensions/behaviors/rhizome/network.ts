@@ -117,6 +117,25 @@ async function snapshot(ctx: Ctx): Promise<{ name: string }> {
   });
 }
 
+/**
+ * A changed subnet (a resize, e.g. /16 to /20) must keep the gateway, and every
+ * lease must stay inside it: attachments keep their addresses. Exported for tests.
+ */
+export async function checkResize(ctx: Ctx): Promise<void> {
+  const g = ctx.globalArgs;
+  const prev = (await ctx.readResource("network")) as { subnet?: string; gateway?: string } | null;
+  if (!prev?.subnet || prev.subnet === g.subnet) return;
+  const { cidr, gateway } = config(g);
+  if (prev.gateway && gateway !== prev.gateway) {
+    throw new Error(`${g.subnet} would move ${g.name}'s gateway from ${prev.gateway} to ${gateway}; a resize keeps the network's start address`);
+  }
+  const outside = (await readLeases(ctx)).filter((l) => !inSubnet(cidr, l.ip));
+  if (outside.length) {
+    throw new Error(`${outside.map((l) => `${l.name} (${l.ip})`).join(", ")} ${outside.length > 1 ? "are" : "is"} outside ${g.subnet}; re-address ${outside.length > 1 ? "them" : "it"} first`);
+  }
+  ctx.logger.info("rhizome {name}: resizing {from} to {to}", { name: g.name, from: prev.subnet, to: g.subnet });
+}
+
 const AllocateArgs = z.object({
   name: ResourceName.describe("What's attached, e.g. a VM name (also its DNS name)"),
   host: z.string().min(1).describe("Worker of the host it will run on"),
@@ -137,7 +156,7 @@ const ReleaseArgs = z.object({ name: ResourceName });
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/rhizome/network",
-  version: "2026.11.07.1",
+  version: "2026.11.08.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -158,6 +177,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.1",
       description: "Network names may be any DNS label (dashes, up to 63); longer names get interfaces named by a hash; existing networks keep theirs",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.1",
+      description: "create may change the subnet (a resize) when the gateway stays and every lease fits; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -190,6 +214,7 @@ export const behavior = {
         if (ctx.definition.name !== `rhizome-${ctx.globalArgs.name}`) {
           throw new Error(`name the behavior rhizome-${ctx.globalArgs.name} (got ${ctx.definition.name})`);
         }
+        await checkResize(ctx);
         const h = await snapshot(ctx);
         ctx.logger.info("rhizome {name}: {subnet}, domain {domain}, port {port}", {
           name: ctx.globalArgs.name,

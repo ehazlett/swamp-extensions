@@ -227,3 +227,21 @@ Deno.test("network.json describes the network; the unit runs nox-host with it", 
   });
   assert(renderUnit(cfg.name, "/d", "/opt/nox/nox-host/nox-host").includes("ExecStart=/opt/nox/nox-host/nox-host net up /d/network.json"));
 });
+
+Deno.test("network create: a resize keeps the gateway and every lease", async () => {
+  const { checkResize } = await import("./network.ts");
+  const g = { name: "apps", domain: "apps.internal", subnet: "10.250.0.0/20", port: 51821, mtu: 1420, internet: true, nameservers: [], reserved: [], dns: true };
+  const leases = [{ name: "web1", ip: "10.250.0.2" }, { name: "web2", ip: "10.250.0.8" }];
+  const ctx = (subnet: string | null, ls = leases) => ({
+    globalArgs: g,
+    definition: { name: "rhizome-apps" },
+    logger: { info: () => {} },
+    readResource: (n: string) => Promise.resolve(n === "network" && subnet ? { subnet, gateway: "10.250.0.1" } : null),
+    readModelData: () => Promise.resolve(ls.map((l) => ({ name: `lease-${l.name}`, attributes: l }))),
+  }) as unknown as Parameters<typeof checkResize>[0];
+  await checkResize(ctx(null)); // a new network
+  await checkResize(ctx("10.250.0.0/20")); // unchanged
+  await checkResize(ctx("10.250.0.0/16")); // shrinks: everything fits
+  await assertRejects(() => checkResize(ctx("10.250.0.0/16", [...leases, { name: "far", ip: "10.250.200.9" }])), Error, "far (10.250.200.9) is outside 10.250.0.0/20");
+  await assertRejects(() => checkResize({ ...ctx("10.250.0.0/16"), globalArgs: { ...g, subnet: "10.250.16.0/20" } } as unknown as Parameters<typeof checkResize>[0]), Error, "would move apps's gateway");
+});
