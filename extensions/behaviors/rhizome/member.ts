@@ -335,14 +335,14 @@ async function applyDns(runner: Runner, sd: Systemd, cfg: NetConfig, leases: Lea
 
 const JoinArgs = z.object({
   address: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?$/).nullish()
-    .describe("This host's address other members reach it on (default: the source of its default route); a port, as in another network's endpoint, is ignored"),
+    .describe("This host's address other members reach it on (default: the address it joined with before, else the source of its default route); a port, as in another network's endpoint, is ignored"),
   rotate: z.boolean().default(false).describe("Make a new WireGuard key (peers pick it up on their next apply)"),
 });
 
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.07.2",
+  version: "2026.11.08.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -377,6 +377,11 @@ export const behavior = {
     {
       toVersion: "2026.11.07.2",
       description: "apply writes network.json; where nox-host can apply networks and its check finds nothing more to change, the unit runs `nox-host net up` instead of up.sh; member data adds appliedBy and hostCheck; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.1",
+      description: "join without an address keeps the member's address from before (detects one only on a first join); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -414,9 +419,11 @@ export const behavior = {
           ctx.logger.info("Made a WireGuard key for {net} on {host}", { net: g.network, host: g.worker });
         }
         const pub = (await runner.run("wg", ["pubkey"], { stdin: await Deno.readTextFile(key) })).stdout.trim();
-        const endpoint = `${await underlayAddress(runner, args.address)}:${cfg.port}`;
         // Publish first so apply (here and on the other members) sees this host.
         const prev = (await ctx.readResource("member")) as Member | null;
+        // Joining again without an address (an edge apply does) keeps the address it was given;
+        // only a first join works one out.
+        const endpoint = `${await underlayAddress(runner, args.address ?? prev?.endpoint)}:${cfg.port}`;
         await ctx.writeResource("member", "member", {
           ...(prev ?? { vms: [], peers: [], up: false, dns: false, appliedAt: new Date().toISOString() }),
           network: g.network,
