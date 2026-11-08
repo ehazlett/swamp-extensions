@@ -1,38 +1,39 @@
 id: d2ee02f6-2e56-405b-9e81-a34076928de4
 name: check-hosts
 description: >-
-  Health check for every hypervisor host, every minute. Refreshes each VM's
-  recorded state on its host, then its SSH keys (only VMs that are running and
-  whose keys changed or were last checked over an hour ago are logged into),
-  then each host's facts and health (drift between data and the host, orphaned
-  VM units/dirs, failed key syncs, missing tools, low storage).
-  An offline host fails only its own steps.
+  Health check for every hypervisor host, every minute. Each host checks all
+  its VMs in one step (state, config, nox-agent; recorded in the host's data
+  only when something changed) and its own facts and health, and lists the VMs
+  whose SSH keys need a sync. Those VMs' keys are synced next (only running
+  VMs whose keys changed or were last checked over an hour ago are logged
+  into). Then each rhizome member's link status. An offline host fails only
+  its own steps.
 tags:
   domain: vm
 trigger:
   schedule: "* * * * *"
 writes: true
 jobs:
-  - name: vms
-    description: Refresh every VM's recorded state on its host
+  - name: hosts
+    description: Each host checks its VMs and itself (one dispatch per host)
     steps:
-      - name: vm-${{ self.vm.attributes.name }}
-        description: Refresh the VM's process/VMM state on its host
+      - name: ${{ self.h.modelName }}
+        description: Check the host's VMs and refresh its facts and health
         forEach:
-          item: vm
-          in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm"') }}
-        target: '${{ has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host }}'
+          item: h
+          in: ${{ data.query('modelType == "@ehazlett/nox/host" && name == "host"') }}
+        target: '${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}'
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
-          behaviorName: ${{ self.vm.attributes.name }}
-          methodName: sync
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ self.h.modelName }}
+          methodName: check
   - name: keys
-    description: Keep each running VM's authorized_keys in line with its keys data
+    description: Sync the keys of the VMs their host listed (keysDue); the rest are skipped without a dispatch
     dependsOn:
-      - job: vms
+      - job: hosts
         condition: { type: completed }
     steps:
       - name: keys-${{ self.vm.attributes.name }}
@@ -40,7 +41,7 @@ jobs:
         forEach:
           item: vm
           in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm"') }}
-        guard: '${{ self.vm.attributes.state != "running" || !has(self.vm.attributes.consoleKey) || self.vm.attributes.consoleKey == null }}'
+        guard: '${{ !(self.vm.attributes.name in data.latest("host-" + (has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host), "host").attributes.?keysDue.orValue([])) }}'
         target: '${{ has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host }}'
         queueTimeout: 120
         allowFailure: true
@@ -52,29 +53,10 @@ jobs:
           inputs:
             maxAgeMinutes: 60
             consoleKey: ${{ data.latest(self.vm.attributes.name, "consoleKey").attributes.privateKey }}
-  - name: hosts
-    description: Refresh each host's facts and health, after the VM records and keys are fresh
-    dependsOn:
-      - job: keys
-        condition: { type: completed }
-    steps:
-      - name: ${{ self.h.modelName }}
-        description: Refresh host facts and health
-        forEach:
-          item: h
-          in: ${{ data.query('modelType == "@ehazlett/nox/host" && name == "host"') }}
-        target: '${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}'
-        queueTimeout: 120
-        allowFailure: true
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/nox/host"
-          behaviorName: ${{ self.h.modelName }}
-          methodName: sync
   - name: rhizome
     description: Refresh each rhizome member's status (bridge, WireGuard handshakes) for the UI
     dependsOn:
-      - job: hosts
+      - job: keys
         condition: { type: completed }
     steps:
       - name: ${{ "rz-" + self.m.attributes.network + "-" + self.m.attributes.worker }}

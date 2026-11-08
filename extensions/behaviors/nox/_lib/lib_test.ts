@@ -227,3 +227,17 @@ Deno.test("worthWriting: on change (volatile fields aside), or after the heartbe
   assertEquals(worthWriting(prev, { ...prev, state: "stopped" }, ["syncedAt"], "syncedAt", now), true);
   assertEquals(worthWriting({ ...prev, syncedAt: "2026-11-08T17:49:00Z" }, prev, ["syncedAt"], "syncedAt", now), true, "heartbeat");
 });
+
+Deno.test("keysDue: no console key, nothing to do; no keys data, out of sync, or checked over an hour ago, due", async () => {
+  const { keysDue, keysHash } = await import("./vmstatus.ts");
+  const pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIConsoleConsoleConsoleConsoleConsoleCon nox-console@web";
+  const now = Date.parse("2026-11-08T19:00:00Z");
+  const keys = [{ label: "a", publicKey: "ssh-ed25519 AAAA a", fingerprint: "f", addedAt: "t", addedBy: null }];
+  const k = { keys, loginUser: "ubuntu", status: "in-sync", desiredHash: "", appliedHash: await keysHash(pub, keys), appliedAt: "t", checkedAt: "2026-11-08T18:30:00Z", driftFixedAt: null, unmanagedKeys: 0, lastError: null };
+  assertEquals(await keysDue(null, k, now), false);
+  assertEquals(await keysDue(pub, null, now), true);
+  assertEquals(await keysDue(pub, k, now), false);
+  assertEquals(await keysDue(pub, { ...k, checkedAt: "2026-11-08T17:30:00Z" }, now), true);
+  assertEquals(await keysDue(pub, { ...k, keys: [...keys, { ...keys[0], label: "b" }] }, now), true);
+  assertEquals(await keysDue(pub, { ...k, status: "pending" }, now), true);
+});

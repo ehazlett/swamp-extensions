@@ -7,6 +7,20 @@
  *
  * @module
  */
+import {
+  CONSOLE_PUB,
+  type KeysData,
+  KeysSchema,
+  keysHash,
+  observeVm,
+  readText,
+  SPEC_FILE,
+  specWorker,
+  type UserKey,
+  type VmData,
+  VmSchema,
+} from "./_lib/vmstatus.ts";
+export { deriveState, keysHash } from "./_lib/vmstatus.ts";
 import { worthWriting } from "./_lib/worthwriting.ts";
 import { z } from "npm:zod@4";
 import { denoRunner, pathExists, type Runner, sleep, writeIfChanged } from "./_lib/exec.ts";
@@ -39,7 +53,7 @@ import {
   renderIncomingDropIn,
   sendOutcome,
 } from "./_lib/migrate.ts";
-import { type ProcessStatus, type Supervisor, supervisorFor, type SupervisorHandle, SupervisorHandleSchema, SupervisorKind } from "./_lib/supervisor/mod.ts";
+import { type Supervisor, supervisorFor, type SupervisorHandle, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
 const NoComma = z.string().refine((s) => !s.includes(","), "must not contain ','");
 
@@ -87,48 +101,9 @@ const GlobalArgsSchema = z.object({
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-const VmState = z.enum(["created", "starting", "running", "paused", "stopping", "stopped", "failed", "absent"]);
-
-const VmSchema = z.object({
-  name: z.string(),
-  host: z.string(),
-  worker: z.string().describe("swamp worker to target for this VM's methods"),
-  state: VmState,
-  vmmState: z.string().nullable(),
-  pid: z.number().nullable(),
-  supervisor: SupervisorHandleSchema,
-  autostart: z.boolean(),
-  vcpus: z.number(),
-  memoryMb: z.number(),
-  vmDir: z.string(),
-  apiSocket: z.string(),
-  vsockSocket: z.string().nullable().describe("Host unix socket for the VM's vsock (nox-agent); null for configs from before vsock"),
-  agent: z.object({
-    version: z.string(),
-    sha256: z.string(),
-    staged: z.string().nullable().describe("Update staged for the agent's next start (the guest's next boot)"),
-    current: z.boolean().describe("Running the host's build"),
-  }).nullable().optional().describe("nox-agent in the guest, as of the last sync (null: none answering)"),
-  consoleLog: z.string(),
-  disks: z.array(z.object({ path: z.string(), serial: z.string(), readonly: z.boolean() })),
-  nics: z.array(z.object({ tap: z.string(), bridge: z.string(), mac: z.string(), ip: z.string().nullable() })),
-  ip: z.string().nullable(),
-  configHash: z.string(),
-  launchedConfigHash: z.string().nullable(),
-  restartRequired: z.boolean(),
-  chVersion: z.string().nullable().describe("cloud-hypervisor version in the applied config (null for an override binary)"),
-  firmwareTag: z.string().nullable().describe("Firmware build in the applied config (null for an override)"),
-  consoleKey: z.object({ publicKey: z.string(), fingerprint: z.string() }).nullable()
-    .describe("Public half of the VM's console key (the private half is in the consoleKey resource)"),
-  lastError: z.string().nullable(),
-  syncedAt: z.string(),
-});
-type VmData = z.infer<typeof VmSchema>;
 
 /** Vault that holds every VM's console private key. */
 export const CONSOLE_KEY_VAULT = "nox-vm-keys";
-/** Public half of the console key, kept in the VM dir so update/resize keep it in cloud-init. */
-const CONSOLE_PUB = "console.pub";
 
 const ConsoleKeySchema = z.object({
   publicKey: z.string(),
@@ -137,35 +112,6 @@ const ConsoleKeySchema = z.object({
   privateKey: z.string().meta({ sensitive: true }).describe("OpenSSH private key; stored in the nox-vm-keys vault"),
 });
 
-const UserKeySchema = z.object({
-  label: z.string(),
-  publicKey: z.string(),
-  fingerprint: z.string(),
-  addedAt: z.string(),
-  addedBy: z.string().nullable(),
-});
-
-const KeysSchema = z.object({
-  keys: z.array(UserKeySchema).describe("User SSH keys nox keeps in the guest's authorized_keys"),
-  loginUser: z.string().nullable().describe("Guest user whose authorized_keys nox manages"),
-  status: z.enum(["in-sync", "pending", "error"]).describe(
-    "pending: not applied yet (VM not running); error: the last attempt failed (see lastError)",
-  ),
-  desiredHash: z.string(),
-  appliedHash: z.string().nullable(),
-  appliedAt: z.string().nullable(),
-  checkedAt: z.string().nullable(),
-  driftFixedAt: z.string().nullable().describe("Last time the guest's managed section had been changed by hand and was put back"),
-  unmanagedKeys: z.number().describe("Keys in authorized_keys outside nox's section (left alone)"),
-  lastError: z.string().nullable(),
-});
-type KeysData = z.infer<typeof KeysSchema>;
-type UserKey = z.infer<typeof UserKeySchema>;
-
-/** Hash of what the guest's managed section should hold. Exported for tests. */
-export async function keysHash(consolePub: string, keys: { label: string; publicKey: string }[]): Promise<string> {
-  return (await sha256(JSON.stringify([consolePub.trim(), ...keys.map((k) => [k.label, k.publicKey])]))).slice(0, 16);
-}
 
 /** Label a key from its comment, else key-N. */
 function labelFor(line: string, i: number, taken: Set<string>): string {
@@ -394,36 +340,12 @@ function vmName(ctx: Ctx): string {
   return ResourceName.parse(ctx.definition.name);
 }
 
-async function readText(path: string): Promise<string | null> {
-  try {
-    return (await Deno.readTextFile(path)).trim();
-  } catch {
-    return null;
-  }
-}
 
 function deps(ctx: Ctx, kind: SupervisorKind): { runner: Runner; sup: Supervisor } {
   const runner = ctx._runner ?? denoRunner;
   return { runner, sup: ctx._supervisor ?? supervisorFor(kind, runner) };
 }
 
-/** Combine supervisor and VMM state into a single VM state. */
-export function deriveState(ps: ProcessStatus, vmmState: string | null): VmData["state"] {
-  switch (ps.state) {
-    case "running":
-      return vmmState === "Paused" ? "paused" : vmmState === "Running" ? "running" : "starting";
-    case "starting":
-      return "starting";
-    case "stopping":
-      return "stopping";
-    case "failed":
-      return "failed";
-    case "absent":
-      return "absent";
-    default:
-      return "stopped";
-  }
-}
 
 async function observe(
   ctx: Ctx,
@@ -433,77 +355,13 @@ async function observe(
 ): Promise<VmData> {
   const name = vmName(ctx);
   const g = ctx.globalArgs;
-  const dir = layout(g.dataDir).vmDir(name);
   const prev = (await ctx.readResource("vm")) as VmData | null;
-  const ps = await sup.status(h);
-  let vmmState: string | null = null;
-  if (ps.state === "running") {
-    const ch = ctx._ch ?? new ChClient(`${dir}/api.sock`);
-    try {
-      vmmState = (await ch.info()).state;
-    } catch { /* API not up yet */ }
-  }
-  const state = deriveState(ps, vmmState);
-  const configHash = (await readText(`${dir}/config.hash`)) ?? "";
-  const launchedConfigHash = await readText(`${dir}/launched.hash`);
-  let lastError: string | null = prev?.lastError ?? null;
-  if (state === "failed") {
-    const tail = (await sup.logs(h, 20)).trim().split("\n").slice(-20).join("\n");
-    const hv = (await readText(`${dir}/hypervisor.log`))?.split("\n").slice(-10).join("\n") ?? "";
-    lastError = `${ps.detail ?? "failed"} (exit ${ps.exitCode ?? "?"})\n${hv}\n${tail}`.trim().slice(0, 4000);
-  } else if (state === "running") {
-    lastError = null;
-  }
-  let cfg: {
-    vcpus: number;
-    memoryMb: number;
-    disks: VmData["disks"];
-    nics: VmData["nics"];
-    chVersion?: string | null;
-    firmwareTag?: string | null;
-  } | null = null;
-  try {
-    cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`));
-  } catch { /* not created */ }
-  const nics = cfg?.nics ?? [];
   return {
-    name,
-    host: Deno.hostname(),
-    worker: (await specWorker(dir)) ?? g.worker ?? prev?.worker ?? Deno.hostname(),
-    state,
-    vmmState,
-    pid: ps.pid ?? null,
-    supervisor: h,
-    autostart: ps.autostart,
-    vcpus: cfg?.vcpus ?? g.vcpus,
-    memoryMb: cfg?.memoryMb ?? g.memoryMb,
-    vmDir: dir,
-    apiSocket: `${dir}/api.sock`,
-    // The command the VM launches with (launch.json; run.sh before nox-host) says if it has nox-agent's vsock.
-    vsockSocket: ((await readText(`${dir}/launch.json`)) ?? (await readText(`${dir}/run.sh`)))?.includes("--vsock") ? `${dir}/vsock.sock` : null,
-    consoleLog: `${dir}/console.log`,
-    disks: cfg?.disks ?? [],
-    nics,
-    ip: nics.find((n) => n.ip)?.ip ?? null,
-    configHash,
-    launchedConfigHash,
-    restartRequired: state === "running" && launchedConfigHash !== null && launchedConfigHash !== configHash,
-    // Configs written before versions were recorded ran the default build.
-    chVersion: cfg ? (cfg.chVersion === undefined ? DEFAULT_CH_VERSION : cfg.chVersion) : null,
-    firmwareTag: cfg ? (cfg.firmwareTag === undefined ? DEFAULT_FW_TAG : cfg.firmwareTag) : null,
-    consoleKey: await readConsolePub(dir),
-    lastError,
-    syncedAt: new Date().toISOString(),
+    ...await observeVm({ name, dir: layout(g.dataDir).vmDir(name), worker: g.worker, vcpus: g.vcpus, memoryMb: g.memoryMb, prev, h, sup, ch: ctx._ch }),
     ...overrides,
   };
 }
 
-async function readConsolePub(dir: string): Promise<VmData["consoleKey"]> {
-  const publicKey = await readText(`${dir}/${CONSOLE_PUB}`);
-  if (!publicKey) return null;
-  const fingerprint = await fingerprintOfLine(publicKey);
-  return fingerprint ? { publicKey, fingerprint } : null;
-}
 
 /**
  * Make the VM's console keypair if it has none. The public half goes in the
@@ -639,17 +497,6 @@ async function applyConfig(ctx: Ctx, mintKey = false, quiet = false): Promise<{ 
   return { data, newKey };
 }
 
-const SPEC_FILE = "spec.json";
-
-/** The worker named by the spec saved in this host's VM dir, if any. */
-async function specWorker(dir: string): Promise<string | undefined> {
-  try {
-    const w = (JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)) as { worker?: unknown }).worker;
-    return typeof w === "string" && w ? w : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const SetPrefixArgs = z.object({
   bridge: z.string().min(1).describe("The bridge of the NIC whose network was resized (e.g. rz-apps)"),

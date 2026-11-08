@@ -6,6 +6,9 @@
  *
  * @module
  */
+import { CONSOLE_PUB, keysDue, observeVm, readText, type VmData, VmSchema } from "./_lib/vmstatus.ts";
+import { agentCheckAndStage } from "./_lib/noxagent.ts";
+import { worthWriting } from "./_lib/worthwriting.ts";
 import { z } from "npm:zod@4";
 import { commandExists, denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
 import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
@@ -158,6 +161,7 @@ const HostSchema = z.object({
     "VM units or runtime dirs on the host with no VM data",
   ),
   health: z.object({ ok: z.boolean(), issues: z.array(z.string()) }),
+  keysDue: z.array(z.string()).optional().describe("Running VMs here whose SSH keys need a sync (check works it out; check-hosts runs syncKeys on them)"),
   committed: z.object({ vcpus: z.number(), memoryMb: z.number() }),
   capacity: z.object({ vcpus: z.number(), memoryMb: z.number() })
     .describe("What VMs may be given: the hardware times the host's oversubscription ratios"),
@@ -168,8 +172,12 @@ type HostData = z.infer<typeof HostSchema>;
 type DataRecord = { name: string; modelName?: string; modelType?: string; attributes: Record<string, unknown> };
 type Ctx = {
   globalArgs: GlobalArgs;
-  logger: { info(msg: string, props?: Record<string, unknown>): void };
+  definition: { name: string };
+  logger: { info(msg: string, props?: Record<string, unknown>): void; warning?(msg: string, props?: Record<string, unknown>): void };
   writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
+  deleteResource: (name: string) => Promise<void>;
   queryData: (predicate: string) => Promise<unknown[]>;
   _runner?: Runner;
   _supervisor?: Supervisor;
@@ -187,6 +195,9 @@ type PlacedVm = {
   chVersion: string | null;
   restartRequired: boolean;
   disks: string[];
+  /** The VM's own latest record and its keys data, as data has them. */
+  record: Record<string, unknown>;
+  keysData: Record<string, unknown> | null;
 };
 
 async function detectReflink(runner: Runner, dir: string): Promise<boolean> {
@@ -208,7 +219,7 @@ async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
   const recs = (await ctx.queryData(pred)) as DataRecord[];
   const keyPred = `(${VM_TYPES.map((t) => `modelType == "${t}"`).join(" || ")}) && name == "keys"`;
   const keyRecs = (await ctx.queryData(keyPred).catch(() => [])) as DataRecord[];
-  const keysOf = new Map(keyRecs.map((r) => [r.modelName, r.attributes as { status?: string; lastError?: string | null }]));
+  const keysOf = new Map(keyRecs.map((r) => [r.modelName, r.attributes as { status?: string; lastError?: string | null } & Record<string, unknown>]));
   return recs.map((r) => {
     const a = r.attributes as {
       name?: string;
@@ -235,6 +246,8 @@ async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
         const k = keysOf.get(r.modelName ?? name) ?? keysOf.get(name);
         return k?.status ? { status: k.status, lastError: k.lastError ?? null } : null;
       })(),
+      record: r.attributes as Record<string, unknown>,
+      keysData: keysOf.get(r.modelName ?? name) ?? keysOf.get(name) ?? null,
     };
   }).sort((x, y) => x.name.localeCompare(y.name));
 }
@@ -576,6 +589,67 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
   return { dataHandles: [await ctx.writeResource("host", "host", data)] };
 }
 
+/** How many VMs check observes at once. */
+const CHECK_PARALLEL = 8;
+
+/**
+ * Look at every VM placed on this host, in one dispatch: record each one's
+ * status (process, VMM, config, nox-agent; staging the host's agent build like
+ * a VM's sync) in this host's data as vm-<name>, only when it changed (or as a
+ * heartbeat), work out which need a key sync, and refresh the host's facts.
+ * Status records of VMs no longer here go.
+ */
+async function check(ctx: Ctx) {
+  await requireHypervisorHost();
+  const runner = ctx._runner ?? denoRunner;
+  const sup = ctx._supervisor ?? supervisorFor("systemd", runner);
+  const L = layout(ctx.globalArgs.dataDir);
+  const placed = await placedVms(ctx, Deno.hostname());
+  const guestAgent = (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null;
+  const observed = new Map<string, VmData>();
+  const keysDueList: string[] = [];
+  const writes: Array<{ name: string; data: VmData }> = [];
+  const todo = [...placed];
+  const one = async (v: PlacedVm) => {
+    const dir = L.vmDir(v.name);
+    const mine = VmSchema.safeParse(await ctx.readResource(`vm-${v.name}`));
+    const rec = VmSchema.safeParse(v.record);
+    const prevStatus = mine.success ? mine.data : null;
+    const prevRecord = rec.success ? rec.data : null;
+    // Whichever is newer: a VM method (start, stop) may have written after the last check.
+    const prev = prevStatus && prevRecord ? (prevStatus.syncedAt >= prevRecord.syncedAt ? prevStatus : prevRecord) : prevStatus ?? prevRecord;
+    try {
+      const data = await observeVm({ name: v.name, dir, vcpus: v.vcpus, memoryMb: v.memoryMb, prev, h: v.handle, sup });
+      data.agent = data.state === "running" && data.vsockSocket
+        ? await agentCheckAndStage(data.vsockSocket, guestAgent, (msg, props) => ctx.logger.info(msg, props))
+        : prev?.agent ?? null;
+      observed.set(v.name, data);
+      if (worthWriting(prevStatus as Record<string, unknown> | null, data as unknown as Record<string, unknown>, ["syncedAt"], "syncedAt")) writes.push({ name: `vm-${v.name}`, data });
+      if (data.state === "running" && (await keysDue(await readText(`${dir}/${CONSOLE_PUB}`), v.keysData))) keysDueList.push(v.name);
+    } catch (err) {
+      ctx.logger.info("{vm}: couldn't check it: {err}", { vm: v.name, err: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CHECK_PARALLEL, todo.length) }, async () => {
+    for (let v = todo.shift(); v; v = todo.shift()) await one(v);
+  }));
+  const handles = [];
+  for (const w of writes) handles.push(await ctx.writeResource("vmstatus", w.name, w.data as unknown as Record<string, unknown>));
+  // VMs that left (deleted, migrated): their status here goes.
+  const here = new Set(placed.map((v) => `vm-${v.name}`));
+  for (const r of await ctx.readModelData(ctx.definition.name, "vmstatus").catch(() => [])) {
+    if (!here.has(r.name)) await ctx.deleteResource(r.name).catch(() => {});
+  }
+  // The host's facts, with each VM's state as just seen.
+  const now = placed.map((v) => ({ ...v, state: observed.get(v.name)?.state ?? v.state, restartRequired: observed.get(v.name)?.restartRequired ?? v.restartRequired }));
+  const { vms, orphans } = await checkVms(sup, L.vms, now);
+  const data = { ...(await collectHost(runner, ctx.globalArgs, vms, orphans)), keysDue: keysDueList.sort() };
+  for (const issue of data.health.issues) ctx.logger.info("Issue: {issue}", { issue });
+  ctx.logger.info("Host {hostname}: {n} VM(s) checked, {w} changed, {k} need a key sync", { hostname: data.hostname, n: observed.size, w: writes.length, k: keysDueList.length });
+  handles.push(await ctx.writeResource("host", "host", data));
+  return { dataHandles: handles };
+}
+
 /** Host behavior definition. */
 /**
  * The units on this host still running the shell scripts from before nox-host:
@@ -602,7 +676,7 @@ export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<s
 
 export const behavior = {
   type: "@ehazlett/nox/host",
-  version: "2026.11.08.1",
+  version: "2026.11.08.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -693,6 +767,11 @@ export const behavior = {
       description: "Host data reports units still on the old shell scripts (capabilities.noxHost.scriptUnits); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.08.2",
+      description: "Adds check (every VM on the host in one dispatch; their status as vmstatus vm-<name> resources) and host data keysDue; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -702,8 +781,20 @@ export const behavior = {
       lifetime: "infinite",
       garbageCollection: 20,
     },
+    vmstatus: {
+      description: "A VM on this host as check last saw it (instance vm-<name>); newer than the VM's own record when it is",
+      schema: VmSchema,
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
   },
   methods: {
+    check: {
+      description:
+        "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), and refresh the host's facts. check-hosts runs it each minute.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => await check(ctx),
+    },
     configure: {
       description:
         "Change the host's settings: where new VM disks and base images go (created and checked; existing VMs stay put) and its CPU/memory oversubscription ratios. Unset arguments are left as they are.",
