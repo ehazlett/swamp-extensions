@@ -32,6 +32,15 @@ export interface StrataVolume {
   placement?: { state: string; instance: string | null; instance_name?: string | null; attachment?: Record<string, unknown> | null } | null;
 }
 
+/** A snapshot (ADR 0034), as the console lists it. */
+export interface StrataSnapshot {
+  id: string;
+  name: string;
+  state: "live" | "deleting";
+  created_unix_ms: number;
+  generation: number;
+}
+
 /** A node attachment (node API), as much of it as nox reads. */
 export interface NodeAttachment {
   metadata: { id: string; name: string; generation: number };
@@ -143,6 +152,34 @@ export class StrataConsole {
 
   async grow(v: StrataVolume, sizeBytes: number): Promise<StrataVolume> {
     return await this.call<StrataVolume>("PUT", `/api/v1/volumes/${encodeURIComponent(v.id)}`, { size_bytes: sizeBytes }, { "If-Match": `"${v.generation}"` });
+  }
+
+  async move(v: StrataVolume, req: { instance: string; name: string; class?: string | null }): Promise<{ ok: boolean; code: string | null; detail: string | null; device?: string | null; steps: { key: string; state: string; detail: string }[] }> {
+    return await this.call("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/move`, {
+      instance: req.instance,
+      name: req.name,
+      when_in_use: "refuse",
+      ...(req.class ? { class: req.class } : {}),
+    });
+  }
+
+  async snapshots(v: StrataVolume): Promise<StrataSnapshot[]> {
+    return (await this.call<{ items: StrataSnapshot[] }>("GET", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots`)).items ?? [];
+  }
+
+  async snapshot(v: StrataVolume, name: string): Promise<StrataSnapshot> {
+    return (await this.call<{ snapshot: StrataSnapshot }>("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots`, { name })).snapshot;
+  }
+
+  async deleteSnapshot(v: StrataVolume, id: string): Promise<void> {
+    await this.call("DELETE", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots/${id}`);
+  }
+
+  /** A new, unplaced console volume from a snapshot, labelled (a clone starts with none). */
+  async clone(v: StrataVolume, snapshot: string, name: string, labels: Record<string, string>): Promise<StrataVolume> {
+    const c = await this.call<StrataVolume>("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots/${snapshot}/clone`, { name });
+    await this.call("PATCH", `/api/v1/volumes/${encodeURIComponent(c.id)}/labels`, { set: labels });
+    return (await this.get(c.id)).volume;
   }
 
   async remove(v: StrataVolume): Promise<void> {

@@ -1,0 +1,63 @@
+id: 004a382b-4bfb-44df-9815-f3d9373b868e
+name: volume-snapshot
+description: >-
+  Take a snapshot of a durable volume (crash-consistent; copies no data), or
+  delete one.
+tags:
+  domain: volume
+inputs:
+  type: object
+  required: [name, provider, action]
+  properties:
+    name: { type: string, description: "The volume's name" }
+    provider: { type: string, enum: [strata], description: The volume's provider }
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
+    action: { type: string, enum: [create, delete] }
+    snapshot: { type: string, default: "", description: "create: the snapshot's name; delete: its id" }
+writes: true
+vaults: [nox-providers]
+jobs:
+  - name: snapshot
+    steps:
+      - name: take
+        description: Take the snapshot
+        guard: '${{ inputs.provider != "strata" || inputs.action != "create" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + inputs.name }}
+          methodName: snapshot
+          globalArgs:
+            volume: ${{ inputs.name }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+          inputs:
+            name: ${{ inputs.snapshot }}
+      - name: remove
+        description: Delete the snapshot
+        guard: '${{ inputs.provider != "strata" || inputs.action != "delete" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + inputs.name }}
+          methodName: deleteSnapshot
+          globalArgs:
+            volume: ${{ inputs.name }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+          inputs:
+            snapshot: ${{ inputs.snapshot }}
+version: 1

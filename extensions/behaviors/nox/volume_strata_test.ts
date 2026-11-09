@@ -10,6 +10,9 @@ function fakeConsole() {
   const vols = new Map<string, StrataVolume>();
   const atts = new Map<string, { metadata: { id: string; name: string; generation: number }; spec: Record<string, unknown> & { volume: string; state: string }; status: { phase: string; device?: { path: string; ublk_id: number } } }>();
   const purged: string[] = [];
+  const moves: string[] = [];
+  const snaps = new Map<string, { id: string; name: string; state: string; created_unix_ms: number; generation: number }[]>();
+  const opState = { value: "succeeded" };
   let n = 0;
   const calls: string[] = [];
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
@@ -30,7 +33,7 @@ function fakeConsole() {
     const px = /^\/api\/v1\/instances\/(ins_\w+)\/proxy\/(.*)$/.exec(u.pathname);
     if (px) {
       const [, ins, rest] = px;
-      if (rest.startsWith("operations/")) return Response.json({ id: rest.split("/")[1], state: "succeeded" });
+      if (rest.startsWith("operations/")) return Response.json({ id: rest.split("/")[1], state: opState.value });
       const pm = /^volumes\/(vol_\w+)\/purge$/.exec(rest);
       if (pm && m === "POST") {
         const vol = [...vols.values()].find((x) => x.node_volume === pm[1]);
@@ -59,6 +62,43 @@ function fakeConsole() {
         }
       }
       return Response.json({ code: "proxy_route_not_allowed" }, { status: 404 });
+    }
+    const mv = /^\/api\/v1\/volumes\/(cvl_\w+)\/move$/.exec(u.pathname);
+    if (mv && m === "POST") {
+      const vol = vols.get(mv[1])!;
+      const a = atts.get(vol.name);
+      if (a?.status.device && (a.status.device as { in_use?: boolean }).in_use) return Response.json({ ok: false, code: "release_failed", detail: "device in use", steps: [{ key: "release", state: "failed", detail: "" }], volume: vol });
+      vols.set(vol.id, { ...vol, instance: body.instance, generation: vol.generation + 1 });
+      moves.push(body.instance);
+      atts.set(vol.name, { metadata: { id: `att_${vol.id.slice(4)}b`, name: body.name, generation: 1 }, spec: { volume: vol.node_volume!, state: "running" }, status: { phase: "running", device: { path: "/dev/ublkb7", ublk_id: 7 } } });
+      return Response.json({ ok: true, code: null, detail: null, device: "/dev/ublkb7", steps: [], volume: vols.get(vol.id) });
+    }
+    const sn = /^\/api\/v1\/volumes\/(cvl_\w+)\/snapshots(?:\/([0-9a-f]{32})(\/clone)?)?$/.exec(u.pathname);
+    if (sn) {
+      const vol = vols.get(sn[1])!;
+      const list = snaps.get(vol.id) ?? [];
+      if (!sn[2] && m === "GET") return Response.json({ items: list });
+      if (!sn[2] && m === "POST") {
+        if (!vol.instance) return Response.json({ code: "volume_not_placed" }, { status: 409 });
+        const s = { id: String(list.length + 1).padStart(32, "0"), name: body.name, state: "live", created_unix_ms: 0, generation: vol.generation };
+        snaps.set(vol.id, [...list, s]);
+        return Response.json({ mode: "online", snapshot: s }, { status: 201 });
+      }
+      if (sn[3] && m === "POST") {
+        const nv: StrataVolume = { id: `cvl_${++n}`, name: body.name, generation: 1, instance: null, labels: {}, node_volume: null, source: vol.source, spec: vol.spec, volume_id: null };
+        vols.set(nv.id, nv);
+        return Response.json(nv, { status: 201 });
+      }
+      if (sn[2] && m === "DELETE") {
+        snaps.set(vol.id, list.map((x) => (x.id === sn[2] ? { ...x, state: "deleting" } : x)));
+        return Response.json({});
+      }
+    }
+    const lb = /^\/api\/v1\/volumes\/(cvl_\w+)\/labels$/.exec(u.pathname);
+    if (lb && m === "PATCH") {
+      const vol = vols.get(lb[1])!;
+      vols.set(vol.id, { ...vol, labels: { ...vol.labels, ...body.set }, generation: vol.generation + 1 });
+      return Response.json(vols.get(vol.id));
     }
     const att = /^\/api\/v1\/volumes\/(cvl_\w+)\/attach$/.exec(u.pathname);
     if (att && m === "POST") {
@@ -89,7 +129,7 @@ function fakeConsole() {
     }
     return Response.json({ code: "not_found" }, { status: 404 });
   };
-  return { vols, atts, purged, calls, fetch };
+  return { vols, atts, purged, moves, snaps, opState, calls, fetch };
 }
 
 function ctxFor(f: ReturnType<typeof fakeConsole>, args: Record<string, unknown> = {}) {
@@ -112,6 +152,7 @@ function ctxFor(f: ReturnType<typeof fakeConsole>, args: Record<string, unknown>
       },
       _fetch: f.fetch,
       _pollMs: 1,
+      _purgeWaitSeconds: 0,
     },
   };
 }
@@ -182,8 +223,6 @@ Deno.test("volume/strata: attach makes a device on the host, bind and unbind rec
   // Again: the same device, no second attachment.
   await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
   assertEquals(f.atts.size, 1);
-  // Another host is refused (moving comes later).
-  await assertRejects(() => behavior.methods.attach.execute({ host: "hv-2", instance: "ins_b" }, ctx), Error, "another host");
   await behavior.methods.bind.execute({ vm: "web-1" }, ctx);
   v = store.get("volume")!;
   assertEquals([v.vm, v.state], ["web-1", "attached"]);
@@ -219,4 +258,49 @@ Deno.test("volume serials: short names as they are, long ones cut with a hash", 
   assertEquals(a.length, 20);
   assert(a !== b);
   assert(a.startsWith("nv-a-very-lon"));
+});
+
+Deno.test("volume/strata: attaching on another host moves it there", async () => {
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({}, ctx);
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  await behavior.methods.attach.execute({ host: "hv-2", instance: "ins_b" }, ctx);
+  assertEquals(f.moves, ["ins_b"]);
+  const v = store.get("volume")!;
+  assertEquals([v.host, v.device, v.state], ["hv-2", "/dev/ublkb7", "available"]);
+  assertEquals((v.details as Record<string, unknown>).instance, "ins_b");
+});
+
+Deno.test("volume/strata: snapshots, a clone adopted by its own volume's create, and a delete that waits on a long purge", async () => {
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({}, ctx);
+  await assertRejects(() => behavior.methods.snapshot.execute({ name: "s1" }, ctx), Error, "never been attached");
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  await behavior.methods.snapshot.execute({ name: "s1" }, ctx);
+  const snaps = (store.get("volume")!.details as { snapshots: { id: string; name: string }[] }).snapshots;
+  assertEquals(snaps.map((x) => x.name), ["s1"]);
+  // The snapshot list survives other writes.
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  assertEquals(((store.get("volume")!.details as { snapshots: unknown[] }).snapshots).length, 1);
+  // Clone: a labelled console volume for the new name, which that volume's create adopts (no size needed).
+  await behavior.methods.clone.execute({ snapshot: snaps[0].id, name: "db-copy" }, ctx);
+  const copy = [...f.vols.values()].find((x) => x.name === "nox-db-copy")!;
+  assertEquals(copy.labels, { "nox/prefix": "nox", "nox/volume": "db-copy" });
+  const other = ctxFor(f, { volume: "db-copy", sizeGb: null });
+  await behavior.methods.create.execute({}, other.ctx);
+  assertEquals(other.store.get("volume")!.providerId, copy.id);
+  assertEquals(f.vols.size, 2, "adopted, not created again");
+  // Delete with a purge still running: deleting, finished by a later sync.
+  f.opState.value = "running";
+  await behavior.methods.delete.execute({}, { ...ctx, _pollMs: 1 } as typeof ctx);
+  assertEquals(store.get("volume")!.state, "deleting");
+  assert(f.vols.has("cvl_1"));
+  await behavior.methods.sync.execute({}, ctx);
+  assert(f.vols.has("cvl_1"), "still purging");
+  f.opState.value = "succeeded";
+  await behavior.methods.sync.execute({}, ctx);
+  assert(!f.vols.has("cvl_1"));
+  assert(!store.has("volume"));
 });

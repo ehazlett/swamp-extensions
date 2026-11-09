@@ -13,7 +13,7 @@
 import { z } from "npm:zod@4";
 import { ResourceName } from "./_lib/paths.ts";
 import { type DurableVolume, DurableVolumeSchema, type ProviderCapabilities, volumeSerial } from "./_lib/volumeprovider.ts";
-import { type Fetch, type NodeAttachment, type NodeOperation, noxLabels, StrataConsole, StrataError, strataName, type StrataVolume } from "./_lib/strata.ts";
+import { type Fetch, type NodeAttachment, type NodeOperation, noxLabels, StrataConsole, StrataError, strataName, type StrataSnapshot, type StrataVolume } from "./_lib/strata.ts";
 
 const GIB = 1024 ** 3;
 const EXTENTS = [256, 512, 1024, 2048, 4096] as const;
@@ -30,7 +30,7 @@ const GlobalArgsSchema = z.object({
   class: z.string().regex(/^cls_[A-Za-z0-9]+$/).nullish().describe("Catalogue class for its attachments"),
   extentKib: z.number().int().refine((x) => (EXTENTS as readonly number[]).includes(x), "one of 256, 512, 1024, 2048, 4096").default(1024)
     .describe("Extent size, fixed at create"),
-  sizeGb: z.number().int().min(1).optional().describe("Size in GiB; required by create"),
+  sizeGb: z.number().int().min(1).nullish().describe("Size in GiB; required by create (unless adopting a clone)"),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
@@ -48,6 +48,8 @@ type Ctx = {
   _fetch?: Fetch;
   /** Tests: how long to wait between polls (ms). */
   _pollMs?: number;
+  /** Tests: how long a delete waits for its purge before leaving it to sync (s). */
+  _purgeWaitSeconds?: number;
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -82,7 +84,7 @@ async function deviceOf(ctx: Ctx, c: StrataConsole, instance: string, ref: strin
  * INACTIVE), delete the attachment, and purge the volume's data. Refused while
  * a VM still holds the device open.
  */
-async function releaseAndPurge(ctx: Ctx, c: StrataConsole, v: StrataVolume): Promise<void> {
+async function releaseAndPurge(ctx: Ctx, c: StrataConsole, v: StrataVolume, waitSeconds = 60): Promise<{ instance: string; op: string } | null> {
   const ins = v.instance!;
   const ref = `name:${v.name}`;
   let a = await c.attachment(ins, ref);
@@ -101,17 +103,27 @@ async function releaseAndPurge(ctx: Ctx, c: StrataConsole, v: StrataVolume): Pro
     await c.node(ins, "DELETE", `attachments/${a.metadata.id}`, undefined, { "If-Match": `"${a.metadata.generation}"`, "X-Strata-Console-Confirm": a.metadata.id });
   }
   if (v.node_volume && v.volume_id) {
-    const r = await c.raw("POST", `/api/v1/instances/${encodeURIComponent(ins)}/proxy/volumes/${v.node_volume}/purge`, { confirm_volume_id: v.volume_id }, { "X-Strata-Console-Confirm": v.node_volume });
-    if (r.status === 409 && r.body.code === "has_snapshots") throw new Error(`${v.name} has snapshots; delete them first`);
+    // Its snapshots go with it (their records take an hour to go: Strata's commit window).
+    const r = await c.raw("POST", `/api/v1/instances/${encodeURIComponent(ins)}/proxy/volumes/${v.node_volume}/purge`, { confirm_volume_id: v.volume_id, include_snapshots: true }, { "X-Strata-Console-Confirm": v.node_volume });
     if (r.status >= 300) throw new StrataError(r.status, String(r.body.code ?? "error"), String(r.body.detail ?? ""));
     const op = String((r.body as { id?: string }).id ?? r.headers.get("location")?.split("/").pop() ?? "");
     if (!op) throw new Error(`the purge of ${v.name} was accepted without an operation id`);
     ctx.logger.info("Purging {name}'s data ({op})", { name: v.name, op });
-    await until(ctx, 1800, `purging ${v.name}`, async () => {
-      const o = await c.node<NodeOperation>(ins, "GET", `operations/${op}`);
-      if (o.state === "failed" || o.state === "partial") throw new Error(`purging ${v.name} ${o.state}: ${o.reason ?? o.error?.detail ?? ""}`);
-      return o.state === "succeeded" ? o : null;
-    });
+    const done = await purgeDone(c, ins, op, v.name, waitSeconds, ctx._pollMs ?? 2000);
+    return done ? null : { instance: ins, op };
+  }
+  return null;
+}
+
+/** Whether a purge operation has succeeded, waiting up to `seconds`; throws if it failed. */
+async function purgeDone(c: StrataConsole, ins: string, op: string, name: string, seconds: number, pollMs: number): Promise<boolean> {
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    const o = await c.node<NodeOperation>(ins, "GET", `operations/${op}`);
+    if (o.state === "failed" || o.state === "partial") throw new Error(`purging ${name} ${o.state}: ${o.reason ?? o.error?.detail ?? ""}`);
+    if (o.state === "succeeded") return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(pollMs);
   }
 }
 
@@ -168,6 +180,7 @@ function record(ctx: Ctx, v: StrataVolume, prev: DurableVolume | null, over: Par
       placement,
       generation: v.generation,
       volumeId: v.volume_id,
+      snapshots: prev?.details.snapshots ?? [],
     },
     lastError: null,
     createdAt: prev?.createdAt ?? now,
@@ -190,11 +203,22 @@ const AttachArgs = z.object({
   instance: z.string().regex(/^ins_[A-Za-z0-9]+$/).describe("That host's Strata instance (ins_…)"),
 });
 const BindArgs = z.object({ vm: ResourceName.describe("The VM now using it") });
+const SnapshotArgs = z.object({ name: ResourceName.describe("The snapshot's name (unique on the volume)") });
+const SnapshotRefArgs = z.object({ snapshot: z.string().regex(/^[0-9a-f]{32}$/).describe("The snapshot's id (32 hex digits)") });
+const CloneArgs = z.object({
+  snapshot: z.string().regex(/^[0-9a-f]{32}$/).describe("The snapshot's id"),
+  name: ResourceName.describe("The new volume's name in nox"),
+});
+
+/** Snapshots as the volume's data keeps them. */
+function snapList(s: StrataSnapshot[]): { id: string; name: string; state: string; createdAt: string }[] {
+  return s.map((x) => ({ id: x.id, name: x.name, state: x.state, createdAt: new Date(x.created_unix_ms).toISOString() }));
+}
 
 /** Strata volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume/strata",
-  version: "2026.11.08.2",
+  version: "2026.11.08.3",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
@@ -204,6 +228,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.2",
       description: "attach, bind and unbind methods; delete releases and purges a placed volume; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.3",
+      description: "attach moves a volume placed on another host; snapshot, deleteSnapshot and clone; delete hands a long purge to sync; sizeGb may be null",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -222,19 +251,22 @@ export const behavior = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const g = ctx.globalArgs;
-        if (g.sizeGb === undefined) throw new Error("sizeGb is required to create a volume");
-        if (!g.source) throw new Error("source is required to create a volume");
-        const maxGb = Math.floor((g.extentKib * 1024 * MAX_EXTENTS) / GIB);
-        if (g.sizeGb > maxGb) throw new Error(`${g.sizeGb} GiB is more than ${g.extentKib} KiB extents allow (${maxGb} GiB)`);
         const c = client(ctx);
         const prev = await prevOf(ctx);
         let v = await find(ctx, c, prev);
+        // One already labelled for it (a rerun, or a clone made for it) is adopted as it is.
+        if (!v) {
+          if (g.sizeGb == null) throw new Error("sizeGb is required to create a volume");
+          if (!g.source) throw new Error("source is required to create a volume");
+          const maxGb = Math.floor((g.extentKib * 1024 * MAX_EXTENTS) / GIB);
+          if (g.sizeGb > maxGb) throw new Error(`${g.sizeGb} GiB is more than ${g.extentKib} KiB extents allow (${maxGb} GiB)`);
+        }
         if (v) {
-          if (v.spec.size_bytes !== g.sizeGb * GIB) {
+          if (g.sizeGb != null && v.spec.size_bytes !== g.sizeGb * GIB) {
             ctx.logger.warning("{name} exists at {have} bytes (wanted {want}); use resize to grow", { name: v.name, have: v.spec.size_bytes, want: g.sizeGb * GIB });
           }
         } else {
-          v = await c.create({ name: strataName(g.prefix, g.volume), source: g.source, labels: noxLabels(g.prefix, g.volume), sizeBytes: g.sizeGb * GIB, extentKib: g.extentKib });
+          v = await c.create({ name: strataName(g.prefix, g.volume), source: g.source!, labels: noxLabels(g.prefix, g.volume), sizeBytes: g.sizeGb! * GIB, extentKib: g.extentKib });
           ctx.logger.info("Created Strata volume {name} ({id}, {size} GiB)", { name: v.name, id: v.id, size: g.sizeGb });
         }
         return await write(ctx, record(ctx, v, prev));
@@ -270,10 +302,17 @@ export const behavior = {
         if (prev?.vm) throw new Error(`${g.volume} is attached to ${prev.vm}; detach it first`);
         let v = await find(ctx, c, prev);
         if (!v) throw new Error(`volume ${g.volume} has no Strata volume`);
-        if (v.instance && v.instance !== args.instance) {
-          throw new Error(`${g.volume} is on another host (${prev?.host ?? v.instance}); moving a volume between hosts isn't supported yet`);
-        }
         const ref = `name:${v.name}`;
+        if (v.instance && v.instance !== args.instance) {
+          // On another host: move it (drain its journal there, hand it over, start it here). Its device there must be closed.
+          ctx.logger.info("Moving {name} from {from} to {to}", { name: v.name, from: prev?.host ?? v.instance, to: args.host });
+          const r = await c.move(v, { instance: args.instance, name: v.name, class: g.class });
+          if (!r.ok) throw new Error(`moving ${v.name} to ${args.host} failed at ${r.steps.find((s) => s.state === "failed")?.key ?? "?"}: ${r.code ?? ""} ${r.detail ?? ""}`.trim());
+          const device = r.device ?? await deviceOf(ctx, c, args.instance, ref);
+          v = (await c.get(v.id)).volume;
+          ctx.logger.info("{name} is {device} on {host}", { name: v.name, device, host: args.host });
+          return await write(ctx, record(ctx, v, prev, { host: args.host, device, state: "available" }));
+        }
         const existing = v.instance ? await c.attachment(v.instance, ref) : null;
         if (existing) {
           if (existing.status.phase === "released") throw new Error(`${v.name} was released on this host and can't be reattached here`);
@@ -313,11 +352,65 @@ export const behavior = {
         const c = client(ctx);
         const prev = await prevOf(ctx);
         const v = await find(ctx, c, prev);
+        const purge = prev?.state === "deleting" ? (prev.details.purge as { instance: string; op: string } | undefined) : undefined;
+        if (purge) {
+          // A delete waiting on its purge: finish it once the purge is done.
+          if (!(await purgeDone(c, purge.instance, purge.op, ctx.globalArgs.volume, 0, 0))) return { dataHandles: [] };
+          if (v) await c.remove((await c.get(v.id)).volume);
+          ctx.logger.info("{name}'s purge finished; deleted it", { name: ctx.globalArgs.volume });
+          await ctx.deleteResource("volume");
+          return { dataHandles: [] };
+        }
         if (!v) {
           if (!prev) return { dataHandles: [] };
           return await write(ctx, { ...prev, state: "error", lastError: "the Strata console has no volume for it", syncedAt: new Date().toISOString() });
         }
-        return await write(ctx, record(ctx, v, prev));
+        return await write(ctx, record(ctx, v, prev, { details: { ...record(ctx, v, prev).details, snapshots: v.instance ? snapList(await c.snapshots(v)) : [] } }));
+      },
+    },
+    snapshot: {
+      description: "Take a crash-consistent snapshot (copies no data; the volume must have been attached once). Freezing the guest's filesystem first is up to you.",
+      arguments: SnapshotArgs,
+      execute: async (args: z.infer<typeof SnapshotArgs>, ctx: Ctx) => {
+        const c = client(ctx);
+        const prev = await prevOf(ctx);
+        const v = await find(ctx, c, prev);
+        if (!v) throw new Error(`volume ${ctx.globalArgs.volume} has no Strata volume`);
+        if (!v.instance) throw new Error(`${ctx.globalArgs.volume} has never been attached; a snapshot needs a volume that has`);
+        const s = await c.snapshot(v, args.name);
+        ctx.logger.info("Snapshot {snap} ({id}) of {name}", { snap: s.name, id: s.id, name: v.name });
+        return await write(ctx, record(ctx, v, prev, { details: { ...record(ctx, v, prev).details, snapshots: snapList(await c.snapshots(v)) } }));
+      },
+    },
+    deleteSnapshot: {
+      description: "Delete a snapshot (final; its record goes an hour later). Clones made from it are unaffected.",
+      arguments: SnapshotRefArgs,
+      execute: async (args: z.infer<typeof SnapshotRefArgs>, ctx: Ctx) => {
+        const c = client(ctx);
+        const prev = await prevOf(ctx);
+        const v = await find(ctx, c, prev);
+        if (!v) throw new Error(`volume ${ctx.globalArgs.volume} has no Strata volume`);
+        await c.deleteSnapshot(v, args.snapshot);
+        return await write(ctx, record(ctx, v, prev, { details: { ...record(ctx, v, prev).details, snapshots: snapList(await c.snapshots(v)) } }));
+      },
+    },
+    clone: {
+      description: "Make a new volume from one of this one's snapshots: a console volume labelled for `name` (its own behavior's create adopts it). No data is copied; the clone doesn't depend on the snapshot afterwards.",
+      arguments: CloneArgs,
+      execute: async (args: z.infer<typeof CloneArgs>, ctx: Ctx) => {
+        const g = ctx.globalArgs;
+        const c = client(ctx);
+        const prev = await prevOf(ctx);
+        const v = await find(ctx, c, prev);
+        if (!v) throw new Error(`volume ${g.volume} has no Strata volume`);
+        const have = await c.findByLabels(noxLabels(g.prefix, args.name));
+        if (have.length) {
+          ctx.logger.info("{name} already has a Strata volume ({id})", { name: args.name, id: have[0].id });
+        } else {
+          const n = await c.clone(v, args.snapshot, strataName(g.prefix, args.name), noxLabels(g.prefix, args.name));
+          ctx.logger.info("Cloned {snap} of {from} into {to} ({id})", { snap: args.snapshot, from: v.name, to: n.name, id: n.id });
+        }
+        return { dataHandles: [] };
       },
     },
     delete: {
@@ -331,7 +424,12 @@ export const behavior = {
         if (v) {
           if (v.instance) {
             await write(ctx, { ...record(ctx, v, prev), state: "deleting" });
-            await releaseAndPurge(ctx, c, v);
+            const op = await releaseAndPurge(ctx, c, v, ctx._purgeWaitSeconds ?? 60);
+            if (op) {
+              // A purge with snapshots takes an hour or more: sync finishes the delete once it's done.
+              ctx.logger.info("{name}'s purge ({op}) is still running; the volume is deleted once it finishes (sync)", { name: v.name, op: op.op });
+              return await write(ctx, { ...record(ctx, v, prev), state: "deleting", details: { ...record(ctx, v, prev).details, purge: op } });
+            }
           }
           await c.remove((await c.get(v.id)).volume);
           ctx.logger.info("Deleted Strata volume {name} ({id})", { name: v.name, id: v.id });
