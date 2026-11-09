@@ -45,7 +45,7 @@ export interface StrataSnapshot {
 export interface NodeAttachment {
   metadata: { id: string; name: string; generation: number };
   spec: { volume: string; state: string; [k: string]: unknown };
-  status: { phase: string; device?: { path?: string; ublk_id?: number; in_use?: boolean }; conditions?: { type: string; status: string; reason?: string; message?: string }[] };
+  status: { phase: string; reason?: string; device?: { path?: string; ublk_id?: number; in_use?: boolean }; conditions?: { type: string; status: string; reason?: string; message?: string }[] };
 }
 
 export interface NodeOperation {

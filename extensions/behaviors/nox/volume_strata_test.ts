@@ -8,11 +8,13 @@ const GIB = 1024 ** 3;
 /** A fake console: volumes in memory, generations and If-Match as the console has them. */
 function fakeConsole() {
   const vols = new Map<string, StrataVolume>();
-  const atts = new Map<string, { metadata: { id: string; name: string; generation: number }; spec: Record<string, unknown> & { volume: string; state: string }; status: { phase: string; device?: { path: string; ublk_id: number } } }>();
+  const atts = new Map<string, { metadata: { id: string; name: string; generation: number }; spec: Record<string, unknown> & { volume: string; state: string }; status: { phase: string; reason?: string; device?: { path: string; ublk_id: number } } }>();
   const purged: string[] = [];
   const moves: string[] = [];
   const snaps = new Map<string, { id: string; name: string; state: string; created_unix_ms: number; generation: number }[]>();
   const opState = { value: "succeeded" };
+  // How many polls a release stays failed (device_in_use) before the node's retry succeeds.
+  const releaseFails = { value: 0 };
   let n = 0;
   const calls: string[] = [];
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
@@ -47,12 +49,16 @@ function fakeConsole() {
         const key = decodeURIComponent(am[1]);
         const a = [...atts.values()].find((x) => x.metadata.id === key || `name:${x.metadata.name}` === key);
         if (!a) return Response.json({ code: "not_found" }, { status: 404 });
-        if (m === "GET") return Response.json(a);
+        if (m === "GET") {
+          if (a.status.phase === "failed" && --releaseFails.value <= 0) a.status = { phase: "released" };
+          return Response.json(a);
+        }
         if (ifMatch !== `"${a.metadata.generation}"`) return Response.json({ code: "precondition_failed" }, { status: 412 });
         if (m === "PUT" && am[2]) {
           a.spec = body;
           a.metadata.generation++;
           a.status.phase = body.state === "released" ? "released" : body.state;
+          if (body.state === "released" && releaseFails.value > 0) a.status = { phase: "failed", reason: "release: stop: device_in_use" };
           return Response.json(a);
         }
         if (m === "DELETE") {
@@ -129,7 +135,7 @@ function fakeConsole() {
     }
     return Response.json({ code: "not_found" }, { status: 404 });
   };
-  return { vols, atts, purged, moves, snaps, opState, calls, fetch };
+  return { vols, atts, purged, moves, snaps, opState, releaseFails, calls, fetch };
 }
 
 function ctxFor(f: ReturnType<typeof fakeConsole>, args: Record<string, unknown> = {}) {
@@ -303,4 +309,23 @@ Deno.test("volume/strata: snapshots, a clone adopted by its own volume's create,
   await behavior.methods.sync.execute({}, ctx);
   assert(!f.vols.has("cvl_1"));
   assert(!store.has("volume"));
+});
+
+Deno.test("volume/strata: delete waits through a failed release the node retries, and gives up with its reason", async () => {
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({}, ctx);
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  f.releaseFails.value = 3;
+  await behavior.methods.delete.execute({}, ctx);
+  assertEquals(f.atts.size, 0, "released on the retry and deleted");
+  assert(!store.has("volume"));
+
+  const g = fakeConsole();
+  const c2 = ctxFor(g);
+  await behavior.methods.create.execute({}, c2.ctx);
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, c2.ctx);
+  g.releaseFails.value = 1e9;
+  await assertRejects(() => behavior.methods.delete.execute({}, { ...c2.ctx, _releaseRetrySeconds: 0.05 } as typeof c2.ctx), Error, "device_in_use");
+  assertEquals(g.atts.size, 1, "the attachment stays for a later retry");
 });

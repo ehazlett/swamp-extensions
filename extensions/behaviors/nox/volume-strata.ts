@@ -48,6 +48,8 @@ type Ctx = {
   _fetch?: Fetch;
   /** Tests: how long to wait between polls (ms). */
   _pollMs?: number;
+  /** Tests: how long a failed release may stay failed before the delete gives up (s). */
+  _releaseRetrySeconds?: number;
   /** Tests: how long a delete waits for its purge before leaving it to sync (s). */
   _purgeWaitSeconds?: number;
 };
@@ -67,7 +69,7 @@ async function until<T>(ctx: Ctx, seconds: number, what: string, f: () => Promis
 
 const BAD_PHASES = new Set(["failed", "crash_loop", "poisoned", "unverified"]);
 const why = (a: NodeAttachment) =>
-  (a.status.conditions ?? []).filter((c) => c.status !== "True").map((c) => `${c.type}${c.reason ? ` (${c.reason})` : ""}${c.message ? `: ${c.message}` : ""}`).join("; ") || a.status.phase;
+  (a.status.conditions ?? []).filter((c) => c.status !== "True").map((c) => `${c.type}${c.reason ? ` (${c.reason})` : ""}${c.message ? `: ${c.message}` : ""}`).join("; ") || a.status.reason || a.status.phase;
 
 /** Wait for the attachment's device to run; its block device path. */
 async function deviceOf(ctx: Ctx, c: StrataConsole, instance: string, ref: string): Promise<string> {
@@ -93,10 +95,19 @@ async function releaseAndPurge(ctx: Ctx, c: StrataConsole, v: StrataVolume, wait
     if (a.status.phase !== "released") {
       if (a.spec.state !== "released") a = await c.setAttachmentState(ins, a, "released", { release_scrub: "skip" });
       ctx.logger.info("Releasing {name} (draining its journal)", { name: v.name });
+      // A failed release (its device was still held, say) is retried by the node on its next
+      // passes: give it a while before giving up.
+      let failedSince = 0;
       a = await until(ctx, 1800, `releasing ${v.name}`, async () => {
         const x = await c.attachment(ins, ref);
         if (!x) return null;
-        if (x.status.phase === "failed") throw new Error(`releasing ${v.name} failed: ${why(x)}`);
+        if (x.status.phase !== "failed") failedSince = 0;
+        else if (!failedSince) {
+          failedSince = Date.now();
+          ctx.logger.warning("Releasing {name} failed ({why}); waiting for the node to retry", { name: v.name, why: why(x) });
+        } else if (Date.now() - failedSince > (ctx._releaseRetrySeconds ?? 180) * 1000) {
+          throw new Error(`releasing ${v.name} failed: ${why(x)}`);
+        }
         return x.status.phase === "released" ? x : null;
       });
     }
@@ -219,7 +230,7 @@ function snapList(s: StrataSnapshot[]): { id: string; name: string; state: strin
 /** Strata volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume/strata",
-  version: "2026.11.09.1",
+  version: "2026.11.09.2",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
@@ -239,6 +250,11 @@ export const behavior = {
     {
       toVersion: "2026.11.09.1",
       description: "attach takes vm: a live migration moves an attached volume with its VM; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.09.2",
+      description: "delete waits up to 3 minutes for the node to retry a failed release, and reports its reason; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
