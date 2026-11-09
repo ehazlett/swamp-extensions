@@ -161,6 +161,123 @@ type Ctx = {
 };
 
 /** Everything needed to launch, derived from globals. */
+/** A durable volume attached to this VM: its block device on this host and the serial the guest sees. */
+export const AttachedVolumeSchema = z.object({
+  name: ResourceName,
+  path: AbsPath.pipe(NoComma),
+  serial: z.string().regex(/^[A-Za-z0-9_-]{1,20}$/),
+});
+export type AttachedVolume = z.infer<typeof AttachedVolumeSchema>;
+
+/** The VM's attached volumes, kept in its dir beside the spec (so update, resize and restart keep them). */
+const VOLUMES_FILE = "volumes.json";
+
+async function readVolumes(dir: string): Promise<AttachedVolume[]> {
+  try {
+    return z.array(AttachedVolumeSchema).parse(JSON.parse(await Deno.readTextFile(`${dir}/${VOLUMES_FILE}`)));
+  } catch (err) {
+    if (err instanceof Deno.errors.NotFound) return [];
+    throw new Error(`${dir}/${VOLUMES_FILE} is unreadable: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+async function writeVolumes(dir: string, vols: AttachedVolume[]): Promise<void> {
+  const path = `${dir}/${VOLUMES_FILE}`;
+  if (!vols.length) return await Deno.remove(path).catch(() => {});
+  await Deno.writeTextFile(`${path}.tmp`, JSON.stringify(vols, null, 2) + "\n", { mode: 0o600 });
+  await Deno.rename(`${path}.tmp`, path);
+}
+
+const AttachVolumeArgs = AttachedVolumeSchema.describe("The volume (its name), its block device on this host and its serial");
+const DetachVolumeArgs = z.object({
+  name: ResourceName.describe("The volume's name"),
+  waitSeconds: z.number().int().min(0).default(60).describe("How long to wait for the guest to let go of the disk"),
+});
+
+/**
+ * Give the VM a durable volume: saved in volumes.json (so every later config
+ * has it) and, while the VM runs, hot-plugged. The running VM then matches its
+ * config, so it needs no restart. Idempotent.
+ */
+async function attachVolume(ctx: Ctx, args: AttachedVolume): Promise<VmData> {
+  await requireHypervisorHost();
+  const h = await requireHandle(ctx);
+  const { sup } = deps(ctx, h.kind);
+  const dir = vmDirOf(ctx);
+  // Through the runner, as the host's other checks: the extension's own stat can't see /dev.
+  const runner = ctx._runner ?? denoRunner;
+  if ((await runner.run("test", ["-b", args.path], { allowFailure: true })).code !== 0) {
+    throw new Error(`${args.path} isn't a block device on this host; the volume isn't attached here`);
+  }
+  const vols = await readVolumes(dir);
+  const other = vols.find((v) => v.name !== args.name && (v.serial === args.serial || v.path === args.path));
+  if (other) throw new Error(`${vmName(ctx)} already has volume ${other.name} as ${other.serial} (${other.path})`);
+  const next = [...vols.filter((v) => v.name !== args.name), args];
+  const running = (await sup.status(h)).state === "running";
+  const launchedBefore = await readText(`${dir}/launched.hash`);
+  const hashBefore = await readText(`${dir}/config.hash`);
+  await writeVolumes(dir, next);
+  const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
+  const specCtx = { ...ctx, globalArgs: { ...spec, worker: spec.worker ?? ctx.globalArgs.worker, dataDir: ctx.globalArgs.dataDir } };
+  const { data } = await applyConfig(specCtx, false, running);
+  if (!running) {
+    ctx.logger.info("{vm}: volume {name} ({path}) is attached from its next start", { vm: vmName(ctx), name: args.name, path: args.path });
+    return data;
+  }
+  const ch = new ChClient(`${dir}/api.sock`);
+  if (!(await ch.diskIds()).includes(args.serial)) {
+    try {
+      await ch.addDisk({ path: args.path, id: args.serial, serial: args.serial });
+    } catch (err) {
+      // Not plugged in: don't leave it in the config either.
+      await writeVolumes(dir, vols);
+      await applyConfig(specCtx, false, true).catch(() => {});
+      throw err;
+    }
+  }
+  ctx.logger.info("{vm}: volume {name} plugged in as virtio-{serial}", { vm: vmName(ctx), name: args.name, serial: args.serial });
+  const hash = await readText(`${dir}/config.hash`);
+  if (hash && launchedBefore !== null && launchedBefore === hashBefore) await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
+  return await observe(ctx, h, sup);
+}
+
+/**
+ * Take a durable volume off the VM: unplugged while it runs (the guest is told
+ * and lets go; unmount it first), then left out of its config. Idempotent.
+ */
+async function detachVolume(ctx: Ctx, args: z.infer<typeof DetachVolumeArgs>): Promise<VmData> {
+  await requireHypervisorHost();
+  const h = await requireHandle(ctx);
+  const { sup } = deps(ctx, h.kind);
+  const dir = vmDirOf(ctx);
+  const vols = await readVolumes(dir);
+  const v = vols.find((x) => x.name === args.name);
+  const running = (await sup.status(h)).state === "running";
+  if (running) {
+    const ch = new ChClient(`${dir}/api.sock`);
+    const serial = v?.serial;
+    if (serial && (await ch.diskIds()).includes(serial)) {
+      await ch.removeDevice(serial);
+      const deadline = Date.now() + args.waitSeconds * 1000;
+      while ((await ch.diskIds()).includes(serial)) {
+        if (Date.now() > deadline) throw new Error(`the guest hasn't let go of ${args.name} (virtio-${serial}) after ${args.waitSeconds} s; unmount it in the guest and try again`);
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      ctx.logger.info("{vm}: volume {name} unplugged", { vm: vmName(ctx), name: args.name });
+    }
+  }
+  if (!v) return await observe(ctx, h, sup);
+  const launchedBefore = await readText(`${dir}/launched.hash`);
+  const hashBefore = await readText(`${dir}/config.hash`);
+  await writeVolumes(dir, vols.filter((x) => x.name !== args.name));
+  const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
+  const { data } = await applyConfig({ ...ctx, globalArgs: { ...spec, worker: spec.worker ?? ctx.globalArgs.worker, dataDir: ctx.globalArgs.dataDir } }, false, running);
+  if (!running) return data;
+  const hash = await readText(`${dir}/config.hash`);
+  if (hash && launchedBefore !== null && launchedBefore === hashBefore) await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
+  return await observe(ctx, h, sup);
+}
+
 export interface Plan {
   name: string;
   dir: string;
@@ -169,6 +286,7 @@ export interface Plan {
   seedIso: string;
   command: string[];
   disks: VmData["disks"];
+  volumes: AttachedVolume[];
   nics: VmData["nics"];
   cloudInit: CloudInitOptions;
   guestNics: GuestNic[];
@@ -231,6 +349,7 @@ export async function buildPlan(
   instanceId: string,
   arch: "x86_64" | "aarch64" = hostArch(),
   sel: HostSelection = { ch: DEFAULT_CH_VERSION, fw: DEFAULT_FW_TAG },
+  volumes: AttachedVolume[] = [],
 ): Promise<Plan> {
   const chBinary = g.chBinary ?? chPaths(sel.ch).vmm;
   const firmware = g.firmware ?? firmwarePath(arch, sel.fw);
@@ -265,6 +384,8 @@ export async function buildPlan(
     ...disks.map((d, i) =>
       `path=${d.path},id=disk${i},image_type=raw,sparse=on,serial=${d.serial}${d.readonly ? ",readonly=on" : ""}`
     ),
+    // Durable volumes: block devices, by the id they were hot-plugged with.
+    ...volumes.map((v) => `path=${v.path},id=${v.serial},image_type=raw,serial=${v.serial}`),
     `path=${seedIso},id=seed,image_type=raw,readonly=on`,
     ...(nics.length ? ["--net", ...nics.map((n, i) => `tap=${n.tap},mac=${n.mac},id=net${i}`)] : []),
     "--rng",
@@ -318,6 +439,7 @@ export async function buildPlan(
     seedIso,
     command,
     disks,
+    volumes,
     nics,
     cloudInit,
     guestNics,
@@ -442,7 +564,11 @@ async function applyConfig(ctx: Ctx, mintKey = false, quiet = false): Promise<{ 
     ? { ...g, cloudInit: { ...g.cloudInit, sshAuthorizedKeys: [...g.cloudInit.sshAuthorizedKeys, consolePub] } }
     : g;
   const host = await readHostConfig(g.dataDir);
-  const plan = await buildPlan(name, withKey, instanceId, hostArch(), { ch: host.cloudHypervisorVersion, fw: host.firmwareTag });
+  const volumes = await readVolumes(dir);
+  for (const v of volumes) {
+    if ((await runner.run("test", ["-b", v.path], { allowFailure: true })).code !== 0) ctx.logger.warning("Volume {name}'s device {path} isn't on this host now; {vm} can't start until it is", { name: v.name, path: v.path, vm: name });
+  }
+  const plan = await buildPlan(name, withKey, instanceId, hostArch(), { ch: host.cloudHypervisorVersion, fw: host.firmwareTag }, volumes);
   for (const [what, path] of [["firmware", plan.firmware], ["cloud-hypervisor", plan.chBinary]]) {
     if (!(await pathExists(path))) throw new Error(`${what} ${path} not found; run the host's install (or upgrade) first`);
   }
@@ -465,6 +591,7 @@ async function applyConfig(ctx: Ctx, mintKey = false, quiet = false): Promise<{ 
         vcpus: g.vcpus,
         memoryMb: g.memoryMb,
         disks: plan.disks,
+        volumes: plan.volumes,
         nics: plan.nics,
         chVersion: plan.chVersion,
         firmwareTag: plan.firmwareTag,
@@ -740,6 +867,8 @@ async function migrateExport(ctx: Ctx): Promise<Migration> {
   const { sup } = deps(ctx, h.kind);
   if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here; only a running VM moves live`);
   const dir = vmDirOf(ctx);
+  const vols = await readVolumes(dir);
+  if (vols.length) throw new Error(`VM ${vmName(ctx)} has volumes attached (${vols.map((v) => v.name).join(", ")}); detach them before moving it`);
   const spec = JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)) as Record<string, unknown>;
   const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { chVersion?: string | null; firmwareTag?: string | null };
   const disks = [];
@@ -1335,7 +1464,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.08.4",
+  version: "2026.11.08.5",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1434,6 +1563,11 @@ export const behavior = {
       description: "sync writes a new version only when something besides syncedAt changed, or every 10 minutes; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.08.5",
+      description: "attachVolume/detachVolume methods (durable volumes in volumes.json, beside the spec); the vm data gains volumes; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -1528,6 +1662,16 @@ export const behavior = {
         });
         return await write(ctx, (await applyConfig({ ...ctx, globalArgs: next })).data);
       },
+    },
+    attachVolume: {
+      description: "Give the VM a durable volume (its block device on this host): saved in its config and, while it runs, hot-plugged. No restart.",
+      arguments: AttachVolumeArgs,
+      execute: async (args: AttachedVolume, ctx: Ctx) => await write(ctx, await attachVolume(ctx, args)),
+    },
+    detachVolume: {
+      description: "Take a durable volume off the VM: unplugged while it runs (unmount it in the guest first), and out of its config. No restart.",
+      arguments: DetachVolumeArgs,
+      execute: async (args: z.infer<typeof DetachVolumeArgs>, ctx: Ctx) => await write(ctx, await detachVolume(ctx, args)),
     },
     setPrefix: {
       description:

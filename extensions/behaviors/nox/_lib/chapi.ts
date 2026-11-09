@@ -175,6 +175,25 @@ export class ChClient {
     return c?.vsock != null;
   }
 
+  /**
+   * `PUT vm.add-disk` — hot-plug a disk (a durable volume's block device) into
+   * the running VM. The guest sees it as /dev/disk/by-id/virtio-<serial>.
+   */
+  async addDisk(d: { path: string; id: string; serial: string; readonly?: boolean }): Promise<void> {
+    await this.call("PUT", "vm.add-disk", { path: d.path, id: d.id, serial: d.serial, readonly: d.readonly ?? false, image_type: "Raw" });
+  }
+
+  /** `PUT vm.remove-device` — unplug a hot-plugged device by its id (the guest is told through ACPI). */
+  async removeDevice(id: string): Promise<void> {
+    await this.call("PUT", "vm.remove-device", { id });
+  }
+
+  /** The ids of the running VM's disks (from `vm.info`'s config). */
+  async diskIds(): Promise<string[]> {
+    const c = (await this.info()).config as { disks?: { id?: string }[] | null } | undefined;
+    return (c?.disks ?? []).map((d) => d.id ?? "").filter(Boolean);
+  }
+
   async powerButton(): Promise<void> {
     await this.call("PUT", "vm.power-button");
   }

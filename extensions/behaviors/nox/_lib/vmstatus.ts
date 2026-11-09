@@ -35,6 +35,8 @@ export const VmSchema = z.object({
   }).nullable().optional().describe("nox-agent in the guest, as of the last sync (null: none answering)"),
   consoleLog: z.string(),
   disks: z.array(z.object({ path: z.string(), serial: z.string(), readonly: z.boolean() })),
+  volumes: z.array(z.object({ name: z.string(), path: z.string(), serial: z.string() })).optional()
+    .describe("Durable volumes attached to it (their block devices on this host)"),
   nics: z.array(z.object({ tap: z.string(), bridge: z.string(), mac: z.string(), ip: z.string().nullable() })),
   ip: z.string().nullable(),
   configHash: z.string(),
@@ -196,6 +198,7 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     vcpus: number;
     memoryMb: number;
     disks: VmData["disks"];
+    volumes?: VmData["volumes"];
     nics: VmData["nics"];
     chVersion?: string | null;
     firmwareTag?: string | null;
@@ -221,6 +224,7 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     vsockSocket: ((await readText(`${dir}/launch.json`)) ?? (await readText(`${dir}/run.sh`)))?.includes("--vsock") ? `${dir}/vsock.sock` : null,
     consoleLog: `${dir}/console.log`,
     disks: cfg?.disks ?? [],
+    volumes: cfg?.volumes ?? [],
     nics,
     ip: nics.find((n) => n.ip)?.ip ?? null,
     configHash,

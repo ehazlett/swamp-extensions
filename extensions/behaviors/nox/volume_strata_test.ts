@@ -8,6 +8,8 @@ const GIB = 1024 ** 3;
 /** A fake console: volumes in memory, generations and If-Match as the console has them. */
 function fakeConsole() {
   const vols = new Map<string, StrataVolume>();
+  const atts = new Map<string, { metadata: { id: string; name: string; generation: number }; spec: Record<string, unknown> & { volume: string; state: string }; status: { phase: string; device?: { path: string; ublk_id: number } } }>();
+  const purged: string[] = [];
   let n = 0;
   const calls: string[] = [];
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
@@ -23,6 +25,48 @@ function fakeConsole() {
       const want = (u.searchParams.get("label") ?? "").split(",").filter(Boolean).map((x) => x.split("="));
       const items = [...vols.values()].filter((x) => want.every(([k, val]) => x.labels[k] === val)).map((x) => ({ ...x, placement: { state: x.instance ? "placed" : "unplaced", instance: x.instance } }));
       return Response.json({ items, total: items.length, offset: 0, limit: 500 });
+    }
+    // The node, through the console's proxy: one attachment per volume.
+    const px = /^\/api\/v1\/instances\/(ins_\w+)\/proxy\/(.*)$/.exec(u.pathname);
+    if (px) {
+      const [, ins, rest] = px;
+      if (rest.startsWith("operations/")) return Response.json({ id: rest.split("/")[1], state: "succeeded" });
+      const pm = /^volumes\/(vol_\w+)\/purge$/.exec(rest);
+      if (pm && m === "POST") {
+        const vol = [...vols.values()].find((x) => x.node_volume === pm[1]);
+        if (!vol || body.confirm_volume_id !== vol.volume_id || new Headers(init.headers).get("x-strata-console-confirm") !== pm[1]) return Response.json({ code: "invalid_request" }, { status: 400 });
+        if (atts.has(vol.name)) return Response.json({ code: "volume_attached" }, { status: 409 });
+        purged.push(vol.name);
+        return Response.json({ id: "op_1", state: "queued" }, { status: 202, headers: { location: `/api/v1/instances/${ins}/proxy/operations/op_1` } });
+      }
+      const am = /^attachments\/([^/]+)(\/spec)?$/.exec(rest);
+      if (am) {
+        const key = decodeURIComponent(am[1]);
+        const a = [...atts.values()].find((x) => x.metadata.id === key || `name:${x.metadata.name}` === key);
+        if (!a) return Response.json({ code: "not_found" }, { status: 404 });
+        if (m === "GET") return Response.json(a);
+        if (ifMatch !== `"${a.metadata.generation}"`) return Response.json({ code: "precondition_failed" }, { status: 412 });
+        if (m === "PUT" && am[2]) {
+          a.spec = body;
+          a.metadata.generation++;
+          a.status.phase = body.state === "released" ? "released" : body.state;
+          return Response.json(a);
+        }
+        if (m === "DELETE") {
+          if (a.status.phase !== "released") return Response.json({ code: "attachment_not_released" }, { status: 409 });
+          atts.delete(a.metadata.name);
+          return new Response(null, { status: 204 });
+        }
+      }
+      return Response.json({ code: "proxy_route_not_allowed" }, { status: 404 });
+    }
+    const att = /^\/api\/v1\/volumes\/(cvl_\w+)\/attach$/.exec(u.pathname);
+    if (att && m === "POST") {
+      const vol = vols.get(att[1])!;
+      if (vol.instance && vol.instance !== body.instance) return Response.json({ code: "volume_placed" }, { status: 409 });
+      vols.set(vol.id, { ...vol, instance: body.instance, node_volume: `vol_${vol.id.slice(4)}`, volume_id: "ab".repeat(16), generation: vol.generation + 1 });
+      atts.set(vol.name, { metadata: { id: `att_${vol.id.slice(4)}`, name: body.name, generation: 1 }, spec: { volume: `vol_${vol.id.slice(4)}`, state: "running" }, status: { phase: "running", device: { path: "/dev/ublkb1", ublk_id: 1 } } });
+      return Response.json({ ok: true, code: null, detail: null, steps: [], volume: vols.get(vol.id) });
     }
     if (u.pathname === "/api/v1/volumes" && m === "POST") {
       if ([...vols.values()].some((x) => x.name === body.name)) return Response.json({ code: "volume_name_conflict" }, { status: 409 });
@@ -45,7 +89,7 @@ function fakeConsole() {
     }
     return Response.json({ code: "not_found" }, { status: 404 });
   };
-  return { vols, calls, fetch };
+  return { vols, atts, purged, calls, fetch };
 }
 
 function ctxFor(f: ReturnType<typeof fakeConsole>, args: Record<string, unknown> = {}) {
@@ -67,6 +111,7 @@ function ctxFor(f: ReturnType<typeof fakeConsole>, args: Record<string, unknown>
         return Promise.resolve();
       },
       _fetch: f.fetch,
+      _pollMs: 1,
     },
   };
 }
@@ -111,21 +156,45 @@ Deno.test("volume/strata: resize grows with If-Match and never shrinks", async (
   assertEquals(f.vols.get("cvl_1")!.generation, 2);
 });
 
-Deno.test("volume/strata: delete removes an unplaced volume; a placed one or an attached one is refused", async () => {
+Deno.test("volume/strata: delete removes an unplaced volume; an attached one is refused", async () => {
   const f = fakeConsole();
   const { ctx, store } = ctxFor(f);
   await behavior.methods.create.execute({}, ctx);
-  f.vols.set("cvl_1", { ...f.vols.get("cvl_1")!, instance: "ins_a" });
-  await assertRejects(() => behavior.methods.delete.execute({}, ctx), Error, "placed on");
-  f.vols.set("cvl_1", { ...f.vols.get("cvl_1")!, instance: null });
   store.set("volume", { ...store.get("volume")!, vm: "web-1" });
   await assertRejects(() => behavior.methods.delete.execute({}, ctx), Error, "attached to web-1");
   store.set("volume", { ...store.get("volume")!, vm: null });
   await behavior.methods.delete.execute({}, ctx);
   assertEquals(f.vols.size, 0);
+  assertEquals(f.purged, [], "an unplaced volume has nothing to purge");
   assert(!store.has("volume"));
   // Deleting again (nothing left) is fine.
   await behavior.methods.delete.execute({}, ctx);
+});
+
+Deno.test("volume/strata: attach makes a device on the host, bind and unbind record the VM, delete releases and purges", async () => {
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({}, ctx);
+  await assertRejects(() => behavior.methods.bind.execute({ vm: "web-1" }, ctx), Error, "attach it first");
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  let v = store.get("volume")!;
+  assertEquals([v.host, v.device, v.state, v.vm], ["hv-1", "/dev/ublkb1", "available", null]);
+  // Again: the same device, no second attachment.
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  assertEquals(f.atts.size, 1);
+  // Another host is refused (moving comes later).
+  await assertRejects(() => behavior.methods.attach.execute({ host: "hv-2", instance: "ins_b" }, ctx), Error, "another host");
+  await behavior.methods.bind.execute({ vm: "web-1" }, ctx);
+  v = store.get("volume")!;
+  assertEquals([v.vm, v.state], ["web-1", "attached"]);
+  await assertRejects(() => behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx), Error, "detach it first");
+  await behavior.methods.unbind.execute({}, ctx);
+  assertEquals([store.get("volume")!.vm, store.get("volume")!.state], [null, "available"]);
+  await behavior.methods.delete.execute({}, ctx);
+  assertEquals(f.atts.size, 0, "released and deleted");
+  assertEquals(f.purged, ["nox-db-data"]);
+  assertEquals(f.vols.size, 0);
+  assert(!store.has("volume"));
 });
 
 Deno.test("volume/strata: sync marks a volume the console lost", async () => {

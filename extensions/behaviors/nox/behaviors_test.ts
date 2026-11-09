@@ -551,3 +551,25 @@ Deno.test("host: units still on the old scripts are listed", async () => {
   assertEquals(await unitsOnScripts(`${dir}/missing`), []);
   await Deno.remove(dir, { recursive: true });
 });
+
+Deno.test("vm: attached volumes are disks by their serial, outside the boot disks, and change the config hash", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const none = await buildPlan("a", g, "a-1", "x86_64", sel);
+  const one = await buildPlan("a", g, "a-1", "x86_64", sel, [{ name: "db", path: "/dev/ublkb1", serial: "nv-db" }]);
+  assert(one.command.includes("path=/dev/ublkb1,id=nv-db,image_type=raw,serial=nv-db"));
+  assertEquals(one.disks.length, 1, "volumes aren't boot disks");
+  assertEquals(one.launch.disks, ["/var/lib/nox/volumes/a-root.raw"]);
+  assertEquals(one.volumes.length, 1);
+  assert(none.hash !== one.hash);
+});

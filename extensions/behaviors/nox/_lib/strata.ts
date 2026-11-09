@@ -32,6 +32,20 @@ export interface StrataVolume {
   placement?: { state: string; instance: string | null; instance_name?: string | null; attachment?: Record<string, unknown> | null } | null;
 }
 
+/** A node attachment (node API), as much of it as nox reads. */
+export interface NodeAttachment {
+  metadata: { id: string; name: string; generation: number };
+  spec: { volume: string; state: string; [k: string]: unknown };
+  status: { phase: string; device?: { path?: string; ublk_id?: number; in_use?: boolean }; conditions?: { type: string; status: string; reason?: string; message?: string }[] };
+}
+
+export interface NodeOperation {
+  id: string;
+  state: "queued" | "running" | "succeeded" | "failed" | "partial";
+  reason?: string;
+  error?: { code?: string; detail?: string };
+}
+
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export class StrataConsole {
@@ -46,6 +60,13 @@ export class StrataConsole {
   }
 
   async call<T = Record<string, unknown>>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+    const r = await this.raw(method, path, body, headers);
+    if (r.status >= 300) throw new StrataError(r.status, String(r.body.code ?? "error"), String(r.body.detail ?? r.body.title ?? ""));
+    return r.body as T;
+  }
+
+  /** Status, body and headers, whatever the status. */
+  async raw(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }> {
     const r = await this.fetcher(`${this.url.replace(/\/+$/, "")}${path}`, {
       method,
       headers: {
@@ -64,8 +85,36 @@ export class StrataConsole {
     } catch {
       parsed = { detail: text.slice(0, 300) };
     }
-    if (!r.ok) throw new StrataError(r.status, String(parsed.code ?? "error"), String(parsed.detail ?? parsed.title ?? ""));
-    return parsed as T;
+    return { status: r.status, body: parsed, headers: r.headers };
+  }
+
+  /** A node's API, through the console's proxy (the console holds the node's token). */
+  async node<T = Record<string, unknown>>(instance: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+    return await this.call<T>(method, `/api/v1/instances/${encodeURIComponent(instance)}/proxy/${path.replace(/^\/+/, "")}`, body, headers);
+  }
+
+  /** The node's attachment by reference (an id or name:NAME); null when it has none. */
+  async attachment(instance: string, ref: string): Promise<NodeAttachment | null> {
+    try {
+      return await this.node<NodeAttachment>(instance, "GET", `attachments/${ref}`);
+    } catch (err) {
+      if (err instanceof StrataError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Set an attachment's desired state (running, stopped, released), keeping the rest of its spec. */
+  async setAttachmentState(instance: string, a: NodeAttachment, state: "running" | "stopped" | "released", extra: Record<string, unknown> = {}): Promise<NodeAttachment> {
+    return await this.node<NodeAttachment>(instance, "PUT", `attachments/${a.metadata.id}/spec`, { ...a.spec, state, ...extra }, { "If-Match": `"${a.metadata.generation}"` });
+  }
+
+  async attach(v: StrataVolume, req: { instance: string; name: string; class?: string | null }): Promise<{ ok: boolean; code: string | null; detail: string | null; steps: { key: string; state: string; detail: string }[] }> {
+    return await this.call("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/attach`, {
+      instance: req.instance,
+      name: req.name,
+      state: "running",
+      ...(req.class ? { class: req.class } : {}),
+    });
   }
 
   /** Console volumes with these labels (key=value, all must match). */

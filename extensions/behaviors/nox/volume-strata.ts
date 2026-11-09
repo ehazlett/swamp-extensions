@@ -13,7 +13,7 @@
 import { z } from "npm:zod@4";
 import { ResourceName } from "./_lib/paths.ts";
 import { type DurableVolume, DurableVolumeSchema, type ProviderCapabilities, volumeSerial } from "./_lib/volumeprovider.ts";
-import { type Fetch, noxLabels, StrataConsole, StrataError, strataName, type StrataVolume } from "./_lib/strata.ts";
+import { type Fetch, type NodeAttachment, type NodeOperation, noxLabels, StrataConsole, StrataError, strataName, type StrataVolume } from "./_lib/strata.ts";
 
 const GIB = 1024 ** 3;
 const EXTENTS = [256, 512, 1024, 2048, 4096] as const;
@@ -46,7 +46,74 @@ type Ctx = {
   deleteResource: (name: string) => Promise<void>;
   /** Tests: the console's HTTP. */
   _fetch?: Fetch;
+  /** Tests: how long to wait between polls (ms). */
+  _pollMs?: number;
 };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Poll `f` until it returns a value, or fail after `seconds`. */
+async function until<T>(ctx: Ctx, seconds: number, what: string, f: () => Promise<T | null>): Promise<T> {
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    const v = await f();
+    if (v !== null) return v;
+    if (Date.now() > deadline) throw new Error(`${what}: still waiting after ${seconds} s`);
+    await sleep(ctx._pollMs ?? 2000);
+  }
+}
+
+const BAD_PHASES = new Set(["failed", "crash_loop", "poisoned", "unverified"]);
+const why = (a: NodeAttachment) =>
+  (a.status.conditions ?? []).filter((c) => c.status !== "True").map((c) => `${c.type}${c.reason ? ` (${c.reason})` : ""}${c.message ? `: ${c.message}` : ""}`).join("; ") || a.status.phase;
+
+/** Wait for the attachment's device to run; its block device path. */
+async function deviceOf(ctx: Ctx, c: StrataConsole, instance: string, ref: string): Promise<string> {
+  return await until(ctx, 180, `the device for ${ref}`, async () => {
+    const a = await c.attachment(instance, ref);
+    if (!a) return null;
+    if (BAD_PHASES.has(a.status.phase)) throw new Error(`${ref} is ${a.status.phase}: ${why(a)}`);
+    return a.status.phase === "running" && a.status.device?.path ? a.status.device.path : null;
+  });
+}
+
+/**
+ * Release the volume from its node (drain its journal to S3, publish it
+ * INACTIVE), delete the attachment, and purge the volume's data. Refused while
+ * a VM still holds the device open.
+ */
+async function releaseAndPurge(ctx: Ctx, c: StrataConsole, v: StrataVolume): Promise<void> {
+  const ins = v.instance!;
+  const ref = `name:${v.name}`;
+  let a = await c.attachment(ins, ref);
+  if (a) {
+    if (a.status.device?.in_use) throw new Error(`${v.name}'s device ${a.status.device.path ?? ""} is still open on its host (a VM uses it); detach it first`);
+    if (a.status.phase !== "released") {
+      if (a.spec.state !== "released") a = await c.setAttachmentState(ins, a, "released", { release_scrub: "skip" });
+      ctx.logger.info("Releasing {name} (draining its journal)", { name: v.name });
+      a = await until(ctx, 1800, `releasing ${v.name}`, async () => {
+        const x = await c.attachment(ins, ref);
+        if (!x) return null;
+        if (x.status.phase === "failed") throw new Error(`releasing ${v.name} failed: ${why(x)}`);
+        return x.status.phase === "released" ? x : null;
+      });
+    }
+    await c.node(ins, "DELETE", `attachments/${a.metadata.id}`, undefined, { "If-Match": `"${a.metadata.generation}"`, "X-Strata-Console-Confirm": a.metadata.id });
+  }
+  if (v.node_volume && v.volume_id) {
+    const r = await c.raw("POST", `/api/v1/instances/${encodeURIComponent(ins)}/proxy/volumes/${v.node_volume}/purge`, { confirm_volume_id: v.volume_id }, { "X-Strata-Console-Confirm": v.node_volume });
+    if (r.status === 409 && r.body.code === "has_snapshots") throw new Error(`${v.name} has snapshots; delete them first`);
+    if (r.status >= 300) throw new StrataError(r.status, String(r.body.code ?? "error"), String(r.body.detail ?? ""));
+    const op = String((r.body as { id?: string }).id ?? r.headers.get("location")?.split("/").pop() ?? "");
+    if (!op) throw new Error(`the purge of ${v.name} was accepted without an operation id`);
+    ctx.logger.info("Purging {name}'s data ({op})", { name: v.name, op });
+    await until(ctx, 1800, `purging ${v.name}`, async () => {
+      const o = await c.node<NodeOperation>(ins, "GET", `operations/${op}`);
+      if (o.state === "failed" || o.state === "partial") throw new Error(`purging ${v.name} ${o.state}: ${o.reason ?? o.error?.detail ?? ""}`);
+      return o.state === "succeeded" ? o : null;
+    });
+  }
+}
 
 export const STRATA_CAPABILITIES: ProviderCapabilities = { moveBetweenHosts: true, snapshots: true, clone: true, liveGrow: true };
 
@@ -118,15 +185,25 @@ async function prevOf(ctx: Ctx): Promise<DurableVolume | null> {
 const write = async (ctx: Ctx, v: DurableVolume) => ({ dataHandles: [await ctx.writeResource("volume", "volume", v as unknown as Record<string, unknown>)] });
 
 const ResizeArgs = z.object({ sizeGb: z.number().int().min(1).describe("New size in GiB; never smaller than now") });
+const AttachArgs = z.object({
+  host: ResourceName.describe("The nox host (worker) to make its block device on"),
+  instance: z.string().regex(/^ins_[A-Za-z0-9]+$/).describe("That host's Strata instance (ins_…)"),
+});
+const BindArgs = z.object({ vm: ResourceName.describe("The VM now using it") });
 
 /** Strata volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume/strata",
-  version: "2026.11.08.1",
+  version: "2026.11.08.2",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
       description: "First version",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.2",
+      description: "attach, bind and unbind methods; delete releases and purges a placed volume; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -183,6 +260,52 @@ export const behavior = {
         return await write(ctx, record(ctx, (await c.get(v.id)).volume, prev));
       },
     },
+    attach: {
+      description: "Make the volume a block device on a host (placing it there on its first attach) and record the device. No VM is involved (cloud-hypervisor attachVolume, then bind).",
+      arguments: AttachArgs,
+      execute: async (args: z.infer<typeof AttachArgs>, ctx: Ctx) => {
+        const g = ctx.globalArgs;
+        const c = client(ctx);
+        const prev = await prevOf(ctx);
+        if (prev?.vm) throw new Error(`${g.volume} is attached to ${prev.vm}; detach it first`);
+        let v = await find(ctx, c, prev);
+        if (!v) throw new Error(`volume ${g.volume} has no Strata volume`);
+        if (v.instance && v.instance !== args.instance) {
+          throw new Error(`${g.volume} is on another host (${prev?.host ?? v.instance}); moving a volume between hosts isn't supported yet`);
+        }
+        const ref = `name:${v.name}`;
+        const existing = v.instance ? await c.attachment(v.instance, ref) : null;
+        if (existing) {
+          if (existing.status.phase === "released") throw new Error(`${v.name} was released on this host and can't be reattached here`);
+          if (existing.spec.state !== "running") await c.setAttachmentState(args.instance, existing, "running");
+        } else {
+          const r = await c.attach(v, { instance: args.instance, name: v.name, class: g.class });
+          if (!r.ok) throw new Error(`attaching ${v.name} failed at ${r.steps.find((s) => s.state === "failed")?.key ?? "?"}: ${r.code ?? ""} ${r.detail ?? ""}`.trim());
+        }
+        const device = await deviceOf(ctx, c, args.instance, ref);
+        v = (await c.get(v.id)).volume;
+        ctx.logger.info("{name} is {device} on {host}", { name: v.name, device, host: args.host });
+        return await write(ctx, record(ctx, v, prev, { host: args.host, device, state: "available" }));
+      },
+    },
+    bind: {
+      description: "Record the VM now using the volume (after cloud-hypervisor attachVolume)",
+      arguments: BindArgs,
+      execute: async (args: z.infer<typeof BindArgs>, ctx: Ctx) => {
+        const prev = await prevOf(ctx);
+        if (!prev?.device) throw new Error(`${ctx.globalArgs.volume} isn't a device on any host; attach it first`);
+        return await write(ctx, { ...prev, vm: args.vm, state: "attached", lastError: null, syncedAt: new Date().toISOString() });
+      },
+    },
+    unbind: {
+      description: "Record that no VM uses the volume (after cloud-hypervisor detachVolume). Its device stays on its host, so a reattach there is quick.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        const prev = await prevOf(ctx);
+        if (!prev) return { dataHandles: [] };
+        return await write(ctx, { ...prev, vm: null, state: "available", syncedAt: new Date().toISOString() });
+      },
+    },
     sync: {
       description: "Refresh from the console (placement, size); records the volume as gone if the console no longer has it",
       arguments: z.object({}),
@@ -198,7 +321,7 @@ export const behavior = {
       },
     },
     delete: {
-      description: "Delete the console volume. Refused while a VM uses it; a volume a node holds is refused until purging lands (phase 3)",
+      description: "Delete the volume and its data: a placed one is released from its host (journal drained), its attachment deleted and its data purged first. Refused while a VM uses it.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const c = client(ctx);
@@ -206,9 +329,11 @@ export const behavior = {
         if (prev?.vm) throw new Error(`${ctx.globalArgs.volume} is attached to ${prev.vm}; detach it first`);
         const v = await find(ctx, c, prev);
         if (v) {
-          const placed = (v.placement?.state ?? (v.instance ? "placed" : "unplaced")) !== "unplaced";
-          if (placed) throw new Error(`${v.name} is placed on ${v.placement?.instance_name ?? v.instance}; deleting a placed volume (detach, purge its data) isn't supported yet`);
-          await c.remove(v);
+          if (v.instance) {
+            await write(ctx, { ...record(ctx, v, prev), state: "deleting" });
+            await releaseAndPurge(ctx, c, v);
+          }
+          await c.remove((await c.get(v.id)).volume);
           ctx.logger.info("Deleted Strata volume {name} ({id})", { name: v.name, id: v.id });
         }
         await ctx.deleteResource("volume");
