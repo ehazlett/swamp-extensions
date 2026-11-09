@@ -329,3 +329,24 @@ Deno.test("volume/strata: delete waits through a failed release the node retries
   await assertRejects(() => behavior.methods.delete.execute({}, { ...c2.ctx, _releaseRetrySeconds: 0.05 } as typeof c2.ctx), Error, "device_in_use");
   assertEquals(g.atts.size, 1, "the attachment stays for a later retry");
 });
+
+Deno.test("volume/strata: stop stops the device and forgets it; attach on the same host starts it again", async () => {
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({}, ctx);
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  await behavior.methods.bind.execute({ vm: "web-1" }, ctx);
+  await behavior.methods.stop.execute({ waitSeconds: 5 }, ctx);
+  const a = [...f.atts.values()][0];
+  assertEquals([a.spec.state, a.status.phase], ["stopped", "stopped"]);
+  let v = store.get("volume")!;
+  assertEquals([v.host, v.device, v.vm, v.state], ["hv-1", null, "web-1", "attached"]);
+  // Stopping again changes nothing.
+  const gen = a.metadata.generation;
+  await behavior.methods.stop.execute({ waitSeconds: 5 }, ctx);
+  assertEquals(a.metadata.generation, gen);
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a", vm: "web-1" }, ctx);
+  v = store.get("volume")!;
+  assertEquals([a.status.phase, v.device, v.vm, v.state], ["running", "/dev/ublkb1", "web-1", "attached"]);
+  assertEquals(f.atts.size, 1, "the same attachment");
+});

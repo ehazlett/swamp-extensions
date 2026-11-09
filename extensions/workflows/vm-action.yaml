@@ -3,7 +3,9 @@ name: vm-action
 description: >-
   Run one lifecycle action on an existing VM: start, stop, restart, reboot,
   pause, resume or sync. Only the step matching `action` runs; the rest are
-  skipped by their guards.
+  skipped by their guards. A stop also stops the VM's durable volumes' devices
+  (after letting go of them on the host); a start starts them first and maps
+  them in. The VM steps run on its host; the volume steps on serve.
 tags:
   domain: vm
 inputs:
@@ -23,15 +25,69 @@ inputs:
       type: boolean
       default: false
       description: For stop/restart, skip the ACPI shutdown and stop the VMM immediately
-target: ${{ inputs.host }}
-affinity: true
+    volumes:
+      type: array
+      items: { type: string }
+      default: []
+      description: The VM's durable volumes (Strata), stopped with it and started before it
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings from Admin → Volumes: url, caCert, prefix, source, class, extentKib"
+    instance: { type: string, default: "", description: "The host's Strata instance (ins_…)" }
 writes: true
 jobs:
-  - name: action
+  - name: volumes-start
+    description: Before a start, start each volume's device on the VM's host (Strata, on serve)
     steps:
+      - name: start-${{ self.v }}
+        description: Start its device (it stays attached to the VM)
+        forEach:
+          item: v
+          in: '${{ inputs.action == "start" ? inputs.volumes : [] }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + self.v }}
+          methodName: attach
+          globalArgs:
+            volume: ${{ self.v }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+          inputs:
+            host: ${{ inputs.host }}
+            instance: ${{ inputs.instance }}
+            vm: ${{ inputs.name }}
+  - name: action
+    target: ${{ inputs.host }}
+    affinity: true
+    # completed, not succeeded: an empty forEach above would skip this job. A volume that
+    # didn't start has no device, so map-volumes fails and the VM doesn't start.
+    dependsOn:
+      - job: volumes-start
+        condition: { type: completed }
+    steps:
+      - name: map-volumes
+        description: Map each volume in from its device here (it may differ from the last start)
+        guard: '${{ inputs.action != "start" || size(inputs.volumes) == 0 }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: mapVolumes
+          inputs:
+            volumes: '${{ inputs.volumes.map(v, {"name": v, "device": data.latest("vol-" + v, "volume").attributes.device}) }}'
       - name: start
         description: Boot the VM and wait for it to report Running
         guard: ${{ inputs.action != "start" }}
+        dependsOn:
+          - step: map-volumes
+            condition: { type: succeeded }
         task:
           type: behavior
           behaviorType: "@ehazlett/nox/cloud-hypervisor"
@@ -48,6 +104,17 @@ jobs:
           inputs:
             force: ${{ inputs.force }}
             consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+      - name: unmap-volumes
+        description: Let go of the volumes' devices here, so their provider can stop them
+        guard: '${{ inputs.action != "stop" || size(inputs.volumes) == 0 }}'
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: unmapVolumes
       - name: restart
         description: Stop then start; applies config changes from update/resize
         guard: ${{ inputs.action != "restart" }}
@@ -103,4 +170,29 @@ jobs:
           behaviorType: "@ehazlett/nox/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: sync
+  - name: volumes-stop
+    description: After a stop, stop each volume's device on the VM's host (Strata, on serve)
+    dependsOn:
+      - job: action
+        condition: { type: succeeded }
+    steps:
+      - name: stop-${{ self.v }}
+        description: Stop its device (it stays placed on the host and attached to the VM)
+        forEach:
+          item: v
+          in: '${{ inputs.action == "stop" ? inputs.volumes : [] }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + self.v }}
+          methodName: stop
+          globalArgs:
+            volume: ${{ self.v }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
 version: 1

@@ -257,6 +257,28 @@ async function attachVolume(ctx: Ctx, a: z.infer<typeof AttachVolumeArgs>): Prom
 }
 
 /**
+ * Map each listed volume in from its device on this host (created, or its
+ * table replaced under any opener) and record the device in volumes.json and
+ * the unit's volumes-up, for later starts.
+ */
+async function mapVolumesHere(ctx: Ctx, args: z.infer<typeof MapVolumesArgs>): Promise<void> {
+  await requireHypervisorHost();
+  const runner = ctx._runner ?? denoRunner;
+  const dir = vmDirOf(ctx);
+  const vols = await readVolumes(dir);
+  for (const m of args.volumes) {
+    const v = vols.find((x) => x.name === m.name);
+    if (!v) throw new Error(`${vmName(ctx)} has no volume ${m.name} here`);
+    if ((await runner.run("test", ["-b", m.device], { allowFailure: true })).code !== 0) throw new Error(`${m.device} isn't a block device on this host`);
+    await dmMapLinear(runner, dmName(v.serial), m.device);
+    v.device = m.device;
+    ctx.logger.info("Volume {name} is mapped in ({device})", { name: m.name, device: m.device });
+  }
+  await writeVolumes(dir, vols);
+  await writeIfChanged(`${dir}/volumes-up.sh`, renderVolumesUp(vols), 0o700);
+}
+
+/**
  * Take a durable volume off the VM: unplugged while it runs (the guest is told
  * and lets go; unmount it first), then left out of its config. Idempotent.
  */
@@ -1533,7 +1555,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.09.2",
+  version: "2026.11.09.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1645,6 +1667,11 @@ export const behavior = {
     {
       toVersion: "2026.11.09.2",
       description: "delete removes the VM's volume mappings (they held the provider's device open); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.09.3",
+      description: "mapVolumes and unmapVolumes methods (a stopped VM's volumes are stopped too); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -2007,20 +2034,35 @@ export const behavior = {
         "Live migration, on the target once the VM's volumes have moved here: map each in under the running VM (its held I/O goes on) and keep the device for its next start.",
       arguments: MapVolumesArgs,
       execute: async (args: z.infer<typeof MapVolumesArgs>, ctx: Ctx) => {
+        await mapVolumesHere(ctx, args);
+        return { dataHandles: [] };
+      },
+    },
+    mapVolumes: {
+      description:
+        "Before a stopped VM starts: map each of its volumes in from its device on this host (their provider started them; the device may differ from last time) and keep it for later starts.",
+      arguments: MapVolumesArgs,
+      execute: async (args: z.infer<typeof MapVolumesArgs>, ctx: Ctx) => {
+        await mapVolumesHere(ctx, args);
+        return { dataHandles: [] };
+      },
+    },
+    unmapVolumes: {
+      description:
+        "After the VM stops: remove its volumes' mappings, so their provider can stop their devices. Refused while the VM runs. Its next start (mapVolumes, or the unit's volumes-up) maps them again.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
+        const h = await requireHandle(ctx);
+        const { sup } = deps(ctx, h.kind);
+        const s = (await sup.status(h)).state;
+        if (s !== "stopped" && s !== "failed" && s !== "absent") throw new Error(`${vmName(ctx)} is ${s}; stop it first`);
         const runner = ctx._runner ?? denoRunner;
-        const dir = vmDirOf(ctx);
-        const vols = await readVolumes(dir);
-        for (const m of args.volumes) {
-          const v = vols.find((x) => x.name === m.name);
-          if (!v) throw new Error(`${vmName(ctx)} has no volume ${m.name} here`);
-          if ((await runner.run("test", ["-b", m.device], { allowFailure: true })).code !== 0) throw new Error(`${m.device} isn't a block device on this host`);
-          await dmMapLinear(runner, dmName(v.serial), m.device);
-          v.device = m.device;
-          ctx.logger.info("Volume {name} is mapped in ({device})", { name: m.name, device: m.device });
+        for (const v of await readVolumes(vmDirOf(ctx))) {
+          if (!v.path.startsWith("/dev/mapper/")) continue;
+          await dmRemove(runner, dmName(v.serial));
+          ctx.logger.info("Let go of volume {name} ({device})", { name: v.name, device: v.device ?? "" });
         }
-        await writeVolumes(dir, vols);
-        await writeIfChanged(`${dir}/volumes-up.sh`, renderVolumesUp(vols), 0o700);
         return { dataHandles: [] };
       },
     },

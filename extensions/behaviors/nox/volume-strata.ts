@@ -230,7 +230,7 @@ function snapList(s: StrataSnapshot[]): { id: string; name: string; state: strin
 /** Strata volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume/strata",
-  version: "2026.11.09.2",
+  version: "2026.11.09.3",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
@@ -255,6 +255,11 @@ export const behavior = {
     {
       toVersion: "2026.11.09.2",
       description: "delete waits up to 3 minutes for the node to retry a failed release, and reports its reason; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.09.3",
+      description: "stop method: a stopped VM's volume device is stopped on its host (attach starts it again); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -367,6 +372,29 @@ export const behavior = {
         const prev = await prevOf(ctx);
         if (!prev) return { dataHandles: [] };
         return await write(ctx, { ...prev, vm: null, state: "available", syncedAt: new Date().toISOString() });
+      },
+    },
+    stop: {
+      description:
+        "Stop the volume's device on its host while its VM is stopped (after cloud-hypervisor unmapVolumes); it stays placed there and attached to the VM. attach starts it again.",
+      arguments: z.object({ waitSeconds: z.number().int().min(0).default(300) }),
+      execute: async (args: { waitSeconds: number }, ctx: Ctx) => {
+        const c = client(ctx);
+        const prev = await prevOf(ctx);
+        const v = await find(ctx, c, prev);
+        if (!v) throw new Error(`volume ${ctx.globalArgs.volume} has no Strata volume`);
+        const ref = `name:${v.name}`;
+        const a = v.instance ? await c.attachment(v.instance, ref) : null;
+        if (!a || a.status.phase === "released") return await write(ctx, record(ctx, v, prev, { device: null }));
+        if (a.spec.state !== "stopped") await c.setAttachmentState(v.instance!, a, "stopped");
+        await until(ctx, args.waitSeconds, `stopping ${v.name}`, async () => {
+          const x = await c.attachment(v.instance!, ref);
+          if (!x || x.status.phase === "stopped" || x.status.phase === "released") return true;
+          if (BAD_PHASES.has(x.status.phase)) throw new Error(`stopping ${v.name}: ${x.status.phase}: ${why(x)}`);
+          return null;
+        });
+        ctx.logger.info("Stopped {name}'s device on {host}", { name: v.name, host: prev?.host ?? v.instance });
+        return await write(ctx, record(ctx, v, prev, { device: null }));
       },
     },
     sync: {
