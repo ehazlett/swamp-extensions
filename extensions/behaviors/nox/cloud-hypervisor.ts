@@ -1533,7 +1533,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.09.1",
+  version: "2026.11.09.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1640,6 +1640,11 @@ export const behavior = {
     {
       toVersion: "2026.11.09.1",
       description: "Volumes reach the VM through /dev/mapper/nox-<serial> (attachVolume takes device); migrations carry them (migrateIn volumeSignal, migrateReleaseVolumes, migrateMapVolumes); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.09.2",
+      description: "delete removes the VM's volume mappings (they held the provider's device open); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -2072,7 +2077,13 @@ export const behavior = {
           if (prev) await doStop(ctx, { force: true }, true);
         }
         await sup.remove(h);
-        await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(name), { recursive: true }).catch(() => {});
+        // Its durable volumes stay (their own behaviors), but their mappings here go, or they'd
+        // hold the provider's device open and it couldn't be released or moved. The VM is gone.
+        const dir = layout(ctx.globalArgs.dataDir).vmDir(name);
+        for (const v of await readVolumes(dir).catch(() => [])) {
+          if (v.path.startsWith("/dev/mapper/")) await dmRemove(ctx._runner ?? denoRunner, dmName(v.serial), true);
+        }
+        await Deno.remove(dir, { recursive: true }).catch(() => {});
         await ctx.deleteResource("vm");
         await ctx.deleteResource("consoleKey").catch(() => {});
         await ctx.deleteResource("keys").catch(() => {});
