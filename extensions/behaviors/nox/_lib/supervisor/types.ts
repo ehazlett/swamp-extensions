@@ -53,6 +53,8 @@ export interface LaunchConfig {
   disks: string[];
   /** How long a graceful stop waits for the guest to power off. */
   stopTimeoutSeconds: number;
+  /** It has durable volumes: volumes-up.sh in its dir maps them before it starts. */
+  volumes?: boolean;
 }
 
 /** Normalised process state. */

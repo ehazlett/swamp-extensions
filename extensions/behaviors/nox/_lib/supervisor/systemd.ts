@@ -50,7 +50,7 @@ export function renderDropIn(spec: LaunchSpec, hostBin: string): string {
   return `# Managed by @ehazlett/nox — do not edit.
 [Service]
 WorkingDirectory=${spec.workDir}
-ExecStartPre=${step("prestart")}
+${spec.launch.volumes ? `ExecStartPre=/bin/sh ${spec.workDir}/volumes-up.sh\n` : ""}ExecStartPre=${step("prestart")}
 ExecStart=${step("run")}
 ExecStop=${step("stop")}
 ExecStopPost=${step("poststop")}

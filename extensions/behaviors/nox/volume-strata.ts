@@ -201,6 +201,7 @@ const ResizeArgs = z.object({ sizeGb: z.number().int().min(1).describe("New size
 const AttachArgs = z.object({
   host: ResourceName.describe("The nox host (worker) to make its block device on"),
   instance: z.string().regex(/^ins_[A-Za-z0-9]+$/).describe("That host's Strata instance (ins_…)"),
+  vm: ResourceName.nullish().describe("A live migration: the VM it's attached to, moving with it to `host`"),
 });
 const BindArgs = z.object({ vm: ResourceName.describe("The VM now using it") });
 const SnapshotArgs = z.object({ name: ResourceName.describe("The snapshot's name (unique on the volume)") });
@@ -218,7 +219,7 @@ function snapList(s: StrataSnapshot[]): { id: string; name: string; state: strin
 /** Strata volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume/strata",
-  version: "2026.11.08.3",
+  version: "2026.11.09.1",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
@@ -233,6 +234,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.3",
       description: "attach moves a volume placed on another host; snapshot, deleteSnapshot and clone; delete hands a long purge to sync; sizeGb may be null",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.09.1",
+      description: "attach takes vm: a live migration moves an attached volume with its VM; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -299,7 +305,9 @@ export const behavior = {
         const g = ctx.globalArgs;
         const c = client(ctx);
         const prev = await prevOf(ctx);
-        if (prev?.vm) throw new Error(`${g.volume} is attached to ${prev.vm}; detach it first`);
+        if (prev?.vm && prev.vm !== args.vm) throw new Error(`${g.volume} is attached to ${prev.vm}; detach it first`);
+        // Moving with its VM keeps it attached to it.
+        const keep = prev?.vm && prev.vm === args.vm ? { vm: prev.vm, state: "attached" as const } : { state: "available" as const };
         let v = await find(ctx, c, prev);
         if (!v) throw new Error(`volume ${g.volume} has no Strata volume`);
         const ref = `name:${v.name}`;
@@ -311,7 +319,7 @@ export const behavior = {
           const device = r.device ?? await deviceOf(ctx, c, args.instance, ref);
           v = (await c.get(v.id)).volume;
           ctx.logger.info("{name} is {device} on {host}", { name: v.name, device, host: args.host });
-          return await write(ctx, record(ctx, v, prev, { host: args.host, device, state: "available" }));
+          return await write(ctx, record(ctx, v, prev, { host: args.host, device, ...keep }));
         }
         const existing = v.instance ? await c.attachment(v.instance, ref) : null;
         if (existing) {
@@ -324,7 +332,7 @@ export const behavior = {
         const device = await deviceOf(ctx, c, args.instance, ref);
         v = (await c.get(v.id)).volume;
         ctx.logger.info("{name} is {device} on {host}", { name: v.name, device, host: args.host });
-        return await write(ctx, record(ctx, v, prev, { host: args.host, device, state: "available" }));
+        return await write(ctx, record(ctx, v, prev, { host: args.host, device, ...keep }));
       },
     },
     bind: {

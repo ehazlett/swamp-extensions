@@ -55,6 +55,8 @@ export const ExportSchema = z.object({
   disks: z.array(z.object({ path: z.string(), sizeBytes: z.number(), allocatedBytes: z.number() })),
   guestCaps: z.array(z.string()).default([]).describe("What the guest's nox-agent can do (setip: move its address)"),
   sourceAddress: z.string().nullable().default(null).describe("The source's address on its default route (the target finds its own address toward it)"),
+  volumes: z.array(z.object({ name: z.string(), serial: z.string(), sectors: z.number() })).default([])
+    .describe("Its durable volumes: the target stands in for them until they've moved there"),
 });
 export type Export = z.infer<typeof ExportSchema>;
 

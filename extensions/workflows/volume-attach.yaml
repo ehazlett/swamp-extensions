@@ -58,7 +58,7 @@ jobs:
           methodName: attachVolume
           inputs:
             name: ${{ inputs.name }}
-            path: ${{ steps.device.outputs.device }}
+            device: ${{ steps.device.outputs.device }}
             serial: ${{ steps.device.outputs.serial }}
       - name: bind
         description: Record the VM on the volume

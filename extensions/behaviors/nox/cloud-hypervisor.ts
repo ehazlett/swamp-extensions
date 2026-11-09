@@ -23,6 +23,7 @@ import {
 export { deriveState, keysHash } from "./_lib/vmstatus.ts";
 import { worthWriting } from "./_lib/worthwriting.ts";
 import { z } from "npm:zod@4";
+import { dmCreateZero, dmExists, dmMapLinear, dmName, dmOpenCount, dmPath, dmRemove, haveDmsetup, renderVolumesUp, sectorsOf } from "./_lib/dm.ts";
 import { denoRunner, pathExists, type Runner, sleep, writeIfChanged } from "./_lib/exec.ts";
 import { ChClient } from "./_lib/chapi.ts";
 import { buildSeedIso, type CloudInitOptions, type GuestNic, renderMetaData, renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
@@ -164,8 +165,11 @@ type Ctx = {
 /** A durable volume attached to this VM: its block device on this host and the serial the guest sees. */
 export const AttachedVolumeSchema = z.object({
   name: ResourceName,
+  /** What the VM opens: its device-mapper device, /dev/mapper/nox-<serial>. */
   path: AbsPath.pipe(NoComma),
   serial: z.string().regex(/^[A-Za-z0-9_-]{1,20}$/),
+  /** The volume's own block device on this host (Strata's /dev/ublkbN); null while it's moving here. */
+  device: AbsPath.nullish(),
 });
 export type AttachedVolume = z.infer<typeof AttachedVolumeSchema>;
 
@@ -188,7 +192,14 @@ async function writeVolumes(dir: string, vols: AttachedVolume[]): Promise<void> 
   await Deno.rename(`${path}.tmp`, path);
 }
 
-const AttachVolumeArgs = AttachedVolumeSchema.describe("The volume (its name), its block device on this host and its serial");
+const AttachVolumeArgs = z.object({
+  name: ResourceName.describe("The volume's name"),
+  device: AbsPath.pipe(NoComma).describe("Its block device on this host (from its provider's attach)"),
+  serial: z.string().regex(/^[A-Za-z0-9_-]{1,20}$/).describe("The serial the guest sees (virtio-<serial>)"),
+});
+const MapVolumesArgs = z.object({
+  volumes: z.array(z.object({ name: ResourceName, device: AbsPath })).describe("Each moved volume's block device on this host"),
+});
 const DetachVolumeArgs = z.object({
   name: ResourceName.describe("The volume's name"),
   waitSeconds: z.number().int().min(0).default(60).describe("How long to wait for the guest to let go of the disk"),
@@ -199,16 +210,20 @@ const DetachVolumeArgs = z.object({
  * has it) and, while the VM runs, hot-plugged. The running VM then matches its
  * config, so it needs no restart. Idempotent.
  */
-async function attachVolume(ctx: Ctx, args: AttachedVolume): Promise<VmData> {
+async function attachVolume(ctx: Ctx, a: z.infer<typeof AttachVolumeArgs>): Promise<VmData> {
   await requireHypervisorHost();
   const h = await requireHandle(ctx);
   const { sup } = deps(ctx, h.kind);
   const dir = vmDirOf(ctx);
   // Through the runner, as the host's other checks: the extension's own stat can't see /dev.
   const runner = ctx._runner ?? denoRunner;
-  if ((await runner.run("test", ["-b", args.path], { allowFailure: true })).code !== 0) {
-    throw new Error(`${args.path} isn't a block device on this host; the volume isn't attached here`);
+  if ((await runner.run("test", ["-b", a.device], { allowFailure: true })).code !== 0) {
+    throw new Error(`${a.device} isn't a block device on this host; the volume isn't attached here`);
   }
+  if (!(await haveDmsetup(runner))) throw new Error("dmsetup isn't on this host; install it (the dmsetup package) to attach volumes");
+  // The VM opens the mapping, never the device itself: a live migration can then move the volume under it.
+  await dmMapLinear(runner, dmName(a.serial), a.device);
+  const args: AttachedVolume = { name: a.name, path: dmPath(a.serial), serial: a.serial, device: a.device };
   const vols = await readVolumes(dir);
   const other = vols.find((v) => v.name !== args.name && (v.serial === args.serial || v.path === args.path));
   if (other) throw new Error(`${vmName(ctx)} already has volume ${other.name} as ${other.serial} (${other.path})`);
@@ -272,6 +287,8 @@ async function detachVolume(ctx: Ctx, args: z.infer<typeof DetachVolumeArgs>): P
   await writeVolumes(dir, vols.filter((x) => x.name !== args.name));
   const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
   const { data } = await applyConfig({ ...ctx, globalArgs: { ...spec, worker: spec.worker ?? ctx.globalArgs.worker, dataDir: ctx.globalArgs.dataDir } }, false, running);
+  // Its mapping goes, so its provider can stop or move the device.
+  if (v.path.startsWith("/dev/mapper/")) await dmRemove(ctx._runner ?? denoRunner, dmName(v.serial));
   if (!running) return data;
   const hash = await readText(`${dir}/config.hash`);
   if (hash && launchedBefore !== null && launchedBefore === hashBefore) await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
@@ -452,6 +469,7 @@ export async function buildPlan(
       nics: nics.map((n) => ({ tap: n.tap, bridge: n.bridge, isolated: isolated.has(n.tap) })),
       disks: disks.map((d) => d.path),
       stopTimeoutSeconds: g.stopTimeoutSeconds,
+      ...(volumes.length ? { volumes: true } : {}),
     },
     chVersion: g.chBinary ? null : sel.ch,
     firmwareTag: g.firmware ? null : sel.fw,
@@ -565,8 +583,9 @@ async function applyConfig(ctx: Ctx, mintKey = false, quiet = false): Promise<{ 
     : g;
   const host = await readHostConfig(g.dataDir);
   const volumes = await readVolumes(dir);
+  await writeIfChanged(`${dir}/volumes-up.sh`, renderVolumesUp(volumes), 0o700);
   for (const v of volumes) {
-    if ((await runner.run("test", ["-b", v.path], { allowFailure: true })).code !== 0) ctx.logger.warning("Volume {name}'s device {path} isn't on this host now; {vm} can't start until it is", { name: v.name, path: v.path, vm: name });
+    if (v.device && (await runner.run("test", ["-b", v.device], { allowFailure: true })).code !== 0) ctx.logger.warning("Volume {name}'s device {path} isn't on this host now; {vm} can't start until it is", { name: v.name, path: v.device, vm: name });
   }
   const plan = await buildPlan(name, withKey, instanceId, hostArch(), { ch: host.cloudHypervisorVersion, fw: host.firmwareTag }, volumes);
   for (const [what, path] of [["firmware", plan.firmware], ["cloud-hypervisor", plan.chBinary]]) {
@@ -778,6 +797,11 @@ const MigrateInArgs = z.object({
   nics: z.array(NicSchema).nullish().describe(
     "The VM's NICs here (a lease on this host's local network), replacing the source's; an address that changes is moved in the guest after the move (migrateSetIp)",
   ),
+  volumeSignal: z.object({
+    url: z.string().url().describe("nox's endpoint the receiver asks, at the pause, to move the VM's volumes here"),
+    ca: z.string().nullish().describe("PEM CA certificate for url (empty or none: the host's)"),
+    token: z.string().min(32).meta({ sensitive: true }).describe("This migration's token for url"),
+  }).nullish().describe("A VM with durable volumes: how the receiver has nox move them here inside the pause"),
 });
 const MigrateCleanupArgs = z.object({
   to: z.string().min(1).describe("Where the VM went (noted here, so a sync queued before the move leaves its record alone)"),
@@ -825,7 +849,13 @@ async function removeHere(ctx: Ctx, h: SupervisorHandle, disks: string[]): Promi
   await sup.remove(h);
   await Deno.remove(incomingDropInPath(h.ref)).catch(() => {});
   await Deno.remove(incomingDropInPath(h.ref).replace(/\/[^/]+$/, "")).catch(() => {}); // only if empty
-  await Deno.remove(layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx)), { recursive: true }).catch(() => {});
+  // Its durable volumes stay (their own behaviors), but their mappings here go, so their provider
+  // can stop or move them. The VM's process is gone: nothing writes through them any more.
+  const vmDir = layout(ctx.globalArgs.dataDir).vmDir(vmName(ctx));
+  for (const v of await readVolumes(vmDir).catch(() => [])) {
+    if (v.path.startsWith("/dev/mapper/")) await dmRemove(ctx._runner ?? denoRunner, dmName(v.serial), true);
+  }
+  await Deno.remove(vmDir, { recursive: true }).catch(() => {});
   for (const d of disks) {
     if (!roots.some((v) => d.startsWith(v)) || d.includes("/../")) {
       ctx.logger.warning("Left {path} alone: not under {vols}", { path: d, vols: roots.join(" or ") });
@@ -868,7 +898,12 @@ async function migrateExport(ctx: Ctx): Promise<Migration> {
   if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here; only a running VM moves live`);
   const dir = vmDirOf(ctx);
   const vols = await readVolumes(dir);
-  if (vols.length) throw new Error(`VM ${vmName(ctx)} has volumes attached (${vols.map((v) => v.name).join(", ")}); detach them before moving it`);
+  const runner0 = ctx._runner ?? denoRunner;
+  const volumes = [];
+  for (const v of vols) {
+    if (!v.path.startsWith("/dev/mapper/")) throw new Error(`volume ${v.name} was attached before volumes moved with their VMs; detach and attach it again first`);
+    volumes.push({ name: v.name, serial: v.serial, sectors: await sectorsOf(runner0, v.path) });
+  }
   const spec = JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)) as Record<string, unknown>;
   const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as { chVersion?: string | null; firmwareTag?: string | null };
   const disks = [];
@@ -895,6 +930,7 @@ async function migrateExport(ctx: Ctx): Promise<Migration> {
     disks,
     guestCaps,
     sourceAddress,
+    volumes,
   };
   if (!exp.instanceId) throw new Error(`${dir}/instance-id is missing`);
   if (!exp.chVersion || !exp.firmwareTag) throw new Error("VMs with an override cloud-hypervisor binary or firmware can't move");
@@ -972,6 +1008,23 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
     await f.truncate(d.sizeBytes);
     f.close();
   }
+  // Durable volumes: a stand-in mapping each (it reads zeros while nothing runs here) for the incoming
+  // cloud-hypervisor to open; at the pause the receiver has nox move them here and maps them in.
+  if (exp.volumes.length) {
+    if (!(await haveDmsetup(runner))) throw new Error("dmsetup isn't on this host; install it (the dmsetup package) to move a VM with volumes here");
+    if (!args.volumeSignal) throw new Error(`${name} has volumes; moving it needs volumeSignal (nox moves them inside the pause)`);
+    const help = await runner.run(MIGRATE_BIN, ["receive", "-h"], { allowFailure: true });
+    if (!`${help.stdout}${help.stderr}`.includes("signal-url")) throw new Error("this host's nox-migrate can't move volumes; update its nox components first (Rolling Update)");
+    for (const v of exp.volumes) {
+      const n = dmName(v.serial);
+      if (await dmExists(runner, n)) {
+        if ((await dmOpenCount(runner, n)) > 0) throw new Error(`${n} is in use on this host`);
+        await dmRemove(runner, n);
+      }
+      await dmCreateZero(runner, n, v.sectors);
+    }
+    await writeVolumes(dir, exp.volumes.map((v) => ({ name: v.name, path: dmPath(v.serial), serial: v.serial, device: null })));
+  }
   await applyConfig({ ...ctx, globalArgs: spec });
   // Not at boot until it's finished here: a reboot mid-migration mustn't start a half-copied VM.
   await sup.setAutostart(h, false);
@@ -987,6 +1040,11 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   const ready = `${dir}/${MIGRATE_DIR}/ready.json`;
   await Deno.writeTextFile(tokenFile, token + "\n", { mode: 0o600 });
   await Deno.remove(ready).catch(() => {});
+  const sig = exp.volumes.length ? args.volumeSignal! : null;
+  if (sig) {
+    await Deno.writeTextFile(`${dir}/${MIGRATE_DIR}/signal-token`, sig.token + "\n", { mode: 0o600 });
+    if (sig.ca) await Deno.writeTextFile(`${dir}/${MIGRATE_DIR}/signal-ca.pem`, sig.ca, { mode: 0o600 });
+  }
   const port = pickPort((await runner.run("ss", ["-Hltn"], { allowFailure: true })).stdout);
   const unit = `nox-migrate-in-${name}`;
   await runner.run("systemctl", ["stop", unit], { allowFailure: true });
@@ -995,6 +1053,13 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
     "--unit", unit, "--collect", "-p", "RuntimeMaxSec=3600", "--",
     MIGRATE_BIN, "receive", "-listen", `0.0.0.0:${port}`, "-token-file", tokenFile, "-ready-file", ready,
     "-api", `${dir}/api.sock`, "-ch-remote", ch.remote, ...exp.disks.flatMap((d) => ["-disk", d.path]),
+    ...exp.volumes.flatMap((v) => ["-move-dm", `${v.name}=${dmName(v.serial)}`]),
+    ...(sig
+      ? [
+        "-signal-url", sig.url, "-signal-token-file", `${dir}/${MIGRATE_DIR}/signal-token`,
+        ...(sig.ca ? ["-signal-ca-file", `${dir}/${MIGRATE_DIR}/signal-ca.pem`] : []),
+      ]
+      : []),
     ...(() => {
       const rz = rhizomeNic(spec.nics);
       return rz ? ["-route-dev", rz.bridge, "-route-ip", rz.ip] : [];
@@ -1087,6 +1152,9 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   };
   const rz = args.peerKey ? rhizomeNic(cfg.nics ?? []) : null;
   const disks = await configDisks(dir);
+  // Durable volumes: at the pause this host lets go of each one's device, so it can move to the target.
+  const vols = await readVolumes(dir);
+  for (const v of vols) if (!v.device) throw new Error(`volume ${v.name} has no device here; is it attached?`);
   // Free blocks the guest discards become holes here, so the copy skips them (best effort).
   if (await pathExists(`${dir}/vsock.sock`)) {
     ctx.logger.info("Trimming free space in the guest");
@@ -1108,6 +1176,7 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
       "-memory-bytes", String((cfg.memoryMb ?? 0) * 1024 * 1024),
       ...(rz ? ["-switch-dev", rz.bridge, "-switch-wg", rz.wg, "-switch-ip", rz.ip, "-switch-peer", args.peerKey!] : []),
       ...disks.flatMap((d) => ["-disk", d]),
+      ...vols.flatMap((v) => ["-release-dm", `${dmName(v.serial)}=${v.device}`]),
     ];
     // Stream progress into the run's log as it happens (the UI shows it); tests use the runner.
     const r = ctx._runner ? await runner.run(MIGRATE_BIN, argv, { allowFailure: true, signal: ctx.signal }) : await streamed(ctx, MIGRATE_BIN, argv);
@@ -1156,7 +1225,7 @@ async function migrateFinish(ctx: Ctx): Promise<VmData> {
   const spec = GlobalArgsSchema.parse(JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)));
   await sup.setAutostart(h, spec.autostart);
   // Keep .migrate/moves.json for migrateSetIp; the rest of it goes.
-  for (const f of ["token", "ready.json"]) await Deno.remove(`${dir}/${MIGRATE_DIR}/${f}`).catch(() => {});
+  for (const f of ["token", "ready.json", "signal-token", "signal-ca.pem"]) await Deno.remove(`${dir}/${MIGRATE_DIR}/${f}`).catch(() => {});
   await Deno.remove(`${dir}/${INCOMING_MARKER}`);
   const data = await observe({ ...ctx, globalArgs: spec }, h, sup);
   ctx.logger.info("{name} now runs on {worker}", { name, worker: data.worker });
@@ -1464,7 +1533,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.08.5",
+  version: "2026.11.09.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1568,6 +1637,11 @@ export const behavior = {
       description: "attachVolume/detachVolume methods (durable volumes in volumes.json, beside the spec); the vm data gains volumes; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.09.1",
+      description: "Volumes reach the VM through /dev/mapper/nox-<serial> (attachVolume takes device); migrations carry them (migrateIn volumeSignal, migrateReleaseVolumes, migrateMapVolumes); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -1666,7 +1740,7 @@ export const behavior = {
     attachVolume: {
       description: "Give the VM a durable volume (its block device on this host): saved in its config and, while it runs, hot-plugged. No restart.",
       arguments: AttachVolumeArgs,
-      execute: async (args: AttachedVolume, ctx: Ctx) => await write(ctx, await attachVolume(ctx, args)),
+      execute: async (args: z.infer<typeof AttachVolumeArgs>, ctx: Ctx) => await write(ctx, await attachVolume(ctx, args)),
     },
     detachVolume: {
       description: "Take a durable volume off the VM: unplugged while it runs (unmount it in the guest first), and out of its config. No restart.",
@@ -1905,6 +1979,46 @@ export const behavior = {
         return { dataHandles: [await migrateRecord(ctx, emptyMigration("cleaned"))] };
       },
     },
+    migrateReleaseVolumes: {
+      description:
+        "Live migration, on the source after the hand-over: let go of the VM's volumes (their mappings go once the old VM has), so their provider can move them to the target.",
+      arguments: z.object({ waitSeconds: z.number().int().min(0).default(30) }),
+      execute: async (args: { waitSeconds: number }, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        for (const v of await readVolumes(vmDirOf(ctx))) {
+          const n = dmName(v.serial);
+          const deadline = Date.now() + args.waitSeconds * 1000;
+          while ((await dmOpenCount(runner, n)) > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 500));
+          // The VM runs on the target now: nothing here may write the volume again.
+          await dmRemove(runner, n, true);
+          ctx.logger.info("Let go of volume {name} here", { name: v.name });
+        }
+        return { dataHandles: [] };
+      },
+    },
+    migrateMapVolumes: {
+      description:
+        "Live migration, on the target once the VM's volumes have moved here: map each in under the running VM (its held I/O goes on) and keep the device for its next start.",
+      arguments: MapVolumesArgs,
+      execute: async (args: z.infer<typeof MapVolumesArgs>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const dir = vmDirOf(ctx);
+        const vols = await readVolumes(dir);
+        for (const m of args.volumes) {
+          const v = vols.find((x) => x.name === m.name);
+          if (!v) throw new Error(`${vmName(ctx)} has no volume ${m.name} here`);
+          if ((await runner.run("test", ["-b", m.device], { allowFailure: true })).code !== 0) throw new Error(`${m.device} isn't a block device on this host`);
+          await dmMapLinear(runner, dmName(v.serial), m.device);
+          v.device = m.device;
+          ctx.logger.info("Volume {name} is mapped in ({device})", { name: m.name, device: m.device });
+        }
+        await writeVolumes(dir, vols);
+        await writeIfChanged(`${dir}/volumes-up.sh`, renderVolumesUp(vols), 0o700);
+        return { dataHandles: [] };
+      },
+    },
     migrateAbort: {
       description:
         "Live migration, on the target after a failure: undo migrateIn (stop the waiting cloud-hypervisor, remove the files and disks). Refused once the VM runs here.",
@@ -1932,6 +2046,8 @@ export const behavior = {
         const h = handleOf(ctx, null);
         const { sup } = deps(ctx, h.kind);
         await sup.kill(h).catch(() => {});
+        // The stand-ins for its volumes (they stayed on the source).
+        for (const v of await readVolumes(dir).catch(() => [])) await dmRemove(runner, dmName(v.serial), true).catch(() => {});
         const removed = await removeHere(ctx, h, await configDisks(dir));
         await runner.run("systemctl", ["daemon-reload"]);
         ctx.logger.info("Undid the migration of {name} into this host ({n} disk files removed)", { name, n: removed.length });

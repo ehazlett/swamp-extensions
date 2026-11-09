@@ -29,7 +29,23 @@ inputs:
       type: integer
       default: 300
       description: cloud-hypervisor's target for the memory part of the pause
+    volumes:
+      type: array
+      items: { type: string }
+      default: []
+      description: >-
+        Its durable volumes (Strata): inside the pause the target asks nox
+        (signalUrl) to move them there (nox runs volume-move), then maps them in
+    signalUrl:
+      type: string
+      default: ""
+      description: "With volumes: nox's endpoint the target asks at the pause (its token: the nox-providers vault, migrate-signal-<name>)"
+    signalCa:
+      type: string
+      default: ""
+      description: "PEM CA certificate for signalUrl (empty: the hosts' own)"
 writes: true
+vaults: [nox-providers, nox-vm-keys]
 jobs:
   - name: join
     description: Put the target on the VM's rhizome network when it isn't on it yet (as network-join does)
@@ -97,6 +113,7 @@ jobs:
             export: ${{ steps.export.outputs.export }}
             worker: ${{ inputs.to }}
             endpoint: ${{ data.latest("rhizome-" + inputs.network + "-" + inputs.to, "member").attributes.endpoint }}
+            volumeSignal: '${{ size(inputs.volumes) > 0 ? dyn({"url": inputs.signalUrl, "ca": inputs.signalCa, "token": vault.get("nox-providers", "migrate-signal-" + inputs.name)}) : dyn(null) }}'
       - name: send
         description: On the source, move the running VM (disks, memory, the paused delta)
         dependsOn:
@@ -114,6 +131,18 @@ jobs:
             token: ${{ steps.incoming.outputs.token }}
             downtimeMs: ${{ inputs.downtimeMs }}
             peerKey: ${{ data.latest("rhizome-" + inputs.network + "-" + inputs.to, "member").attributes.publicKey }}
+      - name: release-volumes
+        description: On the source, let go of the VM's volumes (the old VM is gone)
+        guard: ${{ size(inputs.volumes) == 0 }}
+        dependsOn:
+          - step: send
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateReleaseVolumes
       - name: finish
         description: On the target, make the VM this host's and record it
         dependsOn:
@@ -172,6 +201,8 @@ jobs:
         dependsOn:
           - step: finish
             condition: { type: succeeded }
+          - step: release-volumes
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         target: ${{ inputs.from }}
         task:
           type: behavior
@@ -202,4 +233,21 @@ jobs:
           behaviorType: "@ehazlett/nox/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateAbort
+  - name: volumes-map
+    description: Record where the moved volumes are on the target, for the VM's next start
+    dependsOn:
+      - job: move
+        condition: { type: succeeded }
+    steps:
+      - name: map-volumes
+        description: On the target, record each moved volume's device (mapped in at the pause already)
+        guard: ${{ size(inputs.volumes) == 0 }}
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateMapVolumes
+          inputs:
+            volumes: '${{ inputs.volumes.map(v, {"name": v, "device": data.latest("vol-" + v, "volume").attributes.device}) }}'
 version: 1

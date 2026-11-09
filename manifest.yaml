@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.11.09.1
+version: 2026.11.09.2
 license: MIT
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
 additionalFiles:
@@ -68,6 +68,7 @@ workflows:
   - volume-delete.yaml
   - volume-detach.yaml
   - volume-local-adopt.yaml
+  - volume-move.yaml
   - volume-resize.yaml
   - volume-snapshot.yaml
   - volume-sync.yaml
