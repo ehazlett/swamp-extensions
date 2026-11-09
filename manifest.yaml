@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.11.09.4
+version: 2026.11.09.5
 license: MIT
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
 additionalFiles:
@@ -9,7 +9,6 @@ additionalFiles:
 behaviors:
   - nox/host.ts
   - nox/image.ts
-  - nox/volume.ts
   - nox/volume-local.ts
   - nox/volume-strata.ts
   - nox/network.ts

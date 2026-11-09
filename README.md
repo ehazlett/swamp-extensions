@@ -13,7 +13,8 @@ anywhere else.
 | --- | --- | --- |
 | `@ehazlett/nox/host` | One host: data dirs, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `sync` |
 | `@ehazlett/nox/image` | A base image converted to a sparse raw file | `pull`, `sync`, `delete` |
-| `@ehazlett/nox/volume` | A VM disk as a sparse raw file, cloned from an image or blank | `create`, `resize`, `compact`, `sync`, `delete` |
+| `@ehazlett/nox/volume/local` | A VM disk as a sparse raw file, cloned from an image or blank | `create`, `resize`, `compact`, `sync`, `delete` |
+| `@ehazlett/nox/volume/strata` | A durable volume on Strata, attached to a VM on any host it reaches | `create`, `resize`, `attach`, `bind`, `unbind`, `sync`, `snapshot`, `deleteSnapshot`, `clone`, `delete` |
 | `@ehazlett/nox/network` | A Linux bridge (default `nox0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases | `ensure`, `allocate`, `release`, `sync`, `delete` |
 | `@ehazlett/nox/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
 

@@ -250,7 +250,7 @@ Deno.test("systemd: list finds per-VM drop-ins", async () => {
 });
 
 Deno.test("upgrade chains end at each type's version and keep valid arguments", async () => {
-  const mods = await Promise.all(["./host.ts", "./image.ts", "./network.ts", "./volume.ts", "./cloud-hypervisor.ts", "./ssh-key.ts"].map((m) => import(m)));
+  const mods = await Promise.all(["./host.ts", "./image.ts", "./network.ts", "./volume-local.ts", "./volume-strata.ts", "./cloud-hypervisor.ts", "./ssh-key.ts"].map((m) => import(m)));
   for (const { behavior: b } of mods) {
     const ups = b.upgrades as { toVersion: string; upgradeAttributes: (o: Record<string, unknown>) => Record<string, unknown> }[];
     assert(ups.length > 0, `${b.type} has no upgrades`);

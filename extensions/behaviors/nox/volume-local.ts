@@ -1,8 +1,8 @@
 /**
  * `@ehazlett/nox/volume/local` — a VM disk stored as a sparse raw file on its
  * host. Created blank or cloned from an image; guest TRIM punches holes in the
- * file. A VM's root disk is one (`<vm>-root`). It replaces `@ehazlett/nox/volume`
- * (the same thing under its old name; `adopt` moves a volume over).
+ * file. A VM's root disk is one (`<vm>-root`). It replaced `@ehazlett/nox/volume`
+ * (the same thing under its old name).
  *
  * @module
  */
