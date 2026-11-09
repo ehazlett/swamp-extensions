@@ -1,0 +1,41 @@
+id: 6837e8e4-201f-4fbc-9b15-a6fc969e8ab7
+name: volume-create
+description: >-
+  Create a durable volume with its provider. No host or VM is involved; attaching it does that. Idempotent: a rerun adopts the volume it made.
+tags:
+  domain: volume
+inputs:
+  type: object
+  required: [name, provider, sizeGb]
+  properties:
+    name: { type: string, description: "The volume's name (lowercase, digits, '-')" }
+    provider: { type: string, enum: [strata], description: The volume's provider }
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
+    sizeGb: { type: integer, minimum: 1, description: Size in GiB }
+writes: true
+vaults: [nox-providers]
+jobs:
+  - name: create
+    steps:
+      - name: strata
+        description: The volume in its Strata console
+        guard: '${{ inputs.provider != "strata" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + inputs.name }}
+          methodName: create
+          globalArgs:
+            volume: ${{ inputs.name }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            sizeGb: ${{ inputs.sizeGb }}
+version: 1
