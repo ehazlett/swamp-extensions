@@ -53,11 +53,12 @@ jobs:
         description: Grow the root volume file
         dependsOn:
           - step: vm-resize
-            condition: { type: completed }
+            # A skipped step (nothing to change there) mustn't skip the rest.
+            condition: { type: or, conditions: [{ type: completed }, { type: skipped }] }
         guard: ${{ inputs.diskGb == 0 }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume"
+          behaviorType: "@ehazlett/nox/volume/local"
           behaviorName: ${{ inputs.name + "-root" }}
           methodName: resize
           inputs:
@@ -66,7 +67,8 @@ jobs:
         description: Restart the VM so it boots with the new size
         dependsOn:
           - step: disk-grow
-            condition: { type: completed }
+            # A skipped step (nothing to change there) mustn't skip the rest.
+            condition: { type: or, conditions: [{ type: completed }, { type: skipped }] }
         guard: ${{ !inputs.restart || (inputs.vcpus == 0 && inputs.memoryMb == 0 && inputs.diskGb == 0) }}
         task:
           type: behavior

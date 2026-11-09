@@ -163,7 +163,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume"
+          behaviorType: "@ehazlett/nox/volume/local"
           behaviorName: ${{ inputs.name + "-root" }}
           methodName: create
           globalArgs:

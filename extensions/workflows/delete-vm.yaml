@@ -52,7 +52,7 @@ jobs:
         guard: ${{ inputs.keepVolume == true }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume"
+          behaviorType: "@ehazlett/nox/volume/local"
           behaviorName: ${{ inputs.name + "-root" }}
           methodName: delete
       - name: lease-release

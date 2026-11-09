@@ -1,0 +1,37 @@
+id: 4d913bcb-fa6f-423d-9c59-c1e719e75dfa
+name: volume-local-adopt
+description: >-
+  Move a local volume (a VM's disk file) to @ehazlett/nox/volume/local: its
+  behavior is recreated under the new type with the same name and arguments,
+  and synced from the file on its host. The file isn't touched. nox-ui's
+  local-volume migration runs it after deleting the old definition.
+tags:
+  domain: volume
+inputs:
+  type: object
+  required: [name, host, dataDir]
+  properties:
+    name: { type: string, description: "The volume's name (<vm>-root)" }
+    host: { type: string, description: Worker name of the host its file is on }
+    dataDir: { type: string, description: "Its data dir (its file is <dataDir>/volumes/<name>.raw)" }
+    sizeGb: { type: integer, default: 0, description: Its size in GiB (0 = unknown) }
+    image: { type: string, default: "", description: The image it was cloned from }
+    serial: { type: string, default: "" }
+target: ${{ inputs.host }}
+writes: true
+jobs:
+  - name: adopt
+    steps:
+      - name: sync
+        description: The volume under its new type, from its file
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorName: ${{ inputs.name }}
+          methodName: sync
+          globalArgs:
+            sizeGb: '${{ inputs.sizeGb == 0 ? null : inputs.sizeGb }}'
+            image: '${{ inputs.image == "" ? null : inputs.image }}'
+            serial: '${{ inputs.serial == "" ? null : inputs.serial }}'
+            dataDir: ${{ inputs.dataDir }}
+version: 1
