@@ -35,6 +35,8 @@ export const VmSchema = z.object({
   }).nullable().optional().describe("nox-agent in the guest, as of the last sync (null: none answering)"),
   consoleLog: z.string(),
   disks: z.array(z.object({ path: z.string(), serial: z.string(), readonly: z.boolean() })),
+  rootDisk: z.object({ sizeBytes: z.number(), allocatedBytes: z.number() }).nullable().optional()
+    .describe("The root disk file as of this sync: its size and the space it takes (guest TRIM frees it)"),
   volumes: z.array(z.object({ name: z.string(), path: z.string(), serial: z.string() })).optional()
     .describe("Durable volumes attached to it (their block devices on this host)"),
   nics: z.array(z.object({ tap: z.string(), bridge: z.string(), mac: z.string(), ip: z.string().nullable() })),
@@ -173,6 +175,17 @@ export interface ObserveVm {
 }
 
 /** The VM as this host sees it now (its process, VMM, config and files). Agent info is the caller's. */
+/** A disk file's size and the space it takes on the host (null if it isn't there). */
+async function fileUsage(path: string | undefined): Promise<{ sizeBytes: number; allocatedBytes: number } | null> {
+  if (!path) return null;
+  try {
+    const st = await Deno.stat(path);
+    return { sizeBytes: st.size, allocatedBytes: (st.blocks ?? 0) * 512 };
+  } catch {
+    return null;
+  }
+}
+
 export async function observeVm(o: ObserveVm): Promise<VmData> {
   const { name, dir, prev, h, sup } = o;
   const ps = await sup.status(h);
@@ -224,6 +237,7 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     vsockSocket: ((await readText(`${dir}/launch.json`)) ?? (await readText(`${dir}/run.sh`)))?.includes("--vsock") ? `${dir}/vsock.sock` : null,
     consoleLog: `${dir}/console.log`,
     disks: cfg?.disks ?? [],
+    rootDisk: await fileUsage(cfg?.disks?.find((d) => !d.readonly)?.path),
     volumes: cfg?.volumes ?? [],
     nics,
     ip: nics.find((n) => n.ip)?.ip ?? null,
