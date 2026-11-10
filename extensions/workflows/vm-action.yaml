@@ -85,9 +85,11 @@ jobs:
       - name: start
         description: Boot the VM and wait for it to report Running
         guard: ${{ inputs.action != "start" }}
+        # Skipped too: map-volumes is guarded off for a VM without volumes. Not completed:
+        # a volume that didn't map must keep the VM from starting without it.
         dependsOn:
           - step: map-volumes
-            condition: { type: succeeded }
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         task:
           type: behavior
           behaviorType: "@ehazlett/nox/cloud-hypervisor"
