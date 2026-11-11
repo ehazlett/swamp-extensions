@@ -1,7 +1,7 @@
 {
   "extension": "@ehazlett/probe/system",
   "version": "2026.11.11.1",
-  "reviewedAt": "2026-11-11T15:55:21Z",
+  "reviewedAt": "2026-11-11T16:50:47Z",
   "dimensions": [
     {
       "id": "credentials-secrets",
@@ -21,7 +21,7 @@
     {
       "id": "testing-completeness",
       "verdict": "pass",
-      "note": "59 tests, success and failure paths: parsers against real Linux (GNU coreutils 9.7, Debian 13 aarch64) and macOS output, verbatim multi-space and non-ASCII mount names, negative/zero Available, zero-capacity /proc, zero/devfs inodes, single-report top, NaN, symlinked, unmounted and spacing-lookalike expectMount paths, timeouts, concurrency cap, hung-command refusal, locale passing. Full suite passes on macOS and on a Debian 13 VM; live runs on both covered tmpfs, btrfs, a full ext4 image, /proc, a symlink, a missing path, an unmounted directory, and a stopped NFS server under a hard mount."
+      "note": "61 tests, success and failure paths: parsers against real Linux (GNU coreutils 9.7, Debian 13 aarch64) and macOS output, verbatim multi-space and non-ASCII mount names, negative/zero Available, zero-capacity /proc, zero/devfs inodes, single-report top, NaN, symlinked, unmounted and spacing-lookalike expectMount paths, timeouts, concurrency cap, hung-command refusal, locale passing, and a Linux test that reads /proc/stat with file reads denied (fails against a direct Deno read, confirmed by a control). Full suite passes on macOS and on a Debian 13 VM. End to end through swamp 20261111 on Linux: swamp model method run wrote a schema-valid sample (33 metrics, no errors). Live runs also covered tmpfs, btrfs, a full ext4 image, /proc, a symlink, a missing path, an unmounted directory, and a stopped NFS server under a hard mount."
     },
     {
       "id": "idempotency-resilience",
@@ -31,7 +31,7 @@
     {
       "id": "api-contracts",
       "verdict": "pass",
-      "note": "df/top output contracts verified live on macOS and on Linux (GNU df 9.7 under LC_ALL=C.UTF-8 prints /mnt/données unescaped; zero-capacity rows print \"-\" for Capacity). The df row parser now slices device and mount point verbatim from the line, so a mount named with a run of spaces is labelled and matched exactly instead of collapsed (found in the Linux run, fixed, tested)."
+      "note": "df/top output contracts verified live on macOS and Linux (GNU df 9.7 under LC_ALL=C.UTF-8 prints /mnt/données unescaped; zero-capacity rows print \"-\" for Capacity). The df row parser slices device and mount point verbatim, so names with runs of spaces are labelled and matched exactly. The swamp runtime contract was verified end to end: it denies direct reads of /proc (\"Requires all access\"), so /proc/stat is read through cat under the same timeout and no-shell rules as df; found by the swamp run, fixed, tested."
     },
     {
       "id": "resource-management",

@@ -10,6 +10,7 @@ import {
   collectSample,
   type CommandResult,
   type Host,
+  liveHost,
   type MemoryInfo,
   parseDfInodes,
   parseDfRow,
@@ -761,4 +762,24 @@ Deno.test("resolvePath follows a symlink to its target", async () => {
 
 Deno.test("resolvePath rejects for a missing path", async () => {
   await assertRejects(() => resolvePath("/definitely/not/here", 5000));
+});
+
+// --- liveHost: real host ------------------------------------------------------
+
+Deno.test({
+  name: "liveHost reads /proc/stat without read permission",
+  // swamp's runtime refuses Deno.readTextFile("/proc/stat") ("Requires all
+  // access"), so the probe reads it through cat. With reads denied here, a
+  // direct read would fail and only the subprocess path succeeds.
+  ignore: Deno.build.os !== "linux",
+  permissions: { read: false, run: ["cat"] },
+  fn: async () => {
+    await assertRejects(() => Deno.readTextFile("/proc/stat"));
+    const text = await liveHost().readTextFile("/proc/stat");
+    assert(parseProcStat(text).total > 0);
+  },
+});
+
+Deno.test("liveHost's read rejects for a missing file", async () => {
+  await assertRejects(() => liveHost().readTextFile("/definitely/not/here"));
 });

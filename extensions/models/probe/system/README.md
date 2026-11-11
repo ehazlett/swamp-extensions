@@ -6,7 +6,7 @@ then writes a single normalized sample per host. Linux and macOS, x86_64 and
 aarch64, with the same output shape on every platform.
 
 The probe never changes the host it observes and needs no privileges: it reads
-`/proc/stat` on Linux, runs `top` on macOS, and runs `df` on both.
+`/proc/stat` on Linux (with `cat`), runs `top` on macOS, and runs `df` on both.
 
 ## Install
 
@@ -164,11 +164,13 @@ runs.
 
 | Platform | Command                      | Purpose             |
 | -------- | ---------------------------- | ------------------- |
+| Linux    | `cat -- /proc/stat`          | CPU utilization     |
 | macOS    | `top -l 2 -n 0 -s <seconds>` | CPU utilization     |
 | both     | `df -Pk -- <path>`           | Filesystem capacity |
 | both     | `df -Pi -- <path>`           | Inode usage         |
 
-On Linux, CPU utilization comes from two reads of `/proc/stat` instead. With
+On Linux, `/proc/stat` is read twice, `cpuWindowMs` apart; it is read through
+`cat` because Deno requires full permissions to read `/proc` directly. With
 `expectMount`, the path's symlinks are resolved (`realpath`) and compared with
 the mount point `df` reports. Commands run under `LC_ALL=C.UTF-8` on Linux and
 `LC_ALL=C` on macOS, so messages are never localized and non-ASCII mount names

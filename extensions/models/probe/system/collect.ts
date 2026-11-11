@@ -640,6 +640,9 @@ export async function resolvePath(
   return await withTimeout(Deno.realPath(path), timeoutMs, `realpath ${path}`);
 }
 
+/** Upper bound on reading a kernel counter file such as /proc/stat. */
+const READ_TIMEOUT_MS = 5_000;
+
 /** The real host this process runs on. */
 export function liveHost(): Host {
   // GNU df escapes bytes invalid in the current locale, so plain C would turn
@@ -652,7 +655,21 @@ export function liveHost(): Host {
     cpuCount: () => navigator.hardwareConcurrency,
     loadavg: () => Deno.loadavg(),
     memoryInfo: () => Deno.systemMemoryInfo(),
-    readTextFile: (path) => Deno.readTextFile(path),
+    // Deno treats /proc as privileged: reading it needs full permissions,
+    // which swamp does not grant extensions. `cat` needs only --allow-run,
+    // which df already requires.
+    readTextFile: async (path) => {
+      const r = await runCommand(
+        "cat",
+        ["--", path],
+        READ_TIMEOUT_MS,
+        locale,
+      );
+      if (r.code !== 0) {
+        throw new Error(`cat ${path} exited ${r.code}: ${r.stderr.trim()}`);
+      }
+      return r.stdout;
+    },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     run: (cmd, args, timeoutMs) => runCommand(cmd, args, timeoutMs, locale),
     realPath: resolvePath,
