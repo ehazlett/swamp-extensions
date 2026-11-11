@@ -1,0 +1,22 @@
+{
+  "extension": "@ehazlett/alert/rules",
+  "version": "2026.11.11.1",
+  "reviewedAt": "2026-11-11T17:33:59Z",
+  "dimensions": [
+    {"id": "credentials-secrets", "verdict": "na", "note": "No credentials: reads samples and writes its own state; notifier secrets belong to notify/* packages."},
+    {"id": "logging-quality", "verdict": "pass", "note": "Info on entry, per transition (kind, severity, rule, summary, routed notifiers) and a run summary; a warning per dropped or skewed sample, empty source, duplicate source, unreadable prior state, and empty read with active alerts. Structured placeholders throughout."},
+    {"id": "error-handling", "verdict": "pass", "note": "Read failures throw before any write. Bad input is dropped as narrowly as possible: per metric/status entry, and an alert whose own series was dropped is held, not resolved. Missing data is never treated as recovery: empty reads and quiet targets hold alerts, and forgetAfter applies only while other samples are read. Three adversarial review rounds; all medium/high findings fixed with regression tests."},
+    {"id": "testing-completeness", "verdict": "pass", "note": "61 engine and model tests: every transition kind, for counting distinct samples (including the same instant written two ways), held vs resolved for every unobserved case, empty reads, forgetAfter, fast host clocks, future outliers, null/NaN entries on and off the firing series, unreadable labels, raising for mid-alert, unknownAs ignore, routing incl. label/field collisions, write order and a failed state write, sources. Live: probe/system -> evaluate in real swamp (queryData), and a workflow proving the notifier guard both ways."},
+    {"id": "idempotency-resilience", "verdict": "pass", "note": "Re-evaluating the same sample is a no-op; transitions are written before state so a failed state write repeats rather than loses a notification. Documented limits: last-run holds only the latest run, so a failed notifier step is not retried by evaluate; a dropped entry with no name holds unlabelled alerts on that target until forgetAfter."},
+    {"id": "api-contracts", "verdict": "pass", "note": "queryData (attributes.schema predicate), readModelData and readResource used as documented, latest-only; verified live. 'latest' is a reserved data name (found live), so transitions use 'last-run'. Only the newest sample per (probe, target) is evaluated; duplicates are warned about and documented."},
+    {"id": "resource-management", "verdict": "na", "note": "No processes, sockets or files; pure computation over read data."},
+    {"id": "published-surface-hygiene", "verdict": "pass", "note": "README claims checked by the reviewer against code across three rounds (timing, guarantees, unreadable state, routing fields, missing-data semantics); example names only; no product names."},
+    {"id": "schema-strictness", "verdict": "pass", "note": "Rules, routes and route matches are strict objects; the rule union rejects mixed kinds, unknown fields, duplicate names, inverted warn/crit and invalid durations. Persisted state and transitions are validated before every write; an unreadable previous state is replaced with a warning."},
+    {"id": "lifetime-gc", "verdict": "pass", "note": "Both resources infinite; state keeps 20 versions, transitions 500 (about 42h at 5 minutes), as documented."},
+    {"id": "crud-completeness", "verdict": "na", "note": "An evaluator, not a lifecycle resource."},
+    {"id": "preflight-checks", "verdict": "na", "note": "No external mutation."},
+    {"id": "instance-names", "verdict": "pass", "note": "Fixed instance names, one writer each: state/current and transitions/last-run."},
+    {"id": "data-access", "verdict": "pass", "note": "readResource for its own state; cross-model reads only through queryData/readModelData."},
+    {"id": "version-upgrades", "verdict": "na", "note": "Initial version; state carries a schema id so an incompatible future state is detected and replaced."}
+  ]
+}

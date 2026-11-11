@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: "@ehazlett/alert/rules"
+version: "2026.11.11.1"
+license: AGPL-3.0-only
+description: >-
+  Alert rules over probe samples: threshold, status, and staleness rules with
+  a pending, firing, and resolved state machine kept between runs, routing
+  each transition to named notifiers so a workflow notifies on changes only.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - rules.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - alert
+  - monitoring
+  - metrics
