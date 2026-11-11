@@ -215,6 +215,7 @@ const AttachArgs = z.object({
   vm: ResourceName.nullish().describe("A live migration: the VM it's attached to, moving with it to `host`"),
 });
 const BindArgs = z.object({ vm: ResourceName.describe("The VM now using it") });
+const RenameVmArgs = z.object({ from: ResourceName.describe("The VM's old name"), to: ResourceName.describe("Its new name") });
 const SnapshotArgs = z.object({ name: ResourceName.describe("The snapshot's name (unique on the volume)") });
 const SnapshotRefArgs = z.object({ snapshot: z.string().regex(/^[0-9a-f]{32}$/).describe("The snapshot's id (32 hex digits)") });
 const CloneArgs = z.object({
@@ -230,7 +231,7 @@ function snapList(s: StrataSnapshot[]): { id: string; name: string; state: strin
 /** Strata volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume/strata",
-  version: "2026.11.09.3",
+  version: "2026.11.10.2",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
@@ -260,6 +261,11 @@ export const behavior = {
     {
       toVersion: "2026.11.09.3",
       description: "stop method: a stopped VM's volume device is stopped on its host (attach starts it again); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.10.2",
+      description: "rename: the VM it's attached to has a new name (record only); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -363,6 +369,17 @@ export const behavior = {
         const prev = await prevOf(ctx);
         if (!prev?.device) throw new Error(`${ctx.globalArgs.volume} isn't a device on any host; attach it first`);
         return await write(ctx, { ...prev, vm: args.vm, state: "attached", lastError: null, syncedAt: new Date().toISOString() });
+      },
+    },
+    renameVm: {
+      description: "Record that the VM the volume is attached to was renamed (nothing changes on its host). Done already: a no-op.",
+      arguments: RenameVmArgs,
+      execute: async (args: z.infer<typeof RenameVmArgs>, ctx: Ctx) => {
+        const prev = await prevOf(ctx);
+        if (prev?.vm === args.to) return { dataHandles: [] };
+        if (!prev || prev.vm !== args.from) throw new Error(`${ctx.globalArgs.volume} isn't attached to ${args.from}`);
+        ctx.logger.info("{name}: attached to {to} (was {from})", { name: ctx.globalArgs.volume, from: args.from, to: args.to });
+        return await write(ctx, { ...prev, vm: args.to, syncedAt: new Date().toISOString() });
       },
     },
     unbind: {

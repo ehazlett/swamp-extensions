@@ -77,12 +77,17 @@ async function snapshot(ctx: Ctx, path: string, prev: VolumeData | null): Promis
 /** Local volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/volume/local",
-  version: "2026.11.09.1",
+  version: "2026.11.10.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
       toVersion: "2026.11.09.1",
       description: "First version: @ehazlett/nox/volume under its new name, its arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.10.2",
+      description: "forget: drop the record of a volume whose file moved away (a VM rename); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -180,6 +185,18 @@ export const behavior = {
         const path = layout(ctx.globalArgs.dataDir).volumePath(volumeName(ctx));
         const prev = (await ctx.readResource("volume")) as VolumeData | null;
         return { dataHandles: [await ctx.writeResource("volume", "volume", await snapshot(ctx, path, prev))] };
+      },
+    },
+    forget: {
+      description: "Drop this volume's record, keeping files alone (after a VM rename moved its root disk to the new name's volume). Refused while its file is still here.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const path = layout(ctx.globalArgs.dataDir).volumePath(volumeName(ctx));
+        if (await pathExists(path)) throw new Error(`${path} is still here; not forgetting it (delete removes the file)`);
+        await ctx.deleteResource("volume");
+        ctx.logger.info("Forgot volume {name}", { name: volumeName(ctx) });
+        return { dataHandles: [] };
       },
     },
     delete: {

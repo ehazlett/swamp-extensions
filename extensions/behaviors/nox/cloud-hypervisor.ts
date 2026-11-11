@@ -808,6 +808,92 @@ async function doStart(ctx: Ctx, args: z.infer<typeof StartArgs>): Promise<VmDat
   return data;
 }
 
+// ---- rename ------------------------------------------------------------------
+
+const RenameFromArgs = z.object({
+  from: ResourceName.describe("The VM's name until now (its behavior keeps the old data until renameCleanup)"),
+  disks: z.array(z.object({ from: AbsPath.pipe(NoComma), to: AbsPath.pipe(NoComma) })).default([]).describe(
+    "Disk files that move with the name (the root volume: <from>-root.raw to <to>-root.raw); other disks stay where they are",
+  ),
+  consoleKey: z.string().meta({ sensitive: true }).nullish().describe(
+    'The VM\'s console private key (${{ data.latest("<from>", "consoleKey").attributes.privateKey }}); it carries over to the new name',
+  ),
+  consoleKeyCreatedAt: z.string().nullish(),
+  keys: KeysSchema.nullish().describe('The keys nox keeps in the guest (${{ data.latest("<from>", "keys").attributes }})'),
+});
+
+/**
+ * The saved spec under the new name: its moved disks' new paths, NIC leases
+ * named for it, and the guest's hostname when it was the old name (a custom
+ * one stays). Exported for tests.
+ */
+export function renamedSpec(spec: unknown, from: string, to: string, disks: { from: string; to: string }[]): GlobalArgs {
+  const s = GlobalArgsSchema.parse(spec);
+  const moved = new Map(disks.map((d) => [d.from, d.to]));
+  const { hostname, ...cloudInit } = s.cloudInit;
+  return {
+    ...s,
+    disks: s.disks.map((d) => (moved.has(d.path) ? { ...d, path: moved.get(d.path)! } : d)),
+    nics: s.nics.map((n) => ({
+      ...n,
+      ...(n.name === from ? { name: to } : {}),
+      ...(n.vm === from ? { vm: to } : {}),
+    })),
+    cloudInit: hostname && hostname !== from ? { ...cloudInit, hostname } : cloudInit,
+  };
+}
+
+/**
+ * On the new name's behavior: take over the stopped VM `from` on this host.
+ * Its unit goes, its dir and moved disks are renamed, and its config is
+ * written again under the new name (unit, taps, seed: the guest's hostname
+ * follows at its next boot). Its identity stays: instance-id (cloud-init
+ * sees the same instance), MACs and addresses, console key, SSH host key,
+ * durable volumes. Safe to run again after a failure part way.
+ */
+async function renameFrom(ctx: Ctx, args: z.infer<typeof RenameFromArgs>): Promise<{ data: VmData; consoleKey: z.infer<typeof ConsoleKeySchema> | null }> {
+  await requireHypervisorHost();
+  const to = vmName(ctx);
+  const from = args.from;
+  if (from === to) throw new Error(`${to} is already its name`);
+  const g = ctx.globalArgs;
+  const L = layout(g.dataDir);
+  const oldDir = L.vmDir(from), dir = L.vmDir(to);
+  const { sup } = deps(ctx, g.supervisor);
+  const oldHere = await pathExists(oldDir);
+  if (oldHere) {
+    if (await pathExists(dir)) throw new Error(`${dir} already exists on this host; is there a VM named ${to} here?`);
+    const st = (await sup.status({ kind: g.supervisor, ref: unitName(from) })).state;
+    if (st !== "stopped" && st !== "failed" && st !== "absent") throw new Error(`${from} is ${st}; stop it first`);
+    if (await pathExists(`${oldDir}/${INCOMING_MARKER}`)) throw new Error(`${from} is part way through a migration into this host`);
+  } else if (!(await pathExists(`${dir}/${SPEC_FILE}`))) {
+    throw new Error(`there's no VM ${from} on this host`);
+  }
+  const spec0 = JSON.parse(await Deno.readTextFile(`${oldHere ? oldDir : dir}/${SPEC_FILE}`));
+  const known = new Set(GlobalArgsSchema.parse(spec0).disks.map((d) => d.path));
+  for (const d of args.disks) {
+    if (!known.has(d.from) && !known.has(d.to)) throw new Error(`${from} has no disk ${d.from}`);
+    const [a, b] = [await pathExists(d.from), await pathExists(d.to)];
+    if (a && b) throw new Error(`${d.to} already exists on this host`);
+    if (!a && !b) throw new Error(`${d.from} isn't on this host`);
+  }
+  // Its unit goes first (the VM is down): from here on nothing starts it under the old name.
+  if (oldHere) await sup.remove({ kind: g.supervisor, ref: unitName(from) });
+  for (const d of args.disks) {
+    if (await pathExists(d.from)) await Deno.rename(d.from, d.to);
+  }
+  if (oldHere) await Deno.rename(oldDir, dir);
+  const spec = renamedSpec(spec0, from, to, args.disks);
+  const worker = (await specWorker(dir)) ?? g.worker;
+  const { data } = await applyConfig({ ...ctx, globalArgs: { ...spec, worker, dataDir: g.dataDir } });
+  ctx.logger.info("{from} is {to} now: unit {unit}, disks {disks}", { from, to, unit: unitName(to), disks: spec.disks.map((d) => d.path).join(", ") });
+  const pub = await readText(`${dir}/${CONSOLE_PUB}`);
+  const consoleKey = pub && args.consoleKey
+    ? { publicKey: pub, fingerprint: (await fingerprintOfLine(pub)) ?? "", createdAt: args.consoleKeyCreatedAt ?? new Date().toISOString(), privateKey: args.consoleKey }
+    : null;
+  return { data, consoleKey };
+}
+
 // ---- live migration (docs/design/live-migration.md) ------------------------
 
 const MigrateInArgs = z.object({
@@ -1555,7 +1641,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.09.3",
+  version: "2026.11.10.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1672,6 +1758,11 @@ export const behavior = {
     {
       toVersion: "2026.11.09.3",
       description: "mapVolumes and unmapVolumes methods (a stopped VM's volumes are stopped too); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.10.2",
+      description: "Rename: renameFrom (the new name's behavior takes over a stopped VM) and renameCleanup (the old name's data goes); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -2099,6 +2190,33 @@ export const behavior = {
         await runner.run("systemctl", ["daemon-reload"]);
         ctx.logger.info("Undid the migration of {name} into this host ({n} disk files removed)", { name, n: removed.length });
         return { dataHandles: [await migrateRecord(ctx, emptyMigration("aborted"))] };
+      },
+    },
+    renameFrom: {
+      description:
+        "Rename, on the new name's behavior: take over the stopped VM `from` on this host (its unit, dir and moved disks get the new name; instance-id, MACs, addresses and keys stay; the guest's hostname follows at its next boot). Safe to run again.",
+      arguments: RenameFromArgs,
+      execute: async (args: z.infer<typeof RenameFromArgs>, ctx: Ctx) => {
+        const { data, consoleKey } = await renameFrom(ctx, args);
+        const out = await write(ctx, data);
+        if (consoleKey) out.dataHandles.push(await ctx.writeResource("consoleKey", "consoleKey", consoleKey));
+        if (args.keys) out.dataHandles.push(await ctx.writeResource("keys", "keys", args.keys));
+        return out;
+      },
+    },
+    renameCleanup: {
+      description: "Rename, on the old name's behavior after renameFrom: forget the VM under this name (refused while its dir or unit is still here)",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const name = vmName(ctx);
+        if (await pathExists(vmDirOf(ctx))) throw new Error(`${vmDirOf(ctx)} is still here; not forgetting ${name}`);
+        const { sup } = deps(ctx, ctx.globalArgs.supervisor);
+        const st = (await sup.status({ kind: ctx.globalArgs.supervisor, ref: unitName(name) })).state;
+        if (st !== "absent" && st !== "stopped") throw new Error(`${unitName(name)} is ${st}; not forgetting ${name}`);
+        for (const r of ["vm", "consoleKey", "keys", "migration"]) await ctx.deleteResource(r).catch(() => {});
+        ctx.logger.info("Forgot {name} (renamed)", { name });
+        return { dataHandles: [] };
       },
     },
     delete: {

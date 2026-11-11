@@ -350,3 +350,17 @@ Deno.test("volume/strata: stop stops the device and forgets it; attach on the sa
   assertEquals([a.status.phase, v.device, v.vm, v.state], ["running", "/dev/ublkb1", "web-1", "attached"]);
   assertEquals(f.atts.size, 1, "the same attachment");
 });
+
+Deno.test("volume/strata: renameVm records the VM's new name (a stopped VM's volume too); again is a no-op", async () => {
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({}, ctx);
+  await behavior.methods.attach.execute({ host: "hv-1", instance: "ins_a" }, ctx);
+  await behavior.methods.bind.execute({ vm: "web-1" }, ctx);
+  await behavior.methods.stop.execute({ waitSeconds: 5 }, ctx);
+  await behavior.methods.renameVm.execute({ from: "web-1", to: "shop-1" }, ctx);
+  const v = store.get("volume")!;
+  assertEquals([v.vm, v.state, v.host], ["shop-1", "attached", "hv-1"]);
+  await behavior.methods.renameVm.execute({ from: "web-1", to: "shop-1" }, ctx);
+  await assertRejects(() => behavior.methods.renameVm.execute({ from: "db-1", to: "x" }, ctx), Error, "isn't attached to db-1");
+});

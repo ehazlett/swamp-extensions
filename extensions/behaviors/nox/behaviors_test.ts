@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import { behavior as network, renderNatJson, renderNft, resolveConfig } from "./network.ts";
-import { buildPlan, deriveState, resizedSpec } from "./cloud-hypervisor.ts";
+import { buildPlan, deriveState, renamedSpec, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, renderLaunch, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
@@ -145,6 +145,42 @@ Deno.test("vm: resize keeps disks, NICs and cloud-init from the saved spec", () 
   assertEquals(r.worker, "hv-1");
   assertEquals(resizedSpec(spec, { memoryMb: 4096, vcpus: null }).vcpus, 2);
   assertThrows(() => resizedSpec({ ...spec, vcpus: 0 }, {}));
+});
+
+Deno.test("vm: a rename moves the root disk, names the leases and the hostname; a custom hostname and other disks stay", () => {
+  const spec = {
+    worker: "hv-1",
+    disks: [{ path: "/var/lib/nox/volumes/web-root.raw" }, { path: "/srv/scratch.raw" }],
+    nics: [
+      { bridge: "rz-lab", mac: "02:00:00:00:00:01", ip: "10.250.0.8", name: "web", network: "lab" },
+      { bridge: "nox0", mac: "02:00:00:00:00:02", ip: "10.210.0.2", vm: "web" },
+    ],
+    cloudInit: { sshAuthorizedKeys: [], hostname: "web" },
+  };
+  const r = renamedSpec(spec, "web", "shop", [{ from: "/var/lib/nox/volumes/web-root.raw", to: "/var/lib/nox/volumes/shop-root.raw" }]);
+  assertEquals(r.disks.map((d) => d.path), ["/var/lib/nox/volumes/shop-root.raw", "/srv/scratch.raw"]);
+  assertEquals([r.nics[0].name, r.nics[1].vm, r.nics[0].mac, r.nics[1].ip], ["shop", "shop", "02:00:00:00:00:01", "10.210.0.2"]);
+  assertEquals(r.cloudInit.hostname, undefined);
+  assertEquals(renamedSpec({ ...spec, cloudInit: { hostname: "www" } }, "web", "shop", []).cloudInit.hostname, "www");
+});
+
+Deno.test("network: rename moves a VM's lease (address and MAC kept); again is a no-op", async () => {
+  const store = new Map<string, Record<string, unknown>>([["lease-web", { network: "lan", vm: "web", ip: "10.210.0.2", mac: "02:00:00:00:00:09" }]]);
+  const ctx = {
+    globalArgs: {},
+    definition: { name: "lan-hv1" },
+    logger: { info() {} },
+    readResource: (n: string) => Promise.resolve(store.get(n) ?? null),
+    writeResource: (_s: string, n: string, d: Record<string, unknown>) => Promise.resolve(void store.set(n, d)).then(() => ({ name: n })),
+    deleteResource: (n: string) => Promise.resolve(void store.delete(n)),
+  };
+  // deno-lint-ignore no-explicit-any
+  const rename = (a: any) => network.methods.rename.execute(a, ctx as any);
+  await rename({ vm: "web", to: "shop" });
+  assertEquals([...store.keys()], ["lease-shop"]);
+  assertEquals(store.get("lease-shop"), { network: "lan", vm: "shop", ip: "10.210.0.2", mac: "02:00:00:00:00:09" });
+  await rename({ vm: "web", to: "shop" });
+  await assertRejects(() => rename({ vm: "nope", to: "other" }), Error, "nope has no lease");
 });
 
 Deno.test("host: drift between recorded and observed VM state", () => {

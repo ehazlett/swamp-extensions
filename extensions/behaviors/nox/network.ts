@@ -73,6 +73,7 @@ const AllocateArgs = z.object({
   mac: z.string().regex(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/).nullish().describe("Keep this MAC (a running VM moving in can't change its own)"),
 });
 const ReleaseArgs = z.object({ vm: ResourceName });
+const RenameArgs = z.object({ vm: ResourceName.describe("The VM's old name"), to: ResourceName.describe("Its new name") });
 const DeleteArgs = z.object({
   force: z.boolean().default(false).describe("Delete even if leases remain"),
 });
@@ -235,7 +236,7 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/nox/network",
-  version: "2026.11.08.1",
+  version: "2026.11.10.2",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -267,6 +268,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.1",
       description: "nox-host only: ensure and delete need it; the unit's drop-in is 10-nox-host.conf (ensure removes the old 10-scripts.conf, up.sh and down.sh); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.10.2",
+      description: "rename: a VM's lease moves to its new name (same address and MAC); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -364,6 +370,23 @@ export const behavior = {
         };
         ctx.logger.info("Leased {ip} ({mac}) on {net} to {vm}", { ip, mac: lease.mac, net: c.name, vm: args.vm });
         return { dataHandles: [await ctx.writeResource("lease", leaseName, lease)] };
+      },
+    },
+    rename: {
+      description: "A VM was renamed: its lease moves to the new name, keeping its address and MAC. Done already: a no-op.",
+      arguments: RenameArgs,
+      execute: async (args: z.infer<typeof RenameArgs>, ctx: Ctx) => {
+        const l = (await ctx.readResource(`lease-${args.vm}`)) as Lease | null;
+        const there = await ctx.readResource(`lease-${args.to}`);
+        if (!l) {
+          if (there) return { dataHandles: [] };
+          throw new Error(`${args.vm} has no lease on ${ctx.definition.name}`);
+        }
+        if (there) throw new Error(`${args.to} already has a lease on ${ctx.definition.name}`);
+        const h = await ctx.writeResource("lease", `lease-${args.to}`, { ...l, vm: args.to });
+        await ctx.deleteResource(`lease-${args.vm}`);
+        ctx.logger.info("{ip} ({mac}): {from} -> {to}", { ip: l.ip, mac: l.mac, from: args.vm, to: args.to });
+        return { dataHandles: [h] };
       },
     },
     release: {

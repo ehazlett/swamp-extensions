@@ -1,0 +1,208 @@
+id: 0bb45563-75c1-4b85-b74c-31a8438c323d
+name: rename-vm
+description: >-
+  Rename a stopped VM on its host: its unit, dir and root disk take the new
+  name, its network lease moves to it (same address and MAC) with the rules
+  that named it, its durable volumes record it, and the old name's data goes.
+  The guest's hostname follows at its next boot; its identity (instance-id,
+  keys, SSH host key) stays. Members' apply then updates DNS.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, to, host, rootDisk, rootDiskTo, rootDataDir, rootSizeGb]
+  properties:
+    name:
+      type: string
+      description: The VM's name now
+    to:
+      type: string
+      description: Its new name (lowercase, digits, '-'); nothing may have it yet
+    host:
+      type: string
+      description: Worker name of the host the VM is on (the VM's `worker` data)
+    network:
+      type: string
+      default: lan
+      description: Its local network (when not on a rhizome network); its lease is in <network>-<host>
+    overlay:
+      type: string
+      default: ""
+      description: The rhizome network the VM is on (empty = the host's local network)
+    rootDisk:
+      type: string
+      description: The root disk file now (<dataDir>/volumes/<name>-root.raw)
+    rootDiskTo:
+      type: string
+      description: The root disk file under the new name (<dataDir>/volumes/<to>-root.raw)
+    rootDataDir:
+      type: string
+      description: The root volume's data dir (<dataDir> of the paths above)
+    rootSizeGb:
+      type: integer
+      description: The root disk's size in GiB
+    volumes:
+      type: array
+      items: { type: string }
+      default: []
+      description: Its durable volumes (Strata); each records the new name
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings from Admin → Volumes: url, caCert, prefix, source, class, extentKib"
+writes: true
+vaults: [nox-providers, nox-vm-keys]
+jobs:
+  - name: rename
+    target: ${{ inputs.host }}
+    affinity: true
+    steps:
+      - name: vm
+        description: The new name's behavior takes over the stopped VM (unit, dir, root disk), with its keys
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.to }}
+          methodName: renameFrom
+          # The new definition's arguments (the host's spec.json carries the rest).
+          globalArgs:
+            worker: ${{ inputs.host }}
+            vcpus: ${{ data.latest(inputs.name, "vm").attributes.vcpus }}
+            memoryMb: ${{ data.latest(inputs.name, "vm").attributes.memoryMb }}
+            loginUser: '${{ data.latest(inputs.name, "keys") == null ? null : data.latest(inputs.name, "keys").attributes.loginUser }}'
+            disks:
+              - path: ${{ inputs.rootDiskTo }}
+          inputs:
+            from: ${{ inputs.name }}
+            disks:
+              - from: ${{ inputs.rootDisk }}
+                to: ${{ inputs.rootDiskTo }}
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+            consoleKeyCreatedAt: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.createdAt }}'
+            keys: '${{ data.latest(inputs.name, "keys") == null ? dyn(null) : dyn(data.latest(inputs.name, "keys").attributes) }}'
+      - name: root
+        description: Record the root disk under the new name's volume
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorName: ${{ inputs.to + "-root" }}
+          methodName: sync
+          globalArgs:
+            sizeGb: ${{ inputs.rootSizeGb }}
+            image: ${{ data.latest(inputs.name + "-root", "volume").attributes.sourceImage }}
+            dataDir: ${{ inputs.rootDataDir }}
+      - name: root-forget
+        description: The old name's volume record goes (its file moved)
+        dependsOn:
+          - step: root
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorName: ${{ inputs.name + "-root" }}
+          methodName: forget
+      - name: lease
+        description: Its lease on the host's local network moves to the new name
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }
+        guard: ${{ inputs.overlay != "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: rename
+          inputs:
+            vm: ${{ inputs.name }}
+            to: ${{ inputs.to }}
+      - name: ovlease
+        description: Its lease on the rhizome network moves to the new name, with the rules naming it
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }
+        guard: ${{ inputs.overlay == "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/network"
+          behaviorName: ${{ "rhizome-" + inputs.overlay }}
+          methodName: rename
+          globalArgs:
+            name: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.name }}
+            domain: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.domain }}
+            subnet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.subnet }}
+            port: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.port }}
+            mtu: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.mtu }}
+            internet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.reserved }}
+            dns: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.dns }}
+          inputs:
+            name: ${{ inputs.name }}
+            to: ${{ inputs.to }}
+      - name: forget
+        description: The old name's VM data goes
+        dependsOn:
+          - step: root-forget
+            condition: { type: succeeded }
+          - step: lease
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+          - step: ovlease
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: renameCleanup
+  - name: volumes
+    description: Each durable volume records the VM's new name (on serve)
+    dependsOn:
+      - job: rename
+        condition: { type: succeeded }
+    steps:
+      - name: volume-${{ self.v }}
+        forEach:
+          item: v
+          in: ${{ inputs.volumes }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + self.v }}
+          methodName: renameVm
+          globalArgs:
+            volume: ${{ self.v }}
+            url: '${{ has(inputs.strata.url) ? inputs.strata.url : "" }}'
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+          inputs:
+            from: ${{ inputs.name }}
+            to: ${{ inputs.to }}
+  - name: overlay
+    description: On a rhizome network, bring every member in line (DNS names the VM by its new name)
+    dependsOn:
+      - job: rename
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        guard: ${{ inputs.overlay == "" }}
+        forEach:
+          item: m
+          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.overlay }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1
