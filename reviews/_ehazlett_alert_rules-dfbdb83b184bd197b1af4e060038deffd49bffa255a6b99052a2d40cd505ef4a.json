@@ -1,7 +1,7 @@
 {
   "extension": "@ehazlett/alert/rules",
   "version": "2026.11.11.1",
-  "reviewedAt": "2026-11-11T17:46:00Z",
+  "reviewedAt": "2026-11-11T19:32:08Z",
   "dimensions": [
     {
       "id": "credentials-secrets",
@@ -41,7 +41,7 @@
     {
       "id": "published-surface-hygiene",
       "verdict": "pass",
-      "note": "README claims checked by the reviewer against code across three rounds (timing, guarantees, unreadable state, routing fields, missing-data semantics); example names only; no product names."
+      "note": "README claims checked by the reviewer against code across three rounds (timing, guarantees, unreadable state, routing fields, missing-data semantics); example names only; no product names. A resolved staleness transition now reads \"<target> is reporting again\" instead of reusing the stale wording (found in a live fleet-monitor run)."
     },
     {
       "id": "schema-strictness",

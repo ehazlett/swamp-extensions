@@ -561,6 +561,10 @@ Deno.test("a stale target fires, and resolves when samples resume", () => {
   assertEquals(b.transitions[0].severity, "crit");
   assert(b.transitions[0].summary.includes("for 20m"));
   assertEquals(kinds(c), ["resolved"]);
+  assertEquals(
+    c.transitions[0].summary,
+    "web-01 is reporting again: latest sample from @ehazlett/probe/system is 0m old (limit 15m)",
+  );
 });
 
 Deno.test("a stale target keeps its other alerts held, not resolved", () => {

@@ -344,9 +344,15 @@ function observe(rule: Rule, s: Sample, now: Date): Observation[] {
       rule,
       sample: s,
       severity: stale ? rule.severity : null,
-      summary: `no sample from ${s.probe} on ${s.target} for ${
-        fmtAge(age)
-      } (limit ${rule.staleAfter})`,
+      // The resolved transition carries the fresh observation's summary, so
+      // the wording must read right for both states.
+      summary: stale
+        ? `no sample from ${s.probe} on ${s.target} for ${
+          fmtAge(age)
+        } (limit ${rule.staleAfter})`
+        : `${s.target} is reporting again: latest sample from ${s.probe} is ${
+          fmtAge(age)
+        } old (limit ${rule.staleAfter})`,
     }];
   }
   if (isThreshold(rule)) {
