@@ -129,10 +129,12 @@ figure. `used` plus `free` is often less than `limit`: on ext4 the difference is
 blocks reserved for root, and on APFS, ZFS, and btrfs it is space taken by other
 volumes or datasets sharing the same pool. That difference is not reported as a
 state of its own, because no one name fits it everywhere. An over-full
-filesystem (negative available space) reports utilization `1` and `free` `0`.
-Memory `used` is `total − available`. Inode metrics are omitted for filesystems
-without fixed inodes — btrfs on Linux, autofs and similar on macOS — and for
-macOS `devfs`, whose inode table always reads as full.
+filesystem (negative available space) reports utilization `1` and `free` `0`. A
+filesystem with no capacity at all, such as `/proc`, reports its zero sizes but
+no utilization, since `0` would read as an empty disk. Memory `used` is
+`total − available`. Inode metrics are omitted for filesystems without fixed
+inodes — btrfs on Linux, autofs and similar on macOS — and for macOS `devfs`,
+whose inode table always reads as full.
 
 Swap utilization is not reported on macOS: macOS grows its swap files on demand,
 so used-over-total sits near 1 on a healthy machine and would mislead a
@@ -173,14 +175,20 @@ the mount point `df` reports. Commands run under `LC_ALL=C.UTF-8` on Linux and
 are not escaped. At most four paths are measured at once.
 
 When a command outlives `commandTimeoutMs` it is sent `SIGKILL` and abandoned:
-the sample records the timeout and moves on. A `df` stuck in uninterruptible
-sleep on a dead NFS server survives even `SIGKILL`, and lingers until the mount
-recovers — but it can no longer stall the sample, and the path is reported as
-`system.filesystem.collected: unknown`. While that `df` is still stuck, later
-runs in the same process refuse to start another for the same path, so a mount
-that stays hung holds one stuck `df`, not one per run. A worker that starts a
-fresh process for every run gets no such protection: each run there can leave
-one more stuck `df` until the mount recovers.
+the sample records the timeout, reports the path as
+`system.filesystem.collected: unknown`, and moves on. Each hung path costs at
+most `commandTimeoutMs` per run; the other paths, CPU, and memory are measured
+as usual.
+
+On Linux a `df` waiting on a dead NFS server (hard mount, NFSv4) is killable, so
+`SIGKILL` reaps it and nothing is left behind; this was tested against a stopped
+NFS server on Debian 13. Some waits survive even `SIGKILL` — a wedged block
+device, a misbehaving kernel filesystem driver — and such a `df` lingers until
+the kernel lets it go, though it can no longer stall the sample. While it
+lingers, later runs in the same process refuse to start another for the same
+path, so a path that stays wedged holds one stuck `df`, not one per run. A
+worker that starts a fresh process for every run gets no such protection: each
+run there can leave one more.
 
 ## Failure behaviour
 

@@ -185,6 +185,31 @@ Deno.test("parseDfRow keeps spaces in device and mount point", () => {
   assertEquals(row.numbers, [1000, 400, 600]);
 });
 
+Deno.test("parseDfRow keeps a run of spaces in names verbatim", () => {
+  // Captured from GNU df 9.7 on Debian trixie (mount at "/mnt/my  disk").
+  const row = parseDfRow(
+    "Filesystem     1024-blocks  Used Available Capacity Mounted on\n" +
+      "/dev/loop1           56037 54727         0     100% /mnt/my  disk\n",
+  );
+  assertEquals(row.device, "/dev/loop1");
+  assertEquals(row.mountpoint, "/mnt/my  disk");
+  const spaced = parseDfRow(
+    "Filesystem 1024-blocks Used Available Capacity Mounted on\n" +
+      "//nas/a  b  1000 400 600 40% /Volumes/a  b\n",
+  );
+  assertEquals(spaced.device, "//nas/a  b");
+  assertEquals(spaced.mountpoint, "/Volumes/a  b");
+});
+
+Deno.test("parseDfRow keeps a non-ASCII mount point", () => {
+  // Captured from GNU df under LC_ALL=C.UTF-8 on Debian trixie.
+  const row = parseDfRow(
+    "Filesystem     1024-blocks  Used Available Capacity Mounted on\n" +
+      "tmpfs                65536     0     65536       0% /mnt/données\n",
+  );
+  assertEquals(row.mountpoint, "/mnt/données");
+});
+
 Deno.test("parseDfRow joins a device name wrapped onto its own line", () => {
   const row = parseDfRow(
     "Filesystem 1024-blocks Used Available Capacity Mounted on\n" +
@@ -680,6 +705,46 @@ Deno.test("collectSample matches a mount name with repeated spaces", async () =>
     filesystems: [{ path: "/mnt/a  b", expectMount: true }],
   });
   assertEquals(s.status?.[0].state, "ok");
+  assertEquals(
+    s.metrics.find((m) => m.name === "system.filesystem.limit")?.labels
+      ?.mountpoint,
+    "/mnt/a  b",
+  );
+});
+
+Deno.test("collectSample does not equate mount names that differ only in spacing", async () => {
+  const dfK = `Filesystem 1024-blocks Used Available Capacity Mounted on
+/dev/sdd  1000 400 600 40% /mnt/a  b
+`;
+  const { host } = fakeHost("linux", () => ok(dfK));
+  const s = await collectSample(host, {
+    ...OPTS,
+    filesystems: [{ path: "/mnt/a b", expectMount: true }],
+  });
+  assertEquals(s.status?.[0].state, "crit");
+  assertEquals(s.metrics.filter((m) => m.name.includes("filesystem")), []);
+});
+
+Deno.test("collectSample omits utilization for a filesystem with no capacity", async () => {
+  // GNU df on /proc, captured on Debian trixie.
+  const procDf = `Filesystem     1024-blocks  Used Available Capacity Mounted on
+proc                     0     0         0        - /proc
+`;
+  const procDfI = `Filesystem     Inodes IUsed IFree IUse% Mounted on
+proc                0     0     0     - /proc
+`;
+  const { host } = fakeHost(
+    "linux",
+    (_c, args) => ok(args[0] === "-Pk" ? procDf : procDfI),
+  );
+  const s = await collectSample(host, {
+    ...OPTS,
+    filesystems: [{ path: "/proc" }],
+  });
+  assertEquals(s.errors, undefined);
+  assertEquals(metric(s, "system.filesystem.limit"), 0);
+  assertEquals(metric(s, "system.filesystem.utilization"), undefined);
+  assertEquals(metric(s, "system.filesystem.inodes.utilization"), undefined);
 });
 
 // --- resolvePath: real filesystem -------------------------------------------

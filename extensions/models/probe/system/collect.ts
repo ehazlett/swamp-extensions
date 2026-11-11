@@ -160,7 +160,10 @@ export type DfRow = {
  */
 export function parseDfRow(stdout: string): DfRow {
   const line = stdout.trim().split("\n").slice(1).join(" ").trim();
-  const t = line.split(/\s+/);
+  // Keep each token's offset so the device and mount point can be sliced
+  // from the line verbatim: a name with a run of spaces must survive intact.
+  const tokens = [...line.matchAll(/\S+/g)];
+  const t = tokens.map((m) => m[0]);
   const isInt = (s: string | undefined): boolean => /^\d+$/.test(s ?? "");
   const isSigned = (s: string | undefined): boolean => /^-?\d+$/.test(s ?? "");
   const isPct = (s: string | undefined): boolean => /^(\d+%|-)$/.test(s ?? "");
@@ -171,11 +174,14 @@ export function parseDfRow(stdout: string): DfRow {
       const rest = t.slice(i + 4);
       // macOS `df -Pi` inserts `iused ifree %iused` before the mount point.
       const extra = isInt(rest[0]) && isInt(rest[1]) && isPct(rest[2]) ? 3 : 0;
+      const mountAt = i + 4 + extra;
+      if (mountAt >= tokens.length) continue;
+      const lastDevice = tokens[i - 1];
       return {
-        device: t.slice(0, i).join(" "),
+        device: line.slice(0, lastDevice.index + lastDevice[0].length),
         numbers: [t[i], t[i + 1], t[i + 2]].map(Number),
         rest: rest.slice(0, extra),
-        mountpoint: rest.slice(extra).join(" "),
+        mountpoint: line.slice(tokens[mountAt].index),
       };
     }
   }
@@ -420,16 +426,21 @@ async function filesystemMetrics(
     gauge("system.filesystem.limit", sizeKiB * 1024, "By", labels),
     gauge("system.filesystem.usage", used, "By", { ...labels, state: "used" }),
     gauge("system.filesystem.usage", free, "By", { ...labels, state: "free" }),
-    // used / (used + available) matches df's own Capacity: blocks reserved
-    // for root are not space an ordinary writer can reach. An over-full
-    // filesystem (negative Available) clamps to 1.
-    gauge(
-      "system.filesystem.utilization",
-      used + free > 0 ? clampRatio(used / (used + free)) : 0,
-      "1",
-      labels,
-    ),
   ];
+  // used / (used + available) matches df's own Capacity: blocks reserved for
+  // root are not space an ordinary writer can reach. An over-full filesystem
+  // (negative Available) clamps to 1. A filesystem with no capacity at all
+  // (/proc, sysfs) has no utilization: 0 would read as an empty disk.
+  if (used + free > 0) {
+    metrics.push(
+      gauge(
+        "system.filesystem.utilization",
+        clampRatio(used / (used + free)),
+        "1",
+        labels,
+      ),
+    );
+  }
 
   // Inodes are best effort: some filesystems have none, and their absence is
   // not a reason to discard the capacity figures above. macOS devfs reports
@@ -466,14 +477,10 @@ async function filesystemMetrics(
 }
 
 /**
- * Whether two mount paths name the same place, ignoring trailing slashes and
- * runs of whitespace (the df parser collapses repeated spaces in names).
+ * Whether two mount paths name the same place, ignoring trailing slashes.
  */
 function sameMountPath(a: string, b: string): boolean {
-  const norm = (p: string): string => {
-    const q = p.replace(/\s+/g, " ");
-    return q.length > 1 ? q.replace(/\/+$/, "") : q;
-  };
+  const norm = (p: string): string => p.length > 1 ? p.replace(/\/+$/, "") : p;
   return norm(a) === norm(b);
 }
 

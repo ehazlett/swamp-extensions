@@ -1,0 +1,82 @@
+{
+  "extension": "@ehazlett/probe/system",
+  "version": "2026.11.11.1",
+  "reviewedAt": "2026-11-11T15:55:21Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "na",
+      "note": "No credentials, tokens, or vault use; nothing sensitive is read or written."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Info on entry and completion; a warning per partial-collection error and when host-name sanitising changes the instance name; structured placeholders throughout."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Commands are abandoned at the timeout even when unkillable (verified with a SIGTERM-ignoring child, and live against a dead NFS server on Linux: three runs at 3.0s each, other paths still measured); failures are attributed to their path as Status; non-finite values are dropped; a zero-capacity filesystem gets no utilization rather than a misleading 0; SampleSchema.parse runs before the write; nothing is written when nothing was collected."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "59 tests, success and failure paths: parsers against real Linux (GNU coreutils 9.7, Debian 13 aarch64) and macOS output, verbatim multi-space and non-ASCII mount names, negative/zero Available, zero-capacity /proc, zero/devfs inodes, single-report top, NaN, symlinked, unmounted and spacing-lookalike expectMount paths, timeouts, concurrency cap, hung-command refusal, locale passing. Full suite passes on macOS and on a Debian 13 VM; live runs on both covered tmpfs, btrfs, a full ext4 image, /proc, a symlink, a missing path, an unmounted directory, and a stopped NFS server under a hard mount."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "Verified on Linux: a df blocked on a stopped NFS server (hard mount, NFSv4.2) is killable, so each run costs commandTimeoutMs and leaves nothing behind. For a truly unkillable wait (wedged block device, faulty driver), a path holds one stuck df per process, but a worker starting a fresh process per run can accumulate one per run until the kernel releases it. Documented; only partly mitigated."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "df/top output contracts verified live on macOS and on Linux (GNU df 9.7 under LC_ALL=C.UTF-8 prints /mnt/données unescaped; zero-capacity rows print \"-\" for Capacity). The df row parser now slices device and mount point verbatim from the line, so a mount named with a run of spaces is labelled and matched exactly instead of collapsed (found in the Linux run, fixed, tested)."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "At most 4 paths measured at once; abandoned children are SIGKILLed and unref'd, and on Linux NFS the kill reaps them (verified). Processes in a truly unkillable wait, with their pipe fds, persist until released, bounded per process only."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "README corrected for every reviewed claim, including the Linux findings (NFS waits are killable; zero-capacity filesystems carry no utilization); no real identifiers; no product names."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Plain z.object schemas, no passthrough; explicit public types bound to the schema by assignability checks."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "infinite lifetime, 50 versions per host (~4h at a 5-minute cadence); staleness via collectedAt documented."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "Read-only probe; no lifecycle methods."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "Non-mutating; nothing to pre-flight."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "issue",
+      "note": "One instance per host name: hosts sharing a default name collide and a renamed host drifts to a new instance. Sanitising is warned about and documented; not mitigated (no machine-id keying)."
+    },
+    {
+      "id": "data-access",
+      "verdict": "na",
+      "note": "Reads no stored data."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "Initial version; no prior schema to upgrade from."
+    }
+  ]
+}
