@@ -1,0 +1,28 @@
+manifestVersion: 1
+name: "@ehazlett/notify/pushover"
+version: "2026.11.11.1"
+license: AGPL-3.0-only
+description: >-
+  Deliver alert transitions from @ehazlett/alert/rules as Pushover messages:
+  severity sets priority, critical alerts page as emergencies that are
+  cancelled when the alert clears, and re-runs never repeat a delivered
+  message.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - pushover.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - notify
+  - alert
+  - pushover
+  - monitoring

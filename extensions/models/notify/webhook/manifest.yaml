@@ -1,0 +1,28 @@
+manifestVersion: 1
+name: "@ehazlett/notify/webhook"
+version: "2026.11.11.1"
+license: AGPL-3.0-only
+description: >-
+  Deliver alert transitions from @ehazlett/alert/rules as one HTTP POST per
+  run: signed JSON for your own receivers, or ready-made Slack, Discord, and
+  ntfy messages, with timeouts, bounded retries, and a ledger so re-runs never repeat a
+  delivered notification.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - webhook.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - notify
+  - alert
+  - webhook
+  - monitoring

@@ -1,0 +1,82 @@
+{
+  "extension": "@ehazlett/notify/pushover",
+  "version": "2026.11.11.1",
+  "reviewedAt": "2026-11-11T17:57:26Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "token and user are sensitive (vault references only). The form body never reaches errors; response bodies, including Pushover's JSON errors, are scrubbed of both before they reach the ledger, logs or thrown messages (tested with a body echoing the token)."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Info on entry (count, format, URL origin only), on delivery, and when nothing is owed; warnings for an unreadable ledger or unreadable receipts and for a cancel that failed. Structured placeholders throughout."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "A failed request never throws inside the loop: the result (attempts, status, scrubbed reason including the cause chain) is recorded in the ledger, then the step fails so the workflow shows it. A source that never evaluated or wrote non-v1 transitions fails clearly before any request."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "51 tests (27 pushover, 24 shared): priority mapping, emergency fields, limits, priority-ordered cap and summary, receipt store/cancel on resolve and on drop to warn, send-before-cancel for still-critical alerts, several receipts per alert, cancel status rules (gone vs kept), expiry, per-emergency receipt persistence, 4xx/429 not retried, 5s minimum backoff, partial re-send, and secret scrubbing. Not run against the live Pushover API (no credentials in this session)."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Re-runs send only what failed; receipts are saved as each emergency is sent and before the ledger. Delivery is at-least-once: a timed-out but accepted message is re-sent and the first emergency's receipt is then unknown, repeating until expire; documented."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "Fields and limits per the Pushover API (title 250, message 1024, priority -2..2, retry >= 30, expire <= 10800, 30-character keys, /receipts/{r}/cancel.json); retries wait at least 5s as Pushover asks; a 429 (monthly quota) is not retried."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Every response body is consumed; each attempt has its own timeout; cancellation via context.signal ends retries, including mid-backoff (verified)."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "README claims checked against code over two review rounds (at-least-once stated explicitly, receipt rules, retry pacing, escaping, limits); example.com hosts and placeholder keys only; docs store secrets with a prompting `swamp vault put`."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Strict argument schemas (URL protocol, key formats, ranges, reserved headers); ledger and records validated before write; unreadable prior state is replaced with a warning."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Ledger infinite with GC 200; receipts infinite with GC 20, entries pruned at their expiry."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "A send-only notifier, not a lifecycle resource."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "No resource is created or destroyed; argument validation happens at definition time."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Ledger `last`, receipts `active`."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "readModelData for the source's transitions (by spec, then instance last-run); readResource for its own ledger and records."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "Initial version; every record carries a schema id."
+    }
+  ]
+}

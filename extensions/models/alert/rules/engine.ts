@@ -13,13 +13,28 @@ import {
   SAMPLE_SCHEMA,
   StatusSchema as SampleStatusSchema,
 } from "../../_lib/sample.ts";
+import {
+  type Severity,
+  SeveritySchema,
+  type Transition,
+  TRANSITIONS_SCHEMA,
+  TransitionSchema,
+  TransitionsSchema,
+} from "../../_lib/alert.ts";
+
+// The transitions contract lives in _lib/alert.ts, shared with notify/*.
+export {
+  type Severity,
+  type Transition,
+  TRANSITIONS_SCHEMA,
+  TransitionSchema,
+  TransitionsSchema,
+};
 
 // --- configuration ----------------------------------------------------------
 
 /** Schema identifier of the persisted alert state. */
 export const STATE_SCHEMA = "ehazlett.alert.state/v1" as const;
-/** Schema identifier of a run's transitions. */
-export const TRANSITIONS_SCHEMA = "ehazlett.alert.transitions/v1" as const;
 
 const DURATION = /^(\d+[smhd])+$/;
 const UNIT_MS: Record<string, number> = {
@@ -53,10 +68,6 @@ export const DurationSchema = z.string().regex(DURATION, {
 }, { message: "duration must be positive" });
 
 const LabelsSchema = z.record(z.string(), z.string());
-const SeveritySchema = z.enum(["warn", "crit"]);
-
-/** Alert severity. */
-export type Severity = z.infer<typeof SeveritySchema>;
 
 const common = {
   name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, {
@@ -218,45 +229,6 @@ export const StateSchema = z.object({
 
 /** Persisted alert state. */
 export type State = z.infer<typeof StateSchema>;
-
-/** Why a transition happened. */
-export const TransitionKindSchema = z.enum([
-  "firing",
-  "changed",
-  "reminder",
-  "resolved",
-]);
-
-/** One notify-worthy change. */
-export const TransitionSchema = z.object({
-  kind: TransitionKindSchema,
-  key: z.string(),
-  rule: z.string(),
-  description: z.string().optional(),
-  probe: z.string(),
-  target: z.string(),
-  labels: LabelsSchema.optional(),
-  severity: SeveritySchema.describe(
-    "Current severity; for resolved, the severity it held",
-  ),
-  previousSeverity: SeveritySchema.optional(),
-  value: z.number().optional(),
-  threshold: z.number().optional(),
-  summary: z.string(),
-  activeSince: z.string(),
-  at: z.string(),
-  notify: z.array(z.string()).describe("Notifiers chosen by the routes"),
-});
-
-/** A transition. */
-export type Transition = z.infer<typeof TransitionSchema>;
-
-/** One run's transitions; empty when nothing changed. */
-export const TransitionsSchema = z.object({
-  schema: z.literal(TRANSITIONS_SCHEMA),
-  evaluatedAt: z.string(),
-  transitions: z.array(TransitionSchema),
-});
 
 // --- evaluation ---------------------------------------------------------------
 

@@ -10,6 +10,7 @@
  */
 import { z } from "npm:zod@4";
 import { SAMPLE_SCHEMA } from "../../_lib/sample.ts";
+import { TRANSITIONS_INSTANCE } from "../../_lib/alert.ts";
 import {
   DurationSchema,
   evaluate,
@@ -66,8 +67,8 @@ type Context = {
 
 /** Instance name of the persisted alert state. */
 export const STATE_INSTANCE = "current";
-/** Instance name of the latest run's transitions. */
-export const TRANSITIONS_INSTANCE = "last-run";
+/** Instance name of the latest run's transitions (shared with notify/*). */
+export { TRANSITIONS_INSTANCE };
 
 async function readSamples(ctx: Context): Promise<unknown[]> {
   const isSample = (a: unknown): boolean =>

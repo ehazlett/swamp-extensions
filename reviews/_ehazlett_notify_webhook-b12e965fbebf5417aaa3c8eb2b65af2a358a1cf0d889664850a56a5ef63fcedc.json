@@ -1,0 +1,82 @@
+{
+  "extension": "@ehazlett/notify/webhook",
+  "version": "2026.11.11.1",
+  "reviewedAt": "2026-11-11T17:57:26Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "url, secret and headers are sensitive; swamp refuses literal values so they can only be vault references (verified live). Errors and bodies are scrubbed of the URL in every form (raw, normalised, path, query, long segments), the secret and header values, redacting before truncating. Live: 0 occurrences of the secret, header or URL path in data, reports or logs, including a connection-refused failure."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Info on entry (count, format, URL origin only), on delivery, and when nothing is owed; warnings for an unreadable ledger. Structured placeholders throughout."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "A failed request never throws inside the loop: the result (attempts, status, scrubbed reason including the cause chain) is recorded in the ledger, then the step fails so the workflow shows it. A source that never evaluated or wrote non-v1 transitions fails clearly before any request."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "42 tests (18 webhook, 24 shared): every format and its limits, Slack escaping, ntfy byte cap, HMAC verified independently and fresh per retry, retries/backoff/Retry-After/timeout/abort, redaction of URL forms and causes, ledger idempotency and partial retry. Live: probe -> evaluate -> send with a vault-held URL, secret and headers to a verifying receiver; a re-run sent nothing; a closed port failed after 3 attempts with a scrubbed, actionable error."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Re-runs for the same evaluation send nothing; a failure is recorded and re-sent by the next run. Delivery is at-least-once (a timed-out but accepted request is retried); documented with the receiver-side de-duplication key."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "Slack text escaped per mrkdwn rules; Discord content within 2000 characters with mentions disabled; ntfy Title/Priority/Tags with an ASCII title and a body under its attachment threshold; HMAC over <timestamp>.<body> verified by the README's own receiver code."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Every response body is consumed; each attempt has its own timeout; cancellation via context.signal ends retries, including mid-backoff (verified)."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "README claims checked against code over two review rounds (at-least-once stated explicitly, receipt rules, retry pacing, escaping, limits); example.com hosts and placeholder keys only; docs store secrets with a prompting `swamp vault put`."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Strict argument schemas (URL protocol, key formats, ranges, reserved headers); ledger and records validated before write; unreadable prior state is replaced with a warning."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Ledger infinite with GC 200."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "A send-only notifier, not a lifecycle resource."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "No resource is created or destroyed; argument validation happens at definition time."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "One ledger instance, `last`."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "readModelData for the source's transitions (by spec, then instance last-run); readResource for its own ledger and records."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "Initial version; every record carries a schema id."
+    }
+  ]
+}
