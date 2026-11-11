@@ -152,11 +152,12 @@ const RulesArgs = z.object({
 });
 const PlaceArgs = z.object({ name: ResourceName, host: z.string().min(1) });
 const ReleaseArgs = z.object({ name: ResourceName });
+const RenameArgs = z.object({ name: ResourceName.describe("The attachment's old name"), to: ResourceName.describe("Its new name") });
 
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/rhizome/network",
-  version: "2026.11.08.1",
+  version: "2026.11.10.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -182,6 +183,11 @@ export const behavior = {
     {
       toVersion: "2026.11.08.1",
       description: "create may change the subnet (a resize) when the gateway stays and every lease fits; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.10.1",
+      description: "rename: an attachment's lease moves to its new name (same address and MAC) and rules naming vm:<old> follow; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -302,6 +308,38 @@ export const behavior = {
         for (const r of rules) ctx.logger.info("allow {from} -> {to} : {ports}", { from: r.from, to: r.to, ports: r.ports });
         if (!rules.length) ctx.logger.info("No rules: nothing on {net} can reach anything else on it", { net: ctx.globalArgs.name });
         return { dataHandles: [await ctx.writeResource("rules", "rules", { rules, updatedAt: new Date().toISOString() })] };
+      },
+    },
+    rename: {
+      description:
+        "An attachment (a VM) was renamed: its lease moves to the new name, keeping its address and MAC, and rules naming vm:<old> name vm:<new>. Members' apply updates DNS. Done already: a no-op.",
+      arguments: RenameArgs,
+      execute: async (args: z.infer<typeof RenameArgs>, ctx: Ctx) => {
+        const net = ctx.globalArgs.name;
+        const l = (await ctx.readResource(`lease-${args.name}`)) as Lease | null;
+        const there = (await ctx.readResource(`lease-${args.to}`)) as Lease | null;
+        const handles = [];
+        if (l) {
+          if (leaseKind(l) !== "attachment") throw new Error(`${args.name} on ${net} is an edge lease; edges aren't renamed`);
+          if (there) throw new Error(`${args.to} already has a lease on ${net}`);
+          handles.push(await ctx.writeResource("lease", `lease-${args.to}`, { ...l, name: args.to }));
+          await ctx.deleteResource(`lease-${args.name}`);
+          ctx.logger.info("{ip} on {net}: {from} -> {to}", { ip: l.ip, net, from: args.name, to: args.to });
+        } else if (!there) {
+          throw new Error(`${args.name} has no lease on ${net}`);
+        }
+        const r = RulesSchema.safeParse(await ctx.readResource("rules"));
+        if (r.success) {
+          const [from, to] = [`vm:${args.name}`, `vm:${args.to}`];
+          const n = r.data.rules.filter((x) => x.from === from || x.to === from).length;
+          if (n) {
+            const rules = r.data.rules.map((x) => ({ ...x, from: x.from === from ? to : x.from, to: x.to === from ? to : x.to }));
+            handles.push(await ctx.writeResource("rules", "rules", { rules, updatedAt: new Date().toISOString() }));
+            ctx.logger.info("{n} rule(s) on {net} name {to} now", { n, net, to });
+          }
+        }
+        handles.push(await snapshot(ctx));
+        return { dataHandles: handles };
       },
     },
     release: {

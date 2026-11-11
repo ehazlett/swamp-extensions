@@ -148,6 +148,32 @@ Deno.test("network delete refuses while anything is attached or joined, then for
   assertEquals(deleted, ["rules", "network"]);
 });
 
+Deno.test("rename moves an attachment's lease and the rules that name it; edges aren't renamed", async () => {
+  const store = new Map<string, Record<string, unknown>>([
+    ["lease-web", { name: "web", ip: "10.251.0.2", mac: "02:00:00:00:00:07", kind: "attachment" }],
+    ["lease-edge-hv1", { name: "edge-hv1", ip: "10.251.0.3", mac: "02:00:00:00:00:08", kind: "edge" }],
+    ["rules", { rules: [{ from: "edge", to: "vm:web", ports: "tcp 80" }, { from: "vm:web", to: "db", ports: "tcp 5432" }, { from: "a", to: "vm:webby", ports: "all" }], updatedAt: "" }],
+  ]);
+  const ctx = {
+    globalArgs: { name: "apps", subnet: "10.251.0.0/24", port: 51820, mtu: 1420, reserved: [], nameservers: [], dns: true, internet: true, domain: "apps.internal" },
+    definition: { name: "rhizome-apps" },
+    logger: { info() {} },
+    readResource: (n: string) => Promise.resolve(store.get(n) ?? null),
+    writeResource: (_s: string, n: string, d: Record<string, unknown>) => Promise.resolve(void store.set(n, d)).then(() => ({ name: n })),
+    deleteResource: (n: string) => Promise.resolve(void store.delete(n)),
+    readModelData: () => Promise.resolve([...store].filter(([k]) => k.startsWith("lease-")).map(([name, attributes]) => ({ name, attributes }))),
+    queryData: () => Promise.resolve([]),
+  };
+  // deno-lint-ignore no-explicit-any
+  const rename = (a: any) => network.methods.rename.execute(a, ctx as any);
+  await rename({ name: "web", to: "shop" });
+  assertEquals(store.has("lease-web"), false);
+  assertEquals(store.get("lease-shop"), { name: "shop", ip: "10.251.0.2", mac: "02:00:00:00:00:07", kind: "attachment" });
+  assertEquals((store.get("rules") as { rules: { from: string; to: string }[] }).rules.map((r) => `${r.from}>${r.to}`), ["edge>vm:shop", "vm:shop>db", "a>vm:webby"]);
+  await rename({ name: "web", to: "shop" });
+  await assertRejects(() => rename({ name: "edge-hv1", to: "x" }), Error, "edge lease");
+});
+
 Deno.test("a port any other listener holds is refused; our own interface up on it isn't", async () => {
   const fake = (link: string, ours: string, ss: string) => ({
     run: (cmd: string, args: string[]) => {
