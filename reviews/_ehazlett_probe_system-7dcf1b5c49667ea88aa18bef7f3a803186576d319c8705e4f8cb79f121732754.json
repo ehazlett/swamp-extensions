@@ -1,0 +1,82 @@
+{
+  "extension": "@ehazlett/probe/system",
+  "version": "2026.11.11.1",
+  "reviewedAt": "2026-11-11T13:44:21Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "na",
+      "note": "No credentials, tokens, or vault use; nothing sensitive is read or written."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Info on entry and completion; a warning per partial-collection error and when host-name sanitising changes the instance name; structured placeholders throughout."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Commands are abandoned at the timeout even when unkillable (verified live with a SIGTERM-ignoring child); failures are attributed to their path as Status; non-finite values are dropped; SampleSchema.parse runs before the write; nothing is written when nothing was collected."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "55 tests, success and failure paths: parsers against real Linux/macOS output, negative Available, zero/devfs inodes, single-report top, NaN, symlinked and unmounted expectMount paths, timeouts, concurrency cap, hung-command refusal, locale passing. Gap: no automated or live run on a Linux host yet."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "A mount that stays hung holds one stuck df per command line per process, but a worker that starts a fresh process per run can still accumulate one per run until the mount recovers. Documented, only partly mitigated."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "Output contracts of df/top are handled on macOS (verified live). On Linux, the C.UTF-8 fix for GNU df escaping non-ASCII mount names is reasoned, not yet exercised on a Linux host."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "At most 4 paths measured at once; abandoned children are SIGKILLed and unref'd. Unkillable df processes and their pipe fds persist until the mount recovers, bounded per process only."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "README corrected for every reviewed claim (timeout behaviour, inodes, usage states, expectMount semantics, locale); no real identifiers; no product names."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Plain z.object schemas, no passthrough; explicit public types bound to the schema by assignability checks."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "infinite lifetime, 50 versions per host (~4h at a 5-minute cadence); staleness via collectedAt documented."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "Read-only probe; no lifecycle methods."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "Non-mutating; nothing to pre-flight."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "issue",
+      "note": "One instance per host name: hosts sharing a default name collide and a renamed host drifts to a new instance. Sanitising is warned about and documented; not mitigated (no machine-id keying)."
+    },
+    {
+      "id": "data-access",
+      "verdict": "na",
+      "note": "Reads no stored data."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "Initial version; no prior schema to upgrade from."
+    }
+  ]
+}

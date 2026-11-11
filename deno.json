@@ -1,0 +1,24 @@
+{
+  "tasks": {
+    "check": "deno check extensions/models/",
+    "test": "deno test --allow-run=sh --allow-read --allow-write extensions/models/",
+    "verify": "deno fmt --check extensions/ && deno lint extensions/ && deno task check && deno task test"
+  },
+  "fmt": {
+    "exclude": [
+      ".swamp/",
+      ".claude/"
+    ]
+  },
+  "lint": {
+    "exclude": [
+      ".swamp/",
+      ".claude/"
+    ],
+    "rules": {
+      "exclude": [
+        "no-import-prefix"
+      ]
+    }
+  }
+}

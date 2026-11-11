@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: "@ehazlett/probe/system"
+version: "2026.11.11.1"
+license: AGPL-3.0-only
+description: >-
+  Read-only host probe: samples CPU utilization, load, memory, swap, and the
+  disk and inode usage of any configured paths on Linux and macOS, writing one
+  normalized sample per host for alerting, reports, and dashboards.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - system.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - probe
+  - metrics
+  - monitoring
