@@ -3,13 +3,15 @@
 Swamp extensions published under the `@ehazlett` collective. One package per
 directory; each is versioned, scored, and published on its own.
 
-| Package                     | What it does                                                         |
-| --------------------------- | -------------------------------------------------------------------- |
-| `@ehazlett/probe/system`    | Read-only host probe: CPU, load, memory, swap, disk by path          |
-| `@ehazlett/alert/rules`     | Threshold, status, and staleness alerting over probe samples         |
-| `@ehazlett/notify/webhook`  | Deliver alerts as signed JSON, Slack, Discord, or ntfy messages      |
-| `@ehazlett/notify/pushover` | Deliver alerts to phones, with emergencies cancelled on resolve      |
-| `@ehazlett/node/inventory`  | Read-only node inventory: OS, distro, kernel, CPU, memory, boot time |
+| Package                     | What it does                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------ |
+| `@ehazlett/probe/system`    | Read-only host probe: CPU, load, memory, swap, disk by path                    |
+| `@ehazlett/alert/rules`     | Threshold, status, and staleness alerting over probe samples                   |
+| `@ehazlett/notify/webhook`  | Deliver alerts as signed JSON, Slack, Discord, or ntfy messages                |
+| `@ehazlett/notify/pushover` | Deliver alerts to phones, with emergencies cancelled on resolve                |
+| `@ehazlett/node/inventory`  | Read-only node inventory: OS, distro, kernel, CPU, memory, boot time           |
+| `@ehazlett/node/services`   | Status, start, stop, restart, enable, disable via systemd, OpenRC, launchd     |
+| `@ehazlett/node/packages`   | Survey and apply updates via apt, dnf, Homebrew, with confirm-guarded upgrades |
 
 ## Families
 
@@ -27,6 +29,8 @@ directory; each is versioned, scored, and published on its own.
 extensions/models/
   _lib/sample.ts         the sample contract, bundled into every probe
   _lib/command.ts        bounded, shell-free command runner for node/*
+  _lib/privilege.ts      sudo -n escalation from trusted system paths
+  _lib/node.ts           a node's name (macOS: scutil, never DHCP)
   probe/system/          one package: manifest.yaml, source, tests, README
 ```
 

@@ -1,0 +1,28 @@
+manifestVersion: 1
+name: "@ehazlett/node/packages"
+version: "2026.11.11.1"
+license: AGPL-3.0-only
+description: >-
+  Survey and apply package updates through apt, dnf, or Homebrew with one set
+  of methods: check_updates, list_installed, and upgrade. Upgrades need an
+  explicit confirm and record what they left behind, and a survey that could
+  not refresh its index says so instead of reporting a stale host as patched.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - packages.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - packages
+  - updates
+  - patching
+  - node

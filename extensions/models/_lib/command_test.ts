@@ -1,5 +1,11 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
-import { catFile, commandLocale, instanceName, runCommand } from "./command.ts";
+import {
+  catFile,
+  commandLocale,
+  CommandTimeout,
+  instanceName,
+  runCommand,
+} from "./command.ts";
 
 Deno.test("runCommand captures output and exit code", async () => {
   const r = await runCommand(
@@ -93,4 +99,52 @@ Deno.test({
     // A different command line is unaffected.
     assertEquals((await runCommand("sh", ["-c", "true"], 5000)).code, 0);
   },
+});
+
+Deno.test({
+  name: "an abandoned command keeps running after its timeout, with no pipes",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  fn: async () => {
+    const dir = await Deno.makeTempDir();
+    const marker = `${dir}/done`;
+    try {
+      const err = await assertRejects(
+        () =>
+          runCommand(
+            "sh",
+            ["-c", 'sleep 0.5; echo progress; touch "$1"', "sh", marker],
+            100,
+            "C",
+            { onTimeout: "abandon", output: "discard" },
+          ),
+        CommandTimeout,
+        "was left running",
+      );
+      assertEquals(err.stillRunning, true);
+      await new Promise((r) => setTimeout(r, 1200));
+      // It finished on its own, writing output nobody reads.
+      assertEquals((await Deno.stat(marker)).isFile, true);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("discarded output reads as empty, with the exit code kept", async () => {
+  const r = await runCommand("sh", ["-c", "echo out; exit 4"], 5000, "C", {
+    output: "discard",
+  });
+  assertEquals(r, { code: 4, stdout: "", stderr: "" });
+});
+
+Deno.test("extra environment reaches the command, the fixed locale wins", async () => {
+  const r = await runCommand(
+    "sh",
+    ["-c", 'printf "%s %s" "$DEBIAN_FRONTEND" "$LC_ALL"'],
+    5000,
+    "C",
+    { env: { DEBIAN_FRONTEND: "noninteractive", LC_ALL: "fr_FR" } },
+  );
+  assertEquals(r.stdout, "noninteractive C");
 });

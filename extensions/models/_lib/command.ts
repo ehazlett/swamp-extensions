@@ -18,6 +18,37 @@ export type CommandResult = {
   stderr: string;
 };
 
+/** How {@link runCommand} runs a command. */
+export type RunOptions = {
+  /** Extra environment variables, on top of the fixed locale. */
+  env?: Record<string, string>;
+  /**
+   * What to do when the timeout passes. `kill` (the default) sends SIGKILL.
+   * `abandon` leaves the process running and only stops waiting: for a
+   * package transaction, where a kill can leave the package database broken
+   * — and through sudo would not reach the root process anyway.
+   */
+  onTimeout?: "kill" | "abandon";
+  /**
+   * `capture` (the default) pipes stdout and stderr back. `discard` connects
+   * them to /dev/null instead: a process that may outlive this one must not
+   * write to pipes this process owns, since once it exits the next write
+   * fails, and dpkg treats that as fatal mid-transaction.
+   */
+  output?: "capture" | "discard";
+};
+
+/** Raised when a command outlives its timeout. */
+export class CommandTimeout extends Error {
+  /** Whether the process was left running (`onTimeout: "abandon"`). */
+  readonly stillRunning: boolean;
+  constructor(message: string, stillRunning: boolean) {
+    super(message);
+    this.name = "CommandTimeout";
+    this.stillRunning = stillRunning;
+  }
+}
+
 /**
  * Commands abandoned after a timeout whose output pipes are still open, keyed
  * by command line. While one is listed, the same command line is refused
@@ -46,6 +77,7 @@ export async function runCommand(
   args: string[],
   timeoutMs: number,
   locale: string = commandLocale(),
+  opts: RunOptions = {},
 ): Promise<CommandResult> {
   const key = [cmd, ...args].join("\0");
   if (abandoned.has(key)) {
@@ -60,25 +92,33 @@ export async function runCommand(
   const child = new Deno.Command(cmd, {
     args,
     stdin: "null",
-    stdout: "piped",
-    stderr: "piped",
+    stdout: opts.output === "discard" ? "null" : "piped",
+    stderr: opts.output === "discard" ? "null" : "piped",
     // LC_ALL fixes the locale; an empty LANGUAGE stops gettext translating
     // messages and labels (lscpu's "Model name:") regardless of it.
-    env: { LC_ALL: locale, LANGUAGE: "" },
+    env: { ...opts.env, LC_ALL: locale, LANGUAGE: "" },
   }).spawn();
   const output = child.output();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       try {
-        child.kill("SIGKILL");
+        if (opts.onTimeout !== "abandon") child.kill("SIGKILL");
       } catch {
         // Already exited between the timer firing and the kill.
       }
       child.unref();
       abandoned.add(key);
       output.finally(() => abandoned.delete(key)).catch(() => {});
-      reject(new Error(`${cmd} timed out after ${timeoutMs}ms`));
+      const left = opts.onTimeout === "abandon";
+      reject(
+        new CommandTimeout(
+          `${cmd} timed out after ${timeoutMs}ms${
+            left ? " and was left running" : ""
+          }`,
+          left,
+        ),
+      );
     }, timeoutMs);
   });
   // The abandoned output promise may settle later; never let it go unhandled.
@@ -88,8 +128,9 @@ export async function runCommand(
     const dec = new TextDecoder();
     return {
       code: out.code,
-      stdout: dec.decode(out.stdout),
-      stderr: dec.decode(out.stderr),
+      // Unpiped streams have nothing to read.
+      stdout: opts.output === "discard" ? "" : dec.decode(out.stdout),
+      stderr: opts.output === "discard" ? "" : dec.decode(out.stderr),
     };
   });
   return await Promise.race([finished, expired]).finally(() =>

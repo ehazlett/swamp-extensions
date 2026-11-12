@@ -1,7 +1,7 @@
 {
   "extension": "@ehazlett/node/inventory",
   "version": "2026.11.11.1",
-  "reviewedAt": "2026-11-12T02:47:00Z",
+  "reviewedAt": "2026-11-12T04:30:00Z",
   "dimensions": [
     {
       "id": "credentials-secrets",
@@ -36,7 +36,7 @@
     {
       "id": "resource-management",
       "verdict": "pass",
-      "note": "Every command and file read is bounded by commandTimeoutMs; on expiry the child is SIGKILLed and abandoned, at most one hung process per command line, timers cleared. No shell; fixed locale; message translation off."
+      "note": "Every command and file read is bounded by commandTimeoutMs; on expiry the child is SIGKILLed and abandoned, at most one hung process per command line, timers cleared. No shell; fixed locale; message translation off. The shared runner later gained opt-in RunOptions (env, abandon-on-timeout, discarded output) and trustedPath a directory check; inventory passes no options, so its commands are still piped, killed on timeout, and decoded as before (confirmed in the node/packages and node/services reviews)."
     },
     {
       "id": "published-surface-hygiene",

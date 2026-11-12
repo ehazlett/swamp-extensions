@@ -1,0 +1,82 @@
+{
+  "extension": "@ehazlett/node/services",
+  "version": "2026.11.11.1",
+  "reviewedAt": "2026-11-12T04:30:00Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "na",
+      "note": "No secrets handled or logged; only service, node, and state appear in logs and records."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Structured logs: skip ('already \u2026; nothing to do'), act, and outcome lines, plus the boot setting; failures name the command and its last output."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "A failed act is caught, the state re-read and recorded, then rethrown, with changed reflecting whether the service differs; PrivilegeError (missing rule, missing sudo, requiretty) names the sudoers line and records nothing; detection rethrows real read errors and only a missing softlevel means no OpenRC."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Model and manager tests for systemd, OpenRC, and launchd: confirm refusal, idempotent skips, canonical names, power and shutdown-risk refusals by name and by property, static/linked units, oneshot, crash-loop start and stop, settle and KeepAlive, failed-act records, privilege paths, trusted-path refusals, instance uniqueness. Live: systemd through swamp on Debian 13 (incl. as an unprivileged user before and after granting the named rule), OpenRC in a Debian+openrc container (boot+default runlevels), launchd gui/501 on macOS 26."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Every action reads first and skips what is already in effect; a crash-looping unit is failed, not starting, and stop still acts on it; the outcome is polled until it settles, bounded by count and wall time."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "One record shape for all three managers; actions act on and record the canonical systemd id; README matches the code, including what is refused and why."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Every command is time-bounded (reads 10s, changes 240s) and killed on expiry, at most one hung process per command line; the settle loop is bounded."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "Exports the model and record schema; the _host test seam is stripped by the argument schemas; README covers methods, arguments, output, each manager's commands, privilege and the sudoers lines."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Names and launchd domains are regex-validated so nothing can be read as an option or path; the record uses enums, a positive pid, and an ISO timestamp; internal fields are stripped before parse."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "lifetime infinite with GC 10: one current-state record per host, domain, and service."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "A control and read package over existing services, not a resource with create/delete."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "confirm is required for stop/restart/disable before any command runs; the init system is detected and anything else refused; systemd units that could take the host down (power units, or any non-none Success/Failure/JobTimeout/StartLimit action, or a dependency on a shutdown or sleep target) are refused; binaries come only from root-owned, unwritable system directories."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "<host>--[<domain>-]<canonical-name>-<sha256 tag>: unique across launchd domains, sanitised characters, and separator ambiguity; web and web.service share one record."
+    },
+    {
+      "id": "data-access",
+      "verdict": "na",
+      "note": "Reads no other model's data."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "First release, 2026.11.11.1, schema ehazlett.node.service/v1; manifest and model versions agree."
+    }
+  ]
+}

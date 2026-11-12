@@ -1,0 +1,28 @@
+manifestVersion: 1
+name: "@ehazlett/node/services"
+version: "2026.11.11.1"
+license: AGPL-3.0-only
+description: >-
+  Read and control a node's services through systemd, OpenRC, or launchd with
+  one set of methods: status, start, stop, restart, enable, and disable.
+  Disruptive actions need an explicit confirm, actions already in effect do
+  nothing, and changes escalate through sudo -n with a named sudoers rule.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - services.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - services
+  - systemd
+  - launchd
+  - node
