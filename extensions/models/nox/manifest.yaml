@@ -1,77 +1,81 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
 version: 2026.11.10.2
-license: MIT
+license: AGPL-3.0-only
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
 additionalFiles:
   - README.md
-  - LICENSE
+  - LICENSE.md
+  - COPYING.txt
 behaviors:
-  - nox/host.ts
-  - nox/image.ts
-  - nox/volume-local.ts
-  - nox/volume-strata.ts
-  - nox/network.ts
-  - nox/cloud-hypervisor.ts
-  - nox/ssh-key.ts
-  - nox/enrollment.ts
-  - nox/certificate-authority.ts
-  - nox/certificate.ts
-  - nox/gateway-routes.ts
-  - nox/gateway-domains.ts
-  - nox/gateway.ts
-  - nox/load-balancer.ts
-  - nox/acme-certificate.ts
+  - host.ts
+  - image.ts
+  - volume-local.ts
+  - volume-strata.ts
+  - network.ts
+  - cloud-hypervisor.ts
+  - ssh-key.ts
+  - enrollment.ts
+  - certificate-authority.ts
+  - certificate.ts
+  - gateway-routes.ts
+  - gateway-domains.ts
+  - gateway.ts
+  - load-balancer.ts
+  - acme-certificate.ts
 workflows:
-  - check-hosts.yaml
-  - console-agent.yaml
-  - create-vm.yaml
-  - delete-vm.yaml
-  - gateway-add.yaml
-  - gateway-apply.yaml
-  - gateway-disconnect.yaml
-  - gateway-ca.yaml
-  - gateway-custom.yaml
-  - gateway-hostname.yaml
-  - gateway-domain.yaml
-  - gateway-domain-cert.yaml
-  - gateway-domain-remove.yaml
-  - gateway-remove.yaml
-  - gateway-renew.yaml
-  - gateway-route.yaml
-  - gateway-route-remove.yaml
-  - gateway-route-rename.yaml
-  - gateway-ssh.yaml
-  - gateway-status.yaml
-  - host-add.yaml
-  - lb-apply.yaml
-  - lb-create.yaml
-  - lb-delete.yaml
-  - lb-rename.yaml
-  - lb-update.yaml
-  - host-connect.yaml
-  - host-configure.yaml
-  - host-remove.yaml
-  - host-update.yaml
-  - host-upgrade.yaml
-  - migrate-vm.yaml
-  - migrate-vm-nat.yaml
-  - nat-network-apply.yaml
-  - network-resize.yaml
-  - rename-vm.yaml
-  - ssh-key.yaml
-  - vm-action.yaml
-  - vm-keys.yaml
-  - vm-resize.yaml
-  - volume-attach.yaml
-  - volume-clone.yaml
-  - volume-create.yaml
-  - volume-delete.yaml
-  - volume-detach.yaml
-  - volume-move.yaml
-  - volume-resize.yaml
-  - volume-snapshot.yaml
-  - volume-sync.yaml
+  - workflows/check-hosts.yaml
+  - workflows/console-agent.yaml
+  - workflows/create-vm.yaml
+  - workflows/delete-vm.yaml
+  - workflows/gateway-add.yaml
+  - workflows/gateway-apply.yaml
+  - workflows/gateway-disconnect.yaml
+  - workflows/gateway-ca.yaml
+  - workflows/gateway-custom.yaml
+  - workflows/gateway-hostname.yaml
+  - workflows/gateway-domain.yaml
+  - workflows/gateway-domain-cert.yaml
+  - workflows/gateway-domain-remove.yaml
+  - workflows/gateway-remove.yaml
+  - workflows/gateway-renew.yaml
+  - workflows/gateway-route.yaml
+  - workflows/gateway-route-remove.yaml
+  - workflows/gateway-route-rename.yaml
+  - workflows/gateway-ssh.yaml
+  - workflows/gateway-status.yaml
+  - workflows/host-add.yaml
+  - workflows/lb-apply.yaml
+  - workflows/lb-create.yaml
+  - workflows/lb-delete.yaml
+  - workflows/lb-rename.yaml
+  - workflows/lb-update.yaml
+  - workflows/host-connect.yaml
+  - workflows/host-configure.yaml
+  - workflows/host-remove.yaml
+  - workflows/host-update.yaml
+  - workflows/host-upgrade.yaml
+  - workflows/migrate-vm.yaml
+  - workflows/migrate-vm-nat.yaml
+  - workflows/nat-network-apply.yaml
+  - workflows/network-resize.yaml
+  - workflows/rename-vm.yaml
+  - workflows/ssh-key.yaml
+  - workflows/vm-action.yaml
+  - workflows/vm-keys.yaml
+  - workflows/vm-resize.yaml
+  - workflows/volume-attach.yaml
+  - workflows/volume-clone.yaml
+  - workflows/volume-create.yaml
+  - workflows/volume-delete.yaml
+  - workflows/volume-detach.yaml
+  - workflows/volume-move.yaml
+  - workflows/volume-resize.yaml
+  - workflows/volume-snapshot.yaml
+  - workflows/volume-sync.yaml
 dependencies:
   - "@ehazlett/rhizome"
   - "@zts/lego-certificate"

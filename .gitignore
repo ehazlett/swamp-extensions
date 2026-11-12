@@ -12,3 +12,7 @@
 .claude/scheduled_tasks.lock
 .claude/scheduled_tasks.json
 # END swamp managed section
+
+# VM disk and seed images written by tests
+*.raw
+*.iso

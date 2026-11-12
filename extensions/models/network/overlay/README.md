@@ -55,3 +55,16 @@ Members must reach each other on the network's UDP port, and it must be free
 on every member: each network needs its own, and none may be one something
 else uses (e.g. another WireGuard tunnel). Hosts check before using it and
 refuse with a message naming the port and host.
+
+## Development
+
+From the repository root:
+
+```sh
+deno task check:overlay
+deno task test:overlay
+```
+
+## License
+
+AGPL-3.0-only. See `LICENSE.md` and `COPYING.txt`.

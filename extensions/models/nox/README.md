@@ -68,7 +68,13 @@ supervisor it was created with even if the default changes.
 
 ## Development
 
+From the repository root:
+
 ```sh
-~/.swamp/deno/deno task check
-~/.swamp/deno/deno task test
+deno task check:nox
+deno task test:nox
 ```
+
+## License
+
+AGPL-3.0-only. See `LICENSE.md` and `COPYING.txt`.

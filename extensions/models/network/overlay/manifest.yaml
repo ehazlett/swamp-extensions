@@ -1,23 +1,27 @@
 manifestVersion: 1
 name: "@ehazlett/rhizome"
 version: 2026.11.10.1
-license: MIT
+license: AGPL-3.0-only
 description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, and a default-deny firewall with tag-based allow rules."
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
 additionalFiles:
   - README.md
-  - LICENSE
+  - LICENSE.md
+  - COPYING.txt
 behaviors:
-  - rhizome/network.ts
-  - rhizome/member.ts
+  - network.ts
+  - member.ts
 workflows:
-  - network-create.yaml
-  - network-join.yaml
-  - network-edge.yaml
-  - network-apply.yaml
-  - network-leave.yaml
-  - network-tag.yaml
-  - network-rules.yaml
-  - network-delete.yaml
+  - workflows/network-create.yaml
+  - workflows/network-join.yaml
+  - workflows/network-edge.yaml
+  - workflows/network-apply.yaml
+  - workflows/network-leave.yaml
+  - workflows/network-tag.yaml
+  - workflows/network-rules.yaml
+  - workflows/network-delete.yaml
 platforms:
   - linux-x86_64
   - linux-aarch64
