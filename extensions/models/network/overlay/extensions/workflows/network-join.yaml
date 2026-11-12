@@ -1,0 +1,57 @@
+id: 51ef218d-7640-4cce-8bbc-fd38f64c71e2
+name: network-join
+description: >-
+  Join a host to a rhizome network (its WireGuard key stays on the host), then
+  apply on every member so they all peer with it.
+tags:
+  domain: rhizome
+inputs:
+  type: object
+  required: [network, host]
+  properties:
+    network:
+      type: string
+    host:
+      type: string
+      description: Worker name of the host
+    address:
+      type: string
+      default: ""
+      description: The address other hosts reach this one on (empty = its default route's source)
+writes: true
+jobs:
+  - name: join
+    steps:
+      - name: join
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + inputs.host }}
+          methodName: join
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ inputs.host }}
+          inputs:
+            address: '${{ inputs.address == "" ? null : inputs.address }}'
+  - name: apply
+    dependsOn:
+      - job: join
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1

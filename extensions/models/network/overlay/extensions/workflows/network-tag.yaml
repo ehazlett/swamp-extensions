@@ -1,0 +1,63 @@
+id: 5b8b48bb-5942-42c2-962d-5ca15267070f
+name: network-tag
+description: >-
+  Set an attachment's (e.g. a VM's) firewall tags on its rhizome network (replacing them), then apply
+  on every member host so the rules that name those tags cover it.
+tags:
+  domain: rhizome
+inputs:
+  type: object
+  required: [network, name, tags]
+  properties:
+    network:
+      type: string
+    name:
+      type: string
+      description: What's attached (e.g. a VM name)
+    tags:
+      type: array
+      items: { type: string }
+writes: true
+jobs:
+  - name: change
+    steps:
+      - name: tag
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/network"
+          behaviorName: ${{ "rhizome-" + inputs.network }}
+          methodName: tag
+          globalArgs:
+            name: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.dns }}
+          inputs:
+            name: ${{ inputs.name }}
+            tags: ${{ inputs.tags }}
+  - name: apply
+    dependsOn:
+      - job: change
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1

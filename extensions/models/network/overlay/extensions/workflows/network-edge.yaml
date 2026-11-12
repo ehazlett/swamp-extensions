@@ -1,0 +1,86 @@
+id: 366c3f6a-4db0-4045-9582-40e802322116
+name: network-edge
+description: >-
+  Give a host an edge address on a rhizome network and join it (an edge-only
+  host joins with nothing attached), then apply on every member. The address
+  is a lease of kind edge (edge-<host>): it sits on the host's bridge, the
+  host's connections into the network come from it, other members route it
+  to the host, and only rules from "edge" let it reach anything. A gateway
+  edge needs one on each network it proxies into. network-leave releases it.
+tags:
+  domain: rhizome
+inputs:
+  type: object
+  required: [network, host]
+  properties:
+    network:
+      type: string
+    host:
+      type: string
+      description: Worker name of the host
+    address:
+      type: string
+      default: ""
+      description: The address other hosts reach this one on (empty = its default route's source)
+writes: true
+jobs:
+  - name: lease
+    steps:
+      - name: allocate
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/network"
+          behaviorName: ${{ "rhizome-" + inputs.network }}
+          methodName: allocate
+          globalArgs:
+            name: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.dns }}
+          inputs:
+            name: ${{ "edge-" + inputs.host }}
+            host: ${{ inputs.host }}
+            kind: edge
+  - name: join
+    dependsOn:
+      - job: lease
+        condition: { type: succeeded }
+    steps:
+      - name: join
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + inputs.host }}
+          methodName: join
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ inputs.host }}
+          inputs:
+            address: '${{ inputs.address == "" ? null : inputs.address }}'
+  - name: apply
+    dependsOn:
+      - job: join
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/rhizome/member"
+          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1
