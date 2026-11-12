@@ -57,6 +57,8 @@ workflows:
   - migrate-vm.yaml
   - migrate-vm-nat.yaml
   - nat-network-apply.yaml
+  - network-resize.yaml
+  - rename-vm.yaml
   - ssh-key.yaml
   - vm-action.yaml
   - vm-keys.yaml
