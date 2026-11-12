@@ -1,0 +1,40 @@
+id: e5766c0b-7ff4-458c-84df-8cb11663cb2d
+name: gateway-route-rename
+description: >-
+  Rename a gateway route and point it, with its custom hostnames' routes, at a
+  new upstream in one change, then push the table to every edge (one reload:
+  renaming a load balancer).
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [from, to, upstream]
+  properties:
+    from: { type: string }
+    to: { type: string }
+    upstream: { type: string, description: Where the route now goes }
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: route
+    steps:
+      - name: rename
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: rename
+          inputs:
+            from: ${{ inputs.from }}
+            to: ${{ inputs.to }}
+            upstream: ${{ inputs.upstream }}
+  - name: apply
+    dependsOn:
+      - job: route
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+version: 1

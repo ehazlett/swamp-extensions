@@ -1,0 +1,80 @@
+manifestVersion: 1
+name: "@ehazlett/nox"
+version: 2026.11.10.2
+license: MIT
+description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
+additionalFiles:
+  - README.md
+  - LICENSE
+behaviors:
+  - nox/host.ts
+  - nox/image.ts
+  - nox/volume-local.ts
+  - nox/volume-strata.ts
+  - nox/network.ts
+  - nox/cloud-hypervisor.ts
+  - nox/ssh-key.ts
+  - nox/enrollment.ts
+  - nox/certificate-authority.ts
+  - nox/certificate.ts
+  - nox/gateway-routes.ts
+  - nox/gateway-domains.ts
+  - nox/gateway.ts
+  - nox/load-balancer.ts
+  - nox/acme-certificate.ts
+workflows:
+  - check-hosts.yaml
+  - console-agent.yaml
+  - create-vm.yaml
+  - delete-vm.yaml
+  - gateway-add.yaml
+  - gateway-apply.yaml
+  - gateway-disconnect.yaml
+  - gateway-ca.yaml
+  - gateway-custom.yaml
+  - gateway-hostname.yaml
+  - gateway-domain.yaml
+  - gateway-domain-cert.yaml
+  - gateway-domain-remove.yaml
+  - gateway-remove.yaml
+  - gateway-renew.yaml
+  - gateway-route.yaml
+  - gateway-route-remove.yaml
+  - gateway-route-rename.yaml
+  - gateway-ssh.yaml
+  - gateway-status.yaml
+  - host-add.yaml
+  - lb-apply.yaml
+  - lb-create.yaml
+  - lb-delete.yaml
+  - lb-rename.yaml
+  - lb-update.yaml
+  - host-connect.yaml
+  - host-configure.yaml
+  - host-remove.yaml
+  - host-update.yaml
+  - host-upgrade.yaml
+  - migrate-vm.yaml
+  - migrate-vm-nat.yaml
+  - nat-network-apply.yaml
+  - network-resize.yaml
+  - rename-vm.yaml
+  - ssh-key.yaml
+  - vm-action.yaml
+  - vm-keys.yaml
+  - vm-resize.yaml
+  - volume-attach.yaml
+  - volume-clone.yaml
+  - volume-create.yaml
+  - volume-delete.yaml
+  - volume-detach.yaml
+  - volume-move.yaml
+  - volume-resize.yaml
+  - volume-snapshot.yaml
+  - volume-sync.yaml
+dependencies:
+  - "@ehazlett/rhizome"
+  - "@zts/lego-certificate"
+platforms:
+  - linux-x86_64
+  - linux-aarch64

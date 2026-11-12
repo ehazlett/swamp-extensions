@@ -1,0 +1,49 @@
+id: 023c303a-838c-4f93-9f95-4ffa932a0f2b
+name: gateway-domain
+description: >-
+  Add or change a managed domain (Settings → Domains), issue or renew its
+  wildcard certificate (gateway-domain-cert), then push it to every edge.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [domain]
+  properties:
+    domain: { type: object, description: "The domain (gateway-domains' schema: name, certificates, provider, providerEnv, acmeServer, email, generatedNames, default)" }
+    force: { type: boolean, default: false, description: Re-issue the wildcard now }
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: domain
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-domains"
+          behaviorName: gateway-domains
+          methodName: set
+          inputs:
+            domain: ${{ inputs.domain }}
+  - name: wildcard
+    dependsOn:
+      - job: domain
+        condition: { type: succeeded }
+    steps:
+      - name: issue
+        task:
+          type: workflow
+          workflowIdOrName: gateway-domain-cert
+          inputs:
+            domain: ${{ data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == inputs.domain.name)[0] }}
+            force: ${{ inputs.force }}
+            secretKeys: '${{ {"AWS_ACCESS_KEY_ID": "dns-" + data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == inputs.domain.name)[0].slug + "-aws-access-key-id", "AWS_SECRET_ACCESS_KEY": "dns-" + data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == inputs.domain.name)[0].slug + "-aws-secret-access-key"} }}'
+  - name: apply
+    dependsOn:
+      - job: wildcard
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+version: 1

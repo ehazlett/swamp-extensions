@@ -1,0 +1,45 @@
+id: 6b0d2f3e-8a41-4c6e-9d57-1f2e3a4b5c6d
+name: gateway-disconnect
+description: >-
+  Take a machine that was connected as an edge out of nox: remove nox-gateway,
+  then nox-bootstrap leave (a few seconds later; it stops the worker), and
+  record the removal in its enrollment. The nox UI then revokes its worker
+  token and forgets its records. Connections to it end: point DNS or the public
+  address at another edge first.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [host, by]
+  properties:
+    host: { type: string, description: Worker name of the edge }
+    by: { type: string, description: The nox-ui user }
+writes: true
+jobs:
+  - name: disconnect
+    steps:
+      - name: leave
+        description: Remove nox-gateway and leave (skipped if the machine is offline)
+        target: ${{ inputs.host }}
+        queueTimeout: 60
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway"
+          behaviorName: ${{ "gateway-" + inputs.host }}
+          methodName: disconnect
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: removed
+        dependsOn:
+          - step: leave
+            condition: { type: completed }
+        guard: '${{ data.latest("enroll-" + inputs.host, "enrollment") == null }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/enrollment"
+          behaviorName: ${{ "enroll-" + inputs.host }}
+          methodName: removed
+          inputs:
+            by: ${{ inputs.by }}
+version: 1

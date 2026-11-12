@@ -1,0 +1,130 @@
+id: eee9c7a1-13a6-481c-a154-75e6c8a1b16f
+name: lb-update
+description: >-
+  Change a load balancer: record its spec, set the network's rules, send the
+  new config to the LB VM, and route its hostnames to it (removing the route
+  when it has none).
+tags:
+  domain: lb
+inputs:
+  type: object
+  required: [name, network, pools, routes]
+  properties:
+    name: { type: string, description: "LB name (its VM is lb-<name>, its edge route lb-<name>)" }
+    network: { type: string, description: The rhizome network it serves }
+    hostnames: { type: array, items: { type: string }, default: [], description: Hostnames the edge routes to it }
+    pools: { type: array, items: { type: object }, description: "[{name, select (tag or vm:<name>), port, check: {path, intervalSeconds, timeoutSeconds, rise, fall}}]" }
+    routes: { type: array, items: { type: object }, description: "[{name, path, pool, hosts?}]" }
+    listeners: { type: array, items: { type: object }, default: [], description: "TCP/UDP listeners: [{name, protocol, port, pool, publish, publicPort, proxyProtocol, idleSeconds}]" }
+    certificate: { type: string, default: "", description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the nox CA" }
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "The network's whole rule list with the LB's (edge → LB, LB → pools): [{network, rules}]"
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on the network first: [{network, host}]"
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: spec
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/load-balancer"
+          behaviorName: ${{ "loadbalancer-" + inputs.name }}
+          methodName: set
+          inputs:
+            spec: '${{ {"name": inputs.name, "network": inputs.network, "vm": "lb-" + inputs.name, "hostnames": inputs.hostnames, "pools": inputs.pools, "routes": inputs.routes, "listeners": inputs.listeners} }}'
+  - name: rules
+    dependsOn:
+      - job: spec
+        condition: { type: succeeded }
+    steps:
+      - name: rules-${{ self.r.network }}
+        description: The LB's rules (edge → LB, LB → its pools)
+        forEach:
+          item: r
+          in: ${{ inputs.networkRules }}
+        task:
+          type: workflow
+          workflowIdOrName: network-rules
+          inputs:
+            network: ${{ self.r.network }}
+            rules: ${{ self.r.rules }}
+  - name: apply
+    dependsOn:
+      - job: rules
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: apply
+        description: Send nox-gateway and the config to the LB VM (on its host)
+        task:
+          type: workflow
+          workflowIdOrName: lb-apply
+          inputs:
+            name: ${{ inputs.name }}
+            bootSeconds: 60
+            failOnError: true
+  - name: ports
+    description: The edges' published ports for its TCP/UDP listeners (skipped when it has none, now or before)
+    dependsOn:
+      - job: apply
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        guard: '${{ (size(inputs.listeners.filter(l, l.publish == true)) == 0 && size(data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).filter(p, p.lb == inputs.name)) == 0) }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: ports
+          inputs:
+            lb: ${{ inputs.name }}
+            address: '${{ data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.name).?attributes.?ip.orValue("") }}'
+            listeners: ${{ inputs.listeners }}
+      - name: apply
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+          inputs:
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+  - name: route
+    dependsOn:
+      - job: ports
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: route
+        description: The edge route for the LB's hostnames (skipped when it has none)
+        guard: ${{ size(inputs.hostnames) == 0 }}
+        task:
+          type: workflow
+          workflowIdOrName: gateway-route
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+            hosts: ${{ inputs.hostnames }}
+            kind: http
+            upstream: ${{ "http://" + data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.name).attributes.ip + ":80" }}
+            certificate: ${{ inputs.certificate }}
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+  - name: unroute
+    dependsOn:
+      - job: apply
+        condition: { type: succeeded }
+    steps:
+      - name: remove
+        description: No hostnames any more, so no edge route
+        guard: '${{ size(inputs.hostnames) > 0 || data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == "lb-" + inputs.name)) == 0 }}'
+        task:
+          type: workflow
+          workflowIdOrName: gateway-route-remove
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+version: 1

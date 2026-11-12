@@ -1,0 +1,75 @@
+id: f2a66ce2-7fe8-4f5d-bda5-68866e8e8abb
+name: gateway-add
+description: >-
+  Make a host an edge: install nox-gateway (its own unprivileged user, allowed
+  to bind low ports) with these listen addresses, then serve the current route
+  table. Re-running it with new addresses restarts the gateway on them.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host: { type: string, description: Worker name of the edge host }
+    http: { type: string, default: ":80", description: Plain HTTP listen address (redirects and passthrough); empty for none }
+    https: { type: string, default: ":443", description: TLS listen address }
+    status: { type: string, default: "127.0.0.1:7491", description: Loopback address for nox-gateway status }
+    upgrade: { type: boolean, default: false, description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses) }
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on a rhizome network first (a route's upstream is on it): [{network, host}]"
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "Rhizome networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: install
+    steps:
+      - name: install
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway"
+          behaviorName: ${{ "gateway-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            http: '${{ inputs.http != "" ? inputs.http : null }}'
+            https: ${{ inputs.https }}
+            status: ${{ inputs.status }}
+            upgrade: ${{ inputs.upgrade }}
+  - name: apply
+    dependsOn:
+      - job: install
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+          inputs:
+            host: ${{ inputs.host }}
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+            networkRules: ${{ inputs.networkRules }}
+  - name: joined
+    description: Record in the machine's enrollment that it joined as an edge (machines connected from the UI have one)
+    dependsOn:
+      - job: apply
+        condition: { type: succeeded }
+    steps:
+      - name: joined
+        guard: '${{ inputs.upgrade || data.latest("enroll-" + inputs.host, "enrollment") == null }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/enrollment"
+          behaviorName: ${{ "enroll-" + inputs.host }}
+          methodName: joined
+          inputs:
+            components: '${{ {"role": "edge", "noxGateway": string(data.latest("gateway-" + inputs.host, "gateway").attributes.version)} }}'
+version: 1

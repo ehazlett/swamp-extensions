@@ -1,0 +1,55 @@
+id: 88257ebb-98a4-4fed-9e41-ac96b44905a9
+name: gateway-hostname
+description: >-
+  Add a custom hostname to a route (or a load balancer's): issue its
+  certificate from ACME with HTTP-01 (lego on serve answers; every edge
+  forwards the challenge), then add its own route with the parent's upstream
+  and push it to the edges. The name must already point at the edges.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [hostname, name, parent]
+  properties:
+    hostname: { type: string, description: "The custom hostname (e.g. www.example.com)" }
+    name: { type: string, description: "Its route and certificate name (h-<slug>)" }
+    parent: { type: string, description: The route it's added to }
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: certificate
+    steps:
+      - name: issue
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/acme-certificate"
+          behaviorName: ${{ inputs.name }}
+          methodName: run
+          inputs:
+            names: ${{ [inputs.hostname] }}
+            email: ${{ data.latest("gateway-domains", "domains").attributes.custom.email }}
+            server: ${{ data.latest("gateway-domains", "domains").attributes.custom.acmeServer }}
+            http01: ${{ data.latest("gateway-domains", "domains").attributes.custom.http01 }}
+  - name: route
+    dependsOn:
+      - job: certificate
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: set
+          inputs:
+            route: '${{ data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == inputs.parent).map(r, {"name": inputs.name, "hosts": [inputs.hostname], "kind": "http", "upstream": r.upstream, "certificate": inputs.name, "upstreamCA": r.?upstreamCA.orValue(null), "upstreamServerName": r.?upstreamServerName.orValue(null), "holdSeconds": r.?holdSeconds.orValue(null), "system": false, "parent": inputs.parent})[0] }}'
+  - name: apply
+    dependsOn:
+      - job: route
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+version: 1

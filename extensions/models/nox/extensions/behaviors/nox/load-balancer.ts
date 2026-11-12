@@ -1,0 +1,282 @@
+/**
+ * `@ehazlett/nox/load-balancer` (behavior `loadbalancer-<name>`): a load balancer, a
+ * small VM (`lb-<name>`) on a rhizome network running `nox-gateway --role lb`.
+ * The edge ends TLS for its hostnames and forwards plain HTTP to it; it routes
+ * by host and path to pools of the network's attachments (picked by tag or
+ * VM) and health-checks them. TCP and UDP listeners send connections and
+ * flows to a pool; published ones are also relayed from the edges' ports.
+ *
+ * `set` records the spec (pure data). `apply` runs on the VM's host: it
+ * compiles the spec against the network's leases (so a VM tagged into a pool
+ * joins it), sends nox-gateway and the config to the guest over vsock
+ * (nox-agent), and records what the LB reports. `status` only reads.
+ *
+ * @module
+ */
+import { z } from "npm:zod@4";
+import { denoRunner, pathExists, type Runner, sleep } from "./_lib/exec.ts";
+import { agentSource, fetchGateway, GATEWAY_BINARY } from "./_lib/consoleagent.ts";
+import { agentRequest } from "./_lib/noxagent.ts";
+import { configHash } from "./_lib/gateway.ts";
+import { compile, type LbGatewayStatus, LbGatewayStatusSchema, type LbSpec, LbSpecSchema, type LeaseLike } from "./_lib/lb.ts";
+
+const StateSchema = z.object({
+  name: z.string(),
+  network: z.string(),
+  vm: z.string(),
+  worker: z.string().describe("The host the LB VM ran on at the last apply"),
+  config: z.string().describe("The lb config last sent (nox-gateway LBConfig JSON)"),
+  configHash: z.string(),
+  pools: z.array(z.object({
+    name: z.string(),
+    backends: z.array(z.object({
+      vm: z.string(),
+      address: z.string(),
+      healthy: z.boolean().nullable().describe("null: not reported yet"),
+      total: z.number(),
+      lastError: z.string().nullable(),
+    })),
+  })),
+  listeners: z.array(z.object({
+    name: z.string(),
+    protocol: z.string(),
+    active: z.number().describe("Open connections, or UDP flows"),
+    total: z.number(),
+    bytesIn: z.number(),
+    bytesOut: z.number(),
+    error: z.string().nullable().describe("Why it isn't listening"),
+  })).default([]),
+  gatewayVersion: z.string().nullable(),
+  /** The LB is serving this state's config. */
+  serving: z.boolean(),
+  reloadError: z.string().nullable(),
+  appliedAt: z.string(),
+  checkedAt: z.string(),
+});
+type State = z.infer<typeof StateSchema>;
+
+type Ctx = {
+  definition: { name: string };
+  logger: { info(msg: string, props?: Record<string, unknown>): void };
+  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  deleteResource: (name: string) => Promise<void>;
+  readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
+  _runner?: Runner;
+};
+
+async function spec(ctx: Ctx): Promise<LbSpec> {
+  const r = LbSpecSchema.safeParse(await ctx.readResource("spec"));
+  if (!r.success) throw new Error(`${ctx.definition.name} has no spec; create it with lb-create`);
+  return r.data;
+}
+
+async function leases(ctx: Ctx, net: string): Promise<LeaseLike[]> {
+  const recs = await ctx.readModelData(`rhizome-${net}`, "lease");
+  return recs.map((r) => r.attributes as unknown as LeaseLike).filter((l) => l && typeof l.ip === "string");
+}
+
+/** Wait for nox-agent in the guest (a new VM is still booting). */
+async function awaitAgent(socket: string, timeoutMs: number): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  let last = "";
+  while (Date.now() < end) {
+    try {
+      const r = await agentRequest(socket, { op: "hello" }, 5_000);
+      if (r.ok) {
+        if (!r.caps?.includes("gateway")) throw new Error(`nox-agent ${r.version} in the guest can't run a load balancer; it needs a newer build (update the host's nox components, then recreate the LB)`);
+        return;
+      }
+      last = r.error ?? "";
+    } catch (err) {
+      if ((err as Error).message.includes("can't run a load balancer")) throw err;
+      last = (err as Error).message;
+    }
+    await sleep(3_000);
+  }
+  throw new Error(`nox-agent in the LB VM didn't answer in ${Math.round(timeoutMs / 1000)} s (${last})`);
+}
+
+async function gatewayStatus(socket: string): Promise<LbGatewayStatus | null> {
+  const r = await agentRequest(socket, { op: "gateway", kind: "status" }, 10_000).catch(() => null);
+  if (!r?.ok || !r.output) return null;
+  try {
+    const s = LbGatewayStatusSchema.safeParse(JSON.parse(r.output));
+    return s.success ? s.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function send(socket: string, kind: "binary" | "config", body: Uint8Array<ArrayBuffer>): Promise<string> {
+  const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", body)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const r = await agentRequest(socket, { op: "gateway", kind, size: body.length, sha256: sha }, 120_000, body);
+  if (!r.ok) throw new Error(`${kind}: ${r.error}${r.output ? `: ${r.output}` : ""}`);
+  return r.output ?? "";
+}
+
+/** nox-gateway on this host (fetched from the nox UI the console agent uses, when missing or asked). */
+async function hostGateway(ctx: Ctx, runner: Runner, refresh: boolean): Promise<string> {
+  if (refresh || !(await pathExists(GATEWAY_BINARY))) {
+    const src = await agentSource();
+    if (!src) throw new Error(`${GATEWAY_BINARY} is missing and this host has no console agent to fetch it through`);
+    ctx.logger.info("{line}", { line: await fetchGateway(runner, src.url, src.caFile) });
+    if (!(await pathExists(GATEWAY_BINARY))) throw new Error("the nox UI doesn't serve nox-gateway (update it)");
+  }
+  return (await runner.run(GATEWAY_BINARY, ["version"])).stdout.trim();
+}
+
+function record(s: LbSpec, worker: string, config: string, hash: string, pools: ReturnType<typeof compile>["pools"], st: LbGatewayStatus | null, appliedAt: string): State {
+  return StateSchema.parse({
+    name: s.name,
+    network: s.network,
+    vm: s.vm,
+    worker,
+    config,
+    configHash: hash,
+    pools: pools.map((p) => {
+      const live = st?.pools.find((x) => x.name === p.name);
+      return {
+        name: p.name,
+        backends: p.backends.map((b) => {
+          const l = live?.backends.find((x) => x.address === b.address);
+          return { vm: b.vm, address: b.address, healthy: l ? l.healthy : null, total: l?.total ?? 0, lastError: l?.lastError ?? null };
+        }),
+      };
+    }),
+    listeners: s.listeners.map((l) => {
+      const live = st?.listeners?.find((x) => x.name === l.name);
+      return { name: l.name, protocol: l.protocol, active: live?.active ?? 0, total: live?.total ?? 0, bytesIn: live?.bytesIn ?? 0, bytesOut: live?.bytesOut ?? 0, error: live?.error ?? null };
+    }),
+    gatewayVersion: st?.version ?? null,
+    serving: st?.config === hash,
+    reloadError: st?.reloadError ?? null,
+    appliedAt,
+    checkedAt: new Date().toISOString(),
+  });
+}
+
+const VmArgs = z.object({
+  vsockSocket: z.string().min(1).describe("The LB VM's vsock socket on its host (the VM's data)"),
+  worker: z.string().min(1).describe("The host the LB VM runs on"),
+});
+const ApplyArgs = VmArgs.extend({
+  refresh: z.boolean().default(false).describe("Fetch nox-gateway again from the nox UI and send it, even if the LB runs the same version"),
+  bootSeconds: z.number().int().min(5).max(600).default(240).describe("How long to wait for a new VM's nox-agent"),
+});
+
+export const behavior = {
+  type: "@ehazlett/nox/load-balancer",
+  version: "2026.11.08.1",
+  upgrades: [
+    { toVersion: "2026.11.06.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.07.1",
+      description: "The spec takes TCP/UDP listeners and tcp health checks, and may have no HTTP routes; state records listeners' traffic",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.2",
+      description: "The spec's network may be any DNS-label network name (dashes, up to 63); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    { toVersion: "2026.11.08.1", description: "The public port pool is 28000-32678 (was 28000-29999); arguments and data otherwise unchanged", upgradeAttributes: (old: Record<string, unknown>) => old },
+  ],
+  globalArguments: z.object({}),
+  resources: {
+    spec: {
+      description: "What the load balancer does: network, hostnames, pools and routes",
+      schema: LbSpecSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    state: {
+      description: "The config last sent to the LB VM and what it reports (backends' health)",
+      schema: StateSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+  },
+  methods: {
+    set: {
+      description: "Record the load balancer's spec (checked); apply sends it to the LB VM",
+      arguments: z.object({ spec: LbSpecSchema }),
+      execute: async (a: { spec: LbSpec }, ctx: Ctx) => {
+        if (ctx.definition.name !== `loadbalancer-${a.spec.name}`) throw new Error(`name the behavior loadbalancer-${a.spec.name} (got ${ctx.definition.name})`);
+        const prev = LbSpecSchema.safeParse(await ctx.readResource("spec"));
+        if (prev.success && prev.data.network !== a.spec.network) throw new Error(`${a.spec.name} is on ${prev.data.network}; a load balancer can't move networks (delete it and create another)`);
+        ctx.logger.info("{name} on {net}: {pools} pool(s), {routes} route(s), hosts {hosts}", {
+          name: a.spec.name,
+          net: a.spec.network,
+          pools: a.spec.pools.length,
+          routes: a.spec.routes.length,
+          hosts: a.spec.hostnames.join(", ") || "(none)",
+        });
+        return { dataHandles: [await ctx.writeResource("spec", "spec", a.spec)] };
+      },
+    },
+    apply: {
+      description:
+        "On the LB VM's host: compile the spec against the network's leases, send nox-gateway (when it differs) and the config to the VM over nox-agent, and record the backends' health",
+      arguments: ApplyArgs,
+      execute: async (a: z.infer<typeof ApplyArgs>, ctx: Ctx) => {
+        const runner = ctx._runner ?? denoRunner;
+        const s = await spec(ctx);
+        const c = compile(s, await leases(ctx, s.network));
+        const hash = await configHash(c.config);
+        await awaitAgent(a.vsockSocket, a.bootSeconds * 1000);
+        const attempt = async (refresh: boolean) => {
+          const want = await hostGateway(ctx, runner, refresh);
+          const before = await gatewayStatus(a.vsockSocket);
+          if (refresh || before?.version !== want) {
+            ctx.logger.info("Sending nox-gateway {v} to {vm} (it runs {old})", { v: want, vm: s.vm, old: before?.version ?? "none" });
+            await send(a.vsockSocket, "binary", await Deno.readFile(GATEWAY_BINARY));
+          }
+          const out = await send(a.vsockSocket, "config", new TextEncoder().encode(c.config)).catch((err: Error) => err.message);
+          let st: LbGatewayStatus | null = null;
+          for (let i = 0; i < 25; i++) {
+            st = await gatewayStatus(a.vsockSocket);
+            if (st?.config === hash) break;
+            await sleep(200);
+          }
+          return { st, why: st?.reloadError ?? out ?? "no status" };
+        };
+        let { st, why } = await attempt(a.refresh);
+        if (st?.config !== hash && !a.refresh && s.listeners.length) {
+          // TCP/UDP listeners need a newer nox-gateway than this host may have kept.
+          ctx.logger.info("{vm} refused the config ({why}); fetching nox-gateway from the nox UI and trying again", { vm: s.vm, why });
+          ({ st, why } = await attempt(true));
+        }
+        if (st?.config !== hash) throw new Error(`the LB isn't serving the new config (${why})`);
+        for (const p of c.pools) {
+          ctx.logger.info("pool {pool}: {n} backend(s) {list}", { pool: p.name, n: p.backends.length, list: p.backends.map((b) => `${b.vm} ${b.address}`).join(", ") || "(none: nothing on the network matches)" });
+        }
+        const state = record(s, a.worker, c.config, hash, c.pools, st, new Date().toISOString());
+        return { dataHandles: [await ctx.writeResource("state", "state", state)] };
+      },
+    },
+    status: {
+      description: "On the LB VM's host: read the LB's status (backends' health and traffic) without changing anything",
+      arguments: VmArgs,
+      execute: async (a: z.infer<typeof VmArgs>, ctx: Ctx) => {
+        const s = await spec(ctx);
+        const prev = StateSchema.safeParse(await ctx.readResource("state"));
+        if (!prev.success) throw new Error(`${s.name} hasn't been applied yet`);
+        const st = await gatewayStatus(a.vsockSocket);
+        const pools = prev.data.pools.map((p) => ({ name: p.name, backends: p.backends.map((b) => ({ vm: b.vm, address: b.address })) }));
+        const state = record(s, a.worker, prev.data.config, prev.data.configHash, pools, st, prev.data.appliedAt);
+        return { dataHandles: [await ctx.writeResource("state", "state", state)] };
+      },
+    },
+    delete: {
+      description: "Forget the load balancer's spec and state (lb-delete removes its VM, edge route and rules first)",
+      arguments: z.object({}),
+      execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        await ctx.deleteResource("state").catch(() => {});
+        await ctx.deleteResource("spec").catch(() => {});
+        ctx.logger.info("Forgot {name}", { name: ctx.definition.name });
+        return { dataHandles: [] };
+      },
+    },
+  },
+};

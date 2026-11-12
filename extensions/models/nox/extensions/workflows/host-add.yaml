@@ -1,0 +1,59 @@
+id: 62d07f77-4a3a-4ea1-8cf4-c81622a1ef9f
+name: host-add
+description: >-
+  Set up a newly connected hypervisor host (one the nox UI's Add host
+  bootstrapped): data dirs and OS packages, then the newest cloud-hypervisor
+  and firmware nox has pinned, so it matches the other hosts and VMs can move
+  to it. Then the host shows up with its facts and health.
+tags:
+  domain: host
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host:
+      type: string
+      description: Worker name of the new host
+writes: true
+jobs:
+  - name: setup
+    steps:
+      - name: install
+        description: Data dirs and missing OS packages
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            packages: true
+            cloudHypervisor: false
+      - name: upgrade
+        description: The newest pinned cloud-hypervisor and firmware, selected for VMs
+        dependsOn:
+          - step: install
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: upgrade
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: joined
+        description: Record in the host's enrollment that it joined, with its component versions
+        dependsOn:
+          - step: upgrade
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/enrollment"
+          behaviorName: ${{ "enroll-" + inputs.host }}
+          methodName: joined
+          inputs:
+            components: '${{ {"cloudHypervisor": data.latest("host-" + inputs.host, "host").attributes.components.cloudHypervisor.selected, "firmware": data.latest("host-" + inputs.host, "host").attributes.components.firmware.selected, "noxMigrate": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?migration.?version.orValue("none")), "noxBootstrap": string(data.latest("host-" + inputs.host, "host").attributes.capabilities.?bootstrap.?version.orValue("none"))} }}'
+version: 1

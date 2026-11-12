@@ -1,0 +1,78 @@
+id: 3841c0fd-f599-4dfe-8f25-4eed1698e8d1
+name: vm-resize
+description: >-
+  Change a VM's vCPUs, memory and/or root disk size, then restart it so the
+  change takes effect. 0 means "leave as is". Disks only grow; the guest grows
+  its root filesystem on the next boot.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, host]
+  properties:
+    name:
+      type: string
+      description: VM name
+    host:
+      type: string
+      description: Worker name of the host the VM runs on (the VM's `worker` data)
+    vcpus:
+      type: integer
+      default: 0
+      description: New vCPU count (0 = unchanged)
+    memoryMb:
+      type: integer
+      default: 0
+      description: New memory in MiB (0 = unchanged)
+    diskGb:
+      type: integer
+      default: 0
+      description: New root disk size in GiB, must not be smaller (0 = unchanged)
+    restart:
+      type: boolean
+      default: true
+      description: Restart the VM to apply (otherwise it applies on the next restart)
+target: ${{ inputs.host }}
+affinity: true
+writes: true
+jobs:
+  - name: resize
+    steps:
+      - name: vm-resize
+        description: Rewrite the VM config with the new vCPU/memory values
+        guard: ${{ inputs.vcpus == 0 && inputs.memoryMb == 0 }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: resize
+          inputs:
+            vcpus: '${{ inputs.vcpus == 0 ? null : inputs.vcpus }}'
+            memoryMb: '${{ inputs.memoryMb == 0 ? null : inputs.memoryMb }}'
+      - name: disk-grow
+        description: Grow the root volume file
+        dependsOn:
+          - step: vm-resize
+            # A skipped step (nothing to change there) mustn't skip the rest.
+            condition: { type: or, conditions: [{ type: completed }, { type: skipped }] }
+        guard: ${{ inputs.diskGb == 0 }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorName: ${{ inputs.name + "-root" }}
+          methodName: resize
+          inputs:
+            sizeGb: ${{ inputs.diskGb }}
+      - name: vm-restart
+        description: Restart the VM so it boots with the new size
+        dependsOn:
+          - step: disk-grow
+            # A skipped step (nothing to change there) mustn't skip the rest.
+            condition: { type: or, conditions: [{ type: completed }, { type: skipped }] }
+        guard: ${{ !inputs.restart || (inputs.vcpus == 0 && inputs.memoryMb == 0 && inputs.diskGb == 0) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: restart
+version: 1

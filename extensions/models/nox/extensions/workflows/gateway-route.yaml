@@ -1,0 +1,82 @@
+id: 3d60e130-4cac-4631-8eb4-7d5193ce9834
+name: gateway-route
+description: >-
+  Add or change a gateway route, then push it to every edge. An http route ends
+  TLS at the edge and proxies to its upstream; unless a certificate is named,
+  one for its hosts (cert-<route>) is issued from the CA first. A passthrough
+  route sends TLS to its upstream untouched, by SNI, and plain HTTP to
+  httpUpstream.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [name, hosts, upstream]
+  properties:
+    name: { type: string, description: "Route name (lowercase, digits, dashes)" }
+    hosts:
+      type: array
+      items: { type: string }
+      description: Hostnames, or *.domain for one label
+    kind: { type: string, enum: [http, passthrough], default: http }
+    upstream: { type: string, description: "http: http(s)://host:port; passthrough: host:port" }
+    httpUpstream: { type: string, default: "", description: "passthrough: host:port for plain HTTP to these hosts" }
+    certificate: { type: string, default: "", description: "http: an existing certificate (cert-<name>) to serve; empty to issue cert-<route> for the hosts" }
+    ca: { type: string, default: nox, description: "The CA (ca-<name>) that issues the route's certificate" }
+    upstreamCA: { type: string, default: "", description: "https upstream: PEM its certificate must chain to" }
+    upstreamServerName: { type: string, default: "", description: "https upstream: the name to verify its certificate against" }
+    holdSeconds: { type: integer, default: 10, description: How long requests wait for a restarting upstream }
+    system: { type: boolean, default: false, description: A system route (nox-ui, an old ingress) }
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on a rhizome network first (the upstream is on it): [{network, host}]"
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "Rhizome networks' new allow rules (edge → the upstream), whole rule lists: [{network, rules}]"
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: certificate
+    steps:
+      - name: issue
+        description: A certificate for the route's hosts, from the CA (skipped for passthrough routes or a named certificate)
+        guard: '${{ inputs.kind != "http" || inputs.certificate != "" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/certificate"
+          behaviorName: ${{ "cert-" + inputs.name }}
+          methodName: issue
+          inputs:
+            names: ${{ inputs.hosts }}
+            issuer: ${{ "ca-" + inputs.ca }}
+            caCertificate: ${{ data.latest("ca-" + inputs.ca, "ca").attributes.certificate }}
+            caKey: ${{ data.latest("ca-" + inputs.ca, "ca").attributes.key }}
+  - name: route
+    dependsOn:
+      - job: certificate
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: set
+          inputs:
+            route: '${{ {"name": inputs.name, "hosts": inputs.hosts, "kind": inputs.kind, "upstream": inputs.upstream, "httpUpstream": inputs.httpUpstream != "" ? inputs.httpUpstream : null, "certificate": inputs.kind == "http" ? (inputs.certificate != "" ? inputs.certificate : inputs.name) : null, "upstreamCA": inputs.upstreamCA != "" ? inputs.upstreamCA : null, "upstreamServerName": inputs.upstreamServerName != "" ? inputs.upstreamServerName : null, "holdSeconds": inputs.holdSeconds, "system": inputs.system} }}'
+  - name: apply
+    dependsOn:
+      - job: route
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+          inputs:
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+            networkRules: ${{ inputs.networkRules }}
+version: 1

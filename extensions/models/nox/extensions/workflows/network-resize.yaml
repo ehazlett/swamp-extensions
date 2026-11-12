@@ -1,0 +1,65 @@
+id: 7d1c2f8e-5b0a-4c3e-9e61-2a8f4b6d9c10
+name: network-resize
+description: >-
+  Resize a rhizome network in place (e.g. 10.250.0.0/16 to 10.250.0.0/20):
+  the network takes the new subnet and every member host applies it (routes,
+  firewall), then each VM on it gets the new prefix in its spec and, while it
+  runs, in the guest (nox-agent setprefix). Addresses, rules, load balancers and
+  edge routes stay as they are, and nothing restarts. The gateway must stay and
+  every address must fit the new subnet (rhizome refuses otherwise).
+tags:
+  domain: rhizome
+inputs:
+  type: object
+  required: [network, subnet, prefix, bridge]
+  properties:
+    network: { type: string, description: The rhizome network's name }
+    subnet: { type: string, description: "The new subnet, e.g. 10.250.0.0/20" }
+    prefix: { type: integer, description: The new subnet's prefix length (20 for a /20) }
+    bridge: { type: string, description: "The network's bridge on hosts (rz-<name>, or rz-x-<hash>)" }
+    vms:
+      type: array
+      default: []
+      items: { type: object, properties: { name: { type: string }, host: { type: string } } }
+      description: "The VMs attached to the network: [{name, host}]"
+writes: true
+jobs:
+  - name: network
+    steps:
+      - name: subnet
+        description: The network's new subnet, applied on every member host
+        task:
+          type: workflow
+          workflowIdOrName: network-create
+          inputs:
+            name: ${{ inputs.network }}
+            subnet: ${{ inputs.subnet }}
+            domain: ${{ data.latest("rhizome-" + inputs.network, "network").attributes.domain }}
+            port: ${{ data.latest("rhizome-" + inputs.network, "network").attributes.port }}
+            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").attributes.mtu }}
+            internet: ${{ data.latest("rhizome-" + inputs.network, "network").attributes.internet }}
+            dns: ${{ data.latest("rhizome-" + inputs.network, "network").attributes.dns }}
+  - name: vms
+    # One VM at a time: each changes its guest's netmask, and a failure stops the rest.
+    concurrency: 1
+    dependsOn:
+      - job: network
+        condition: { type: succeeded }
+    steps:
+      - name: prefix-${{ self.vm.name }}
+        description: The VM's NIC on the network gets the new prefix (the guest too, while it runs)
+        forEach:
+          item: vm
+          in: ${{ inputs.vms }}
+        concurrency: 1
+        target: ${{ self.vm.host }}
+        queueTimeout: 600
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ self.vm.name }}
+          methodName: setPrefix
+          inputs:
+            bridge: ${{ inputs.bridge }}
+            prefix: ${{ inputs.prefix }}
+version: 1

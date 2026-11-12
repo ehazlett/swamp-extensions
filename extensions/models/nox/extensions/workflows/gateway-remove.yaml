@@ -1,0 +1,27 @@
+id: bd5f9e5d-5c70-4d2f-9c31-aa810f400f17
+name: gateway-remove
+description: >-
+  Stop being an edge: stop and remove nox-gateway from a host (its unit,
+  config, certificates and user). Connections to it end; point DNS or the
+  public address elsewhere first.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host: { type: string, description: Worker name of the edge host }
+writes: true
+jobs:
+  - name: remove
+    steps:
+      - name: remove
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway"
+          behaviorName: ${{ "gateway-" + inputs.host }}
+          methodName: remove
+          globalArgs:
+            worker: ${{ inputs.host }}
+version: 1

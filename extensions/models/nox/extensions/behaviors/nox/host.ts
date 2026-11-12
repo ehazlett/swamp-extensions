@@ -1,0 +1,940 @@
+/**
+ * `@ehazlett/nox/host` — one instance per hypervisor host. `install` prepares
+ * the host (data dirs, OS packages, pinned cloud-hypervisor + firmware for the
+ * host's architecture); both methods report capacity, storage, tooling,
+ * capabilities, and what VM data says is placed on the host.
+ *
+ * @module
+ */
+import { CONSOLE_PUB, keysDue, observeVm, readText, type VmData, VmSchema } from "./_lib/vmstatus.ts";
+import { agentCheckAndStage } from "./_lib/noxagent.ts";
+import { worthWriting } from "./_lib/worthwriting.ts";
+import { z } from "npm:zod@4";
+import { commandExists, denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
+import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
+import {
+  ARTIFACT_ROOT,
+  chPaths,
+  CLOUD_HYPERVISOR,
+  compareVersions,
+  DEFAULT_CH_VERSION,
+  DEFAULT_FW_TAG,
+  FIRMWARE_RELEASES,
+  firmwarePath,
+  hostArch,
+  installedVersions,
+  LATEST_CH_VERSION,
+  LATEST_FW_TAG,
+} from "./_lib/artifacts.ts";
+import {
+  checkRatio,
+  checkStorageDir,
+  effectiveCapacity,
+  type HostConfig,
+  HostConfigSchema,
+  readHostConfig,
+  writeHostConfig,
+} from "./_lib/hostconfig.ts";
+import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
+import { type Supervisor, supervisorFor, type SupervisorHandle } from "./_lib/supervisor/mod.ts";
+import { unitName } from "./_lib/supervisor/systemd.ts";
+import { HOST_BIN, MIGRATE_BIN } from "./_lib/migrate.ts";
+import { GUEST_AGENT } from "./_lib/consoleagent.ts";
+
+/** A file's SHA-256 (hex), or null if it isn't there. */
+async function fileSha256(path: string): Promise<string | null> {
+  try {
+    const d = await crypto.subtle.digest("SHA-256", await Deno.readFile(path));
+    return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
+
+/** nox-bootstrap on a host that joined through the UI's Connect. */
+const BOOTSTRAP_BIN = "/usr/local/bin/nox-bootstrap";
+import { agentActive, installAgent } from "./_lib/consoleagent.ts";
+
+const GlobalArgsSchema = z.object({
+  worker: z.string().optional().describe("swamp worker name for this host (set by create-vm); defaults to the hostname"),
+  dataDir: AbsPath.default(DEFAULT_DATA_DIR).describe(
+    "Root for nox's host state (VM runtime dirs, network scripts, host.json); VM disks and images default here too",
+  ),
+});
+type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
+
+/** Tools the nox types shell out to. */
+export const REQUIRED_TOOLS = [
+  "ip",
+  "nft",
+  "cp",
+  "stat",
+  "df",
+  "fallocate",
+  "qemu-img",
+  "genisoimage",
+  "systemctl",
+  "journalctl",
+  "fuser",
+  "sha256sum",
+  "curl",
+  "ssh",
+  "ssh-agent",
+  "ssh-add",
+];
+
+/** VM types whose data is counted toward placement on this host. */
+const VM_TYPES = ["@ehazlett/nox/cloud-hypervisor"];
+
+const HostSchema = z.object({
+  hostname: z.string(),
+  kernel: z.string(),
+  arch: z.string(),
+  cpus: z.number(),
+  memoryBytes: z.number(),
+  memoryAvailableBytes: z.number(),
+  dataDir: z.string(),
+  storageDir: z.string().describe("Where new VM disks and base images go (see configure)"),
+  settings: HostConfigSchema,
+  storage: z.object({
+    fsType: z.string(),
+    totalBytes: z.number(),
+    freeBytes: z.number(),
+    reflink: z.boolean(),
+  }),
+  tools: z.record(z.string(), z.boolean()),
+  missingTools: z.array(z.string()),
+  capabilities: z.object({
+    kvm: z.boolean(),
+    cloudHypervisor: z.object({
+      version: z.string().nullable(),
+      binary: z.string(),
+      firmwarePath: z.string(),
+      firmware: z.boolean(),
+      usable: z.boolean(),
+    }),
+    migration: z.object({
+      version: z.string().nullable().describe("nox-migrate's version (null: not installed; the console agent install adds it)"),
+    }).optional().describe("Live migration in or out of this host"),
+    bootstrap: z.object({
+      version: z.string().nullable().describe("nox-bootstrap's version (null: the host joined before nox-bootstrap)"),
+    }).optional().describe("nox-bootstrap, which joined this host and updates or removes its nox components"),
+    noxHost: z.object({
+      version: z.string().nullable().describe("nox-host's version (null: not installed yet; host update adds it)"),
+      scriptUnits: z.array(z.string()).optional().describe("Units still running the shell scripts from before nox-host (host update moves them to it)"),
+    }).optional().describe("nox-host, which applies networks and runs the steps around VMs"),
+    guestAgent: z.object({
+      sha256: z.string().nullable().describe("SHA-256 of the host's nox-agent copy (null: none); new and rebooted VMs get this build"),
+    }).optional().describe("The in-guest agent (nox-agent) this host gives its VMs"),
+  }),
+  components: z.object({
+    cloudHypervisor: z.object({
+      selected: z.string().describe("Version new and re-applied VM configs use"),
+      latest: z.string().describe("Newest version nox has pinned (what upgrade installs)"),
+      installed: z.array(z.string()),
+      updateAvailable: z.boolean(),
+    }),
+    firmware: z.object({
+      selected: z.string(),
+      latest: z.string(),
+      installed: z.array(z.string()),
+      updateAvailable: z.boolean(),
+    }),
+  }),
+  ready: z.boolean(),
+  worker: z.string(),
+  vms: z.array(z.object({
+    name: z.string(),
+    type: z.string(),
+    state: z.string().describe("State in the VM's latest data"),
+    observedState: z.string().describe("Process state seen on the host now"),
+    drift: z.boolean().describe("Data and host disagree; run the VM's sync (check-hosts does)"),
+    vcpus: z.number(),
+    memoryMb: z.number(),
+    keys: z.object({ status: z.string(), lastError: z.string().nullable() }).nullable()
+      .describe("SSH key sync state from the VM's keys data (null when it has none)"),
+    chVersion: z.string().nullable().describe("cloud-hypervisor version in the VM's applied config"),
+    restartRequired: z.boolean().describe("Running an older config than the one applied"),
+    disks: z.array(z.string()).describe("Disk file paths"),
+  })),
+  orphans: z.array(z.object({ name: z.string(), kind: z.enum(["unit", "dir"]) })).describe(
+    "VM units or runtime dirs on the host with no VM data",
+  ),
+  health: z.object({ ok: z.boolean(), issues: z.array(z.string()) }),
+  keysDue: z.array(z.string()).optional().describe("Running VMs here whose SSH keys need a sync (check works it out; check-hosts runs syncKeys on them)"),
+  committed: z.object({ vcpus: z.number(), memoryMb: z.number() }),
+  capacity: z.object({ vcpus: z.number(), memoryMb: z.number() })
+    .describe("What VMs may be given: the hardware times the host's oversubscription ratios"),
+  syncedAt: z.string(),
+});
+type HostData = z.infer<typeof HostSchema>;
+
+type DataRecord = { name: string; modelName?: string; modelType?: string; attributes: Record<string, unknown> };
+type Ctx = {
+  globalArgs: GlobalArgs;
+  definition: { name: string };
+  logger: { info(msg: string, props?: Record<string, unknown>): void; warning?(msg: string, props?: Record<string, unknown>): void };
+  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
+  deleteResource: (name: string) => Promise<void>;
+  queryData: (predicate: string) => Promise<unknown[]>;
+  _runner?: Runner;
+  _supervisor?: Supervisor;
+};
+
+/** A VM as recorded in data, before checking the host. */
+type PlacedVm = {
+  name: string;
+  type: string;
+  state: string;
+  vcpus: number;
+  memoryMb: number;
+  handle: SupervisorHandle;
+  keys: HostData["vms"][number]["keys"];
+  chVersion: string | null;
+  restartRequired: boolean;
+  disks: string[];
+  /** The VM's own latest record and its keys data, as data has them. */
+  record: Record<string, unknown>;
+  keysData: Record<string, unknown> | null;
+};
+
+async function detectReflink(runner: Runner, dir: string): Promise<boolean> {
+  const a = `${dir}/.reflink-probe-${crypto.randomUUID().slice(0, 8)}`;
+  const b = `${a}.copy`;
+  try {
+    await Deno.writeTextFile(a, "probe");
+    const r = await runner.run("cp", ["--reflink=always", a, b], { allowFailure: true });
+    return r.code === 0;
+  } finally {
+    await Deno.remove(a).catch(() => {});
+    await Deno.remove(b).catch(() => {});
+  }
+}
+
+/** VMs whose latest data places them on `hostname`. */
+async function placedVms(ctx: Ctx, hostname: string): Promise<PlacedVm[]> {
+  const pred = `(${VM_TYPES.map((t) => `modelType == "${t}"`).join(" || ")}) && name == "vm" && attributes.host == "${hostname}"`;
+  const recs = (await ctx.queryData(pred)) as DataRecord[];
+  const keyPred = `(${VM_TYPES.map((t) => `modelType == "${t}"`).join(" || ")}) && name == "keys"`;
+  const keyRecs = (await ctx.queryData(keyPred).catch(() => [])) as DataRecord[];
+  const keysOf = new Map(keyRecs.map((r) => [r.modelName, r.attributes as { status?: string; lastError?: string | null } & Record<string, unknown>]));
+  return recs.map((r) => {
+    const a = r.attributes as {
+      name?: string;
+      state?: string;
+      vcpus?: number;
+      memoryMb?: number;
+      supervisor?: SupervisorHandle;
+      chVersion?: string | null;
+      restartRequired?: boolean;
+      disks?: { path?: string }[];
+    };
+    const name = a.name ?? r.name;
+    return {
+      name,
+      type: r.modelType ?? "",
+      state: a.state ?? "unknown",
+      vcpus: a.vcpus ?? 0,
+      memoryMb: a.memoryMb ?? 0,
+      handle: a.supervisor ?? { kind: "systemd", ref: unitName(name) },
+      chVersion: a.chVersion ?? null,
+      restartRequired: a.restartRequired === true,
+      disks: (a.disks ?? []).map((d) => String(d.path ?? "")).filter(Boolean),
+      keys: (() => {
+        const k = keysOf.get(r.modelName ?? name) ?? keysOf.get(name);
+        return k?.status ? { status: k.status, lastError: k.lastError ?? null } : null;
+      })(),
+      record: r.attributes as Record<string, unknown>,
+      keysData: keysOf.get(r.modelName ?? name) ?? keysOf.get(name) ?? null,
+    };
+  }).sort((x, y) => x.name.localeCompare(y.name));
+}
+
+const ACTIVE = new Set(["running", "starting", "paused", "stopping"]);
+
+/** Does a recorded VM state disagree with the process state seen on the host? Exported for tests. */
+export function isDrift(recorded: string, observed: string): boolean {
+  const up = observed === "running" || observed === "starting" || observed === "stopping";
+  if (ACTIVE.has(recorded)) return !up;
+  if (recorded === "absent") return observed !== "absent";
+  return up || (observed === "absent" && recorded !== "unknown");
+}
+
+/** Compare recorded VMs with what the supervisor and data dir show. */
+async function checkVms(
+  sup: Supervisor,
+  vmsDir: string,
+  placed: PlacedVm[],
+): Promise<{ vms: HostData["vms"]; orphans: HostData["orphans"] }> {
+  const vms: HostData["vms"] = [];
+  for (const v of placed) {
+    const observedState = (await sup.status(v.handle).catch(() => ({ state: "unknown" }))).state;
+    vms.push({
+      name: v.name,
+      type: v.type,
+      state: v.state,
+      observedState,
+      drift: isDrift(v.state, observedState),
+      vcpus: v.vcpus,
+      memoryMb: v.memoryMb,
+      keys: v.keys,
+      chVersion: v.chVersion,
+      restartRequired: v.restartRequired,
+      disks: v.disks,
+    });
+  }
+  const known = new Set(placed.map((v) => v.name));
+  const orphans: HostData["orphans"] = [];
+  for (const name of await sup.list()) if (!known.has(name)) orphans.push({ name, kind: "unit" });
+  try {
+    for await (const e of Deno.readDir(vmsDir)) {
+      // Dot-dirs are nox's own bookkeeping (e.g. .moved, notes of VMs that migrated away), not VMs.
+      if (e.isDirectory && !e.name.startsWith(".") && !known.has(e.name)) orphans.push({ name: e.name, kind: "dir" });
+    }
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  return { vms, orphans };
+}
+
+/** Summarise problems that need attention. Exported for tests. */
+export function healthIssues(h: Omit<HostData, "health">): string[] {
+  const issues: string[] = [];
+  if (!h.capabilities.kvm) issues.push("/dev/kvm is missing");
+  if (h.missingTools.length) issues.push(`missing tools: ${h.missingTools.join(", ")}`);
+  if (!h.capabilities.cloudHypervisor.usable) issues.push("cloud-hypervisor not usable; run host.install");
+  if (h.storage.totalBytes > 0 && h.storage.freeBytes / h.storage.totalBytes < 0.1) {
+    issues.push(`low storage: ${Math.round(h.storage.freeBytes / 2 ** 30)} GiB free on ${h.storageDir}`);
+  }
+  if (h.committed.vcpus > h.capacity.vcpus) {
+    issues.push(`over its CPU allocation: ${h.committed.vcpus} vCPUs committed, ${h.capacity.vcpus} allowed (${h.settings.overcommit.cpu}× ${h.cpus} cores)`);
+  }
+  if (h.committed.memoryMb > h.capacity.memoryMb) {
+    issues.push(
+      `over its memory allocation: ${Math.round(h.committed.memoryMb / 1024)} GiB committed, ${Math.round(h.capacity.memoryMb / 1024)} GiB allowed (${h.settings.overcommit.memory}×)`,
+    );
+  }
+  for (const v of h.vms) if (v.drift) issues.push(`VM ${v.name}: data says ${v.state}, host shows ${v.observedState}`);
+  for (const v of h.vms) {
+    if (v.keys?.status === "error") issues.push(`VM ${v.name}: SSH keys not applied: ${v.keys.lastError ?? "unknown error"}`);
+  }
+  for (const o of h.orphans) issues.push(`orphaned VM ${o.kind} ${o.name} (no VM data)`);
+  return issues;
+}
+
+/** Gather host facts. Exported for tests. */
+export async function collectHost(
+  runner: Runner,
+  g: GlobalArgs,
+  vms: HostData["vms"],
+  orphans: HostData["orphans"] = [],
+  cfg?: HostConfig,
+): Promise<HostData> {
+  const L = layout(g.dataDir);
+  const settings = cfg ?? await readHostConfig(g.dataDir);
+  const mem = Deno.systemMemoryInfo();
+  const tools: Record<string, boolean> = {};
+  for (const t of REQUIRED_TOOLS) tools[t] = await commandExists(runner, t);
+  const missingTools = Object.entries(tools).filter(([, ok]) => !ok).map(([t]) => t);
+
+  const arch = hostArch();
+  const binary = chPaths(settings.cloudHypervisorVersion).vmm;
+  const fwPath = FIRMWARE_RELEASES[settings.firmwareTag] ? firmwarePath(arch, settings.firmwareTag) : "";
+  let chVersion: string | null = null;
+  if (await commandExists(runner, binary)) {
+    const r = await runner.run(binary, ["--version"], { allowFailure: true });
+    chVersion = r.code === 0 ? (r.stdout.trim().split(/\s+/).pop() ?? null) : null;
+  }
+  const kvm = await kvmPresent(runner);
+  const firmware = fwPath !== "" && await pathExists(fwPath);
+
+  const rootExists = await pathExists(L.root);
+  const storeExists = await pathExists(settings.storageDir);
+  const statDir = storeExists ? settings.storageDir : rootExists ? L.root : "/";
+  const mv = (await pathExists(MIGRATE_BIN)) ? await runner.run(MIGRATE_BIN, ["version"], { allowFailure: true }) : null;
+  const migrateVersion = mv && mv.code === 0 ? mv.stdout.trim() || "unknown" : null;
+  const bv = (await pathExists(BOOTSTRAP_BIN)) ? await runner.run(BOOTSTRAP_BIN, ["version"], { allowFailure: true }) : null;
+  const bootstrapVersion = bv && bv.code === 0 ? bv.stdout.trim() || "unknown" : null;
+  const hv = (await pathExists(HOST_BIN)) ? await runner.run(HOST_BIN, ["version"], { allowFailure: true }) : null;
+  const noxHostVersion = hv && hv.code === 0 ? hv.stdout.trim() || "unknown" : null;
+  const scriptUnits = await unitsOnScripts();
+  const guestSha = await fileSha256(GUEST_AGENT);
+  const fsType = (await runner.run("stat", ["-f", "-c", "%T", statDir])).stdout.trim();
+  const df = (await runner.run("df", ["-B1", "--output=size,avail", statDir])).stdout.trim().split("\n").pop()!
+    .trim().split(/\s+/).map(Number);
+  const reflink = storeExists ? await detectReflink(runner, settings.storageDir) : false;
+  const chInstalled = await installedVersions("cloud-hypervisor");
+  const fwInstalled = await installedVersions("firmware");
+
+  const active = vms.filter((v) => ACTIVE.has(v.state));
+  const host: Omit<HostData, "health"> = {
+    hostname: Deno.hostname(),
+    kernel: Deno.osRelease(),
+    arch: Deno.build.arch,
+    cpus: navigator.hardwareConcurrency,
+    memoryBytes: mem.total,
+    memoryAvailableBytes: mem.available,
+    dataDir: L.root,
+    storageDir: settings.storageDir,
+    settings,
+    storage: { fsType, totalBytes: df[0] ?? 0, freeBytes: df[1] ?? 0, reflink },
+    tools,
+    missingTools,
+    capabilities: {
+      kvm,
+      migration: { version: migrateVersion },
+      bootstrap: { version: bootstrapVersion },
+      noxHost: { version: noxHostVersion, scriptUnits },
+      guestAgent: { sha256: guestSha },
+      cloudHypervisor: {
+        version: chVersion,
+        binary,
+        firmwarePath: fwPath,
+        firmware,
+        usable: kvm && firmware && chVersion !== null,
+      },
+    },
+    components: {
+      cloudHypervisor: {
+        selected: settings.cloudHypervisorVersion,
+        latest: LATEST_CH_VERSION,
+        installed: chInstalled,
+        updateAvailable: compareVersions(LATEST_CH_VERSION, settings.cloudHypervisorVersion) > 0,
+      },
+      firmware: {
+        selected: settings.firmwareTag,
+        latest: LATEST_FW_TAG,
+        installed: fwInstalled,
+        updateAvailable: settings.firmwareTag !== LATEST_FW_TAG,
+      },
+    },
+    ready: kvm && missingTools.length === 0 && rootExists && storeExists,
+    worker: g.worker ?? Deno.hostname(),
+    vms,
+    orphans,
+    committed: {
+      vcpus: active.reduce((n, v) => n + v.vcpus, 0),
+      memoryMb: active.reduce((n, v) => n + v.memoryMb, 0),
+    },
+    capacity: effectiveCapacity(navigator.hardwareConcurrency, mem.total, settings.overcommit),
+    syncedAt: new Date().toISOString(),
+  };
+  const issues = healthIssues(host);
+  return { ...host, health: { ok: issues.length === 0, issues } };
+}
+
+const InstallArgs = z.object({
+  packages: z.boolean().default(true).describe("Install missing OS packages (Debian/Ubuntu)"),
+  cloudHypervisor: z.boolean().default(true).describe(
+    "Install the host's selected cloud-hypervisor + firmware (see upgrade for newer ones)",
+  ),
+});
+type InstallArgs = z.infer<typeof InstallArgs>;
+
+const ConfigureArgs = z.object({
+  storageDir: z.string().nullish().describe(
+    "Where new VM disks (<dir>/volumes) and base images (<dir>/images) go. Existing VMs stay where they are. Empty: unchanged.",
+  ),
+  cpuOvercommit: z.number().nullish().describe("vCPUs per physical core VMs may be given (e.g. 1.5). 0 or empty: unchanged."),
+  memoryOvercommit: z.number().nullish().describe("Guest memory per byte of host memory (e.g. 1, or 0.9 for host headroom). 0 or empty: unchanged."),
+});
+type ConfigureArgs = z.infer<typeof ConfigureArgs>;
+
+const UpgradeArgs = z.object({
+  packages: z.boolean().default(true).describe("Also install missing OS packages"),
+});
+type UpgradeArgs = z.infer<typeof UpgradeArgs>;
+
+const ConsoleAgentArgs = z.object({
+  url: z.string().url().describe("nox UI URL the agent dials (it also serves the agent binary)"),
+  enrollToken: z.string().min(16).meta({ sensitive: true }).describe("One-time enrollment token from the nox UI"),
+  caCert: z.string().default("").describe("PEM of the CA for the UI's certificate (empty when publicly trusted)"),
+  allow: z.array(z.string().regex(/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/)).default([])
+    .describe("VM subnets the agent may relay SSH to, besides the VMs it finds routed on this host's nox bridges (may be empty)"),
+});
+type ConsoleAgentArgs = z.infer<typeof ConsoleAgentArgs>;
+
+/** Provision the host. Returns a human-readable list of what changed. */
+async function provision(
+  ctx: Ctx,
+  runner: Runner,
+  args: InstallArgs,
+  versions?: { ch: string; fw: string },
+): Promise<string[]> {
+  const g = ctx.globalArgs;
+  const changed: string[] = [];
+  const L = layout(g.dataDir);
+  const cfg = await readHostConfig(g.dataDir);
+  const S = layout(cfg.storageDir);
+  for (const d of [L.root, L.images, L.volumes, L.networks, S.images, S.volumes]) {
+    await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+  }
+  await Deno.mkdir(L.vms, { recursive: true, mode: 0o700 });
+  // VMs' NAT and rhizome routing need forwarding, from boot (not only once a network's unit runs).
+  const sysctl = "# Managed by @ehazlett/nox — VM networks route through this host.\nnet.ipv4.ip_forward = 1\n";
+  if (await writeIfChanged("/etc/sysctl.d/90-nox.conf", sysctl, 0o644)) changed.push("/etc/sysctl.d/90-nox.conf");
+  await runner.run("sysctl", ["-qw", "net.ipv4.ip_forward=1"], { allowFailure: true });
+  if (args.packages) {
+    const pkgs = await ensurePackages(runner, REQUIRED_TOOLS);
+    if (pkgs.length) changed.push(`packages: ${pkgs.join(" ")}`);
+  }
+  if (args.cloudHypervisor) {
+    changed.push(...await installComponents(runner, versions?.ch ?? cfg.cloudHypervisorVersion, versions?.fw ?? cfg.firmwareTag));
+  }
+  return changed;
+}
+
+/** Put a cloud-hypervisor release and firmware build in place (verified); returns what changed. */
+async function installComponents(runner: Runner, ch: string, fwTag: string): Promise<string[]> {
+  const release = CLOUD_HYPERVISOR[ch];
+  if (!release) throw new Error(`unknown cloud-hypervisor version ${ch}; known: ${Object.keys(CLOUD_HYPERVISOR).join(", ")}`);
+  const fwRel = FIRMWARE_RELEASES[fwTag];
+  if (!fwRel) throw new Error(`unknown firmware ${fwTag}; known: ${Object.keys(FIRMWARE_RELEASES).join(", ")}`);
+  const changed: string[] = [];
+  const arch = hostArch();
+  const p = chPaths(ch);
+  if (await ensureArtifact(runner, release[arch].vmm, p.vmm, 0o755)) changed.push(p.vmm);
+  if (await ensureArtifact(runner, release[arch].remote, p.remote, 0o755)) changed.push(p.remote);
+  const fw = firmwarePath(arch, fwTag);
+  if (await ensureArtifact(runner, fwRel[arch], fw, 0o644)) changed.push(fw);
+  return changed;
+}
+
+/**
+ * What a host still needs: its selected versions plus every version a VM
+ * config on it uses (configs from before versions were recorded ran the
+ * defaults; an override binary or firmware pins nothing). Exported for tests.
+ */
+export function inUse(
+  selected: { ch: string; fw: string },
+  configs: { chVersion?: string | null; firmwareTag?: string | null }[],
+): { ch: Set<string>; fw: Set<string> } {
+  const ch = new Set([selected.ch]), fw = new Set([selected.fw]);
+  for (const c of configs) {
+    if (c.chVersion !== null) ch.add(c.chVersion ?? DEFAULT_CH_VERSION);
+    if (c.firmwareTag !== null) fw.add(c.firmwareTag ?? DEFAULT_FW_TAG);
+  }
+  return { ch, fw };
+}
+
+/** Remove cloud-hypervisor versions and firmware builds nothing on the host uses; returns what went (or would). */
+async function pruneComponents(ctx: Ctx, dryRun: boolean): Promise<string[]> {
+  const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+  const configs: { chVersion?: string | null; firmwareTag?: string | null }[] = [];
+  const vmsDir = layout(ctx.globalArgs.dataDir).vms;
+  try {
+    for await (const e of Deno.readDir(vmsDir)) {
+      if (!e.isDirectory) continue;
+      try {
+        configs.push(JSON.parse(await Deno.readTextFile(`${vmsDir}/${e.name}/vm-config.json`)));
+      } catch (err) {
+        // A VM dir without a readable config: don't guess what it needs, keep everything.
+        if (!(err instanceof Deno.errors.NotFound)) throw new Error(`can't read ${vmsDir}/${e.name}/vm-config.json; not pruning`);
+      }
+    }
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  const keep = inUse({ ch: cfg.cloudHypervisorVersion, fw: cfg.firmwareTag }, configs);
+  const gone: string[] = [];
+  for (const [kind, set] of [["cloud-hypervisor", keep.ch], ["firmware", keep.fw]] as const) {
+    for (const v of await installedVersions(kind)) {
+      if (set.has(v)) continue;
+      const dir = `${ARTIFACT_ROOT}/${kind}/${v}`;
+      if (!dryRun) await Deno.remove(dir, { recursive: true });
+      gone.push(`${kind} ${v}`);
+    }
+  }
+  return gone;
+}
+
+/** Make the storage dir and check it can hold VM files. */
+async function prepareStorage(runner: Runner, dir: string): Promise<void> {
+  const S = layout(dir);
+  for (const d of [S.images, S.volumes]) await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+  const probe = `${S.volumes}/.nox-write-probe-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    await Deno.writeTextFile(probe, "probe");
+  } catch (err) {
+    throw new Error(`can't write to ${S.volumes}: ${(err as Error).message}`);
+  } finally {
+    await Deno.remove(probe).catch(() => {});
+  }
+  // Sparse disk files need a filesystem that supports them; refuse obviously wrong ones.
+  const fs = (await runner.run("stat", ["-f", "-c", "%T", dir])).stdout.trim();
+  if (["tmpfs", "ramfs", "proc", "sysfs", "nfs", "cifs", "smb2", "fuseblk"].includes(fs)) {
+    throw new Error(`${dir} is on ${fs}; VM disks need a local filesystem (ext4, xfs, btrfs…)`);
+  }
+}
+
+async function run(ctx: Ctx, install: InstallArgs | null) {
+  await requireHypervisorHost();
+  const runner = ctx._runner ?? denoRunner;
+  if (install) {
+    const changed = await provision(ctx, runner, install);
+    ctx.logger.info("Installed: {changed}", { changed: changed.join("; ") || "nothing (already up to date)" });
+  }
+  const sup = ctx._supervisor ?? supervisorFor("systemd", runner);
+  const { vms, orphans } = await checkVms(sup, layout(ctx.globalArgs.dataDir).vms, await placedVms(ctx, Deno.hostname()));
+  const data = await collectHost(runner, ctx.globalArgs, vms, orphans);
+  for (const issue of data.health.issues) ctx.logger.info("Issue: {issue}", { issue });
+  ctx.logger.info("Host {hostname}: ready={ready} missing={missing} cloud-hypervisor={ch}", {
+    hostname: data.hostname,
+    ready: data.ready,
+    missing: data.missingTools.join(",") || "none",
+    ch: data.capabilities.cloudHypervisor.version ?? "absent",
+  });
+  return { dataHandles: [await ctx.writeResource("host", "host", data)] };
+}
+
+/** How many VMs check observes at once. */
+const CHECK_PARALLEL = 8;
+
+/**
+ * Look at every VM placed on this host, in one dispatch: record each one's
+ * status (process, VMM, config, nox-agent; staging the host's agent build like
+ * a VM's sync) in this host's data as vm-<name>, only when it changed (or as a
+ * heartbeat), work out which need a key sync, and refresh the host's facts.
+ * Status records of VMs no longer here go.
+ */
+async function check(ctx: Ctx) {
+  await requireHypervisorHost();
+  const runner = ctx._runner ?? denoRunner;
+  const sup = ctx._supervisor ?? supervisorFor("systemd", runner);
+  const L = layout(ctx.globalArgs.dataDir);
+  const placed = await placedVms(ctx, Deno.hostname());
+  const guestAgent = (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null;
+  const observed = new Map<string, VmData>();
+  const keysDueList: string[] = [];
+  const writes: Array<{ name: string; data: VmData }> = [];
+  const todo = [...placed];
+  const one = async (v: PlacedVm) => {
+    const dir = L.vmDir(v.name);
+    const mine = VmSchema.safeParse(await ctx.readResource(`vm-${v.name}`));
+    const rec = VmSchema.safeParse(v.record);
+    const prevStatus = mine.success ? mine.data : null;
+    const prevRecord = rec.success ? rec.data : null;
+    // Whichever is newer: a VM method (start, stop) may have written after the last check.
+    const prev = prevStatus && prevRecord ? (prevStatus.syncedAt >= prevRecord.syncedAt ? prevStatus : prevRecord) : prevStatus ?? prevRecord;
+    try {
+      const data = await observeVm({ name: v.name, dir, vcpus: v.vcpus, memoryMb: v.memoryMb, prev, h: v.handle, sup });
+      data.agent = data.state === "running" && data.vsockSocket
+        ? await agentCheckAndStage(data.vsockSocket, guestAgent, (msg, props) => ctx.logger.info(msg, props))
+        : prev?.agent ?? null;
+      observed.set(v.name, data);
+      if (worthWriting(prevStatus as Record<string, unknown> | null, data as unknown as Record<string, unknown>, ["syncedAt"], "syncedAt")) writes.push({ name: `vm-${v.name}`, data });
+      if (data.state === "running" && (await keysDue(await readText(`${dir}/${CONSOLE_PUB}`), v.keysData))) keysDueList.push(v.name);
+    } catch (err) {
+      ctx.logger.info("{vm}: couldn't check it: {err}", { vm: v.name, err: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CHECK_PARALLEL, todo.length) }, async () => {
+    for (let v = todo.shift(); v; v = todo.shift()) await one(v);
+  }));
+  const handles = [];
+  for (const w of writes) handles.push(await ctx.writeResource("vmstatus", w.name, w.data as unknown as Record<string, unknown>));
+  // VMs that left (deleted, migrated): their status here goes.
+  const here = new Set(placed.map((v) => `vm-${v.name}`));
+  for (const r of await ctx.readModelData(ctx.definition.name, "vmstatus").catch(() => [])) {
+    if (!here.has(r.name)) await ctx.deleteResource(r.name).catch(() => {});
+  }
+  // The host's facts, with each VM's state as just seen.
+  const now = placed.map((v) => ({ ...v, state: observed.get(v.name)?.state ?? v.state, restartRequired: observed.get(v.name)?.restartRequired ?? v.restartRequired }));
+  const { vms, orphans } = await checkVms(sup, L.vms, now);
+  const data = { ...(await collectHost(runner, ctx.globalArgs, vms, orphans)), keysDue: keysDueList.sort() };
+  for (const issue of data.health.issues) ctx.logger.info("Issue: {issue}", { issue });
+  ctx.logger.info("Host {hostname}: {n} VM(s) checked, {w} changed, {k} need a key sync", { hostname: data.hostname, n: observed.size, w: writes.length, k: keysDueList.length });
+  handles.push(await ctx.writeResource("host", "host", data));
+  return { dataHandles: handles };
+}
+
+/** Host behavior definition. */
+/**
+ * The units on this host still running the shell scripts from before nox-host:
+ * a VM whose drop-in runs run.sh, a NAT network with its scripts drop-in, a
+ * rhizome network whose unit runs up.sh. Host update moves each to nox-host
+ * in place. Exported for tests.
+ */
+export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<string[]> {
+  const out: string[] = [];
+  const read = (p: string) => Deno.readTextFile(p).catch(() => "");
+  try {
+    for await (const e of Deno.readDir(unitDir)) {
+      const vm = e.name.match(/^(nox-vm@.+\.service)\.d$/);
+      if (vm && /^ExecStart=\S*\/run\.sh$/m.test(await read(`${unitDir}/${e.name}/10-launch.conf`))) out.push(vm[1]);
+      const net = e.name.match(/^(nox-net@.+\.service)\.d$/);
+      if (net && /^ExecStart=\S*\/up\.sh$/m.test(await read(`${unitDir}/${e.name}/10-scripts.conf`))) out.push(net[1]);
+      if (/^rhizome-.+\.service$/.test(e.name) && /^ExecStart=\S*\/up\.sh$/m.test(await read(`${unitDir}/${e.name}`))) out.push(e.name);
+    }
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  return out.sort();
+}
+
+export const behavior = {
+  type: "@ehazlett/nox/host",
+  version: "2026.11.08.2",
+  // One entry per version bump; the last must equal `version`.
+  upgrades: [
+    {
+      toVersion: "2026.11.04.1",
+      description:
+        "Drop cloudHypervisorBinary (replaced by cloudHypervisorVersion, which has a default); other changes only added arguments with defaults",
+      upgradeAttributes: (old: Record<string, unknown>) => {
+        const { cloudHypervisorBinary: _, ...rest } = old;
+        return rest;
+      },
+    },
+    {
+      toVersion: "2026.11.04.2",
+      description: "Adds the installConsoleAgent method; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.3",
+      description:
+        "cloud-hypervisor/firmware versions and the storage path move to the host's host.json (configure, upgrade); drop the version and override arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => {
+        const { cloudHypervisorVersion: _v, cloudHypervisorBinary: _b, cloudHypervisorFirmware: _f, ...rest } = old;
+        return rest;
+      },
+    },
+    {
+      toVersion: "2026.11.04.4",
+      description: "installConsoleAgent also fetches nox-agent (the in-guest agent) for new VMs; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.5",
+      description: "configure also sets CPU/memory oversubscription ratios (host data gains capacity); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.04.6",
+      description: "Adds the prune method (removes unused cloud-hypervisor/firmware); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.1",
+      description: "Host data reports nox-migrate (live migration); dot-dirs in vms/ aren't orphans; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.2",
+      description: "bootstrapUpdate and bootstrapLeave (nox-bootstrap); host data reports its version; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.3",
+      description: "installConsoleAgent's allow list may be empty (the agent relays to VMs it finds routed here); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.4",
+      description: "install turns on IP forwarding persistently (/etc/sysctl.d/90-nox.conf); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.05.5",
+      description: "installConsoleAgent also fetches nox-gateway (run only where the gateway behavior installs it); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.06.1",
+      description: "Host data reports the SHA-256 of its nox-agent copy, so the UI can tell when it's behind; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.1",
+      description: "bootstrapUpdate on a host without nox-bootstrap says to run nox-bootstrap adopt; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.2",
+      description: "Host data reports nox-host's version (capabilities.noxHost); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.07.3",
+      description: "bootstrapUpdate runs nox-bootstrap update again when the first replaced nox-bootstrap (so a new component list, e.g. nox-host, applies at once); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.1",
+      description: "Host data reports units still on the old shell scripts (capabilities.noxHost.scriptUnits); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.08.2",
+      description: "Adds check (every VM on the host in one dispatch; their status as vmstatus vm-<name> resources) and host data keysDue; arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
+  globalArguments: GlobalArgsSchema,
+  resources: {
+    host: {
+      description: "Host capacity, storage, tooling, capabilities and placed VMs",
+      schema: HostSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    vmstatus: {
+      description: "A VM on this host as check last saw it (instance vm-<name>); newer than the VM's own record when it is",
+      schema: VmSchema,
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
+  },
+  methods: {
+    check: {
+      description:
+        "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), and refresh the host's facts. check-hosts runs it each minute.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => await check(ctx),
+    },
+    configure: {
+      description:
+        "Change the host's settings: where new VM disks and base images go (created and checked; existing VMs stay put) and its CPU/memory oversubscription ratios. Unset arguments are left as they are.",
+      arguments: ConfigureArgs,
+      execute: async (args: ConfigureArgs, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+        const next = { ...cfg, overcommit: { ...cfg.overcommit } };
+        if (args.storageDir) {
+          const dir = checkStorageDir(args.storageDir);
+          await prepareStorage(runner, dir);
+          if (cfg.storageDir !== dir) {
+            next.storageDir = dir;
+            ctx.logger.info("Storage for new VMs: {from} -> {to}; existing VMs stay where they are", { from: cfg.storageDir, to: dir });
+          }
+        }
+        if (args.cpuOvercommit) next.overcommit.cpu = checkRatio("cpu", args.cpuOvercommit);
+        if (args.memoryOvercommit) next.overcommit.memory = checkRatio("memory", args.memoryOvercommit);
+        for (const k of ["cpu", "memory"] as const) {
+          if (next.overcommit[k] !== cfg.overcommit[k]) {
+            ctx.logger.info("{k} oversubscription: {from}x -> {to}x", { k, from: cfg.overcommit[k], to: next.overcommit[k] });
+          }
+        }
+        if (JSON.stringify(next) !== JSON.stringify(cfg)) await writeHostConfig(ctx.globalArgs.dataDir, next);
+        else ctx.logger.info("Nothing to change");
+        return await run(ctx, null);
+      },
+    },
+    upgrade: {
+      description:
+        "Install the newest cloud-hypervisor and firmware nox has pinned (next to the current ones) and select them for new and re-applied VM configs. Running VMs keep their binary until restarted.",
+      arguments: UpgradeArgs,
+      execute: async (args: UpgradeArgs, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+        const changed = await provision(ctx, runner, { packages: args.packages, cloudHypervisor: true }, {
+          ch: LATEST_CH_VERSION,
+          fw: LATEST_FW_TAG,
+        });
+        ctx.logger.info("Installed: {changed}", { changed: changed.join("; ") || "nothing (already present)" });
+        if (cfg.cloudHypervisorVersion !== LATEST_CH_VERSION || cfg.firmwareTag !== LATEST_FW_TAG) {
+          await writeHostConfig(ctx.globalArgs.dataDir, {
+            ...cfg,
+            cloudHypervisorVersion: LATEST_CH_VERSION,
+            firmwareTag: LATEST_FW_TAG,
+          });
+          ctx.logger.info("Selected cloud-hypervisor {from} -> {to}, firmware {ffrom} -> {fto}", {
+            from: cfg.cloudHypervisorVersion,
+            to: LATEST_CH_VERSION,
+            ffrom: cfg.firmwareTag,
+            fto: LATEST_FW_TAG,
+          });
+        } else {
+          ctx.logger.info("Already on the latest: cloud-hypervisor {ch}, firmware {fw}", { ch: LATEST_CH_VERSION, fw: LATEST_FW_TAG });
+        }
+        return await run(ctx, null);
+      },
+    },
+    install: {
+      description:
+        "Prepare the host (idempotent): data dirs, missing OS packages, pinned cloud-hypervisor and firmware for its architecture. Then report host facts.",
+      arguments: InstallArgs,
+      execute: async (args: InstallArgs, ctx: Ctx) => await run(ctx, args),
+    },
+    installConsoleAgent: {
+      description:
+        "Install (or update and re-enroll) nox-console-agent, which relays SSH to this host's VMs for the nox UI's web console. Downloads the agent from the UI.",
+      arguments: ConsoleAgentArgs,
+      execute: async (args: ConsoleAgentArgs, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const worker = ctx.globalArgs.worker ?? Deno.hostname();
+        const changed = await installAgent(runner, { ...args, worker });
+        ctx.logger.info("Console agent: {changed}", { changed: changed.join("; ") });
+        // The unit restarts at once; give it a moment so a crash loop shows here.
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!(await agentActive(runner))) throw new Error("nox-console-agent did not stay up; see journalctl -u nox-console-agent");
+        return await run(ctx, null);
+      },
+    },
+    bootstrapUpdate: {
+      description:
+        "Refresh this host's nox components (console agent, nox-migrate, nox-agent, nox-host, nox-bootstrap) from the nox UI it joined through (nox-bootstrap update)",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't on this host (it joined before nox-bootstrap); fetch nox-bootstrap from its nox UI (/api/v1/agent/download/bootstrap/<arch>) and run nox-bootstrap adopt on it once`);
+        const ver = async () => (await runner.run(BOOTSTRAP_BIN, ["version"], { allowFailure: true })).stdout.trim();
+        const update = async () => {
+          const r = await runner.run(BOOTSTRAP_BIN, ["update"], { allowFailure: true });
+          if (r.code !== 0) throw new Error(`nox-bootstrap update: ${(r.stderr || r.stdout).trim().slice(-1500)}`);
+          ctx.logger.info("{out}", { out: r.stdout.trim().split("\n").slice(-3).join("; ") });
+        };
+        const before = await ver();
+        await update();
+        // An update that replaced nox-bootstrap itself ran the old one's component list; the new
+        // one may know more (nox-host), so it runs once more.
+        const after = await ver();
+        if (after !== before) {
+          ctx.logger.info("nox-bootstrap {from} → {to}; updating again with the new one", { from: before, to: after });
+          await update();
+        }
+        return await run(ctx, null);
+      },
+    },
+    bootstrapLeave: {
+      description:
+        "Take this machine out of nox: in a few seconds (so this step can report), nox-bootstrap leave stops and removes the worker and the console agent. VM disks and /opt/nox stay. Refused while VMs run here.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const runner = ctx._runner ?? denoRunner;
+        const running = (await runner.run("systemctl", ["list-units", "--state=active", "--no-legend", "--plain", "nox-vm@*"], { allowFailure: true })).stdout.trim();
+        if (running) throw new Error(`VMs still run here: ${running.split("\n").map((l) => l.split(" ")[0]).join(", ")}`);
+        if (!(await pathExists(BOOTSTRAP_BIN))) throw new Error(`${BOOTSTRAP_BIN} isn't on this host; clean it up by hand`);
+        // Deferred: leaving stops this worker, which would cut this step off mid-run.
+        await runner.run("systemd-run", ["--unit", "nox-bootstrap-leave", "--collect", "--on-active=10s", BOOTSTRAP_BIN, "leave"]);
+        ctx.logger.info("nox-bootstrap leave runs in 10 s; the worker stops then");
+        return { dataHandles: [] };
+      },
+    },
+    prune: {
+      description:
+        "Remove cloud-hypervisor versions and firmware builds that neither the host's selection nor any VM config on it uses (after an upgrade and its re-apply). A VM still running an old binary keeps running.",
+      arguments: z.object({ dryRun: z.boolean().default(false).describe("Only report what would be removed") }),
+      execute: async (args: { dryRun: boolean }, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const gone = await pruneComponents(ctx, args.dryRun);
+        ctx.logger.info(args.dryRun ? "Would remove: {gone}" : "Removed: {gone}", { gone: gone.join(", ") || "nothing (all in use)" });
+        return await run(ctx, null);
+      },
+    },
+    sync: {
+      description:
+        "Refresh host facts and health: capacity, storage, tools, capabilities, each placed VM's recorded vs observed state, orphaned VM units/dirs",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => await run(ctx, null),
+    },
+  },
+};

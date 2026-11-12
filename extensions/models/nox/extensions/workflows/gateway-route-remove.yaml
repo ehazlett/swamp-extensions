@@ -1,0 +1,50 @@
+id: b15ffed6-0867-4831-aa14-fcb32571d60f
+name: gateway-route-remove
+description: >-
+  Remove a gateway route, then push the table to every edge. Its certificate
+  (cert-<route>) is kept.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [name]
+  properties:
+    name: { type: string, description: Route name }
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: release
+    steps:
+      - name: release
+        description: The route's generated names aren't handed out again for a while
+        guard: '${{ data.latest("gateway-domains", "domains") == null || data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == inputs.name)) == 0 }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-domains"
+          behaviorName: gateway-domains
+          methodName: release
+          inputs:
+            hosts: ${{ data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == inputs.name)[0].hosts }}
+  - name: route
+    dependsOn:
+      - job: release
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: remove
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: remove
+          inputs:
+            name: ${{ inputs.name }}
+  - name: apply
+    dependsOn:
+      - job: route
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+version: 1

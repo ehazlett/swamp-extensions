@@ -1,0 +1,170 @@
+/**
+ * Live migration helpers: nox-migrate (the host binary that moves the disks
+ * and relays cloud-hypervisor's migration stream), the target's "incoming"
+ * unit override, and parsing nox-migrate's progress.
+ *
+ * @module
+ */
+import { z } from "npm:zod@4";
+import { pathExists, type Runner } from "./exec.ts";
+
+/** nox-migrate on every host (installed with the console agent). */
+export const MIGRATE_BIN = "/opt/nox/nox-migrate/nox-migrate";
+/** nox-host: applies this host's networks and runs the steps around a VM's cloud-hypervisor (installed by nox-bootstrap). */
+export const HOST_BIN = "/opt/nox/nox-host/nox-host";
+
+/**
+ * Does this host's nox-host offer all of an area's commands (`nox-host caps`)?
+ * A build without `caps` (phase 0's), or no nox-host at all, offers nothing.
+ */
+export async function hostCan(runner: Runner, area: string, commands: string[], bin = HOST_BIN): Promise<boolean> {
+  if (!(await pathExists(bin))) return false;
+  const r = await runner.run(bin, ["caps"], { allowFailure: true });
+  if (r.code !== 0) return false;
+  try {
+    const have = (JSON.parse(r.stdout) as { areas?: Record<string, string[]> }).areas?.[area] ?? [];
+    return commands.every((c) => have.includes(c));
+  } catch {
+    return false;
+  }
+}
+/** Refuse to go on without a nox-host offering an area's commands (`hostCan`). */
+export async function requireHost(runner: Runner, area: string, commands: string[], bin = HOST_BIN): Promise<void> {
+  if (!(await hostCan(runner, area, commands, bin))) {
+    throw new Error(`${bin} is missing here or too old to run ${area} ${commands.join("/")}; update this host's nox components first (Rolling Update)`);
+  }
+}
+
+/** First port nox-migrate receive tries; it takes the next free one up to MIGRATE_PORT_LAST. */
+export const MIGRATE_PORT_FIRST = 7460;
+export const MIGRATE_PORT_LAST = 7469;
+/** Marker in a VM dir while a migration into this host is unfinished. */
+export const INCOMING_MARKER = ".migrate-incoming";
+/** Per-migration state (token, ready file) in the VM dir. */
+export const MIGRATE_DIR = ".migrate";
+
+/** What the source hands the target: enough to build the same VM there. */
+export const ExportSchema = z.object({
+  source: z.string().describe("Worker the VM is moving from"),
+  spec: z.record(z.string(), z.unknown()).describe("The VM's effective arguments (its spec.json)"),
+  instanceId: z.string(),
+  consolePub: z.string().nullable(),
+  knownHosts: z.string().nullable(),
+  chVersion: z.string().nullable(),
+  firmwareTag: z.string().nullable(),
+  disks: z.array(z.object({ path: z.string(), sizeBytes: z.number(), allocatedBytes: z.number() })),
+  guestCaps: z.array(z.string()).default([]).describe("What the guest's nox-agent can do (setip: move its address)"),
+  sourceAddress: z.string().nullable().default(null).describe("The source's address on its default route (the target finds its own address toward it)"),
+  volumes: z.array(z.object({ name: z.string(), serial: z.string(), sectors: z.number() })).default([])
+    .describe("Its durable volumes: the target stands in for them until they've moved there"),
+});
+export type Export = z.infer<typeof ExportSchema>;
+
+/** The migration record (resource `migration`). */
+export const MigrationSchema = z.object({
+  phase: z.enum(["exported", "incoming", "sent", "finished", "cleaned", "aborted"]),
+  source: z.string().nullable(),
+  target: z.string().nullable(),
+  export: ExportSchema.nullable().describe("Set by migrateExport"),
+  address: z.string().nullable().describe("host:port of the target's nox-migrate receive"),
+  fingerprint: z.string().nullable(),
+  token: z.string().nullable().describe("One-time token for this migration's connections (the receiver exits after it)"),
+  result: z.record(z.string(), z.unknown()).nullable().describe("nox-migrate send's summary"),
+  at: z.string(),
+});
+export type Migration = z.infer<typeof MigrationSchema>;
+
+export function emptyMigration(phase: Migration["phase"]): Migration {
+  return { phase, source: null, target: null, export: null, address: null, fingerprint: null, token: null, result: null, at: new Date().toISOString() };
+}
+
+/** Where the target's incoming override goes (a runtime drop-in: a reboot drops it). */
+export function incomingDropInPath(unit: string): string {
+  return `/run/systemd/system/${unit}.d/50-incoming.conf`;
+}
+
+/**
+ * The target's unit runs cloud-hypervisor with no VM, waiting for the
+ * migration; the persistent drop-in's other steps (nox-host prestart for the
+ * taps, stop, poststop) still apply. Sorts after 10-launch.conf, so its ExecStart wins.
+ */
+export function renderIncomingDropIn(chBinary: string, dir: string): string {
+  return `# Managed by @ehazlett/nox — a live migration into this host; removed when it finishes.
+[Service]
+ExecStart=
+ExecStart=${chBinary} --api-socket path=${dir}/api.sock --log-file ${dir}/hypervisor.log
+`;
+}
+
+/** The host part of a rhizome member endpoint ("10.0.0.5:51821" → "10.0.0.5"). */
+export function endpointHost(endpoint: string): string {
+  const h = endpoint.trim().replace(/:\d+$/, "").replace(/^\[(.*)\]$/, "$1");
+  if (!/^[A-Za-z0-9.:-]{1,253}$/.test(h)) throw new Error(`bad host endpoint ${endpoint}`);
+  return h;
+}
+
+/** First port in the range that isn't listening (from `ss -Hltn` output). */
+export function pickPort(ssOut: string): number {
+  const used = new Set(
+    ssOut.split("\n").map((l) => l.trim().split(/\s+/)[3] ?? "").map((a) => Number(a.slice(a.lastIndexOf(":") + 1))),
+  );
+  for (let p = MIGRATE_PORT_FIRST; p <= MIGRATE_PORT_LAST; p++) if (!used.has(p)) return p;
+  throw new Error(`no free migration port in ${MIGRATE_PORT_FIRST}-${MIGRATE_PORT_LAST}`);
+}
+
+/** nox-migrate's JSON lines; the summary of a send, or the error that ended it. */
+export function sendOutcome(stdout: string): { done: Record<string, unknown> | null; error: string | null } {
+  let done: Record<string, unknown> | null = null;
+  let error: string | null = null;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const v = JSON.parse(line) as Record<string, unknown>;
+      if (v.phase === "done") done = v;
+      if (v.phase === "failed" && typeof v.error === "string") error = v.error;
+    } catch { /* not ours */ }
+  }
+  return { done, error };
+}
+
+function size(n: number, unitOf = n): string {
+  return unitOf >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${(n / 1e6).toFixed(1)} MB`;
+}
+const base = (p: unknown) => String(p ?? "").replace(/^.*\//, "");
+
+/**
+ * A readable log line for one of nox-migrate send's progress lines (the UI's
+ * progress view reads these), or null for ones not worth a line.
+ */
+export function progressText(v: Record<string, unknown>): string | null {
+  const st = (v.stats ?? {}) as Record<string, number>;
+  const n = (k: string) => Number(v[k] ?? 0);
+  switch (v.phase) {
+    case "disk-full-progress":
+      return `Copying ${base(v.disk)}: ${size(n("done"), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))}`;
+    case "disk-running-progress":
+      return `Copying ${base(v.disk)}: ${size(n("done"), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))} (checking for changes)`;
+    case "disk-full":
+      return `Disk copied: ${base(v.disk)}, ${size(st.dataBytes ?? 0)} in ${((st.elapsedS as number) ?? 0).toFixed(1)} s (${size(st.wireBytes ?? 0)} sent)`;
+    case "disk-running":
+      return `Changes while running: ${base(v.disk)}, ${st.dataRecords ?? 0} blocks resent`;
+    case "memory":
+      return "Moving memory";
+    case "memory-progress":
+      // cloud-hypervisor sends the first pass in pieces, so count bytes, not requests. Later passes
+      // resend dirty pages, so the sent bytes can pass the VM's size.
+      return n("total") > 0
+        ? `Memory: ${size(Math.min(n("bytes"), n("total")), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))} sent`
+        : `Memory: ${size(n("bytes"))} sent`;
+    case "disk-final":
+      return `Paused: last disk changes for ${base(v.disk)}, ${st.dataRecords ?? 0} blocks`;
+    case "switched":
+      return `Paused: ${String(v.ip ?? "its address")} now routes to the target`;
+    case "done":
+      return `Moved: paused ${n("pausedMs")} ms (${n("holdMs")} ms of it for the disks)`;
+    case "failed":
+      return `Failed: ${String(v.error ?? "")}`;
+    default:
+      return null;
+  }
+}

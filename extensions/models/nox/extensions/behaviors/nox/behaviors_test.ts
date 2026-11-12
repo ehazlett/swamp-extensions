@@ -1,0 +1,611 @@
+import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
+import { behavior as network, renderNatJson, renderNft, resolveConfig } from "./network.ts";
+import { buildPlan, deriveState, renamedSpec, resizedSpec } from "./cloud-hypervisor.ts";
+import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
+import { healthIssues, inUse, isDrift } from "./host.ts";
+import { renderDropIn, renderLaunch, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
+import { denoRunner } from "./_lib/exec.ts";
+import { CLOUD_HYPERVISOR, compareVersions, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, LATEST_CH_VERSION } from "./_lib/artifacts.ts";
+import { checkRatio, checkStorageDir, effectiveCapacity, readHostConfig, writeHostConfig } from "./_lib/hostconfig.ts";
+
+const netGlobals = {
+  bridge: "nox0",
+  subnet: "10.210.0.0/24",
+  nat: true,
+  nameservers: ["1.1.1.1"],
+  dataDir: "/var/lib/nox",
+};
+
+/** Minimal in-memory context that mimics swamp's data APIs for one behavior. */
+function fakeCtx<G>(name: string, globalArgs: G) {
+  const store = new Map<string, { spec: string; data: Record<string, unknown> }>();
+  return {
+    store,
+    ctx: {
+      globalArgs,
+      definition: { name },
+      logger: { info() {}, warning() {} },
+      writeResource: (spec: string, inst: string, data: Record<string, unknown>) => {
+        store.set(inst, { spec, data });
+        return Promise.resolve({ name: inst });
+      },
+      readResource: (inst: string) => Promise.resolve(store.get(inst)?.data ?? null),
+      deleteResource: (inst: string) => {
+        store.delete(inst);
+        return Promise.resolve();
+      },
+      readModelData: (_model: string, spec?: string) =>
+        Promise.resolve(
+          [...store.entries()].filter(([, v]) => !spec || v.spec === spec).map(([n, v]) => ({
+            name: n,
+            attributes: v.data,
+          })),
+        ),
+    },
+  };
+}
+
+Deno.test("network: config resolution and rendering", () => {
+  const c = resolveConfig("lan", netGlobals);
+  assertEquals(c.gateway, "10.210.0.1");
+  assertEquals(c.nftTable, "nox_lan");
+  assertEquals(JSON.parse(renderNatJson(c)).address, "10.210.0.1/24");
+  assertEquals(JSON.parse(renderNatJson(c)).nftFile, "/var/lib/nox/networks/lan/nat.nft");
+  const nft = renderNft(c);
+  assert(nft.includes("ip saddr 10.210.0.0/24 ip daddr != 10.210.0.0/24 masquerade"));
+  assert(nft.includes("delete table ip nox_lan"), "replaces only its own table");
+  assertThrows(() => resolveConfig("lan", { ...netGlobals, gateway: "10.9.9.9" }), Error, "not inside");
+  assertEquals(JSON.parse(renderNatJson(resolveConfig("lan", { ...netGlobals, nat: false }))).nat, false);
+});
+
+Deno.test("network: allocate is idempotent, unique, and honours requests", async () => {
+  const { ctx, store } = fakeCtx("lan", netGlobals);
+  // allocate works from what `ensure` applied; seed that record.
+  const c = resolveConfig("lan", netGlobals);
+  store.set("network", { spec: "network", data: { ...c, unit: "u", active: true, leases: 0, syncedAt: "" } });
+  await network.methods.allocate.execute({ vm: "web01" }, ctx);
+  await network.methods.allocate.execute({ vm: "web02" }, ctx);
+  await network.methods.allocate.execute({ vm: "web01" }, ctx); // idempotent
+  const a = store.get("lease-web01")!.data, b = store.get("lease-web02")!.data;
+  assertEquals(a.ip, "10.210.0.2");
+  assertEquals(b.ip, "10.210.0.3");
+  assertEquals(a.bridge, "nox0");
+  assert(a.mac !== b.mac);
+
+  await network.methods.allocate.execute({ vm: "db01", ip: "10.210.0.50" }, ctx);
+  assertEquals(store.get("lease-db01")!.data.ip, "10.210.0.50");
+  await assertRejects(() => network.methods.allocate.execute({ vm: "db02", ip: "10.210.0.50" }, ctx), Error, "in use");
+  await assertRejects(() => network.methods.allocate.execute({ vm: "db03", ip: "10.210.0.1" }, ctx), Error, "in use");
+  await assertRejects(() => network.methods.allocate.execute({ vm: "db04", ip: "10.99.0.1" }, ctx), Error, "not a host");
+
+  await network.methods.release.execute({ vm: "web01" }, ctx);
+  await network.methods.allocate.execute({ vm: "web03" }, ctx);
+  assertEquals(store.get("lease-web03")!.data.ip, "10.210.0.2", "released address is reused");
+});
+
+Deno.test("vm: launch plan wires disks, seed, NICs and taps", async () => {
+  const plan = await buildPlan("web01", {
+    vcpus: 4,
+    memoryMb: 4096,
+    disks: [{ path: "/var/lib/nox/volumes/web01-root.raw", readonly: false }],
+    nics: [{ bridge: "nox0", mac: "02:aa:bb:cc:dd:ee", ip: "10.210.0.2", prefix: 24, gateway: "10.210.0.1" }],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd",
+    dataDir: "/var/lib/nox",
+  }, "web01-abc", "aarch64", { ch: "v52.0", fw: "ch-97eeb7b09" });
+  const cmd = plan.command.join(" ");
+  assert(cmd.includes("--cpus boot=4"));
+  assert(cmd.includes("--memory size=4096M"));
+  assert(cmd.includes("--firmware /opt/nox/firmware/ch-97eeb7b09/CLOUDHV_EFI.fd"), "aarch64 picks the EFI build");
+  assertEquals(plan.command[0], "/opt/nox/cloud-hypervisor/v52.0/cloud-hypervisor");
+  assert(cmd.includes("path=/var/lib/nox/volumes/web01-root.raw,id=disk0,image_type=raw,sparse=on,serial=web01-0"));
+  assert(cmd.includes("path=/var/lib/nox/vms/web01/cloudinit.iso,id=seed,image_type=raw,readonly=on"));
+  assert(cmd.includes(`tap=${plan.nics[0].tap},mac=02:aa:bb:cc:dd:ee,id=net0`));
+  assertEquals(plan.launch.nics, [{ tap: plan.nics[0].tap, bridge: "nox0", isolated: false }]);
+  assertEquals(plan.guestNics[0].ip, "10.210.0.2");
+  assertEquals(plan.hash.length, 64);
+});
+
+Deno.test("network: allocate before ensure fails clearly", async () => {
+  const { ctx } = fakeCtx("lan", netGlobals);
+  await assertRejects(() => network.methods.allocate.execute({ vm: "a" }, ctx), Error, "run `ensure` first");
+});
+
+Deno.test("vm: state derivation", () => {
+  assertEquals(deriveState({ state: "running", autostart: true }, "Running"), "running");
+  assertEquals(deriveState({ state: "running", autostart: true }, "Paused"), "paused");
+  assertEquals(deriveState({ state: "running", autostart: true }, null), "starting");
+  assertEquals(deriveState({ state: "failed", autostart: true }, null), "failed");
+  assertEquals(deriveState({ state: "stopped", autostart: false }, null), "stopped");
+});
+
+Deno.test("host-only methods refuse to run off a KVM host", async () => {
+  if (Deno.build.os === "linux") return;
+  const { ctx } = fakeCtx("lan", netGlobals);
+  await assertRejects(() => network.methods.ensure.execute({}, ctx), Error, "must run on a Linux KVM host");
+});
+
+Deno.test("vm: resize keeps disks, NICs and cloud-init from the saved spec", () => {
+  const spec = {
+    worker: "hv-1",
+    vcpus: 2,
+    memoryMb: 2048,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw" }],
+    nics: [{ bridge: "nox0", mac: "02:00:00:00:00:01", ip: "10.210.0.2" }],
+    cloudInit: { sshAuthorizedKeys: ["ssh-ed25519 AAAA test"] },
+  };
+  const r = resizedSpec(spec, { vcpus: 4 });
+  assertEquals(r.vcpus, 4);
+  assertEquals(r.memoryMb, 2048);
+  assertEquals(r.disks[0].path, "/var/lib/nox/volumes/a-root.raw");
+  assertEquals(r.nics[0].ip, "10.210.0.2");
+  assertEquals(r.cloudInit.sshAuthorizedKeys, ["ssh-ed25519 AAAA test"]);
+  assertEquals(r.worker, "hv-1");
+  assertEquals(resizedSpec(spec, { memoryMb: 4096, vcpus: null }).vcpus, 2);
+  assertThrows(() => resizedSpec({ ...spec, vcpus: 0 }, {}));
+});
+
+Deno.test("vm: a rename moves the root disk, names the leases and the hostname; a custom hostname and other disks stay", () => {
+  const spec = {
+    worker: "hv-1",
+    disks: [{ path: "/var/lib/nox/volumes/web-root.raw" }, { path: "/srv/scratch.raw" }],
+    nics: [
+      { bridge: "rz-lab", mac: "02:00:00:00:00:01", ip: "10.250.0.8", name: "web", network: "lab" },
+      { bridge: "nox0", mac: "02:00:00:00:00:02", ip: "10.210.0.2", vm: "web" },
+    ],
+    cloudInit: { sshAuthorizedKeys: [], hostname: "web" },
+  };
+  const r = renamedSpec(spec, "web", "shop", [{ from: "/var/lib/nox/volumes/web-root.raw", to: "/var/lib/nox/volumes/shop-root.raw" }]);
+  assertEquals(r.disks.map((d) => d.path), ["/var/lib/nox/volumes/shop-root.raw", "/srv/scratch.raw"]);
+  assertEquals([r.nics[0].name, r.nics[1].vm, r.nics[0].mac, r.nics[1].ip], ["shop", "shop", "02:00:00:00:00:01", "10.210.0.2"]);
+  assertEquals(r.cloudInit.hostname, undefined);
+  assertEquals(renamedSpec({ ...spec, cloudInit: { hostname: "www" } }, "web", "shop", []).cloudInit.hostname, "www");
+});
+
+Deno.test("network: rename moves a VM's lease (address and MAC kept); again is a no-op", async () => {
+  const store = new Map<string, Record<string, unknown>>([["lease-web", { network: "lan", vm: "web", ip: "10.210.0.2", mac: "02:00:00:00:00:09" }]]);
+  const ctx = {
+    globalArgs: {},
+    definition: { name: "lan-hv1" },
+    logger: { info() {} },
+    readResource: (n: string) => Promise.resolve(store.get(n) ?? null),
+    writeResource: (_s: string, n: string, d: Record<string, unknown>) => Promise.resolve(void store.set(n, d)).then(() => ({ name: n })),
+    deleteResource: (n: string) => Promise.resolve(void store.delete(n)),
+  };
+  // deno-lint-ignore no-explicit-any
+  const rename = (a: any) => network.methods.rename.execute(a, ctx as any);
+  await rename({ vm: "web", to: "shop" });
+  assertEquals([...store.keys()], ["lease-shop"]);
+  assertEquals(store.get("lease-shop"), { network: "lan", vm: "shop", ip: "10.210.0.2", mac: "02:00:00:00:00:09" });
+  await rename({ vm: "web", to: "shop" });
+  await assertRejects(() => rename({ vm: "nope", to: "other" }), Error, "nope has no lease");
+});
+
+Deno.test("host: drift between recorded and observed VM state", () => {
+  assert(!isDrift("running", "running"));
+  assert(!isDrift("paused", "running"));
+  assert(isDrift("running", "failed"));
+  assert(isDrift("running", "absent"));
+  assert(!isDrift("stopped", "stopped"));
+  assert(!isDrift("created", "stopped"));
+  assert(isDrift("stopped", "running"));
+  assert(isDrift("created", "absent"));
+  assert(!isDrift("absent", "absent"));
+});
+
+Deno.test("host: health issues", () => {
+  const vmx = { chVersion: "v52.0", restartRequired: false, disks: [] as string[] };
+  const base = {
+    hostname: "h",
+    kernel: "k",
+    arch: "x86_64",
+    cpus: 4,
+    memoryBytes: 1,
+    memoryAvailableBytes: 1,
+    dataDir: "/var/lib/nox",
+    storageDir: "/var/lib/nox",
+    settings: {
+      storageDir: "/var/lib/nox",
+      cloudHypervisorVersion: "v52.0",
+      firmwareTag: "ch-97eeb7b09",
+      overcommit: { cpu: 1, memory: 1 },
+      updatedAt: null,
+    },
+    storage: { fsType: "ext2/ext3", totalBytes: 100 * 2 ** 30, freeBytes: 50 * 2 ** 30, reflink: false },
+    tools: {},
+    missingTools: [],
+    capabilities: {
+      kvm: true,
+      cloudHypervisor: { version: "52.0", binary: "/b", firmwarePath: "/f", firmware: true, usable: true },
+    },
+    components: {
+      cloudHypervisor: { selected: "v52.0", latest: "v54.0", installed: ["v52.0"], updateAvailable: true },
+      firmware: { selected: "ch-97eeb7b09", latest: "ch-97eeb7b09", installed: ["ch-97eeb7b09"], updateAvailable: false },
+    },
+    ready: true,
+    worker: "h",
+    vms: [],
+    orphans: [],
+    committed: { vcpus: 0, memoryMb: 0 },
+    capacity: { vcpus: 4, memoryMb: 8192 },
+    syncedAt: "",
+  };
+  assertEquals(healthIssues(base), []);
+  const over = healthIssues({ ...base, committed: { vcpus: 6, memoryMb: 4096 }, settings: { ...base.settings, overcommit: { cpu: 1, memory: 1 } } });
+  assertEquals(over, ["over its CPU allocation: 6 vCPUs committed, 4 allowed (1× 4 cores)"]);
+  const bad = healthIssues({
+    ...base,
+    storage: { ...base.storage, freeBytes: 5 * 2 ** 30 },
+    vms: [
+      { name: "a", type: "t", state: "running", observedState: "failed", drift: true, vcpus: 1, memoryMb: 1, keys: null, ...vmx },
+      {
+        name: "c",
+        type: "t",
+        state: "running",
+        observedState: "running",
+        drift: false,
+        vcpus: 1,
+        memoryMb: 1,
+        keys: { status: "error", lastError: "ssh exited 255" },
+        ...vmx,
+      },
+      {
+        name: "d",
+        type: "t",
+        state: "stopped",
+        observedState: "stopped",
+        drift: false,
+        vcpus: 1,
+        memoryMb: 1,
+        keys: { status: "pending", lastError: null },
+        ...vmx,
+      },
+    ],
+    orphans: [{ name: "b", kind: "unit" }],
+  });
+  assertEquals(bad.length, 4);
+  assert(bad[0].startsWith("low storage"));
+  assert(bad[1].includes("VM a"));
+  assertEquals(bad[2], "VM c: SSH keys not applied: ssh exited 255");
+  assert(bad[3].includes("orphaned VM unit b"));
+});
+
+Deno.test("systemd: list finds per-VM drop-ins", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/nox-vm@web-1.service.d`);
+    await Deno.mkdir(`${dir}/nox-net@lan.service.d`);
+    await Deno.writeTextFile(`${dir}/nox-vm@.service`, "");
+    assertEquals(await new SystemdSupervisor(denoRunner, dir).list(), ["web-1"]);
+    assertEquals(await new SystemdSupervisor(denoRunner, `${dir}/missing`).list(), []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("upgrade chains end at each type's version and keep valid arguments", async () => {
+  const mods = await Promise.all(["./host.ts", "./image.ts", "./network.ts", "./volume-local.ts", "./volume-strata.ts", "./cloud-hypervisor.ts", "./ssh-key.ts"].map((m) => import(m)));
+  for (const { behavior: b } of mods) {
+    const ups = b.upgrades as { toVersion: string; upgradeAttributes: (o: Record<string, unknown>) => Record<string, unknown> }[];
+    assert(ups.length > 0, `${b.type} has no upgrades`);
+    assertEquals(ups.at(-1)!.toVersion, b.version, b.type);
+    const sorted = [...ups].sort((x, y) => x.toVersion.localeCompare(y.toVersion, undefined, { numeric: true }));
+    assertEquals(ups.map((u) => u.toVersion), sorted.map((u) => u.toVersion), `${b.type} upgrades out of order`);
+  }
+  const host = mods[0].behavior;
+  const up = (host.upgrades as { upgradeAttributes: (o: Record<string, unknown>) => Record<string, unknown> }[])
+    .reduce((acc, u) => u.upgradeAttributes(acc), { worker: "hv-1", cloudHypervisorBinary: "/usr/bin/cloud-hypervisor" } as Record<string, unknown>);
+  assertEquals(up, { worker: "hv-1" });
+  host.globalArguments.parse(up);
+});
+
+Deno.test("artifacts: versions order numerically and latest is the newest pin", () => {
+  assert(compareVersions("v54.0", "v52.0") > 0);
+  assert(compareVersions("v51.10", "v51.2") > 0);
+  assertEquals(compareVersions("v52.0", "v52"), 0);
+  assertEquals(LATEST_CH_VERSION, Object.keys(CLOUD_HYPERVISOR).sort(compareVersions).at(-1));
+  assert(CLOUD_HYPERVISOR[DEFAULT_CH_VERSION], "the default stays installable");
+});
+
+Deno.test("hostconfig: storage paths are vetted", () => {
+  assertEquals(checkStorageDir("/srv/nox/"), "/srv/nox");
+  assertEquals(checkStorageDir(" /mnt/fast-ssd/vms "), "/mnt/fast-ssd/vms");
+  for (const bad of ["relative/dir", "/", "/etc", "/etc/nox", "/proc/1", "/srv/../etc", "/srv/a b", "/usr/local/vms", "/tmp"]) {
+    assertThrows(() => checkStorageDir(bad), Error, undefined, bad);
+  }
+});
+
+Deno.test("hostconfig: defaults without host.json, values from it", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const d = await readHostConfig(dir);
+    assertEquals(d, {
+      storageDir: dir,
+      cloudHypervisorVersion: DEFAULT_CH_VERSION,
+      firmwareTag: DEFAULT_FW_TAG,
+      overcommit: { cpu: 1, memory: 1 },
+      updatedAt: null,
+    });
+    await writeHostConfig(dir, { ...d, storageDir: "/srv/nox", cloudHypervisorVersion: "v54.0" });
+    const r = await readHostConfig(dir);
+    assertEquals([r.storageDir, r.cloudHypervisorVersion, r.firmwareTag], ["/srv/nox", "v54.0", DEFAULT_FW_TAG]);
+    assert(r.updatedAt);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("vm: launch plan uses the host's selected build", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/srv/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const a = await buildPlan("a", g, "a-1", "x86_64", { ch: "v52.0", fw: DEFAULT_FW_TAG });
+  const b = await buildPlan("a", g, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assertEquals(b.command[0], "/opt/nox/cloud-hypervisor/v54.0/cloud-hypervisor");
+  assertEquals([b.chVersion, b.firmwareTag], ["v54.0", DEFAULT_FW_TAG]);
+  assert(a.hash !== b.hash, "a new build changes the config hash, so running VMs show restart required");
+  const o = await buildPlan("a", { ...g, chBinary: "/usr/bin/cloud-hypervisor" }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assertEquals(o.chVersion, null);
+});
+
+Deno.test("vm: stop scripts press ACPI, flush disks, and stay out of the config hash", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/srv/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const a = await buildPlan("a", g, "a-1", "x86_64", sel);
+  assertEquals([a.launch.apiSocket, a.launch.stopTimeoutSeconds, a.launch.disks], ["/var/lib/nox/vms/a/api.sock", 60, ["/srv/nox/volumes/a-root.raw"]]);
+  const b = await buildPlan("a", { ...g, stopTimeoutSeconds: 120 }, "a-1", "x86_64", sel);
+  assertEquals(a.hash, b.hash, "changing how stops work doesn't make running VMs restart");
+  const unit = renderDropIn({ name: "a", workDir: "/w", command: ["x"], launch: a.launch, autostart: true, stopTimeoutSeconds: 75 }, "/h");
+  assert(unit.includes("ExecStop=/h vm stop /w/launch.json\nExecStopPost=/h vm poststop /w/launch.json\nExecStopPost=/h vm afterstop /w/launch.json\nTimeoutStopSec=75"));
+});
+
+Deno.test("vm: every VM gets a vsock device and the nox-agent install, without the binary in user-data", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const p = await buildPlan("a", g, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  const cmd = p.command.join(" ");
+  assert(cmd.includes("--vsock cid=3,socket=/var/lib/nox/vms/a/vsock.sock"));
+  assertEquals(p.launch.vsockSocket, "/var/lib/nox/vms/a/vsock.sock", "nox-host clears a stale socket");
+  const ud = renderUserData(p.cloudInit);
+  assert(ud.includes("exec /usr/local/bin/nox-agent install"), "the agent sets up its own service");
+  const { NOX_AGENT_SETUP } = await import("./_lib/cloudinit.ts");
+  assert(!NOX_AGENT_SETUP.includes("systemctl") && !NOX_AGENT_SETUP.includes("rc-update"), "no service setup in the snippet");
+  assert(ud.length < 8000, "the binary is not inlined");
+});
+
+Deno.test("hostconfig: oversubscription ratios", async () => {
+  assertEquals(checkRatio("cpu", 1.5), 1.5);
+  assertEquals(checkRatio("cpu", 1.234), 1.23);
+  assertThrows(() => checkRatio("cpu", 0.2));
+  assertThrows(() => checkRatio("memory", 8));
+  assertEquals(effectiveCapacity(8, 16 * 2 ** 30, { cpu: 1.5, memory: 0.9 }), { vcpus: 12, memoryMb: 14745 });
+  const dir = await Deno.makeTempDir();
+  try {
+    // A host.json from before ratios existed reads with 1x.
+    await Deno.writeTextFile(`${dir}/host.json`, JSON.stringify({ storageDir: "/srv/nox" }));
+    assertEquals((await readHostConfig(dir)).overcommit, { cpu: 1, memory: 1 });
+    const c = await readHostConfig(dir);
+    await writeHostConfig(dir, { ...c, overcommit: { cpu: 2, memory: 1 } });
+    assertEquals((await readHostConfig(dir)).overcommit, { cpu: 2, memory: 1 });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("host: prune keeps the selection and whatever VM configs use", () => {
+  const k = inUse({ ch: "v54.0", fw: "fw-b" }, [
+    { chVersion: "v54.0", firmwareTag: "fw-b" },
+    { chVersion: "v53.0", firmwareTag: "fw-b" }, // a VM whose re-apply failed
+    {}, // config from before versions were recorded: the defaults
+    { chVersion: null, firmwareTag: null }, // override binary/firmware: pins nothing
+  ]);
+  assertEquals([...k.ch].sort(), ["v52.0", "v53.0", "v54.0"]);
+  assertEquals([...k.fw].sort(), [DEFAULT_FW_TAG, "fw-b"].sort());
+  const empty = inUse({ ch: "v54.0", fw: "fw-b" }, []);
+  assertEquals([...empty.ch], ["v54.0"]);
+});
+
+Deno.test("vm: the nox-agent install script's text isn't part of the config hash", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const a = await buildPlan("a", g, "a-1", "x86_64", sel);
+  assert(renderUserData(a.cloudInit).includes("nox-agent"), "the seed still installs the agent");
+  const b = await buildPlan("a", { ...g, cloudInit: { ...g.cloudInit, runcmd: ["echo hi"] } }, "a-1", "x86_64", sel);
+  assert(a.hash !== b.hash, "other user-data still counts");
+});
+
+Deno.test("vm: isolated NICs (e.g. on a rhizome network) carry their MTU and isolate the bridge port", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [{ bridge: "rz-lab", mac: "02:00:00:00:00:01", ip: "10.250.0.11", prefix: 16, gateway: "10.250.0.1", mtu: 1420, isolated: true }],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const p = await buildPlan("a", g, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assertEquals(p.launch.nics[0].isolated, true);
+  const nc = JSON.parse(renderNetworkConfig(p.guestNics));
+  assertEquals(nc.ethernets.eth0.mtu, 1420);
+  assertEquals(nc.ethernets.eth0.addresses, ["10.250.0.11/16"]);
+  const plain = await buildPlan("a", { ...g, nics: [{ ...g.nics[0], isolated: undefined, mtu: undefined }] }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assertEquals(plain.launch.nics[0].isolated, false, "local networks are unchanged");
+});
+
+
+Deno.test("enrollment: requested, joined, removed, kept as history", async () => {
+  const { applyEvent, hostOf } = await import("./enrollment.ts");
+  assertEquals(hostOf("enroll-hv-3"), "hv-3");
+  let e = applyEvent(null, "hv-3", { at: "t1", event: "requested", by: "alice", detail: null }, { status: "requested", requestedBy: "alice", requestedAt: "t1", expiresAt: "t2" });
+  e = applyEvent(e, "hv-3", { at: "t3", event: "joined", by: null, detail: null }, { status: "joined", joinedAt: "t3", components: { cloudHypervisor: "v54.0" } });
+  e = applyEvent(e, "hv-3", { at: "t4", event: "removed", by: "bob", detail: null }, { status: "removed", removedBy: "bob", removedAt: "t4" });
+  assertEquals([e.status, e.requestedBy, e.joinedAt, e.removedBy, e.components.cloudHypervisor], ["removed", "alice", "t3", "bob", "v54.0"]);
+  assertEquals(e.history.map((x) => x.event), ["requested", "joined", "removed"]);
+});
+
+Deno.test("network: the gateway's MAC is the same on every host with that subnet (VMs that migrate keep their ARP entry)", async () => {
+  const { gatewayMac, resolveConfig } = await import("./network.ts");
+  const a = resolveConfig("lan-hv1", { bridge: "nox0", subnet: "10.210.0.0/24", nat: true, nameservers: [], dataDir: "/var/lib/nox" });
+  const b = resolveConfig("lan-hv2", { bridge: "nox0", subnet: "10.210.0.0/24", nat: true, nameservers: [], dataDir: "/var/lib/nox" });
+  assertEquals(await gatewayMac(a), await gatewayMac(b));
+  assertEquals(JSON.parse(renderNatJson(a, await gatewayMac(a))).mac, await gatewayMac(a));
+  const other = resolveConfig("lab-hv1", { bridge: "nox1", subnet: "10.211.0.0/24", nat: true, nameservers: [], dataDir: "/var/lib/nox" });
+  assert((await gatewayMac(other)) !== (await gatewayMac(a)));
+});
+
+Deno.test("vm: units call nox-host with launch.json", async () => {
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/srv/nox/volumes/a-root.raw", readonly: false }],
+    nics: [{ bridge: "rz-x-8x0pr6c", mac: "02:00:00:00:00:01", ip: "10.251.0.2", prefix: 20, isolated: true }],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  } as unknown as Parameters<typeof buildPlan>[1];
+  const a = await buildPlan("a", g, "a-1", "x86_64", sel);
+  assertEquals(a.launch.nics.length, 1);
+  assertEquals({ ...a.launch.nics[0], tap: "" }, { tap: "", bridge: "rz-x-8x0pr6c", isolated: true });
+  assertEquals(a.launch.disks, ["/srv/nox/volumes/a-root.raw"]);
+  assertEquals(a.launch.stopTimeoutSeconds, 60);
+  const spec = { name: "a", workDir: "/w", command: a.command, launch: a.launch, autostart: true, stopTimeoutSeconds: 75 };
+  const viaHost = renderDropIn(spec, "/opt/nox/nox-host/nox-host");
+  for (const step of ["ExecStartPre=/opt/nox/nox-host/nox-host vm prestart /w/launch.json", "ExecStart=/opt/nox/nox-host/nox-host vm run /w/launch.json", "ExecStop=/opt/nox/nox-host/nox-host vm stop /w/launch.json", "ExecStopPost=/opt/nox/nox-host/nox-host vm poststop /w/launch.json", "ExecStopPost=/opt/nox/nox-host/nox-host vm afterstop /w/launch.json", "TimeoutStopSec=75"]) {
+    assert(viaHost.includes(step), step);
+  }
+  const l = JSON.parse(renderLaunch(spec));
+  assertEquals([l.version, l.name, l.command[0], l.apiSocket, l.nics[0].bridge, l.stopTimeoutSeconds], [1, "a", a.command[0], a.apiSocket, "rz-x-8x0pr6c", 60]);
+  // The hash still covers the old scripts' text (frozen), so VMs launched with them aren't marked "restart required".
+  const { legacyStepText } = await import("./cloud-hypervisor.ts");
+  const legacy = legacyStepText(a.apiSocket, a.launch.vsockSocket, a.nics, new Set([a.nics[0].tap]));
+  assert(legacy.preStart.includes(`bridge link set dev ${a.nics[0].tap} isolated on`));
+  assertEquals((await buildPlan("a", g, "a-1", "x86_64", sel)).hash, a.hash);
+});
+
+Deno.test("nox-host: hostCan reads caps; requireHost refuses a host without it (missing, phase 0, or without the area)", async () => {
+  const { hostCan, requireHost } = await import("./_lib/migrate.ts");
+  const dir = await Deno.makeTempDir();
+  const bin = `${dir}/nox-host`;
+  const fake = (caps: { code: number; stdout: string }) => ({
+    run: () => Promise.resolve({ ...caps, stderr: "" }),
+  }) as unknown as typeof denoRunner;
+  const vm = ["prestart", "run", "stop", "poststop", "afterstop"];
+  const all = fake({ code: 0, stdout: JSON.stringify({ areas: { vm } }) });
+  assertEquals(await hostCan(all, "vm", vm, bin), false, "not installed");
+  await assertRejects(() => requireHost(all, "vm", vm, bin), Error, "missing here or too old");
+  await Deno.writeTextFile(bin, "");
+  assertEquals(await hostCan(all, "vm", vm, bin), true);
+  await requireHost(all, "vm", vm, bin);
+  assertEquals(await hostCan(fake({ code: 2, stdout: "" }), "vm", vm, bin), false, "phase 0 has no caps");
+  assertEquals(await hostCan(fake({ code: 0, stdout: JSON.stringify({ areas: { net: ["up"] } }) }), "vm", vm, bin), false);
+  assertEquals(await hostCan(fake({ code: 0, stdout: "not json" }), "vm", vm, bin), false);
+  await Deno.remove(dir, { recursive: true });
+});
+
+Deno.test("network: nat.json, and the unit calls nox-host nat with it", async () => {
+  const { gatewayMac, renderNatJson } = await import("./network.ts");
+  const { renderNetDropIn } = await import("./_lib/netunit.ts");
+  const c = resolveConfig("lan-hv1", netGlobals);
+  const mac = await gatewayMac(c);
+  const j = JSON.parse(renderNatJson(c, mac));
+  assertEquals(j, {
+    version: 1,
+    name: "lan-hv1",
+    bridge: "nox0",
+    mac,
+    address: "10.210.0.1/24",
+    nat: true,
+    nftFile: "/var/lib/nox/networks/lan-hv1/nat.nft",
+    nftTable: "nox_lan_hv1",
+  });
+  assert(renderNft(c).includes(`table ip ${j.nftTable} {`));
+  const viaHost = renderNetDropIn(c.dir, "/opt/nox/nox-host/nox-host");
+  assert(viaHost.includes("ExecStart=/opt/nox/nox-host/nox-host nat up /var/lib/nox/networks/lan-hv1/nat.json"));
+  assert(viaHost.includes("ExecStop=/opt/nox/nox-host/nox-host nat down /var/lib/nox/networks/lan-hv1/nat.json"));
+});
+
+Deno.test("host: units still on the old scripts are listed", async () => {
+  const { unitsOnScripts } = await import("./host.ts");
+  const dir = await Deno.makeTempDir();
+  const w = async (p: string, t: string) => {
+    await Deno.mkdir(`${dir}/${p}`.replace(/\/[^/]+$/, ""), { recursive: true });
+    await Deno.writeTextFile(`${dir}/${p}`, t);
+  };
+  await w("nox-vm@old.service.d/10-launch.conf", "[Service]\nExecStart=/var/lib/nox/vms/old/run.sh\n");
+  await w("nox-vm@new.service.d/10-launch.conf", "[Service]\nExecStart=/opt/nox/nox-host/nox-host vm run /var/lib/nox/vms/new/launch.json\n");
+  await w("nox-net@lan-a.service.d/10-scripts.conf", "[Service]\nExecStart=/var/lib/nox/networks/lan-a/up.sh\n");
+  await w("nox-net@lan-b.service.d/10-scripts.conf", "[Service]\nExecStart=/opt/nox/nox-host/nox-host nat up /x/nat.json\n");
+  await w("rhizome-lab.service", "[Service]\nExecStart=/var/lib/rhizome/lab/up.sh\n");
+  await w("rhizome-apps.service", "[Service]\nExecStart=/opt/nox/nox-host/nox-host net up /x/network.json\n");
+  await w("rhizome-lab-dns.service", "[Service]\nExecStart=/usr/sbin/dnsmasq\n");
+  assertEquals(await unitsOnScripts(dir), ["nox-net@lan-a.service", "nox-vm@old.service", "rhizome-lab.service"]);
+  assertEquals(await unitsOnScripts(`${dir}/missing`), []);
+  await Deno.remove(dir, { recursive: true });
+});
+
+Deno.test("vm: attached volumes are disks by their serial, outside the boot disks, and change the config hash", async () => {
+  const g = {
+    vcpus: 1,
+    memoryMb: 512,
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw", readonly: false }],
+    nics: [],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd" as const,
+    dataDir: "/var/lib/nox",
+  };
+  const sel = { ch: "v54.0", fw: DEFAULT_FW_TAG };
+  const none = await buildPlan("a", g, "a-1", "x86_64", sel);
+  const one = await buildPlan("a", g, "a-1", "x86_64", sel, [{ name: "db", path: "/dev/ublkb1", serial: "nv-db" }]);
+  assert(one.command.includes("path=/dev/ublkb1,id=nv-db,image_type=raw,serial=nv-db"));
+  assertEquals(one.disks.length, 1, "volumes aren't boot disks");
+  assertEquals(one.launch.disks, ["/var/lib/nox/volumes/a-root.raw"]);
+  assertEquals(one.volumes.length, 1);
+  assert(none.hash !== one.hash);
+});

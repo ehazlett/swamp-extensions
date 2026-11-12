@@ -1,0 +1,61 @@
+id: ddc3dc93-f0f4-4d89-936d-ab4002da85d0
+name: host-upgrade
+description: >-
+  Upgrade one hypervisor host to the newest cloud-hypervisor and firmware nox
+  has pinned (installed next to the current ones, checksums verified) and any
+  missing OS packages, then re-apply each of its VMs' configs with the new
+  build. Running VMs keep running and switch on their next restart (they show
+  "restart required"); stopped VMs use it on their next start. Finally,
+  versions nothing on the host uses any more are removed.
+tags:
+  domain: host
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host:
+      type: string
+      description: Worker name of the host
+target: ${{ inputs.host }}
+affinity: true
+writes: true
+jobs:
+  - name: upgrade
+    steps:
+      - name: host
+        description: Install and select the newest pinned components
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: upgrade
+  - name: vms
+    description: Re-apply each VM on the host with the new build
+    dependsOn:
+      - job: upgrade
+        condition: { type: succeeded }
+    steps:
+      - name: reapply-${{ self.vm.attributes.name }}
+        description: Rewrite the VM's launch config (keeps its size and disks)
+        forEach:
+          item: vm
+          in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ self.vm.attributes.name }}
+          methodName: reapply
+  - name: prune
+    description: Remove cloud-hypervisor/firmware versions no VM config on the host uses
+    dependsOn:
+      - job: vms
+        condition: { type: completed }
+    steps:
+      - name: prune
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: prune
+version: 1

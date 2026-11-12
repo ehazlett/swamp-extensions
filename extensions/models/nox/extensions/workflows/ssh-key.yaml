@@ -1,0 +1,73 @@
+id: 3f9d2c71-8a4e-4b6f-b2d5-6c1e0a9f7d42
+name: ssh-key
+description: >-
+  Save, share/unshare or delete one key in the SSH key library (public keys
+  only; generated private keys are never sent here). Runs on the serve, no
+  host needed.
+tags:
+  domain: keys
+inputs:
+  type: object
+  required: [id, action, by]
+  properties:
+    id:
+      type: string
+      description: Key id (the behavior name, sshkey-<id>)
+    action:
+      type: string
+      enum: [save, share, delete]
+    by:
+      type: string
+      description: User making the change
+    name:
+      type: string
+      default: ""
+    owner:
+      type: string
+      default: ""
+    shared:
+      type: boolean
+      default: false
+    publicKey:
+      type: string
+      default: ""
+    generated:
+      type: boolean
+      default: false
+jobs:
+  - name: key
+    steps:
+      - name: save
+        guard: ${{ inputs.action != "save" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/ssh-key"
+          behaviorName: ${{ inputs.id }}
+          methodName: save
+          inputs:
+            name: ${{ inputs.name }}
+            owner: ${{ inputs.owner }}
+            shared: ${{ inputs.shared }}
+            publicKey: ${{ inputs.publicKey }}
+            generated: ${{ inputs.generated }}
+            by: ${{ inputs.by }}
+      - name: share
+        guard: ${{ inputs.action != "share" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/ssh-key"
+          behaviorName: ${{ inputs.id }}
+          methodName: share
+          inputs:
+            shared: ${{ inputs.shared }}
+            by: ${{ inputs.by }}
+      - name: delete
+        guard: ${{ inputs.action != "delete" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/ssh-key"
+          behaviorName: ${{ inputs.id }}
+          methodName: delete
+          inputs:
+            by: ${{ inputs.by }}
+version: 1

@@ -1,0 +1,27 @@
+id: 4ba3ede9-0330-45c7-92aa-89fe6c77dbb6
+name: gateway-domain-remove
+description: >-
+  Remove a managed domain. Refused while a route has a host under it. Its
+  wildcard certificate's data and its DNS provider secrets are kept until
+  deleted by hand.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [name]
+  properties:
+    name: { type: string, description: The domain }
+writes: true
+jobs:
+  - name: domain
+    steps:
+      - name: remove
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-domains"
+          behaviorName: gateway-domains
+          methodName: remove
+          inputs:
+            name: ${{ inputs.name }}
+            routes: '${{ data.latest("gateway-routes", "routes") != null ? data.latest("gateway-routes", "routes").attributes.routes.map(r, {"name": r.name, "hosts": r.hosts}) : [] }}'
+version: 1

@@ -1,0 +1,65 @@
+id: 251b1c88-1038-4d81-a28d-b8c5258e726c
+name: volume-clone
+description: >-
+  Make a new durable volume from a snapshot of another (no data is copied; the
+  new one doesn't depend on the snapshot afterwards). It isn't on any host
+  until it's attached.
+tags:
+  domain: volume
+inputs:
+  type: object
+  required: [name, provider, snapshot, to]
+  properties:
+    name: { type: string, description: "The volume's name" }
+    provider: { type: string, enum: [strata], description: The volume's provider }
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
+    snapshot: { type: string, description: The snapshot's id }
+    to: { type: string, description: "The new volume's name" }
+writes: true
+vaults: [nox-providers]
+jobs:
+  - name: clone
+    steps:
+      - name: clone
+        description: The new volume in the provider, from the snapshot
+        guard: '${{ inputs.provider != "strata" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + inputs.name }}
+          methodName: clone
+          globalArgs:
+            volume: ${{ inputs.name }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+          inputs:
+            snapshot: ${{ inputs.snapshot }}
+            name: ${{ inputs.to }}
+      - name: adopt
+        description: The new volume's own record (it adopts the clone)
+        dependsOn:
+          - step: clone
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + inputs.to }}
+          methodName: create
+          globalArgs:
+            volume: ${{ inputs.to }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+version: 1

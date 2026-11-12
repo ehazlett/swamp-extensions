@@ -1,0 +1,33 @@
+id: 561957e4-40c2-41da-a82e-d403ecbff40b
+name: gateway-status
+description: >-
+  Record every edge's state (or one's), every 5 minutes: running or not, the
+  config it serves, each route's connections and last error, and certificate
+  expiry. An offline edge fails only its own step.
+tags:
+  domain: gateway
+trigger:
+  schedule: "*/5 * * * *"
+inputs:
+  type: object
+  properties:
+    host: { type: string, default: "", description: Only this edge (a worker name); empty for every installed edge }
+writes: true
+jobs:
+  - name: status
+    steps:
+      - name: status-${{ self.w }}
+        forEach:
+          item: w
+          in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/nox/gateway" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
+        target: ${{ self.w }}
+        queueTimeout: 60
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway"
+          behaviorName: ${{ "gateway-" + self.w }}
+          methodName: status
+          globalArgs:
+            worker: ${{ self.w }}
+version: 1

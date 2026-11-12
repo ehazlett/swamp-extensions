@@ -1,0 +1,148 @@
+id: d97c96ea-6e95-4fc2-88d8-88a574948339
+name: lb-create
+description: >-
+  Create a load balancer: record its spec, create its VM (lb-<name>, Alpine,
+  1 vCPU, 256 MiB) on the network, add its rules (edge → LB, LB → pools), send
+  it nox-gateway and its config, then route its hostnames to it on the edges.
+tags:
+  domain: lb
+inputs:
+  type: object
+  required: [name, network, host, pools, routes, imageUrls]
+  properties:
+    name: { type: string, description: "LB name (its VM is lb-<name>, its edge route lb-<name>)" }
+    network: { type: string, description: The rhizome network it serves }
+    hostnames: { type: array, items: { type: string }, default: [], description: Hostnames the edge routes to it }
+    pools: { type: array, items: { type: object }, description: "[{name, select (tag or vm:<name>), port, check: {path, intervalSeconds, timeoutSeconds, rise, fall}}]" }
+    routes: { type: array, items: { type: object }, description: "[{name, path, pool, hosts?}]" }
+    listeners: { type: array, items: { type: object }, default: [], description: "TCP/UDP listeners: [{name, protocol, port, pool, publish, publicPort, proxyProtocol, idleSeconds}]" }
+    certificate: { type: string, default: "", description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the nox CA" }
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "The network's whole rule list with the LB's (edge → LB, LB → pools): [{network, rules}]"
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on the network first: [{network, host}]"
+    host: { type: string, description: The host to run the LB VM on }
+    skipRoute: { type: boolean, default: false, description: "Don't route its hostnames (lb-rename moves the old LB's route to it instead)" }
+    vcpus: { type: integer, default: 1 }
+    memoryMb: { type: integer, default: 256 }
+    diskGb: { type: integer, default: 1 }
+    imageUrls:
+      type: object
+      description: The Alpine image URL per architecture (nox-ui's catalog)
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+writes: true
+vaults: [nox-gateway, nox-vm-keys]
+jobs:
+  - name: spec
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/load-balancer"
+          behaviorName: ${{ "loadbalancer-" + inputs.name }}
+          methodName: set
+          inputs:
+            spec: '${{ {"name": inputs.name, "network": inputs.network, "vm": "lb-" + inputs.name, "hostnames": inputs.hostnames, "pools": inputs.pools, "routes": inputs.routes, "listeners": inputs.listeners} }}'
+  - name: vm
+    dependsOn:
+      - job: spec
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: create-vm
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+            host: ${{ inputs.host }}
+            vcpus: ${{ inputs.vcpus }}
+            memoryMb: ${{ inputs.memoryMb }}
+            diskGb: ${{ inputs.diskGb }}
+            image: alpine-3-23
+            imageUrls: ${{ inputs.imageUrls }}
+            loginUser: alpine
+            overlay: ${{ inputs.network }}
+            tags: ["lb"]
+  - name: rules
+    dependsOn:
+      - job: vm
+        condition: { type: succeeded }
+    steps:
+      - name: rules-${{ self.r.network }}
+        description: The LB's rules (edge → LB, LB → its pools)
+        forEach:
+          item: r
+          in: ${{ inputs.networkRules }}
+        task:
+          type: workflow
+          workflowIdOrName: network-rules
+          inputs:
+            network: ${{ self.r.network }}
+            rules: ${{ self.r.rules }}
+  - name: apply
+    dependsOn:
+      - job: rules
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: apply
+        description: Send nox-gateway and the config to the LB VM (on its host)
+        task:
+          type: workflow
+          workflowIdOrName: lb-apply
+          inputs:
+            name: ${{ inputs.name }}
+            bootSeconds: 240
+            failOnError: true
+  - name: ports
+    description: The edges' published ports for its TCP/UDP listeners (skipped when it has none, now or before)
+    dependsOn:
+      - job: apply
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        guard: '${{ inputs.skipRoute == true || (size(inputs.listeners.filter(l, l.publish == true)) == 0 && size(data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).filter(p, p.lb == inputs.name)) == 0) }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorName: gateway-routes
+          methodName: ports
+          inputs:
+            lb: ${{ inputs.name }}
+            address: '${{ data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.name).?attributes.?ip.orValue("") }}'
+            listeners: ${{ inputs.listeners }}
+      - name: apply
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: gateway-apply
+          inputs:
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+  - name: route
+    dependsOn:
+      - job: ports
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: route
+        description: The edge route for the LB's hostnames (skipped when it has none)
+        guard: ${{ size(inputs.hostnames) == 0 || inputs.skipRoute == true }}
+        task:
+          type: workflow
+          workflowIdOrName: gateway-route
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+            hosts: ${{ inputs.hostnames }}
+            kind: http
+            upstream: ${{ "http://" + data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.name).attributes.ip + ":80" }}
+            certificate: ${{ inputs.certificate }}
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+version: 1

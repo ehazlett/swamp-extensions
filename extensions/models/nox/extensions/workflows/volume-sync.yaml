@@ -1,0 +1,39 @@
+id: 8233f2a2-1a4d-4aff-bbd1-5524176e04ca
+name: volume-sync
+description: >-
+  Refresh a durable volume's record from its provider.
+tags:
+  domain: volume
+inputs:
+  type: object
+  required: [name, provider]
+  properties:
+    name: { type: string, description: "The volume's name (lowercase, digits, '-')" }
+    provider: { type: string, enum: [strata], description: The volume's provider }
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
+writes: true
+vaults: [nox-providers]
+jobs:
+  - name: sync
+    steps:
+      - name: strata
+        description: The volume in its Strata console
+        guard: '${{ inputs.provider != "strata" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorName: ${{ "vol-" + inputs.name }}
+          methodName: sync
+          globalArgs:
+            volume: ${{ inputs.name }}
+            url: ${{ inputs.strata.url }}
+            token: ${{ vault.get("nox-providers", "strata-token") }}
+            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
+            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
+            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
+            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+version: 1

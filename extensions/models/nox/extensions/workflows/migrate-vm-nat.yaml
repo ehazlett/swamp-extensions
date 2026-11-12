@@ -1,0 +1,189 @@
+id: 1fb6b98e-6c43-4c9a-8b2f-5d2d3bf95940
+name: migrate-vm-nat
+description: >-
+  Live-migrate a running VM on its host's local NAT network to another host.
+  It keeps running (memory, disks and processes move with it, no reboot), but
+  its network connections reset: it gets a lease on the target's local network,
+  with the same address when it's free there, and otherwise a new one that the
+  guest's nox-agent moves it to. On any failure before the hand-over it keeps
+  running where it was. VMs on a rhizome network keep their connections; use
+  migrate-vm for those.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, from, to, natNetwork]
+  properties:
+    name: { type: string, description: VM name }
+    from: { type: string, description: Worker the VM runs on now }
+    to: { type: string, description: Worker to move it to }
+    natNetwork:
+      type: string
+      description: The local network's name, without the host (e.g. lan for lan-<host>)
+    downtimeMs: { type: integer, default: 300 }
+writes: true
+jobs:
+  - name: move
+    steps:
+      - name: export
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateExport
+      - name: network
+        description: The target's local network, made like the source's when it has none (an existing one is used as it is)
+        dependsOn:
+          - step: export
+            condition: { type: succeeded }
+        guard: ${{ data.latest(inputs.natNetwork + "-" + inputs.to, "network") != null }}
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: ensure
+          globalArgs:
+            bridge: ${{ data.latest(inputs.natNetwork + "-" + inputs.from, "network").attributes.bridge }}
+            subnet: ${{ data.latest(inputs.natNetwork + "-" + inputs.from, "network").attributes.subnet }}
+      - name: lease
+        description: A lease there with the VM's MAC, and its address when it's free
+        dependsOn:
+          - step: network
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: allocate
+          inputs:
+            vm: ${{ inputs.name }}
+            preferIp: ${{ data.latest(inputs.name, "vm").attributes.nics[0].ip }}
+            mac: ${{ data.latest(inputs.name, "vm").attributes.nics[0].mac }}
+      - name: incoming
+        dependsOn:
+          - step: lease
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateIn
+          inputs:
+            export: ${{ steps.export.outputs.export }}
+            worker: ${{ inputs.to }}
+            # The address hosts already reach this one on (a rhizome member endpoint) when it has one;
+            # otherwise migrateIn uses its address on its route to the source.
+            endpoint: '${{ size(data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
+            nics:
+              - ${{ steps.lease.outputs }}
+      - name: send
+        dependsOn:
+          - step: incoming
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateOut
+          inputs:
+            address: ${{ steps.incoming.outputs.address }}
+            fingerprint: ${{ steps.incoming.outputs.fingerprint }}
+            token: ${{ steps.incoming.outputs.token }}
+            downtimeMs: ${{ inputs.downtimeMs }}
+      - name: finish
+        dependsOn:
+          - step: send
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateFinish
+      - name: setip
+        description: When the address changed, the guest moves to the new one (nox-agent)
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateSetIp
+      - name: release
+        description: The VM's lease on the source's local network
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.from }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: cleanup
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateCleanup
+          inputs:
+            to: ${{ inputs.to }}
+      - name: abort-incoming
+        dependsOn:
+          - step: incoming
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: abort-send
+        dependsOn:
+          - step: send
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: unlease-incoming
+        description: Give back the target's lease (the VM stays where it was)
+        dependsOn:
+          - step: incoming
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: unlease-send
+        dependsOn:
+          - step: send
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+version: 1

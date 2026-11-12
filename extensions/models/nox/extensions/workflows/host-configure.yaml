@@ -1,0 +1,46 @@
+id: 824025a6-eb7f-4be8-9ae1-4511a5910876
+name: host-configure
+description: >-
+  Change one hypervisor host's settings: where new VM disks and base images go
+  (the directory is created and checked first; existing VMs keep their disks
+  where they are) and its CPU/memory oversubscription ratios, which set how
+  much VMs may be given relative to the hardware. Inputs left empty (or 0)
+  stay as they are.
+tags:
+  domain: host
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host:
+      type: string
+      description: Worker name of the host
+    storageDir:
+      type: string
+      default: ""
+      description: Absolute path; disks go in <path>/volumes, base images in <path>/images
+    cpuOvercommit:
+      type: number
+      default: 0
+      description: vCPUs per physical core VMs may be given (e.g. 1.5); 0 = unchanged
+    memoryOvercommit:
+      type: number
+      default: 0
+      description: Guest memory per byte of host memory (e.g. 1, or 0.9 for host headroom); 0 = unchanged
+target: ${{ inputs.host }}
+affinity: true
+writes: true
+jobs:
+  - name: configure
+    steps:
+      - name: settings
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: configure
+          inputs:
+            storageDir: ${{ inputs.storageDir }}
+            cpuOvercommit: ${{ inputs.cpuOvercommit }}
+            memoryOvercommit: ${{ inputs.memoryOvercommit }}
+version: 1

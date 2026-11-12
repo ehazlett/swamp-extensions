@@ -1,0 +1,29 @@
+id: f415e295-0194-4ab1-b3dd-33946b291626
+name: host-connect
+description: >-
+  Record that a user started connecting a new host from the nox UI (Hosts →
+  Connect). The UI mints the host's one-use enrollment token itself; this keeps
+  who asked and when in the host's enrollment record.
+tags:
+  domain: host
+inputs:
+  type: object
+  required: [host, by, expiresAt]
+  properties:
+    host: { type: string, description: Worker name of the new host }
+    by: { type: string, description: The nox-ui user }
+    expiresAt: { type: string, description: When the Connect link expires }
+writes: true
+jobs:
+  - name: record
+    steps:
+      - name: request
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/enrollment"
+          behaviorName: ${{ "enroll-" + inputs.host }}
+          methodName: request
+          inputs:
+            by: ${{ inputs.by }}
+            expiresAt: ${{ inputs.expiresAt }}
+version: 1

@@ -1,0 +1,80 @@
+id: 7c1f4e2a-5b8d-4f3e-9a61-2d0c8e4b7f15
+name: vm-keys
+description: >-
+  Add or remove a labelled SSH public key on a VM's default user, or re-sync
+  its keys. The host logs into the guest with the VM's console key (from the
+  nox-vm-keys vault) and rewrites nox's section of authorized_keys. A stopped
+  VM records the change and gets it on the next key sync after it starts.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, host, action]
+  properties:
+    name:
+      type: string
+      description: VM name
+    host:
+      type: string
+      description: Worker name of the host the VM runs on (the VM's `worker` data)
+    action:
+      type: string
+      enum: [add, remove, sync]
+    label:
+      type: string
+      default: ""
+      description: For add, the key's label (becomes its comment in the guest)
+    publicKey:
+      type: string
+      default: ""
+      description: For add, one OpenSSH public key line
+    key:
+      type: string
+      default: ""
+      description: For remove, the label or SHA256 fingerprint of the key
+    addedBy:
+      type: string
+      default: ""
+      description: For add, who asked (recorded with the key)
+target: ${{ inputs.host }}
+affinity: true
+writes: true
+jobs:
+  - name: keys
+    steps:
+      - name: add
+        description: Record the key and write it to the guest
+        guard: ${{ inputs.action != "add" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: addKey
+          inputs:
+            label: ${{ inputs.label }}
+            publicKey: ${{ inputs.publicKey }}
+            addedBy: '${{ inputs.addedBy == "" ? null : inputs.addedBy }}'
+            consoleKey: ${{ data.latest(inputs.name, "consoleKey").attributes.privateKey }}
+      - name: remove
+        description: Drop the key from the record and from the guest
+        guard: ${{ inputs.action != "remove" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: removeKey
+          inputs:
+            key: ${{ inputs.key }}
+            consoleKey: ${{ data.latest(inputs.name, "consoleKey").attributes.privateKey }}
+      - name: sync
+        description: Check the guest now and put nox's section back if it differs
+        guard: ${{ inputs.action != "sync" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: syncKeys
+          inputs:
+            maxAgeMinutes: 0
+            consoleKey: ${{ data.latest(inputs.name, "consoleKey").attributes.privateKey }}
+version: 1

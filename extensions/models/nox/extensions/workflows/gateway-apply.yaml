@@ -1,0 +1,81 @@
+id: 7e81f7d5-48f5-474e-834a-0a636acbf601
+name: gateway-apply
+description: >-
+  Push the gateway route table and the certificates its routes use (the nox CA's and managed domains' ACME wildcards) to every
+  edge (or one), each of which checks the config and reloads in place. An
+  edge that refuses the config keeps serving its old one.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  properties:
+    host: { type: string, default: "", description: Only this edge (a worker name); empty for every installed edge }
+    edgeNetworks:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      description: "Edges to give an address on a rhizome network first (a route's upstream is on it): [{network, host}]"
+    networkRules:
+      type: array
+      default: []
+      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      description: "Rhizome networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: edges
+    steps:
+      - name: edge-${{ self.e.host }}-${{ self.e.network }}
+        description: The edge joins an upstream's rhizome network with an edge address
+        forEach:
+          item: e
+          in: ${{ inputs.edgeNetworks }}
+        task:
+          type: workflow
+          workflowIdOrName: network-edge
+          inputs:
+            network: ${{ self.e.network }}
+            host: ${{ self.e.host }}
+  - name: rules
+    dependsOn:
+      - job: edges
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: rules-${{ self.r.network }}
+        description: Let the edges reach the upstreams (edge → each on its port)
+        forEach:
+          item: r
+          in: ${{ inputs.networkRules }}
+        task:
+          type: workflow
+          workflowIdOrName: network-rules
+          inputs:
+            network: ${{ self.r.network }}
+            rules: ${{ self.r.rules }}
+  - name: apply
+    dependsOn:
+      - job: rules
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: apply-${{ self.w }}
+        forEach:
+          item: w
+          in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/nox/gateway" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
+        target: ${{ self.w }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/nox/gateway"
+          behaviorName: ${{ "gateway-" + self.w }}
+          methodName: apply
+          globalArgs:
+            worker: ${{ self.w }}
+          inputs:
+            routes: '${{ data.latest("gateway-routes", "routes") != null ? data.latest("gateway-routes", "routes").attributes.routes : [] }}'
+            certificates: '${{ data.query(''modelType == "@ehazlett/nox/certificate" && name == "certificate"'').map(c, {"name": c.attributes.name, "chain": c.attributes.chain, "key": c.attributes.key}) + data.query(''modelType == "@zts/lego-certificate" && name == "certificate"'').map(c, {"name": c.modelName, "chain": c.attributes.certificatePem + c.attributes.chainPem, "key": c.attributes.privateKeyPem}) + data.query(''modelType == "@ehazlett/nox/acme-certificate" && name == "certificate"'').map(c, {"name": c.attributes.name, "chain": c.attributes.chain, "key": c.attributes.key}) }}'
+            acmeHttp01: '${{ data.latest("gateway-domains", "domains").?attributes.?custom.?http01.orValue("") }}'
+            ssh: '${{ data.latest("gateway-routes", "ssh").?attributes.orValue(null) }}'
+            sshHostKey: '${{ data.latest("gateway-routes", "sshHostKey").?attributes.?privateKey.orValue("") }}'
+            ports: '${{ data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]) }}'
+version: 1
