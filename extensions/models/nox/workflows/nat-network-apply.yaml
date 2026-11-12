@@ -22,7 +22,7 @@ jobs:
       - name: ensure
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/network"
+          behaviorType: "@ehazlett/vm/network"
           behaviorName: ${{ inputs.network + "-" + inputs.host }}
           methodName: ensure
           globalArgs:

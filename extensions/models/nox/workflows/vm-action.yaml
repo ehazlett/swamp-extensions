@@ -47,7 +47,7 @@ jobs:
           in: '${{ inputs.action == "start" ? inputs.volumes : [] }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + self.v }}
           methodName: attach
           globalArgs:
@@ -77,7 +77,7 @@ jobs:
         guard: '${{ inputs.action != "start" || size(inputs.volumes) == 0 }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: mapVolumes
           inputs:
@@ -92,7 +92,7 @@ jobs:
             condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: start
       - name: stop
@@ -100,7 +100,7 @@ jobs:
         guard: ${{ inputs.action != "stop" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: stop
           inputs:
@@ -114,7 +114,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: unmapVolumes
       - name: restart
@@ -122,7 +122,7 @@ jobs:
         guard: ${{ inputs.action != "restart" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: restart
           inputs:
@@ -133,7 +133,7 @@ jobs:
         guard: ${{ inputs.action != "reboot" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: reboot
           inputs:
@@ -143,7 +143,7 @@ jobs:
         guard: ${{ inputs.action != "pause" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: pause
       - name: resume
@@ -151,7 +151,7 @@ jobs:
         guard: ${{ inputs.action != "resume" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: resume
       - name: console
@@ -159,7 +159,7 @@ jobs:
         guard: ${{ inputs.action != "console" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: console
           inputs:
@@ -169,7 +169,7 @@ jobs:
         guard: ${{ inputs.action != "sync" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: sync
   - name: volumes-stop
@@ -185,7 +185,7 @@ jobs:
           in: '${{ inputs.action == "stop" ? inputs.volumes : [] }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + self.v }}
           methodName: stop
           globalArgs:

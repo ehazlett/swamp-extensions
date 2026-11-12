@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/volume/strata` — a durable volume in a Strata console: its
+ * `@ehazlett/volume/strata` — a durable volume in a Strata console: its
  * own lifecycle, attachable to a VM on any host that is a Strata node (and
  * movable between them). Follows the volume contract in
  * `_lib/volumeprovider.ts`. One behavior per volume, named `vol-<volume>`;
@@ -11,6 +11,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { ResourceName } from "./_lib/paths.ts";
 import { type DurableVolume, DurableVolumeSchema, type ProviderCapabilities, volumeSerial } from "./_lib/volumeprovider.ts";
 import { type Fetch, type NodeAttachment, type NodeOperation, noxLabels, StrataConsole, StrataError, strataName, type StrataSnapshot, type StrataVolume } from "./_lib/strata.ts";
@@ -230,8 +231,8 @@ function snapList(s: StrataSnapshot[]): { id: string; name: string; state: strin
 
 /** Strata volume behavior definition. */
 export const behavior = {
-  type: "@ehazlett/nox/volume/strata",
-  version: "2026.11.10.2",
+  type: "@ehazlett/volume/strata",
+  version: "2026.11.12.1",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
@@ -268,6 +269,11 @@ export const behavior = {
       description: "rename: the VM it's attached to has a new name (record only); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/volume/strata; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -279,6 +285,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     create: {
       description: "Create the console volume at sizeGb (no node is involved until its first attach). Adopts one already labelled for this volume.",
       arguments: z.object({}),

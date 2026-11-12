@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/gateway-routes` (behavior `gateway-routes`): the route table
+ * `@ehazlett/gateway/routes` (behavior `gateway-routes`): the route table
  * every edge serves — hostnames and where they go — and the published TCP/UDP
  * ports, each relayed to a load balancer's listener. Pure data, so its methods
  * run on serve; `gateway-apply` pushes it to the edges.
@@ -7,6 +7,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { GATEWAY_VAULT, type GatewayRoute, RouteSchema, SshConfigSchema } from "./_lib/gateway.ts";
 import { generateSshKeypair } from "./_lib/sshkey.ts";
 import { type EdgePort, EdgePortSchema, LbName, ListenerSpecSchema, publishedPorts } from "./_lib/lb.ts";
@@ -103,8 +104,8 @@ const RenameArgs = z.object({
 });
 
 export const behavior = {
-  type: "@ehazlett/nox/gateway-routes",
-  version: "2026.11.08.1",
+  type: "@ehazlett/gateway/routes",
+  version: "2026.11.12.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "Routes may have a parent (custom hostnames)", upgradeAttributes: (old: Record<string, unknown>) => old },
@@ -112,6 +113,11 @@ export const behavior = {
     { toVersion: "2026.11.06.3", description: "ssh method: the edges' SSH jump host (users, VMs, a shared host key)", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.07.1", description: "ports method and resource: published TCP/UDP ports relayed to load balancers", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.08.1", description: "The public port pool is 28000-32678 (was 28000-29999); arguments and data otherwise unchanged", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/gateway-routes; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -142,6 +148,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     ports: {
       description: "Set one load balancer's published TCP/UDP ports (replacing its old ones); gateway-apply pushes them to the edges",
       arguments: PortsArgs,

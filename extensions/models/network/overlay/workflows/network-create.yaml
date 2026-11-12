@@ -46,12 +46,12 @@ jobs:
       - name: port-${{ self.m.attributes.worker }}
         forEach:
           item: m
-          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.name + '"') }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.name + '"') }}
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.name + "-" + self.m.attributes.worker }}
           methodName: checkPort
           globalArgs:
@@ -67,7 +67,7 @@ jobs:
       - name: network
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/network"
+          behaviorType: "@ehazlett/network/overlay"
           behaviorName: ${{ "rhizome-" + inputs.name }}
           methodName: create
           globalArgs:
@@ -87,13 +87,13 @@ jobs:
       - name: apply-${{ self.m.attributes.worker }}
         forEach:
           item: m
-          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.name + '"') }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.name + '"') }}
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.name + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:

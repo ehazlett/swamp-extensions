@@ -47,7 +47,7 @@ jobs:
         guard: ${{ inputs.action != "add" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: addKey
           inputs:
@@ -60,7 +60,7 @@ jobs:
         guard: ${{ inputs.action != "remove" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: removeKey
           inputs:
@@ -71,7 +71,7 @@ jobs:
         guard: ${{ inputs.action != "sync" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: syncKeys
           inputs:

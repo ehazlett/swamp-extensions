@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/gateway` (behavior `gateway-<worker>`): nox-gateway on one
+ * `@ehazlett/gateway/edge` (behavior `gateway-<worker>`): nox-gateway on one
  * edge host — every inbound connection lands here. Its methods run on that
  * host's worker:
  *
@@ -15,6 +15,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, pathExists, type Runner, sleep, writeFileAtomic, writeIfChanged } from "./_lib/exec.ts";
 import { Systemd } from "./_lib/systemd.ts";
 import { agentSource, fetchGateway } from "./_lib/consoleagent.ts";
@@ -228,8 +229,8 @@ async function journalTail(runner: Runner): Promise<string> {
 }
 
 export const behavior = {
-  type: "@ehazlett/nox/gateway",
-  version: "2026.11.08.1",
+  type: "@ehazlett/gateway/edge",
+  version: "2026.11.12.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "apply takes acmeHttp01 (forward ACME HTTP-01 challenges); routes may have a parent", upgradeAttributes: (old: Record<string, unknown>) => old },
@@ -255,6 +256,11 @@ export const behavior = {
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     { toVersion: "2026.11.08.1", description: "The public port pool is 28000-32678 (was 28000-29999); arguments and data otherwise unchanged", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/gateway; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgs,
   resources: {
@@ -266,6 +272,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     install: {
       description:
         "Install nox-gateway as a service (user nox-gateway, may bind low ports), with these listen addresses and no routes yet. Changing an address restarts it.",

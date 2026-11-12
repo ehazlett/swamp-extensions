@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/acme-certificate` (behavior `host-<slug>`): a certificate for
+ * `@ehazlett/pki/acme` (behavior `host-<slug>`): a certificate for
  * one custom hostname, from an ACME server (Let's Encrypt) with the HTTP-01
  * challenge. lego answers the challenge on serve (`--http.address`), and every
  * edge forwards `/.well-known/acme-challenge/` to it (gateway apply's
@@ -14,6 +14,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, type Runner } from "./_lib/exec.ts";
 import { certInfo } from "./_lib/pki.ts";
 import { GATEWAY_VAULT } from "./_lib/gateway.ts";
@@ -100,10 +101,15 @@ export function legoArgs(path: string, a: z.infer<typeof RunArgs>, certName: str
 }
 
 export const behavior = {
-  type: "@ehazlett/nox/acme-certificate",
-  version: "2026.11.06.1",
+  type: "@ehazlett/pki/acme",
+  version: "2026.11.12.1",
   upgrades: [
     { toVersion: "2026.11.06.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/acme-certificate; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -116,6 +122,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     run: {
       description:
         "Issue the certificate, or renew it when it's due (lego decides: a third of its lifetime left), answering HTTP-01 on serve; the edges must forward challenges here (gateway apply's acmeHttp01)",

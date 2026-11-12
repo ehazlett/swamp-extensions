@@ -1,0 +1,38 @@
+id: 2d7f4b8e-91c3-4a6e-b05d-8e3c1a7f9d26
+name: type-migrate
+description: >-
+  Type migration (renamed types): each item's behavior (to, of the new type)
+  takes the latest resources of the old behavior (fromId) as its own, through
+  adopt. Run by the migration script, which makes and deletes the definitions
+  around it; nox's background jobs must be stopped while it runs.
+tags:
+  domain: migration
+inputs:
+  type: object
+  required: [items]
+  properties:
+    items:
+      type: array
+      description: "[{fromId, to, type}]: the old behavior's id, the new behavior's name and type"
+      items:
+        type: object
+        required: [fromId, to, type]
+        properties:
+          fromId: { type: string }
+          to: { type: string }
+          type: { type: string }
+jobs:
+  - name: adopt
+    steps:
+      - name: adopt-${{ self.i.to }}
+        forEach:
+          item: i
+          in: ${{ inputs.items }}
+        task:
+          type: behavior
+          behaviorType: ${{ self.i.type }}
+          behaviorName: ${{ self.i.to }}
+          methodName: adopt
+          inputs:
+            records: '${{ data.query(''modelId == "'' + self.i.fromId + ''" && dataType == "resource" && isLatest == true'').map(r, {"spec": r.specName, "name": r.name, "attributes": r.attributes}) }}'
+version: 1

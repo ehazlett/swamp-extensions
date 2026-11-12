@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/cloud-hypervisor` — one cloud-hypervisor VM on a host.
+ * `@ehazlett/vm/cloud-hypervisor` — one cloud-hypervisor VM on a host.
  *
  * Disks and NICs are wired in from volume and network-lease data with CEL.
  * The VMM process is owned by a pluggable supervisor (systemd today) so the VM
@@ -23,6 +23,7 @@ import {
 export { deriveState, keysHash } from "./_lib/vmstatus.ts";
 import { worthWriting } from "./_lib/worthwriting.ts";
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { dmCreateZero, dmExists, dmMapLinear, dmName, dmOpenCount, dmPath, dmRemove, haveDmsetup, renderVolumesUp, sectorsOf } from "./_lib/dm.ts";
 import { denoRunner, pathExists, type Runner, sleep, writeIfChanged } from "./_lib/exec.ts";
 import { ChClient } from "./_lib/chapi.ts";
@@ -1640,8 +1641,8 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 
 /** VM behavior definition. */
 export const behavior = {
-  type: "@ehazlett/nox/cloud-hypervisor",
-  version: "2026.11.10.2",
+  type: "@ehazlett/vm/cloud-hypervisor",
+  version: "2026.11.12.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1765,6 +1766,11 @@ export const behavior = {
       description: "Rename: renameFrom (the new name's behavior takes over a stopped VM) and renameCleanup (the old name's data goes); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/cloud-hypervisor; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -1803,6 +1809,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     create: {
       description: "Write VM config, cloud-init seed and supervisor unit (does not start). Idempotent.",
       arguments: z.object({}),

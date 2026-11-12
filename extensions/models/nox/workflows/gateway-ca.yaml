@@ -21,7 +21,7 @@ jobs:
       - name: create
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/certificate-authority"
+          behaviorType: "@ehazlett/pki/ca"
           behaviorName: ${{ "ca-" + inputs.name }}
           methodName: create
           inputs:

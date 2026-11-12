@@ -51,7 +51,7 @@ Deno.test("renewal: new, names, issuer, a third of the lifetime", () => {
 
 const ui: GatewayRoute = RouteSchema.parse({
   name: "ui", hosts: ["nox.example.test"], kind: "http", upstream: "https://10.0.0.5:7444/", certificate: "ui",
-  upstreamCA: "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n", upstreamServerName: "cosmos.int", system: true,
+  upstreamCA: "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n", upstreamServerName: "upstream.example.com", system: true,
 });
 const old: GatewayRoute = RouteSchema.parse({ name: "old", hosts: ["*.old.test"], kind: "passthrough", upstream: "10.0.0.9:443", httpUpstream: "10.0.0.9:80", system: true });
 

@@ -25,7 +25,7 @@ jobs:
         guard: '${{ inputs.provider != "strata" }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + inputs.name }}
           methodName: resize
           globalArgs:

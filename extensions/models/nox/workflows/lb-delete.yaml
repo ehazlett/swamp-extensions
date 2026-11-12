@@ -51,7 +51,7 @@ jobs:
         guard: '${{ size(data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).filter(p, p.lb == inputs.name)) == 0 }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorType: "@ehazlett/gateway/routes"
           behaviorName: gateway-routes
           methodName: ports
           inputs:
@@ -107,7 +107,7 @@ jobs:
       - name: delete
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/load-balancer"
+          behaviorType: "@ehazlett/lb/balancer"
           behaviorName: ${{ "loadbalancer-" + inputs.name }}
           methodName: delete
 version: 1

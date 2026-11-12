@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/rhizome/member` — one host's part in a rhizome network (one
+ * `@ehazlett/network/overlay/member` — one host's part in a rhizome network (one
  * instance per network × host, named `rhizome-<net>-<worker>`). `join` makes
  * the host's WireGuard key (the private key never leaves the host) and
  * publishes its public key and endpoint; `apply` renders the bridge,
@@ -10,6 +10,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, pathExists, type Runner, writeFileAtomic, writeIfChanged } from "./_lib/exec.ts";
 import {
   bridgeOf,
@@ -89,7 +90,7 @@ type Ctx = {
   _hostBin?: string;
 };
 
-const MEMBER_TYPE = "@ehazlett/rhizome/member";
+const MEMBER_TYPE = "@ehazlett/network/overlay/member";
 
 /**
  * A member's methods change this host's interfaces from that member's point of
@@ -342,7 +343,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.08.3",
+  version: "2026.11.12.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -394,6 +395,11 @@ export const behavior = {
       description: "Peers carry fresh (a handshake within 300 s); sync writes a new version only when up, dns or a peer changed, or every 10 minutes; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/rhizome/member; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -405,6 +411,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     join: {
       description:
         "Join this host to the network: make its WireGuard key (kept on the host), publish its public key and endpoint, and bring the network up. Then run apply on every member.",

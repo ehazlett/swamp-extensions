@@ -20,8 +20,8 @@ jobs:
         task:
           type: assert
           expr: >-
-            size(data.query('modelType == "@ehazlett/rhizome/network" && name == "network" && attributes.name == "' + inputs.network + '"')) == 1
-            && size(data.query('modelType == "@ehazlett/rhizome/network" && attributes.network == "' + inputs.network + '"')) == 0
+            size(data.query('modelType == "@ehazlett/network/overlay" && name == "network" && attributes.name == "' + inputs.network + '"')) == 1
+            && size(data.query('modelType == "@ehazlett/network/overlay" && attributes.network == "' + inputs.network + '"')) == 0
           message: >-
             ${{ inputs.network }} doesn't exist or still has attachments; delete or move them first
   - name: leave
@@ -32,12 +32,12 @@ jobs:
       - name: leave-${{ self.m.attributes.worker }}
         forEach:
           item: m
-          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: leave
           globalArgs:
@@ -57,7 +57,7 @@ jobs:
       - name: delete
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/network"
+          behaviorType: "@ehazlett/network/overlay"
           behaviorName: ${{ "rhizome-" + inputs.network }}
           methodName: delete
           globalArgs:

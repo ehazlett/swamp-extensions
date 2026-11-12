@@ -21,13 +21,13 @@ jobs:
         description: Check the host's VMs and refresh its facts and health
         forEach:
           item: h
-          in: ${{ data.query('modelType == "@ehazlett/nox/host" && name == "host"') }}
+          in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
         target: '${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}'
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/host"
+          behaviorType: "@ehazlett/vm/host"
           behaviorName: ${{ self.h.modelName }}
           methodName: check
   - name: keys
@@ -40,14 +40,14 @@ jobs:
         description: Apply pending key changes; re-check the guest hourly
         forEach:
           item: vm
-          in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm"') }}
+          in: ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm"') }}
         guard: '${{ !(self.vm.attributes.name in data.latest("host-" + (has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host), "host").attributes.?keysDue.orValue([])) }}'
         target: '${{ has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host }}'
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ self.vm.attributes.name }}
           methodName: syncKeys
           inputs:
@@ -63,13 +63,13 @@ jobs:
         description: Refresh the member's link status
         forEach:
           item: m
-          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member"') }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member"') }}
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
           methodName: sync
           globalArgs:

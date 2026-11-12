@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/load-balancer` (behavior `loadbalancer-<name>`): a load balancer, a
+ * `@ehazlett/lb/balancer` (behavior `loadbalancer-<name>`): a load balancer, a
  * small VM (`lb-<name>`) on a rhizome network running `nox-gateway --role lb`.
  * The edge ends TLS for its hostnames and forwards plain HTTP to it; it routes
  * by host and path to pools of the network's attachments (picked by tag or
@@ -14,6 +14,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, pathExists, type Runner, sleep } from "./_lib/exec.ts";
 import { agentSource, fetchGateway, GATEWAY_BINARY } from "./_lib/consoleagent.ts";
 import { agentRequest } from "./_lib/noxagent.ts";
@@ -166,8 +167,8 @@ const ApplyArgs = VmArgs.extend({
 });
 
 export const behavior = {
-  type: "@ehazlett/nox/load-balancer",
-  version: "2026.11.08.1",
+  type: "@ehazlett/lb/balancer",
+  version: "2026.11.12.1",
   upgrades: [
     { toVersion: "2026.11.06.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     {
@@ -181,6 +182,11 @@ export const behavior = {
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     { toVersion: "2026.11.08.1", description: "The public port pool is 28000-32678 (was 28000-29999); arguments and data otherwise unchanged", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/load-balancer; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -198,6 +204,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     set: {
       description: "Record the load balancer's spec (checked); apply sends it to the LB VM",
       arguments: z.object({ spec: LbSpecSchema }),

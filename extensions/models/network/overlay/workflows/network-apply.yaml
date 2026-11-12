@@ -20,13 +20,13 @@ jobs:
       - name: apply-${{ self.m.attributes.worker }}
         forEach:
           item: m
-          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:

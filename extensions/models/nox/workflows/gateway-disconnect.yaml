@@ -25,7 +25,7 @@ jobs:
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/gateway"
+          behaviorType: "@ehazlett/gateway/edge"
           behaviorName: ${{ "gateway-" + inputs.host }}
           methodName: disconnect
           globalArgs:

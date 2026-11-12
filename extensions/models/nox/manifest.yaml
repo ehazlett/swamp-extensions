@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.11.10.2
+version: 2026.11.12.1
 license: AGPL-3.0-only
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -64,6 +64,7 @@ workflows:
   - workflows/network-resize.yaml
   - workflows/rename-vm.yaml
   - workflows/ssh-key.yaml
+  - workflows/type-migrate.yaml
   - workflows/vm-action.yaml
   - workflows/vm-keys.yaml
   - workflows/vm-resize.yaml
@@ -77,7 +78,7 @@ workflows:
   - workflows/volume-snapshot.yaml
   - workflows/volume-sync.yaml
 dependencies:
-  - "@ehazlett/rhizome"
+  - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 platforms:
   - linux-x86_64

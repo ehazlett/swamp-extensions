@@ -20,11 +20,11 @@ jobs:
       - name: renew-${{ self.c }}
         forEach:
           item: c
-          in: '${{ data.query(''modelType == "@ehazlett/nox/certificate" && name == "certificate"'').map(c, c.attributes.name) }}'
+          in: '${{ data.query(''modelType == "@ehazlett/pki/certificate" && name == "certificate"'').map(c, c.attributes.name) }}'
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/certificate"
+          behaviorType: "@ehazlett/pki/certificate"
           behaviorName: ${{ "cert-" + self.c }}
           methodName: issue
           inputs:
@@ -54,11 +54,11 @@ jobs:
         description: Each custom hostname's certificate; lego renews only when it's due
         forEach:
           item: c
-          in: '${{ data.query(''modelType == "@ehazlett/nox/acme-certificate" && name == "certificate"'').map(c, c.attributes.name) }}'
+          in: '${{ data.query(''modelType == "@ehazlett/pki/acme" && name == "certificate"'').map(c, c.attributes.name) }}'
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/acme-certificate"
+          behaviorType: "@ehazlett/pki/acme"
           behaviorName: ${{ self.c }}
           methodName: run
           inputs:

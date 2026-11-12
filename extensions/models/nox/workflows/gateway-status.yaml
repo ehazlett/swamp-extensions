@@ -19,13 +19,13 @@ jobs:
       - name: status-${{ self.w }}
         forEach:
           item: w
-          in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/nox/gateway" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
+          in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/gateway/edge" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
         target: ${{ self.w }}
         queueTimeout: 60
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/gateway"
+          behaviorType: "@ehazlett/gateway/edge"
           behaviorName: ${{ "gateway-" + self.w }}
           methodName: status
           globalArgs:

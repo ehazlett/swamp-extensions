@@ -23,14 +23,14 @@ jobs:
       - name: apply-${{ self.n }}
         forEach:
           item: n
-          in: '${{ inputs.name != "" ? [inputs.name] : data.query(''modelType == "@ehazlett/nox/load-balancer" && name == "spec"'').map(l, l.attributes.name) }}'
+          in: '${{ inputs.name != "" ? [inputs.name] : data.query(''modelType == "@ehazlett/lb/balancer" && name == "spec"'').map(l, l.attributes.name) }}'
         target: ${{ data.latest("lb-" + self.n, "vm").attributes.worker }}
         queueTimeout: 120
         guard: "${{ inputs.failOnError == true }}"
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/load-balancer"
+          behaviorType: "@ehazlett/lb/balancer"
           behaviorName: ${{ "loadbalancer-" + self.n }}
           methodName: apply
           inputs:
@@ -41,13 +41,13 @@ jobs:
       - name: apply-strict-${{ self.n }}
         forEach:
           item: n
-          in: '${{ inputs.name != "" ? [inputs.name] : data.query(''modelType == "@ehazlett/nox/load-balancer" && name == "spec"'').map(l, l.attributes.name) }}'
+          in: '${{ inputs.name != "" ? [inputs.name] : data.query(''modelType == "@ehazlett/lb/balancer" && name == "spec"'').map(l, l.attributes.name) }}'
         target: ${{ data.latest("lb-" + self.n, "vm").attributes.worker }}
         queueTimeout: 120
         guard: "${{ inputs.failOnError != true }}"
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/load-balancer"
+          behaviorType: "@ehazlett/lb/balancer"
           behaviorName: ${{ "loadbalancer-" + self.n }}
           methodName: apply
           inputs:

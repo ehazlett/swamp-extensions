@@ -27,7 +27,7 @@ jobs:
         guard: '${{ inputs.provider != "strata" || inputs.action != "create" }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + inputs.name }}
           methodName: snapshot
           globalArgs:
@@ -46,7 +46,7 @@ jobs:
         guard: '${{ inputs.provider != "strata" || inputs.action != "delete" }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + inputs.name }}
           methodName: deleteSnapshot
           globalArgs:

@@ -61,7 +61,7 @@ jobs:
         description: The new name's behavior takes over the stopped VM (unit, dir, root disk), with its keys
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.to }}
           methodName: renameFrom
           # The new definition's arguments (the host's spec.json carries the rest).
@@ -87,7 +87,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorType: "@ehazlett/vm/disk"
           behaviorName: ${{ inputs.to + "-root" }}
           methodName: sync
           globalArgs:
@@ -101,7 +101,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorType: "@ehazlett/vm/disk"
           behaviorName: ${{ inputs.name + "-root" }}
           methodName: forget
       - name: lease
@@ -112,7 +112,7 @@ jobs:
         guard: ${{ inputs.overlay != "" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/network"
+          behaviorType: "@ehazlett/vm/network"
           behaviorName: ${{ inputs.network + "-" + inputs.host }}
           methodName: rename
           inputs:
@@ -126,7 +126,7 @@ jobs:
         guard: ${{ inputs.overlay == "" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/network"
+          behaviorType: "@ehazlett/network/overlay"
           behaviorName: ${{ "rhizome-" + inputs.overlay }}
           methodName: rename
           globalArgs:
@@ -153,7 +153,7 @@ jobs:
             condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: renameCleanup
   - name: volumes
@@ -168,7 +168,7 @@ jobs:
           in: ${{ inputs.volumes }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + self.v }}
           methodName: renameVm
           globalArgs:
@@ -193,13 +193,13 @@ jobs:
         guard: ${{ inputs.overlay == "" }}
         forEach:
           item: m
-          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:

@@ -1,5 +1,5 @@
 /**
- * The contract every durable volume type follows: `@ehazlett/nox/volume/<provider>`
+ * The contract every durable volume type follows: `@ehazlett/volume/<provider>`
  * (strata first; local and others later). One behavior per volume. Each type
  * has the same methods and writes the same `volume` data, so nox-ui and the
  * workflows treat every provider alike and only check its capabilities.

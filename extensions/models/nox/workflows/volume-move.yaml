@@ -33,7 +33,7 @@ jobs:
           in: ${{ inputs.volumes }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + self.v }}
           methodName: attach
           globalArgs:

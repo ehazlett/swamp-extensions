@@ -30,8 +30,8 @@ const NET: NetConfig = {
 };
 
 Deno.test("types and upgrade chains", () => {
-  assertEquals(network.type, "@ehazlett/rhizome/network");
-  assertEquals(member.type, "@ehazlett/rhizome/member");
+  assertEquals(network.type, "@ehazlett/network/overlay");
+  assertEquals(member.type, "@ehazlett/network/overlay/member");
   for (const b of [network, member]) assertEquals(b.upgrades.at(-1)?.toVersion, b.version);
 });
 

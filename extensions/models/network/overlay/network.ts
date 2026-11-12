@@ -1,14 +1,15 @@
 /**
- * `@ehazlett/rhizome/network` — a network that spans hosts (one instance per
+ * `@ehazlett/network/overlay` — a network that spans hosts (one instance per
  * network, named `rhizome-<net>`). Holds the network's config, its
  * network-wide leases (an attachment, e.g. a VM, keeps its address on any
  * host), tags and allow rules. Pure data: its methods touch no host, so they
  * run wherever the workflow puts them. The host side is
- * `@ehazlett/rhizome/member`.
+ * `@ehazlett/network/overlay/member`.
  *
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { allocateIp, inSubnet, macFor, parseCidr } from "./_lib/ipam.ts";
 import { bridgeOf, checkSubnet, gatewayOf, NetConfigSchema, NetName } from "./_lib/net.ts";
 import { ResourceName } from "./_lib/host.ts";
@@ -156,8 +157,8 @@ const RenameArgs = z.object({ name: ResourceName.describe("The attachment's old 
 
 /** Overlay network behavior definition. */
 export const behavior = {
-  type: "@ehazlett/rhizome/network",
-  version: "2026.11.10.1",
+  type: "@ehazlett/network/overlay",
+  version: "2026.11.12.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -190,6 +191,11 @@ export const behavior = {
       description: "rename: an attachment's lease moves to its new name (same address and MAC) and rules naming vm:<old> follow; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/rhizome/network; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -213,6 +219,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     create: {
       description: "Record (or update) the network's config. Hosts join it with member.join.",
       arguments: z.object({}),
@@ -359,7 +366,7 @@ export const behavior = {
         const leases = (await readLeases(ctx)).filter((l) => leaseKind(l) === "attachment");
         if (leases.length) throw new Error(`${leases.map((l) => l.name).join(", ")} still attached to ${net}; delete or move them first`);
         const members = (await ctx.queryData(
-          `modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "${net}"`,
+          `modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "${net}"`,
         )) as { attributes?: { worker?: string } }[];
         if (members.length) {
           throw new Error(`${members.map((m) => m.attributes?.worker ?? "?").join(", ")} still joined to ${net}; take them off first (network-leave)`);

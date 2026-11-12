@@ -55,7 +55,7 @@ jobs:
         target: ${{ inputs.to }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.network + "-" + inputs.to }}
           methodName: join
           globalArgs:
@@ -64,7 +64,7 @@ jobs:
           inputs:
             # The address other hosts already reach the target on (its endpoint on another rhizome
             # network) when it has one; otherwise its default route's source.
-            address: '${{ size(data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
+            address: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
       - name: peer-${{ self.w }}
         description: After a join, every member and the new one peer with each other
         dependsOn:
@@ -73,13 +73,13 @@ jobs:
         # The members before the join, and the target (the list is made before join runs).
         forEach:
           item: w
-          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "' + inputs.network + '"').map(m, m.attributes.worker).filter(w, w != inputs.to) + [inputs.to] }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').map(m, m.attributes.worker).filter(w, w != inputs.to) + [inputs.to] }}
         target: ${{ self.w }}
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.w }}
           methodName: apply
           globalArgs:
@@ -95,7 +95,7 @@ jobs:
         target: ${{ inputs.from }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateExport
       - name: incoming
@@ -106,7 +106,7 @@ jobs:
         target: ${{ inputs.to }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateIn
           inputs:
@@ -122,7 +122,7 @@ jobs:
         target: ${{ inputs.from }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateOut
           inputs:
@@ -140,7 +140,7 @@ jobs:
         target: ${{ inputs.from }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateReleaseVolumes
       - name: finish
@@ -151,7 +151,7 @@ jobs:
         target: ${{ inputs.to }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateFinish
       - name: place
@@ -161,7 +161,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/network"
+          behaviorType: "@ehazlett/network/overlay"
           behaviorName: ${{ "rhizome-" + inputs.network }}
           methodName: place
           globalArgs:
@@ -184,13 +184,13 @@ jobs:
             condition: { type: succeeded }
         forEach:
           item: m
-          in: '${{ data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'') }}'
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'') }}'
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
@@ -206,7 +206,7 @@ jobs:
         target: ${{ inputs.from }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateCleanup
           inputs:
@@ -219,7 +219,7 @@ jobs:
         target: ${{ inputs.to }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateAbort
       - name: abort-send
@@ -230,7 +230,7 @@ jobs:
         target: ${{ inputs.to }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateAbort
   - name: volumes-map
@@ -245,7 +245,7 @@ jobs:
         target: ${{ inputs.to }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateMapVolumes
           inputs:

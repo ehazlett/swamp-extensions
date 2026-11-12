@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/volume/local` — a VM disk stored as a sparse raw file on its
+ * `@ehazlett/vm/disk` — a VM disk stored as a sparse raw file on its
  * host. Created blank or cloned from an image; guest TRIM punches holes in the
  * file. A VM's root disk is one (`<vm>-root`). It replaced `@ehazlett/nox/volume`
  * (the same thing under its old name).
@@ -7,6 +7,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
 import { cloneSparse, createBlank, digHoles, gib, grow, requireUnused, usage } from "./_lib/disk.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
@@ -76,8 +77,8 @@ async function snapshot(ctx: Ctx, path: string, prev: VolumeData | null): Promis
 
 /** Local volume behavior definition. */
 export const behavior = {
-  type: "@ehazlett/nox/volume/local",
-  version: "2026.11.10.2",
+  type: "@ehazlett/vm/disk",
+  version: "2026.11.12.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -88,6 +89,11 @@ export const behavior = {
     {
       toVersion: "2026.11.10.2",
       description: "forget: drop the record of a volume whose file moved away (a VM rename); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/volume/local; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -101,6 +107,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     create: {
       description: "Create the disk (clone image or blank) at sizeGb. No-op if it already exists.",
       arguments: z.object({}),

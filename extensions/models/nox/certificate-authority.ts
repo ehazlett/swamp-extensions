@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/certificate-authority` (behavior `ca-<name>`, e.g. `ca-nox`):
+ * `@ehazlett/pki/ca` (behavior `ca-<name>`, e.g. `ca-nox`):
  * a CA that signs the gateway's certificates for internal names. Its key is
  * made here and kept in the nox-gateway vault; it never leaves swamp. Clients
  * trust its certificate. Pure data, so its methods run on serve.
@@ -7,6 +7,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { ResourceName } from "./_lib/paths.ts";
 import { certInfo, createCA } from "./_lib/pki.ts";
 import { GATEWAY_VAULT } from "./_lib/gateway.ts";
@@ -38,10 +39,15 @@ const CreateCAArgs = z.object({
 const nameOf = (def: string) => ResourceName.parse(def).replace(/^ca-/, "");
 
 export const behavior = {
-  type: "@ehazlett/nox/certificate-authority",
-  version: "2026.11.05.1",
+  type: "@ehazlett/pki/ca",
+  version: "2026.11.12.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/certificate-authority; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -54,6 +60,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     create: {
       description: "Make the CA (ECDSA P-256, path length 0). Refused when it exists, unless replace.",
       arguments: CreateCAArgs,

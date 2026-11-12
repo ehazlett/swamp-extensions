@@ -56,7 +56,7 @@ jobs:
         queueTimeout: 600
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ self.vm.name }}
           methodName: setPrefix
           inputs:

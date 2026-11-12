@@ -1,11 +1,12 @@
 /**
- * `@ehazlett/nox/network` — a host Linux bridge with a gateway
+ * `@ehazlett/vm/network` — a host Linux bridge with a gateway
  * address and optional NAT, persisted across reboots by a systemd oneshot
  * unit. Also owns IP/MAC leases for VMs attached to it.
  *
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
 import { allocateIp, defaultGateway, inSubnet, ipToInt, macFor, parseCidr } from "./_lib/ipam.ts";
 import { installNetTemplate, NET_DROPIN, netUnitName, OLD_NET_DROPIN, renderNetDropIn } from "./_lib/netunit.ts";
@@ -235,8 +236,8 @@ async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<
 
 /** Network behavior definition. */
 export const behavior = {
-  type: "@ehazlett/nox/network",
-  version: "2026.11.10.2",
+  type: "@ehazlett/vm/network",
+  version: "2026.11.12.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -275,6 +276,11 @@ export const behavior = {
       description: "rename: a VM's lease moves to its new name (same address and MAC); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/network; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -292,6 +298,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     ensure: {
       description: "Create/refresh the bridge, gateway address and NAT; enable it at boot (idempotent)",
       arguments: z.object({}),

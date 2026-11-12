@@ -19,12 +19,12 @@ Deno.test("domain schema: acme needs a provider and server; settings must be the
   assertThrows(() => acme("apps.example.com", { providerEnv: { CF_DNS_API_TOKEN: "x" } }));
   assertThrows(() => acme("*.example.com"));
   assertThrows(() => acme("com"));
-  assertEquals(DomainSchema.parse({ name: "apps.cosmos.int", certificates: "nox-ca" }).ca, "nox");
+  assertEquals(DomainSchema.parse({ name: "apps.example.com", certificates: "nox-ca" }).ca, "nox");
 });
 
 Deno.test("certificate and vault key names", () => {
   assertEquals(domainCertificate({ name: "apps.example.com", certificates: "acme" }), "acme-apps-example-com");
-  assertEquals(domainCertificate({ name: "apps.cosmos.int", certificates: "nox-ca" }), "wild-apps-cosmos-int");
+  assertEquals(domainCertificate({ name: "apps.example.com", certificates: "nox-ca" }), "wild-apps-example-com");
   assertEquals(dnsSecretKey("apps.example.com", "AWS_SECRET_ACCESS_KEY"), "dns-apps-example-com-aws-secret-access-key");
 });
 

@@ -30,7 +30,7 @@ jobs:
         guard: '${{ inputs.provider != "strata" }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + inputs.name }}
           methodName: attach
           globalArgs:
@@ -53,7 +53,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.vm }}
           methodName: attachVolume
           inputs:
@@ -67,7 +67,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + inputs.name }}
           methodName: bind
           globalArgs:

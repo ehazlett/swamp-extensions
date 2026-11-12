@@ -34,7 +34,7 @@ jobs:
         target: ${{ inputs.host }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/gateway"
+          behaviorType: "@ehazlett/gateway/edge"
           behaviorName: ${{ "gateway-" + inputs.host }}
           methodName: install
           globalArgs:

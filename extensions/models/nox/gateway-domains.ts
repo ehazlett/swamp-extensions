@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/gateway-domains` (behavior `gateway-domains`): the managed
+ * `@ehazlett/gateway/domains` (behavior `gateway-domains`): the managed
  * domains public routes are named under (Settings → Domains in the UI), and the
  * generated names released recently. Each domain has one wildcard certificate:
  * from ACME through a DNS provider (`acme-<slug>`, `@zts/lego-certificate`) or
@@ -9,6 +9,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { domainCertificate, DomainSchema, DOMAINS_RESOURCE, domainSlug, RELEASE_DAYS } from "./_lib/domains.ts";
 
 /** How custom hostnames (names outside the managed domains) get certificates: ACME HTTP-01, answered by lego on serve. */
@@ -91,11 +92,16 @@ const CustomArgs = z.object({ custom: CustomSchema });
 const ReleaseArgs = z.object({ hosts: z.array(z.string()).describe("A removed route's hosts; those under a managed domain are released") });
 
 export const behavior = {
-  type: "@ehazlett/nox/gateway-domains",
-  version: "2026.11.06.1",
+  type: "@ehazlett/gateway/domains",
+  version: "2026.11.12.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     { toVersion: "2026.11.06.1", description: "Adds setCustom (custom hostnames' ACME settings)", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/gateway-domains; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -107,6 +113,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     set: {
       description: "Add a managed domain or change one (its certificate source, provider settings, generated names, default)",
       arguments: SetArgs,

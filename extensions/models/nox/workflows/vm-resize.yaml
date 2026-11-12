@@ -43,7 +43,7 @@ jobs:
         guard: ${{ inputs.vcpus == 0 && inputs.memoryMb == 0 }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: resize
           inputs:
@@ -58,7 +58,7 @@ jobs:
         guard: ${{ inputs.diskGb == 0 }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorType: "@ehazlett/vm/disk"
           behaviorName: ${{ inputs.name + "-root" }}
           methodName: resize
           inputs:
@@ -72,7 +72,7 @@ jobs:
         guard: ${{ !inputs.restart || (inputs.vcpus == 0 && inputs.memoryMb == 0 && inputs.diskGb == 0) }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: restart
 version: 1

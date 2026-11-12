@@ -1,4 +1,4 @@
-# @ehazlett/rhizome
+# @ehazlett/network/overlay
 
 Networks that span hosts, set up and kept in line by swamp workers.
 
@@ -27,8 +27,8 @@ VM NICs) and keep their address wherever they run.
 
 | Type | One per | Runs on |
 |---|---|---|
-| `@ehazlett/rhizome/network` | network (`rhizome-<net>`) | anywhere (data only): config, leases, tags, rules |
-| `@ehazlett/rhizome/member` | network × host (`rhizome-<net>-<worker>`) | that host: `join`, `apply`, `leave`, `sync` |
+| `@ehazlett/network/overlay` | network (`rhizome-<net>`) | anywhere (data only): config, leases, tags, rules |
+| `@ehazlett/network/overlay/member` | network × host (`rhizome-<net>-<worker>`) | that host: `join`, `apply`, `leave`, `sync` |
 
 ## Workflows
 

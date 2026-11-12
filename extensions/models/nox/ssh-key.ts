@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/ssh-key` — one SSH public key in the key library, owned by a
+ * `@ehazlett/vm/ssh-key` — one SSH public key in the key library, owned by a
  * user and optionally shared. Only the public half is ever stored; keys made
  * by a UI are generated where they are downloaded and never sent here.
  *
@@ -8,6 +8,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { LABEL_RE, parsePublicKey } from "./_lib/authkeys.ts";
 
 const KeySchema = z.object({
@@ -68,14 +69,19 @@ export async function savedKey(id: string, prev: KeyData | null, a: z.infer<type
 
 /** SSH key behavior definition. */
 export const behavior = {
-  type: "@ehazlett/nox/ssh-key",
-  version: "2026.11.04.1",
+  type: "@ehazlett/vm/ssh-key",
+  version: "2026.11.12.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
     {
       toVersion: "2026.11.04.1",
       description: "First version",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/ssh-key; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -89,6 +95,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     save: {
       description: "Create the key, or rename/re-share it (the key material itself can't change)",
       arguments: SaveArgs,

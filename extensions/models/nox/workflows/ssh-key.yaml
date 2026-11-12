@@ -41,7 +41,7 @@ jobs:
         guard: ${{ inputs.action != "save" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/ssh-key"
+          behaviorType: "@ehazlett/vm/ssh-key"
           behaviorName: ${{ inputs.id }}
           methodName: save
           inputs:
@@ -55,7 +55,7 @@ jobs:
         guard: ${{ inputs.action != "share" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/ssh-key"
+          behaviorType: "@ehazlett/vm/ssh-key"
           behaviorName: ${{ inputs.id }}
           methodName: share
           inputs:
@@ -65,7 +65,7 @@ jobs:
         guard: ${{ inputs.action != "delete" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/ssh-key"
+          behaviorType: "@ehazlett/vm/ssh-key"
           behaviorName: ${{ inputs.id }}
           methodName: delete
           inputs:

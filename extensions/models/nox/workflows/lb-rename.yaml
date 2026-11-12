@@ -71,7 +71,7 @@ jobs:
         guard: '${{ size(inputs.listeners.filter(l, l.publish == true)) == 0 && size(data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).filter(p, p.lb == inputs.from)) == 0 }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorType: "@ehazlett/gateway/routes"
           behaviorName: gateway-routes
           methodName: ports
           inputs:

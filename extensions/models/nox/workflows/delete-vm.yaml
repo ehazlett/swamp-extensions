@@ -39,7 +39,7 @@ jobs:
         description: ACPI shutdown (then hard stop) and remove the unit and runtime dir
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: delete
           inputs:
@@ -52,7 +52,7 @@ jobs:
         guard: ${{ inputs.keepVolume == true }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/local"
+          behaviorType: "@ehazlett/vm/disk"
           behaviorName: ${{ inputs.name + "-root" }}
           methodName: delete
       - name: lease-release
@@ -63,7 +63,7 @@ jobs:
         guard: ${{ inputs.overlay != "" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/network"
+          behaviorType: "@ehazlett/vm/network"
           behaviorName: ${{ inputs.network + "-" + inputs.host }}
           methodName: release
           inputs:
@@ -76,7 +76,7 @@ jobs:
         guard: ${{ inputs.overlay == "" }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/network"
+          behaviorType: "@ehazlett/network/overlay"
           behaviorName: ${{ "rhizome-" + inputs.overlay }}
           methodName: release
           globalArgs:
@@ -101,13 +101,13 @@ jobs:
         guard: ${{ inputs.overlay == "" }}
         forEach:
           item: m
-          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:

@@ -1,7 +1,7 @@
 /**
  * rhizome networks: names, config and the host-side rendering (bridge,
- * WireGuard, routes, firewall, DNS) shared by `@ehazlett/rhizome/network` and
- * `@ehazlett/rhizome/member`. Pure apart from `gatewayMac`'s hashing.
+ * WireGuard, routes, firewall, DNS) shared by `@ehazlett/network/overlay` and
+ * `@ehazlett/network/overlay/member`. Pure apart from `gatewayMac`'s hashing.
  *
  * Shape: every member host has a bridge `rz-<net>` carrying the network's gateway address (/32)
  * and the same MAC, answers ARP for the whole subnet (proxy ARP, pvlan) while
@@ -118,7 +118,7 @@ export interface Peer {
  */
 export function renderFirewall(cfg: NetConfig, rules: string[] = [], sets: string[] = []): string {
   const t = tableOf(cfg.name), br = bridgeOf(cfg.name);
-  return `# Managed by @ehazlett/rhizome — do not edit.
+  return `# Managed by @ehazlett/network/overlay — do not edit.
 table inet ${t}
 delete table inet ${t}
 table inet ${t} {
@@ -170,7 +170,7 @@ export function renderNetJson(cfg: NetConfig, dir: string, gwMac: string, localI
 
 /** systemd unit that brings the network up at boot (before VMs start) with nox-host. */
 export function renderUnit(net: string, dir: string, hostBin: string): string {
-  return `# Managed by @ehazlett/rhizome — do not edit.
+  return `# Managed by @ehazlett/network/overlay — do not edit.
 [Unit]
 Description=rhizome network ${net}
 After=network-online.target
@@ -189,7 +189,7 @@ WantedBy=multi-user.target
 
 /** The records a member's resolver serves: `<ip> <name>.<domain> <name>` per lease, plus the gateway. */
 export function renderHosts(cfg: NetConfig, leases: { name: string; ip: string }[]): string {
-  const lines = [`# Managed by @ehazlett/rhizome — do not edit. ${cfg.name} (${cfg.domain})`, `${gatewayOf(cfg.subnet)} gateway.${cfg.domain}`];
+  const lines = [`# Managed by @ehazlett/network/overlay — do not edit. ${cfg.name} (${cfg.domain})`, `${gatewayOf(cfg.subnet)} gateway.${cfg.domain}`];
   for (const l of [...leases].sort((a, b) => a.name.localeCompare(b.name))) lines.push(`${l.ip} ${l.name}.${cfg.domain} ${l.name}`);
   return lines.join("\n") + "\n";
 }
@@ -201,7 +201,7 @@ export function renderHosts(cfg: NetConfig, leases: { name: string; ip: string }
  */
 export function renderDnsmasq(cfg: NetConfig, dir: string, upstream: string): string {
   const br = bridgeOf(cfg.name);
-  return `# Managed by @ehazlett/rhizome — do not edit. DNS for network ${cfg.name}.
+  return `# Managed by @ehazlett/network/overlay — do not edit. DNS for network ${cfg.name}.
 interface=${br}
 bind-interfaces
 listen-address=${gatewayOf(cfg.subnet)}
@@ -222,7 +222,7 @@ log-facility=-
 
 /** systemd unit for the network's resolver on this host (needs the bridge, so it follows the network's unit). */
 export function renderDnsUnit(net: string, dir: string): string {
-  return `# Managed by @ehazlett/rhizome — do not edit.
+  return `# Managed by @ehazlett/network/overlay — do not edit.
 [Unit]
 Description=rhizome network ${net} DNS
 After=${unitOf(net)}

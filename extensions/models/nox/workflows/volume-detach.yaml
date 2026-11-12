@@ -30,7 +30,7 @@ jobs:
         target: ${{ inputs.host }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.vm }}
           methodName: detachVolume
           inputs:
@@ -43,7 +43,7 @@ jobs:
             condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/volume/strata"
+          behaviorType: "@ehazlett/volume/strata"
           behaviorName: ${{ "vol-" + inputs.name }}
           methodName: unbind
           globalArgs:

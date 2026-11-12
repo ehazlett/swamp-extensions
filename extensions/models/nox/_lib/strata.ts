@@ -1,5 +1,5 @@
 /**
- * The Strata console API, as `@ehazlett/nox/volume/strata` uses it: console
+ * The Strata console API, as `@ehazlett/volume/strata` uses it: console
  * volumes (create, read, grow, delete) found by their nox labels. A token
  * (Bearer sck_…) reaches it; a console with a private CA is trusted through
  * `caCert`.

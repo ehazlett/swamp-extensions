@@ -23,7 +23,7 @@ jobs:
         target: ${{ inputs.host }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/host"
+          behaviorType: "@ehazlett/vm/host"
           behaviorName: ${{ "host-" + inputs.host }}
           methodName: bootstrapUpdate
       - name: updated
@@ -49,13 +49,13 @@ jobs:
         guard: '${{ size(data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?scriptUnits.orValue([])) == 0 }}'
         forEach:
           item: m
-          in: ${{ data.query('modelType == "@ehazlett/rhizome/member" && name == "member" && attributes.worker == "' + inputs.host + '"') }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "' + inputs.host + '"') }}
         target: ${{ inputs.host }}
         queueTimeout: 600
         concurrency: 1
         task:
           type: behavior
-          behaviorType: "@ehazlett/rhizome/member"
+          behaviorType: "@ehazlett/network/overlay/member"
           behaviorName: ${{ "rhizome-" + self.m.attributes.network + "-" + inputs.host }}
           methodName: apply
           globalArgs:
@@ -66,13 +66,13 @@ jobs:
         guard: '${{ size(data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?scriptUnits.orValue([])) == 0 }}'
         forEach:
           item: n
-          in: ${{ data.query('modelType == "@ehazlett/nox/network" && name == "network" && modelName == "lan-' + inputs.host + '"') }}
+          in: ${{ data.query('modelType == "@ehazlett/vm/network" && name == "network" && modelName == "lan-' + inputs.host + '"') }}
         target: ${{ inputs.host }}
         queueTimeout: 600
         concurrency: 1
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/network"
+          behaviorType: "@ehazlett/vm/network"
           behaviorName: ${{ self.n.modelName }}
           methodName: ensure
           globalArgs:
@@ -92,14 +92,14 @@ jobs:
         guard: '${{ size(data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?scriptUnits.orValue([])) == 0 }}'
         forEach:
           item: vm
-          in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
+          in: ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
         target: ${{ inputs.host }}
         queueTimeout: 600
         concurrency: 1
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ self.vm.attributes.name }}
           methodName: reapply
 version: 1

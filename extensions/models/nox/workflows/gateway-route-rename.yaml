@@ -21,7 +21,7 @@ jobs:
       - name: rename
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/gateway-routes"
+          behaviorType: "@ehazlett/gateway/routes"
           behaviorName: gateway-routes
           methodName: rename
           inputs:

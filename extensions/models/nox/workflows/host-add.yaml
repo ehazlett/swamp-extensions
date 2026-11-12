@@ -23,7 +23,7 @@ jobs:
         target: ${{ inputs.host }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/host"
+          behaviorType: "@ehazlett/vm/host"
           behaviorName: ${{ "host-" + inputs.host }}
           methodName: install
           globalArgs:
@@ -39,7 +39,7 @@ jobs:
         target: ${{ inputs.host }}
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/host"
+          behaviorType: "@ehazlett/vm/host"
           behaviorName: ${{ "host-" + inputs.host }}
           methodName: upgrade
           globalArgs:

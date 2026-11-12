@@ -31,7 +31,7 @@ jobs:
         guard: '${{ inputs.domain.certificates != "nox-ca" }}'
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/certificate"
+          behaviorType: "@ehazlett/pki/certificate"
           behaviorName: ${{ "cert-" + inputs.domain.certificate }}
           methodName: issue
           inputs:

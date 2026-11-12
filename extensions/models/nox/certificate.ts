@@ -1,6 +1,6 @@
 /**
- * `@ehazlett/nox/certificate` (behavior `cert-<name>`): one gateway server
- * certificate. `issue` signs it with a CA (`@ehazlett/nox/certificate-authority`),
+ * `@ehazlett/pki/certificate` (behavior `cert-<name>`): one gateway server
+ * certificate. `issue` signs it with a CA (`@ehazlett/pki/ca`),
  * and re-running it renews only when it's due (a third of its lifetime left),
  * its names changed or the CA changed. The key is kept in the nox-gateway
  * vault; edges get it on apply. Pure data, so its methods run on serve.
@@ -8,6 +8,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { ResourceName } from "./_lib/paths.ts";
 import { certInfo, DNS_NAME, issue, needsRenewal } from "./_lib/pki.ts";
 
@@ -46,10 +47,15 @@ const IssueArgs = z.object({
 const nameOf = (def: string, prefix: string) => ResourceName.parse(def).replace(new RegExp(`^${prefix}-`), "");
 
 export const behavior = {
-  type: "@ehazlett/nox/certificate",
-  version: "2026.11.05.1",
+  type: "@ehazlett/pki/certificate",
+  version: "2026.11.12.1",
   upgrades: [
     { toVersion: "2026.11.05.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/certificate; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -62,6 +68,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     issue: {
       description:
         "Sign the certificate with the CA when it's new, due (a third of its lifetime left), its names changed or the CA changed; otherwise leave it",

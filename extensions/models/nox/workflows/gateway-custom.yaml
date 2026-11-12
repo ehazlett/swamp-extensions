@@ -19,7 +19,7 @@ jobs:
       - name: set
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/gateway-domains"
+          behaviorType: "@ehazlett/gateway/domains"
           behaviorName: gateway-domains
           methodName: setCustom
           inputs:

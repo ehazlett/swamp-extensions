@@ -1,10 +1,11 @@
 /**
- * `@ehazlett/nox/image` — a base disk image on a host, stored as a
+ * `@ehazlett/vm/image` — a base disk image on a host, stored as a
  * sparse raw file that volumes are cloned from.
  *
  * @module
  */
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, durableRename, pathExists, type Runner } from "./_lib/exec.ts";
 import { cloneSparse, qemuImgInfo, requireUnused, usage } from "./_lib/disk.ts";
 import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
@@ -61,8 +62,8 @@ function imageName(ctx: Ctx): string {
 
 /** Image behavior definition. */
 export const behavior = {
-  type: "@ehazlett/nox/image",
-  version: "2026.11.04.2",
+  type: "@ehazlett/vm/image",
+  version: "2026.11.12.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -76,6 +77,11 @@ export const behavior = {
       description: "pull reports the image path under the current dataDir (it kept a stale one after a storage change); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/image; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -87,6 +93,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     pull: {
       description: "Download, verify and convert the image to a sparse raw base file (idempotent)",
       arguments: PullArgs,

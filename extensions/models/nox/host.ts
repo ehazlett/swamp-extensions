@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/nox/host` — one instance per hypervisor host. `install` prepares
+ * `@ehazlett/vm/host` — one instance per hypervisor host. `install` prepares
  * the host (data dirs, OS packages, pinned cloud-hypervisor + firmware for the
  * host's architecture); both methods report capacity, storage, tooling,
  * capabilities, and what VM data says is placed on the host.
@@ -10,6 +10,7 @@ import { CONSOLE_PUB, keysDue, observeVm, readText, type VmData, VmSchema } from
 import { agentCheckAndStage } from "./_lib/noxagent.ts";
 import { worthWriting } from "./_lib/worthwriting.ts";
 import { z } from "npm:zod@4";
+import { adoptMethod } from "./_lib/adopt.ts";
 import { commandExists, denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
 import { AbsPath, DEFAULT_DATA_DIR, kvmPresent, layout, requireHypervisorHost } from "./_lib/paths.ts";
 import {
@@ -84,7 +85,7 @@ export const REQUIRED_TOOLS = [
 ];
 
 /** VM types whose data is counted toward placement on this host. */
-const VM_TYPES = ["@ehazlett/nox/cloud-hypervisor"];
+const VM_TYPES = ["@ehazlett/vm/cloud-hypervisor"];
 
 const HostSchema = z.object({
   hostname: z.string(),
@@ -675,8 +676,8 @@ export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<s
 }
 
 export const behavior = {
-  type: "@ehazlett/nox/host",
-  version: "2026.11.08.2",
+  type: "@ehazlett/vm/host",
+  version: "2026.11.12.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -772,6 +773,11 @@ export const behavior = {
       description: "Adds check (every VM on the host in one dispatch; their status as vmstatus vm-<name> resources) and host data keysDue; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.12.1",
+      description: "Renamed from @ehazlett/nox/host; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -789,6 +795,7 @@ export const behavior = {
     },
   },
   methods: {
+    adopt: adoptMethod,
     check: {
       description:
         "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), and refresh the host's facts. check-hosts runs it each minute.",

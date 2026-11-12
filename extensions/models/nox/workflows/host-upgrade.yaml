@@ -26,7 +26,7 @@ jobs:
         description: Install and select the newest pinned components
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/host"
+          behaviorType: "@ehazlett/vm/host"
           behaviorName: ${{ "host-" + inputs.host }}
           methodName: upgrade
   - name: vms
@@ -39,11 +39,11 @@ jobs:
         description: Rewrite the VM's launch config (keeps its size and disks)
         forEach:
           item: vm
-          in: ${{ data.query('modelType == "@ehazlett/nox/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
+          in: ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
         allowFailure: true
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/cloud-hypervisor"
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ self.vm.attributes.name }}
           methodName: reapply
   - name: prune
@@ -55,7 +55,7 @@ jobs:
       - name: prune
         task:
           type: behavior
-          behaviorType: "@ehazlett/nox/host"
+          behaviorType: "@ehazlett/vm/host"
           behaviorName: ${{ "host-" + inputs.host }}
           methodName: prune
 version: 1
