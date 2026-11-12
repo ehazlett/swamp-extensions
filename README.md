@@ -3,9 +3,13 @@
 Swamp extensions published under the `@ehazlett` collective. One package per
 directory; each is versioned, scored, and published on its own.
 
-| Package                  | What it does                                                |
-| ------------------------ | ----------------------------------------------------------- |
-| `@ehazlett/probe/system` | Read-only host probe: CPU, load, memory, swap, disk by path |
+| Package                     | What it does                                                         |
+| --------------------------- | -------------------------------------------------------------------- |
+| `@ehazlett/probe/system`    | Read-only host probe: CPU, load, memory, swap, disk by path          |
+| `@ehazlett/alert/rules`     | Threshold, status, and staleness alerting over probe samples         |
+| `@ehazlett/notify/webhook`  | Deliver alerts as signed JSON, Slack, Discord, or ntfy messages      |
+| `@ehazlett/notify/pushover` | Deliver alerts to phones, with emergencies cancelled on resolve      |
+| `@ehazlett/node/inventory`  | Read-only node inventory: OS, distro, kernel, CPU, memory, boot time |
 
 ## Families
 
@@ -13,12 +17,16 @@ directory; each is versioned, scored, and published on its own.
   (`ehazlett.probe.sample/v1`). A probe never changes what it observes.
 - **`alert/*`** — evaluate samples against rules and track alert state.
 - **`notify/*`** — deliver one message (Pushover, webhooks, …).
+- **`node/*`** — what a node is and what can be done to it: inventory, services,
+  packages. Inventory is read-only; the others change the node and guard
+  anything disruptive behind an explicit `confirm`.
 
 ## Layout
 
 ```
 extensions/models/
   _lib/sample.ts         the sample contract, bundled into every probe
+  _lib/command.ts        bounded, shell-free command runner for node/*
   probe/system/          one package: manifest.yaml, source, tests, README
 ```
 

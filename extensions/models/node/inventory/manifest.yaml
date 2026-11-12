@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: "@ehazlett/node/inventory"
+version: "2026.11.11.1"
+license: AGPL-3.0-only
+description: >-
+  Read-only node inventory: records host name, OS, distribution, kernel, CPU
+  model and count, memory, and boot time in one schema shared by Linux and
+  macOS, so fleets can be compared, reported on, and checked for drift.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - inventory.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - inventory
+  - node
+  - fleet
