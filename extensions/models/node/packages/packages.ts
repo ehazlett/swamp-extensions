@@ -19,7 +19,12 @@ import {
   runCommand,
 } from "../../_lib/command.ts";
 import { nodeName } from "../../_lib/node.ts";
-import { identity, PrivilegeError, type Runner } from "../../_lib/privilege.ts";
+import {
+  identity,
+  PrivilegeError,
+  privilegeRemedy,
+  type Runner,
+} from "../../_lib/privilege.ts";
 import {
   detectManager,
   type Manager,
@@ -209,11 +214,7 @@ async function refresh(
     );
     return {
       refreshed: false,
-      refreshError: e instanceof PrivilegeError
-        ? e.noSudo
-          ? `sudo is not installed; install it and grant ${e.sudoersLine} (or exactly: ${e.exactLine})`
-          : `no sudoers rule: grant ${e.sudoersLine} (or exactly: ${e.exactLine})`
-        : why,
+      refreshError: e instanceof PrivilegeError ? privilegeRemedy(e) : why,
     };
   }
 }
@@ -420,7 +421,7 @@ async function upgrade(
 /** The `@ehazlett/node/packages` model. */
 export const model = {
   type: "@ehazlett/node/packages",
-  version: "2026.11.11.1",
+  version: "2026.11.13.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     updates: {

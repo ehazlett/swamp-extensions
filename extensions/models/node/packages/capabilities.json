@@ -1,0 +1,40 @@
+{
+  "capabilities": {
+    "packages.apt.refresh": {
+      "description": "Refresh apt's package index (apt-get update)",
+      "run": [
+        "/usr/bin/apt-get",
+        "-q",
+        "-o",
+        "DPkg::Lock::Timeout={lockWait}",
+        "update"
+      ],
+      "args": { "lockWait": { "pattern": "[0-9]{1,3}" } },
+      "env": { "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l" }
+    },
+    "packages.apt.upgrade": {
+      "description": "Install every pending apt update, keeping local config files; never removes a package",
+      "run": [
+        "/usr/bin/apt-get",
+        "-y",
+        "-q",
+        "-o",
+        "Dpkg::Options::=--force-confdef",
+        "-o",
+        "Dpkg::Options::=--force-confold",
+        "-o",
+        "Dpkg::Use-Pty=0",
+        "-o",
+        "DPkg::Lock::Timeout={lockWait}",
+        "upgrade",
+        "--with-new-pkgs"
+      ],
+      "args": { "lockWait": { "pattern": "[0-9]{1,3}" } },
+      "env": { "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "l" }
+    },
+    "packages.dnf.upgrade": {
+      "description": "Install every pending dnf update",
+      "run": ["/usr/bin/dnf", "-y", "-q", "--refresh", "upgrade"]
+    }
+  }
+}

@@ -12,7 +12,7 @@
 import type { CommandResult, RunOptions } from "../../_lib/command.ts";
 import {
   type Identity,
-  runAsRoot,
+  runCapability,
   type Runner,
   trustedPath,
 } from "../../_lib/privilege.ts";
@@ -189,8 +189,12 @@ export function parseDpkgQuery(text: string): Installed[] {
  * rather than as a timeout.
  */
 export function aptLockWait(timeoutMs: number): string[] {
-  const s = Math.max(0, Math.min(300, Math.floor(timeoutMs / 1000) - 30));
-  return ["-o", `DPkg::Lock::Timeout=${s}`];
+  return ["-o", `DPkg::Lock::Timeout=${aptLockSeconds(timeoutMs)}`];
+}
+
+/** The seconds {@link aptLockWait} waits, as a capability argument. */
+export function aptLockSeconds(timeoutMs: number): string {
+  return String(Math.max(0, Math.min(300, Math.floor(timeoutMs / 1000) - 30)));
 }
 
 /**
@@ -256,11 +260,14 @@ function apt(c: ManagerContext): Manager {
       const r = check(
         "apt-get",
         args,
-        await runAsRoot(
+        await runCapability(
           c.run,
           c.who,
-          "apt-get",
-          args,
+          {
+            name: "packages.apt.refresh",
+            args: { lockWait: aptLockSeconds(c.refreshTimeoutMs) },
+          },
+          { cmd: "apt-get", args },
           c.refreshTimeoutMs,
           APT_ROOT_ENV,
         ),
@@ -315,11 +322,14 @@ function apt(c: ManagerContext): Manager {
         "upgrade",
         "--with-new-pkgs",
       ];
-      const r = await runAsRoot(
+      const r = await runCapability(
         c.run,
         c.who,
-        "apt-get",
-        args,
+        {
+          name: "packages.apt.upgrade",
+          args: { lockWait: aptLockSeconds(c.upgradeTimeoutMs) },
+        },
+        { cmd: "apt-get", args },
         c.upgradeTimeoutMs,
         { ...APT_ROOT_ENV, ...TRANSACTION },
       );
@@ -429,11 +439,11 @@ function dnf(c: ManagerContext): Manager {
     upgrade: async () => {
       // --refresh: root's metadata cache is not the worker's.
       const args = ["-y", "-q", "--refresh", "upgrade"];
-      const r = await runAsRoot(
+      const r = await runCapability(
         c.run,
         c.who,
-        "dnf",
-        args,
+        { name: "packages.dnf.upgrade" },
+        { cmd: "dnf", args },
         c.upgradeTimeoutMs,
         TRANSACTION,
       );

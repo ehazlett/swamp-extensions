@@ -11,6 +11,49 @@ import {
   UPGRADE_SCHEMA,
   UpgradeSchema,
 } from "./packages.ts";
+import CAPABILITIES from "./capabilities.json" with { type: "json" };
+
+const HOSTCAP = "/usr/local/libexec/hostcap";
+
+type CapabilityDef = {
+  run: string[];
+  args?: Record<string, { pattern?: string; oneOf?: string[]; list?: boolean }>;
+};
+
+/**
+ * What hostcap would run for `name=value` arguments under this package's own
+ * capability definitions: placeholders substituted, each value checked as
+ * hostcap checks it. Running the expansion through the same fake host as the
+ * sudo path proves the two produce the same command.
+ */
+function expandCapability(argv: string[]): string[] {
+  const [name, ...pairs] = argv;
+  const def =
+    (CAPABILITIES.capabilities as Record<string, CapabilityDef>)[name];
+  if (!def) throw new Error(`no capability ${name} in capabilities.json`);
+  const values: Record<string, string[]> = {};
+  for (const kv of pairs) {
+    const [k, v] = [
+      kv.slice(0, kv.indexOf("=")),
+      kv.slice(kv.indexOf("=") + 1),
+    ];
+    const spec = def.args?.[k];
+    if (!spec) throw new Error(`${name}: unknown argument ${k}`);
+    const fits = spec.pattern !== undefined
+      ? new RegExp(`^(?:${spec.pattern})$`).test(v)
+      : (spec.oneOf ?? []).includes(v);
+    if (!fits || v.startsWith("-")) throw new Error(`${name}: bad ${k}=${v}`);
+    (values[k] ??= []).push(v);
+  }
+  for (const k of Object.keys(def.args ?? {})) {
+    if (!values[k]) throw new Error(`${name}: missing ${k}`);
+  }
+  return def.run.flatMap((elem) => {
+    const list = /^\{(\w+)\.\.\.\}$/.exec(elem);
+    if (list) return values[list[1]];
+    return [elem.replace(/\{(\w+)\}/g, (_, k) => values[k][0])];
+  });
+}
 
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
 const DIRS = [
@@ -43,6 +86,8 @@ function aptHost(opts: {
   listFailsAfterUpgrade?: boolean;
   hostname?: string;
   planFails?: boolean;
+  /** Capabilities granted through hostcap; absent means no hostcap. */
+  hostcap?: string[];
 } = {}) {
   const pending: Record<string, [string, string]> = {
     ...(opts.pending ?? {
@@ -72,7 +117,9 @@ function aptHost(opts: {
       if (cmd === "stat") {
         const path = args.at(-1)!;
         return Promise.resolve(
-          BINS.includes(path) || DIRS.includes(path)
+          BINS.includes(path) || DIRS.includes(path) ||
+            (opts.hostcap !== undefined &&
+              [HOSTCAP, "/usr/local/libexec"].includes(path))
             ? ok("0 755\n")
             : { code: 1, stdout: "", stderr: "No such file" },
         );
@@ -91,7 +138,8 @@ function aptHost(opts: {
         );
       }
       if (key.startsWith("sudo -n -- ")) {
-        if (opts.noSudo) {
+        // noSudo withholds the rules for package managers, not hostcap's.
+        if (opts.noSudo && !key.startsWith(`sudo -n -- ${HOSTCAP} `)) {
           return Promise.resolve({
             code: 1,
             stdout: "",
@@ -99,6 +147,14 @@ function aptHost(opts: {
           });
         }
         key = key.slice("sudo -n -- ".length);
+        if (key === `${HOSTCAP} --list`) {
+          return Promise.resolve(ok(JSON.stringify({
+            capabilities: (opts.hostcap ?? []).map((name) => ({ name })),
+          })));
+        }
+        if (key.startsWith(`${HOSTCAP} `)) {
+          key = expandCapability(key.split(" ").slice(1)).join(" ");
+        }
       }
       key = key.replace(/^\/usr\/bin\//, "");
       if (key === "apt list --upgradable") {
@@ -227,8 +283,63 @@ Deno.test("a refused refresh still surveys, marked not refreshed, with the rule 
   assertEquals([r.refreshed, r.count], [false, 2]);
   assertEquals(
     r.refreshError,
-    "no sudoers rule: grant swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get (or exactly: swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get -q -o DPkg\\:\\:Lock\\:\\:Timeout\\=270 update)",
+    "not granted: capability packages.apt.refresh in /etc/hostcap/policy.json (or, without hostcap, sudoers swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get)",
   );
+});
+
+Deno.test("a host granting the capabilities refreshes and upgrades through hostcap", async () => {
+  const { host, calls, pending } = aptHost({
+    uid: 1001,
+    noSudo: true,
+    hostcap: ["packages.apt.refresh", "packages.apt.upgrade"],
+  });
+  const t = ctx();
+  await exec("check_updates", {}, host, t.context);
+  assertEquals(
+    UpdatesSchema.parse(t.getWrittenResources()[0].data).refreshed,
+    true,
+  );
+  await exec("upgrade", { confirm: true }, host, t.context);
+  assertEquals(Object.keys(pending), []);
+  assertEquals(calls.filter((c) => c.startsWith("sudo")), [
+    `sudo -n -- ${HOSTCAP} --list`,
+    `sudo -n -- ${HOSTCAP} packages.apt.refresh lockWait=270`,
+    // upgrade refreshes first.
+    `sudo -n -- ${HOSTCAP} --list`,
+    `sudo -n -- ${HOSTCAP} packages.apt.refresh lockWait=270`,
+    `sudo -n -- ${HOSTCAP} --list`,
+    `sudo -n -- ${HOSTCAP} packages.apt.upgrade lockWait=300`,
+  ]);
+});
+
+Deno.test("a host granting only the refresh names the upgrade capability", async () => {
+  const { host } = aptHost({
+    uid: 1001,
+    noSudo: true,
+    hostcap: ["packages.apt.refresh"],
+  });
+  const t = ctx();
+  await assertRejects(
+    () => exec("upgrade", { confirm: true }, host, t.context),
+    Error,
+    "capability packages.apt.upgrade is not granted",
+  );
+  assertEquals(t.getWrittenResources(), []);
+});
+
+Deno.test("every capability this package defines is one hostcap accepts", () => {
+  for (const [name, def] of Object.entries(CAPABILITIES.capabilities)) {
+    assertEquals(
+      /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(name),
+      true,
+      name,
+    );
+    assertEquals(
+      def.run[0].startsWith("/") && !def.run[0].includes("{"),
+      true,
+      name,
+    );
+  }
 });
 
 Deno.test("list_installed records every installed package, held ones included", async () => {
@@ -335,13 +446,8 @@ Deno.test("an upgrade without privilege fails with the rule and records nothing"
     Error,
     "swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get",
   );
-  // The narrower rule names exactly the refused command, sudoers-escaped.
-  assertEquals(
-    err.message.includes(
-      "/usr/bin/apt-get -y -q -o Dpkg\\:\\:Options\\:\\:\\=--force-confdef",
-    ),
-    true,
-  );
+  // The preferred remedy is the narrow capability, not the whole binary.
+  assertEquals(err.message.includes("capability packages.apt.upgrade"), true);
   assertEquals(t.getWrittenResources(), []);
 });
 

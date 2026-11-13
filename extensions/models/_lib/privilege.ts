@@ -70,18 +70,37 @@ export class PrivilegeError extends Error {
   readonly exactLine: string;
   /** Whether sudo itself is missing, rather than a rule. */
   readonly noSudo: boolean;
+  /**
+   * The hostcap capability that would permit the operation, when the caller
+   * has one. Granting it is the preferred remedy; the sudoers lines remain
+   * the alternative for hosts without hostcap.
+   */
+  readonly capability?: string;
   constructor(
     message: string,
     sudoersLine: string,
     exactLine: string,
     noSudo = false,
+    capability?: string,
   ) {
     super(message);
     this.name = "PrivilegeError";
     this.sudoersLine = sudoersLine;
     this.exactLine = exactLine;
     this.noSudo = noSudo;
+    this.capability = capability;
   }
+}
+
+/** What to grant to clear a {@link PrivilegeError}, in one line. */
+export function privilegeRemedy(e: PrivilegeError): string {
+  if (e.capability !== undefined) {
+    return `not granted: capability ${e.capability} in ${HOSTCAP_POLICY} ` +
+      `(or, without hostcap, sudoers ${e.sudoersLine})`;
+  }
+  return e.noSudo
+    ? `sudo is not installed; install it and grant ${e.sudoersLine} (or exactly: ${e.exactLine})`
+    : `no sudoers rule: grant ${e.sudoersLine} (or exactly: ${e.exactLine})`;
 }
 
 /** `arg` escaped for a sudoers command line, where `\\ , : =` are special. */
@@ -231,4 +250,215 @@ export async function trustedPath(
     return path;
   }
   throw new Error(`${cmd} is not installed in ${TRUSTED_DIRS.join(", ")}`);
+}
+
+// ---------------------------------------------------------------- hostcap
+
+/**
+ * hostcap: a root-owned helper that runs named, argument-checked commands
+ * ("capabilities") from a root-owned policy. A worker granted only this one
+ * program in sudoers can do exactly what the policy names, with arguments the
+ * policy constrains, instead of holding a rule for a whole binary.
+ */
+export const HOSTCAP = "/usr/local/libexec/hostcap";
+/** Where hostcap reads its policy; named in remedies only. */
+export const HOSTCAP_POLICY = "/etc/hostcap/policy.json";
+
+/** hostcap's refusals (sysexits): bad argument, not granted, bad policy. */
+const HOSTCAP_USAGE = 64;
+const HOSTCAP_NOPERM = 77;
+const HOSTCAP_CONFIG = 78;
+
+/** A capability to run: its name and arguments, each one value or several. */
+export type Capability = {
+  name: string;
+  args?: Record<string, string | string[]>;
+};
+
+/** The legacy form of the same operation, for hosts without the capability. */
+export type Fallback = { cmd: string; args: string[] };
+
+/** `name=value` arguments for hostcap, in a stable order. */
+export function capabilityArgv(cap: Capability): string[] {
+  const out = [cap.name];
+  for (const key of Object.keys(cap.args ?? {}).sort()) {
+    const v = cap.args![key];
+    for (const one of Array.isArray(v) ? v : [v]) out.push(`${key}=${one}`);
+  }
+  return out;
+}
+
+/**
+ * Whether hostcap is installed, and trustworthy enough to sudo: root-owned and
+ * unwritable by others, as are its directories. A hostcap the worker could
+ * replace behind a sudoers rule would be root for the worker, so that is an
+ * error, not an absence.
+ */
+async function hostcapInstalled(
+  run: Runner,
+  timeoutMs: number,
+): Promise<boolean> {
+  const dir = HOSTCAP.slice(0, HOSTCAP.lastIndexOf("/"));
+  for (const path of [HOSTCAP, dir]) {
+    let r: CommandResult;
+    try {
+      r = await run("stat", ["-L", "-c", "%u %a", "--", path], timeoutMs);
+    } catch (e) {
+      // No GNU stat (macOS): hostcap is not looked for there yet.
+      if (e instanceof Deno.errors.NotFound) return false;
+      throw e;
+    }
+    if (r.code !== 0) return false;
+    const [uid, mode] = r.stdout.trim().split(" ");
+    const bits = parseInt(mode, 8);
+    if (uid !== "0" || Number.isNaN(bits) || (bits & 0o022) !== 0) {
+      throw new Error(
+        `${path} is not root-owned and unwritable by others (owner ${uid}, mode ${mode}); refusing to run ${HOSTCAP} as root`,
+      );
+    }
+  }
+  return true;
+}
+
+/** The capabilities granted to this account, or null when hostcap is unusable. */
+async function grantedCapabilities(
+  run: Runner,
+  timeoutMs: number,
+): Promise<Set<string> | null> {
+  if (!await hostcapInstalled(run, timeoutMs)) return null;
+  let r: CommandResult;
+  try {
+    r = await run("sudo", ["-n", "--", HOSTCAP, "--list"], timeoutMs);
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return null;
+    throw e;
+  }
+  // Installed but not yet in sudoers: the host is mid-migration.
+  if (r.code !== 0 && NEEDS_GRANT.test(r.stderr)) return null;
+  if (r.code !== 0) {
+    throw new Error(
+      `${HOSTCAP} --list exited ${r.code}: ${
+        r.stderr.trim() || r.stdout.trim()
+      }`,
+    );
+  }
+  let listed: unknown;
+  try {
+    listed = JSON.parse(r.stdout);
+  } catch {
+    throw new Error(`${HOSTCAP} --list printed something other than JSON`);
+  }
+  const caps = (listed as { capabilities?: { name?: unknown }[] })
+    ?.capabilities;
+  if (!Array.isArray(caps)) {
+    throw new Error(`${HOSTCAP} --list has no capabilities array`);
+  }
+  return new Set(
+    caps.map((c) => c?.name).filter((n): n is string => typeof n === "string"),
+  );
+}
+
+/**
+ * Run a privileged operation as the capability `cap` when this host grants it
+ * through hostcap, and otherwise as `fallback` through {@link runAsRoot}, so a
+ * host with a hand-written sudoers rule keeps working while the fleet moves to
+ * hostcap. Root runs `fallback` directly: it needs no helper.
+ *
+ * A refusal throws {@link PrivilegeError} carrying the capability, so the
+ * remedy offered is the narrow grant rather than a rule for the whole binary.
+ *
+ * The command's environment comes from the capability's definition in the
+ * policy; `opts.env` reaches only a command run directly as root.
+ */
+export async function runCapability(
+  run: Runner,
+  who: Identity,
+  cap: Capability,
+  fallback: Fallback,
+  timeoutMs: number,
+  opts: RunOptions = {},
+): Promise<CommandResult> {
+  if (who.uid === 0) {
+    return await runAsRoot(
+      run,
+      who,
+      fallback.cmd,
+      fallback.args,
+      timeoutMs,
+      opts,
+    );
+  }
+  const granted = await grantedCapabilities(run, timeoutMs);
+  if (granted?.has(cap.name)) {
+    const argv = capabilityArgv(cap);
+    const r = await run("sudo", ["-n", "--", HOSTCAP, ...argv], timeoutMs, {
+      onTimeout: opts.onTimeout,
+      output: opts.output,
+    });
+    const fromHostcap = /^hostcap: /m.test(r.stderr);
+    // With output discarded, hostcap's message is lost, but the list above
+    // just granted this capability; no package manager exits 77.
+    if (
+      r.code === HOSTCAP_NOPERM && (fromHostcap || opts.output === "discard")
+    ) {
+      throw capabilityRefused(who, cap, fallback, "was revoked while running");
+    }
+    if (
+      fromHostcap && (r.code === HOSTCAP_USAGE || r.code === HOSTCAP_CONFIG)
+    ) {
+      throw new Error(
+        `${HOSTCAP} refused ${cap.name}: ${r.stderr.trim()} ` +
+          `(the host's policy and this extension disagree about the capability)`,
+      );
+    }
+    return r;
+  }
+  try {
+    return await runAsRoot(
+      run,
+      who,
+      fallback.cmd,
+      fallback.args,
+      timeoutMs,
+      opts,
+    );
+  } catch (e) {
+    if (!(e instanceof PrivilegeError)) throw e;
+    throw capabilityRefused(
+      who,
+      cap,
+      fallback,
+      granted === null
+        ? "hostcap is not usable on this host"
+        : "is not granted",
+      e,
+    );
+  }
+}
+
+function capabilityRefused(
+  who: Identity,
+  cap: Capability,
+  fallback: Fallback,
+  why: string,
+  legacy?: PrivilegeError,
+): PrivilegeError {
+  const line = legacy?.sudoersLine ??
+    `${who.user} ALL=(root) NOPASSWD: ${fallback.cmd}`;
+  const exact = legacy?.exactLine ??
+    `${who.user} ALL=(root) NOPASSWD: ${
+      [fallback.cmd, ...fallback.args.map(sudoersEscape)].join(" ")
+    }`;
+  const hostcapMissing = why.startsWith("hostcap");
+  return new PrivilegeError(
+    `${who.user} may not ${cap.name} as root: ` +
+      (hostcapMissing
+        ? `${why}. Install ${HOSTCAP}, grant ${who.user} ALL=(root) NOPASSWD: ${HOSTCAP}, and grant capability ${cap.name} in ${HOSTCAP_POLICY}`
+        : `capability ${cap.name} ${why}; grant it in ${HOSTCAP_POLICY}`) +
+      ` (or, without hostcap, grant in sudoers: ${line})`,
+    line,
+    exact,
+    legacy?.noSudo ?? false,
+    cap.name,
+  );
 }

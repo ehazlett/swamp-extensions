@@ -1,9 +1,13 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import type { CommandResult } from "./command.ts";
 import {
+  capabilityArgv,
+  HOSTCAP,
   identity,
   PrivilegeError,
+  privilegeRemedy,
   runAsRoot,
+  runCapability,
   type Runner,
   sudoersEscape,
   trustedPath,
@@ -333,5 +337,276 @@ Deno.test("a requiretty refusal says so and names the exemption", async () => {
       ),
     PrivilegeError,
     "Defaults:w !requiretty",
+  );
+});
+
+// ------------------------------------------------------------- hostcap
+
+const HOSTCAP_BINS: Record<string, string> = {
+  ...BINS,
+  "/usr/bin/apt-get": "0 755",
+  [HOSTCAP]: "0 755",
+  "/usr/local/libexec": "0 755",
+};
+const worker = { uid: 1001, user: "swamp-worker" };
+const listed = (...names: string[]) =>
+  ok(JSON.stringify({ capabilities: names.map((name) => ({ name })) }));
+const REFRESH = {
+  name: "packages.apt.refresh",
+  args: { lockWait: "270" },
+};
+const FALLBACK = {
+  cmd: "apt-get",
+  args: ["-q", "-o", "DPkg::Lock::Timeout=270", "update"],
+};
+const LIST = `sudo -n -- ${HOSTCAP} --list`;
+const VIA_HOSTCAP = `sudo -n -- ${HOSTCAP} packages.apt.refresh lockWait=270`;
+const VIA_SUDO =
+  "sudo -n -- /usr/bin/apt-get -q -o DPkg::Lock::Timeout=270 update";
+const REFUSED = {
+  code: 1,
+  stdout: "",
+  stderr: "sudo: a password is required\n",
+};
+
+Deno.test("capabilityArgv orders arguments and repeats lists", () => {
+  assertEquals(
+    capabilityArgv({
+      name: "packages.apt.install",
+      args: { pkgs: ["curl", "jq"], lockWait: "30" },
+    }),
+    ["packages.apt.install", "lockWait=30", "pkgs=curl", "pkgs=jq"],
+  );
+});
+
+Deno.test("a granted capability runs through hostcap and nothing else", async () => {
+  const calls: string[] = [];
+  const r = await runCapability(
+    runner(
+      { [LIST]: listed("packages.apt.refresh"), [VIA_HOSTCAP]: ok("Hit:1\n") },
+      calls,
+      HOSTCAP_BINS,
+    ),
+    worker,
+    REFRESH,
+    FALLBACK,
+    1000,
+  );
+  assertEquals(r.stdout, "Hit:1\n");
+  assertEquals(calls, [LIST, VIA_HOSTCAP]);
+});
+
+Deno.test("root runs the fallback directly, without hostcap", async () => {
+  const calls: string[] = [];
+  await runCapability(
+    runner(
+      { "/usr/bin/apt-get -q -o DPkg::Lock::Timeout=270 update": ok() },
+      calls,
+      HOSTCAP_BINS,
+    ),
+    { uid: 0, user: "root" },
+    REFRESH,
+    FALLBACK,
+    1000,
+  );
+  assertEquals(calls, [
+    "/usr/bin/apt-get -q -o DPkg::Lock::Timeout=270 update",
+  ]);
+});
+
+Deno.test("without hostcap, a hand-written sudoers rule still works", async () => {
+  for (
+    const [bins, table] of [
+      // Not installed.
+      [{ ...BINS, "/usr/bin/apt-get": "0 755" }, {}],
+      // Installed, but sudoers does not name it yet.
+      [HOSTCAP_BINS, { [LIST]: REFUSED }],
+      // Installed and usable, but this capability is not granted.
+      [HOSTCAP_BINS, { [LIST]: listed("service.restart") }],
+    ] as [Record<string, string>, Record<string, CommandResult>][]
+  ) {
+    const calls: string[] = [];
+    await runCapability(
+      runner({ ...table, [VIA_SUDO]: ok() }, calls, bins),
+      worker,
+      REFRESH,
+      FALLBACK,
+      1000,
+    );
+    assertEquals(calls.at(-1), VIA_SUDO);
+    assertEquals(calls.includes(VIA_HOSTCAP), false);
+  }
+});
+
+Deno.test("a refusal names the capability to grant", async () => {
+  const err = await assertRejects(
+    () =>
+      runCapability(
+        runner(
+          { [LIST]: listed("service.restart"), [VIA_SUDO]: REFUSED },
+          [],
+          HOSTCAP_BINS,
+        ),
+        worker,
+        REFRESH,
+        FALLBACK,
+        1000,
+      ),
+    PrivilegeError,
+  );
+  assertEquals(err.capability, "packages.apt.refresh");
+  assertEquals(
+    err.sudoersLine,
+    "swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get",
+  );
+  assertEquals(
+    privilegeRemedy(err),
+    "not granted: capability packages.apt.refresh in /etc/hostcap/policy.json (or, without hostcap, sudoers swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get)",
+  );
+
+  // Without hostcap at all, the remedy says how to install it.
+  const missing = await assertRejects(
+    () =>
+      runCapability(
+        runner({ [VIA_SUDO]: REFUSED }, [], {
+          ...BINS,
+          "/usr/bin/apt-get": "0 755",
+        }),
+        worker,
+        REFRESH,
+        FALLBACK,
+        1000,
+      ),
+    PrivilegeError,
+  );
+  assertEquals(
+    missing.message.includes(
+      `grant swamp-worker ALL=(root) NOPASSWD: ${HOSTCAP}`,
+    ),
+    true,
+  );
+});
+
+Deno.test("a hostcap others can write is refused, never run", async () => {
+  for (
+    const bad of [
+      { [HOSTCAP]: "1001 755" },
+      { "/usr/local/libexec": "0 777" },
+    ] as Record<string, string>[]
+  ) {
+    const calls: string[] = [];
+    await assertRejects(
+      () =>
+        runCapability(
+          runner({}, calls, { ...HOSTCAP_BINS, ...bad }),
+          worker,
+          REFRESH,
+          FALLBACK,
+          1000,
+        ),
+      Error,
+      "refusing to run /usr/local/libexec/hostcap as root",
+    );
+    assertEquals(calls, []);
+  }
+});
+
+Deno.test("hostcap's own refusals are classified", async () => {
+  // Revoked between --list and the run.
+  const revoked = await assertRejects(
+    () =>
+      runCapability(
+        runner(
+          {
+            [LIST]: listed("packages.apt.refresh"),
+            [VIA_HOSTCAP]: {
+              code: 77,
+              stdout: "",
+              stderr:
+                "hostcap: capability packages.apt.refresh is not granted on this host\n",
+            },
+          },
+          [],
+          HOSTCAP_BINS,
+        ),
+        worker,
+        REFRESH,
+        FALLBACK,
+        1000,
+      ),
+    PrivilegeError,
+  );
+  assertEquals(revoked.capability, "packages.apt.refresh");
+
+  // The policy's definition does not accept what this code passes.
+  await assertRejects(
+    () =>
+      runCapability(
+        runner(
+          {
+            [LIST]: listed("packages.apt.refresh"),
+            [VIA_HOSTCAP]: {
+              code: 64,
+              stdout: "",
+              stderr:
+                "hostcap: packages.apt.refresh: unknown argument lockWait\n",
+            },
+          },
+          [],
+          HOSTCAP_BINS,
+        ),
+        worker,
+        REFRESH,
+        FALLBACK,
+        1000,
+      ),
+    Error,
+    "policy and this extension disagree",
+  );
+
+  // A command's own failure is the caller's to judge.
+  const r = await runCapability(
+    runner(
+      {
+        [LIST]: listed("packages.apt.refresh"),
+        [VIA_HOSTCAP]: {
+          code: 100,
+          stdout: "",
+          stderr: "E: Could not get lock\n",
+        },
+      },
+      [],
+      HOSTCAP_BINS,
+    ),
+    worker,
+    REFRESH,
+    FALLBACK,
+    1000,
+  );
+  assertEquals(r.code, 100);
+});
+
+Deno.test("an unreadable --list is an error, not a silent fallback", async () => {
+  await assertRejects(
+    () =>
+      runCapability(
+        runner(
+          {
+            [LIST]: {
+              code: 78,
+              stdout: "",
+              stderr: "hostcap: policy: version 2 is not supported\n",
+            },
+          },
+          [],
+          HOSTCAP_BINS,
+        ),
+        worker,
+        REFRESH,
+        FALLBACK,
+        1000,
+      ),
+    Error,
+    "--list exited 78",
   );
 });

@@ -157,11 +157,39 @@ off, and is killed after its timeout — except an upgrade, which is left runnin
 
 ## Privilege
 
-Reads are never escalated, so a host without a sudoers rule can still be
-surveyed — its records say `refreshed: false`, and `refreshError` names the
-rules below. Changes run as root with `sudo -n`, which never prompts. Without a
-rule, a confirmed `upgrade` with anything to install fails at once and records
-nothing; the error names two rules to choose from.
+Reads are never escalated, so a host without a grant can still be surveyed — its
+records say `refreshed: false`, and `refreshError` names what to grant. Changes
+run as root with `sudo -n`, which never prompts. Without a grant, a confirmed
+`upgrade` with anything to install fails at once and records nothing.
+
+### Through hostcap (preferred)
+
+hostcap is a root-owned helper at `/usr/local/libexec/hostcap` that runs named,
+argument-checked commands from a root-owned policy. The worker is granted
+hostcap alone in sudoers, and each operation as a capability:
+
+```
+swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/hostcap
+```
+
+| Capability             | Runs                                                           |
+| ---------------------- | -------------------------------------------------------------- |
+| `packages.apt.refresh` | `apt-get update`, waiting `lockWait` seconds for the dpkg lock |
+| `packages.apt.upgrade` | `apt-get upgrade --with-new-pkgs`, keeping local config files  |
+| `packages.dnf.upgrade` | `dnf upgrade --refresh`                                        |
+
+Their definitions, in hostcap's policy format, are in
+[`capabilities.json`](capabilities.json); a host's policy includes the ones it
+is granted. The package asks `hostcap --list` before each privileged step and
+uses the capability when it is granted. Otherwise it falls back to the sudoers
+rules below, so hosts already set up that way keep working; a refusal names the
+capability first.
+
+`packages.apt.upgrade` is still root in effect — installing packages runs their
+maintainer scripts. What hostcap adds is that the grant is named and its
+arguments fixed, rather than `apt-get` with anything.
+
+### Through sudoers rules
 
 **Any arguments** — simple, and equivalent to root
 (`apt-get -o
