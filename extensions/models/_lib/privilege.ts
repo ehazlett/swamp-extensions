@@ -55,10 +55,12 @@ export async function identity(
  * What sudo prints when it will not run a command without a password. sudo
  * says only that a password is required, identically for an account absent
  * from sudoers, a rule without NOPASSWD, and a rule that does not cover the
- * command.
+ * command. sudo-rs, the default sudo from Ubuntu 25.10, words both cases
+ * differently: "I'm afraid I can't do that" for a command no rule covers, and
+ * "interactive authentication is required" for a rule without NOPASSWD.
  */
 const NEEDS_GRANT =
-  /a password is required|a terminal is required|is not allowed to (run|execute)|you must have a tty|not in the sudoers file|may not run sudo/i;
+  /a password is required|a terminal is required|is not allowed to (run|execute)|you must have a tty|not in the sudoers file|may not run sudo|I'm afraid I can't do that|interactive authentication is required/i;
 
 /** Raised when sudo refuses a command for want of a sudoers rule. */
 export class PrivilegeError extends Error {

@@ -110,6 +110,9 @@ Deno.test("a missing sudoers rule names the line to grant", async () => {
       "sudo: a password is required\n",
       "sudo: a terminal is required to read the password\n",
       "Sorry, user swamp-worker is not allowed to execute '/usr/bin/systemctl start web' as root on web-01.\n",
+      // sudo-rs (Ubuntu 25.10 and later): no rule, and a rule without NOPASSWD.
+      "sudo: I'm sorry swamp-worker. I'm afraid I can't do that\n",
+      "sudo: interactive authentication is required\n",
     ]
   ) {
     const err = await assertRejects(
