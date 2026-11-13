@@ -7,7 +7,7 @@ description: >-
   whose SSH keys need a sync. Those VMs' keys are synced next (only running
   VMs whose keys changed or were last checked over an hour ago are logged
   into). Then each rhizome member's link status. An offline host fails only
-  its own steps.
+  its own steps, after a short wait.
 tags:
   domain: vm
 trigger:
@@ -23,7 +23,9 @@ jobs:
           item: h
           in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
         target: '${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}'
-        queueTimeout: 120
+        # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
+        # the run, and every VM's up/agent state behind it, for minutes.
+        queueTimeout: 20
         allowFailure: true
         task:
           type: behavior
@@ -65,7 +67,9 @@ jobs:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member"') }}
         target: ${{ self.m.attributes.worker }}
-        queueTimeout: 120
+        # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
+        # the run, and every VM's up/agent state behind it, for minutes.
+        queueTimeout: 20
         allowFailure: true
         task:
           type: behavior

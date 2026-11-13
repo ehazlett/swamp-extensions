@@ -65,6 +65,11 @@ inputs:
       type: string
       default: ""
       description: Put the VM on this rhizome network (the host must have joined it) instead of the host's local network
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of the rhizome network to leave out of the overlay job, because they're offline; the caller re-applies them when they're back
     tags:
       type: array
       items: { type: string }
@@ -80,7 +85,8 @@ jobs:
     description: All steps run on the chosen host's worker
     steps:
       - name: host
-        description: Prepare the host (dirs, OS packages, its selected cloud-hypervisor + firmware)
+        description: Prepare the host (dirs, OS packages, its selected cloud-hypervisor + firmware); skipped when its data shows it ready, so creates don't queue on the host's lock
+        guard: '${{ data.latest("host-" + inputs.host, "host").?attributes.?ready.orValue(false) == true && data.latest("host-" + inputs.host, "host").?attributes.?capabilities.?cloudHypervisor.?usable.orValue(false) == true }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -89,10 +95,11 @@ jobs:
           globalArgs:
             worker: ${{ inputs.host }}
       - name: image
-        description: Pull and convert the base image (skipped when already present)
+        description: Pull and convert the base image (skipped when its data shows it present from these URLs under the host's storage path, so creates don't queue on the image's lock)
+        guard: '${{ data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch in inputs.imageUrls && inputs.imageUrls[data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch] == data.latest(inputs.image + "-" + inputs.host, "image").attributes.sourceUrl && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/") }}'
         dependsOn:
           - step: host
-            condition: { type: succeeded }
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/image"
@@ -101,12 +108,12 @@ jobs:
           globalArgs:
             urls: ${{ inputs.imageUrls }}
             # The host's storage path (host.configure): images and disks live together, so clones can reflink.
-            dataDir: ${{ steps.host.outputs.storageDir }}
+            dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
       - name: network
         description: Ensure the bridge, gateway and NAT exist (local network only)
         dependsOn:
           - step: host
-            condition: { type: succeeded }
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         guard: ${{ inputs.overlay != "" }}
         task:
           type: behavior
@@ -134,7 +141,7 @@ jobs:
         description: Lease the VM's address on the rhizome network (kept on any host)
         dependsOn:
           - step: host
-            condition: { type: succeeded }
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         guard: ${{ inputs.overlay == "" }}
         task:
           type: behavior
@@ -160,7 +167,7 @@ jobs:
         description: Clone the root volume from the base image
         dependsOn:
           - step: image
-            condition: { type: succeeded }
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/disk"
@@ -168,8 +175,8 @@ jobs:
           methodName: create
           globalArgs:
             sizeGb: ${{ inputs.diskGb }}
-            image: ${{ steps.image.outputs.path }}
-            dataDir: ${{ steps.host.outputs.storageDir }}
+            image: ${{ data.latest(inputs.image + "-" + inputs.host, "image").attributes.path }}
+            dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
       - name: vm-create
         description: Write VM config, cloud-init seed and systemd unit
         dependsOn:
@@ -215,7 +222,7 @@ jobs:
         guard: ${{ inputs.overlay == "" }}
         forEach:
           item: m
-          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true
