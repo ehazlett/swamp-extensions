@@ -3,7 +3,7 @@
  * and start, stop, restart, enable, or disable it.
  *
  * Reads run as the worker. Changes run as root through `sudo -n` (see
- * `_lib/privilege.ts`): as a hostcap capability where the host grants one
+ * `_lib/privilege.ts`): as a cap-gate capability where the host grants one
  * (systemd and OpenRC; see `capabilities.json`), else the binary directly,
  * except launchd changes in the worker's own `gui/` or
  * `user/` domain, which need no privilege. Linux binaries are resolved from

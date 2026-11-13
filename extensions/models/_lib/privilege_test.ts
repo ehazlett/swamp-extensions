@@ -1,8 +1,8 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import type { CommandResult } from "./command.ts";
 import {
+  CAP_GATE,
   capabilityArgv,
-  HOSTCAP,
   identity,
   PrivilegeError,
   privilegeRemedy,
@@ -340,12 +340,12 @@ Deno.test("a requiretty refusal says so and names the exemption", async () => {
   );
 });
 
-// ------------------------------------------------------------- hostcap
+// ------------------------------------------------------------- cap-gate
 
-const HOSTCAP_BINS: Record<string, string> = {
+const CAP_GATE_BINS: Record<string, string> = {
   ...BINS,
   "/usr/bin/apt-get": "0 755",
-  [HOSTCAP]: "0 755",
+  [CAP_GATE]: "0 755",
   "/usr/local/libexec": "0 755",
 };
 const worker = { uid: 1001, user: "swamp-worker" };
@@ -359,8 +359,8 @@ const FALLBACK = {
   cmd: "apt-get",
   args: ["-q", "-o", "DPkg::Lock::Timeout=270", "update"],
 };
-const LIST = `sudo -n -- ${HOSTCAP} --list`;
-const VIA_HOSTCAP = `sudo -n -- ${HOSTCAP} packages.apt.refresh lockWait=270`;
+const LIST = `sudo -n -- ${CAP_GATE} --list`;
+const VIA_CAP_GATE = `sudo -n -- ${CAP_GATE} packages.apt.refresh lockWait=270`;
 const VIA_SUDO =
   "sudo -n -- /usr/bin/apt-get -q -o DPkg::Lock::Timeout=270 update";
 const REFUSED = {
@@ -379,13 +379,13 @@ Deno.test("capabilityArgv orders arguments and repeats lists", () => {
   );
 });
 
-Deno.test("a granted capability runs through hostcap and nothing else", async () => {
+Deno.test("a granted capability runs through cap-gate and nothing else", async () => {
   const calls: string[] = [];
   const r = await runCapability(
     runner(
-      { [LIST]: listed("packages.apt.refresh"), [VIA_HOSTCAP]: ok("Hit:1\n") },
+      { [LIST]: listed("packages.apt.refresh"), [VIA_CAP_GATE]: ok("Hit:1\n") },
       calls,
-      HOSTCAP_BINS,
+      CAP_GATE_BINS,
     ),
     worker,
     REFRESH,
@@ -393,16 +393,16 @@ Deno.test("a granted capability runs through hostcap and nothing else", async ()
     1000,
   );
   assertEquals(r.stdout, "Hit:1\n");
-  assertEquals(calls, [LIST, VIA_HOSTCAP]);
+  assertEquals(calls, [LIST, VIA_CAP_GATE]);
 });
 
-Deno.test("root runs the fallback directly, without hostcap", async () => {
+Deno.test("root runs the fallback directly, without cap-gate", async () => {
   const calls: string[] = [];
   await runCapability(
     runner(
       { "/usr/bin/apt-get -q -o DPkg::Lock::Timeout=270 update": ok() },
       calls,
-      HOSTCAP_BINS,
+      CAP_GATE_BINS,
     ),
     { uid: 0, user: "root" },
     REFRESH,
@@ -414,15 +414,15 @@ Deno.test("root runs the fallback directly, without hostcap", async () => {
   ]);
 });
 
-Deno.test("without hostcap, a hand-written sudoers rule still works", async () => {
+Deno.test("without cap-gate, a hand-written sudoers rule still works", async () => {
   for (
     const [bins, table] of [
       // Not installed.
       [{ ...BINS, "/usr/bin/apt-get": "0 755" }, {}],
       // Installed, but sudoers does not name it yet.
-      [HOSTCAP_BINS, { [LIST]: REFUSED }],
+      [CAP_GATE_BINS, { [LIST]: REFUSED }],
       // Installed and usable, but this capability is not granted.
-      [HOSTCAP_BINS, { [LIST]: listed("service.restart") }],
+      [CAP_GATE_BINS, { [LIST]: listed("service.restart") }],
     ] as [Record<string, string>, Record<string, CommandResult>][]
   ) {
     const calls: string[] = [];
@@ -434,7 +434,7 @@ Deno.test("without hostcap, a hand-written sudoers rule still works", async () =
       1000,
     );
     assertEquals(calls.at(-1), VIA_SUDO);
-    assertEquals(calls.includes(VIA_HOSTCAP), false);
+    assertEquals(calls.includes(VIA_CAP_GATE), false);
   }
 });
 
@@ -445,7 +445,7 @@ Deno.test("a refusal names the capability to grant", async () => {
         runner(
           { [LIST]: listed("service.restart"), [VIA_SUDO]: REFUSED },
           [],
-          HOSTCAP_BINS,
+          CAP_GATE_BINS,
         ),
         worker,
         REFRESH,
@@ -461,10 +461,10 @@ Deno.test("a refusal names the capability to grant", async () => {
   );
   assertEquals(
     privilegeRemedy(err),
-    "not granted: capability packages.apt.refresh in /etc/hostcap/policy.json (or, without hostcap, sudoers swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get)",
+    "not granted: capability packages.apt.refresh in /etc/cap-gate/policy.json (or, without cap-gate, sudoers swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get)",
   );
 
-  // Without hostcap at all, the remedy says how to install it.
+  // Without cap-gate at all, the remedy says how to install it.
   const missing = await assertRejects(
     () =>
       runCapability(
@@ -481,16 +481,16 @@ Deno.test("a refusal names the capability to grant", async () => {
   );
   assertEquals(
     missing.message.includes(
-      `grant swamp-worker ALL=(root) NOPASSWD: ${HOSTCAP}`,
+      `grant swamp-worker ALL=(root) NOPASSWD: ${CAP_GATE}`,
     ),
     true,
   );
 });
 
-Deno.test("a hostcap others can write is refused, never run", async () => {
+Deno.test("a cap-gate others can write is refused, never run", async () => {
   for (
     const bad of [
-      { [HOSTCAP]: "1001 755" },
+      { [CAP_GATE]: "1001 755" },
       { "/usr/local/libexec": "0 777" },
     ] as Record<string, string>[]
   ) {
@@ -498,20 +498,20 @@ Deno.test("a hostcap others can write is refused, never run", async () => {
     await assertRejects(
       () =>
         runCapability(
-          runner({}, calls, { ...HOSTCAP_BINS, ...bad }),
+          runner({}, calls, { ...CAP_GATE_BINS, ...bad }),
           worker,
           REFRESH,
           FALLBACK,
           1000,
         ),
       Error,
-      "refusing to run /usr/local/libexec/hostcap as root",
+      "refusing to run /usr/local/libexec/cap-gate as root",
     );
     assertEquals(calls, []);
   }
 });
 
-Deno.test("hostcap's own refusals are classified", async () => {
+Deno.test("cap-gate's own refusals are classified", async () => {
   // Revoked between --list and the run.
   const revoked = await assertRejects(
     () =>
@@ -519,15 +519,15 @@ Deno.test("hostcap's own refusals are classified", async () => {
         runner(
           {
             [LIST]: listed("packages.apt.refresh"),
-            [VIA_HOSTCAP]: {
+            [VIA_CAP_GATE]: {
               code: 77,
               stdout: "",
               stderr:
-                "hostcap: capability packages.apt.refresh is not granted on this host\n",
+                "cap-gate: capability packages.apt.refresh is not granted on this host\n",
             },
           },
           [],
-          HOSTCAP_BINS,
+          CAP_GATE_BINS,
         ),
         worker,
         REFRESH,
@@ -545,15 +545,15 @@ Deno.test("hostcap's own refusals are classified", async () => {
         runner(
           {
             [LIST]: listed("packages.apt.refresh"),
-            [VIA_HOSTCAP]: {
+            [VIA_CAP_GATE]: {
               code: 64,
               stdout: "",
               stderr:
-                "hostcap: packages.apt.refresh: unknown argument lockWait\n",
+                "cap-gate: packages.apt.refresh: unknown argument lockWait\n",
             },
           },
           [],
-          HOSTCAP_BINS,
+          CAP_GATE_BINS,
         ),
         worker,
         REFRESH,
@@ -569,14 +569,14 @@ Deno.test("hostcap's own refusals are classified", async () => {
     runner(
       {
         [LIST]: listed("packages.apt.refresh"),
-        [VIA_HOSTCAP]: {
+        [VIA_CAP_GATE]: {
           code: 100,
           stdout: "",
           stderr: "E: Could not get lock\n",
         },
       },
       [],
-      HOSTCAP_BINS,
+      CAP_GATE_BINS,
     ),
     worker,
     REFRESH,
@@ -595,11 +595,11 @@ Deno.test("an unreadable --list is an error, not a silent fallback", async () =>
             [LIST]: {
               code: 78,
               stdout: "",
-              stderr: "hostcap: policy: version 2 is not supported\n",
+              stderr: "cap-gate: policy: version 2 is not supported\n",
             },
           },
           [],
-          HOSTCAP_BINS,
+          CAP_GATE_BINS,
         ),
         worker,
         REFRESH,

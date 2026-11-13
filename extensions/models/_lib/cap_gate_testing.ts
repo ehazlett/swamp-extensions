@@ -1,14 +1,14 @@
 /**
- * Test support for packages that ship hostcap capability definitions: expand a
- * hostcap invocation into the command hostcap would run, so a test can route
+ * Test support for packages that ship cap-gate capability definitions: expand a
+ * cap-gate invocation into the command cap-gate would run, so a test can route
  * it through the same fake host as the sudo path and prove the definition and
  * the code agree. Imported only by tests; never bundled.
  *
  * @module
  */
-import { HOSTCAP, type Runner } from "./privilege.ts";
+import { CAP_GATE, type Runner } from "./privilege.ts";
 
-/** One capability definition, in hostcap's policy format. */
+/** One capability definition, in cap-gate's policy format. */
 export type CapabilityDef = {
   description?: string;
   run: string[];
@@ -22,8 +22,8 @@ export type CapabilityFile = { capabilities: Record<string, CapabilityDef> };
 const NAME = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
 
 /**
- * The argv hostcap would run for `<capability> name=value...`, checking each
- * value as hostcap does. Throws where hostcap would refuse.
+ * The argv cap-gate would run for `<capability> name=value...`, checking each
+ * value as cap-gate does. Throws where cap-gate would refuse.
  */
 export function expandCapability(
   defs: CapabilityFile,
@@ -57,7 +57,7 @@ export function expandCapability(
   });
 }
 
-/** Structural checks hostcap applies to every definition, for a package test. */
+/** Structural checks cap-gate applies to every definition, for a package test. */
 export function assertWellFormed(defs: CapabilityFile): void {
   for (const [name, def] of Object.entries(defs.capabilities)) {
     if (!NAME.test(name)) throw new Error(`capability name ${name}`);
@@ -80,25 +80,25 @@ export function assertWellFormed(defs: CapabilityFile): void {
 }
 
 /**
- * Wrap a fake runner so a host grants `granted` through hostcap: `stat` sees a
+ * Wrap a fake runner so a host grants `granted` through cap-gate: `stat` sees a
  * root-owned helper, `--list` answers, and each capability run is expanded and
- * handed to `inner` as the command hostcap would execute. `calls` records the
- * hostcap invocations as made.
+ * handed to `inner` as the command cap-gate would execute. `calls` records the
+ * cap-gate invocations as made.
  */
-export function withHostcap(
+export function withCapGate(
   inner: Runner,
   defs: CapabilityFile,
   granted: string[],
   calls: string[] = [],
 ): Runner {
-  const dir = HOSTCAP.slice(0, HOSTCAP.lastIndexOf("/"));
+  const dir = CAP_GATE.slice(0, CAP_GATE.lastIndexOf("/"));
   return (cmd, args, timeoutMs, opts) => {
-    if (cmd === "stat" && [HOSTCAP, dir].includes(args.at(-1)!)) {
+    if (cmd === "stat" && [CAP_GATE, dir].includes(args.at(-1)!)) {
       return Promise.resolve({ code: 0, stdout: "0 755\n", stderr: "" });
     }
     if (
       cmd === "sudo" && args[0] === "-n" && args[1] === "--" &&
-      args[2] === HOSTCAP
+      args[2] === CAP_GATE
     ) {
       calls.push([cmd, ...args].join(" "));
       if (args[3] === "--list") {

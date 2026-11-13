@@ -162,14 +162,14 @@ records say `refreshed: false`, and `refreshError` names what to grant. Changes
 run as root with `sudo -n`, which never prompts. Without a grant, a confirmed
 `upgrade` with anything to install fails at once and records nothing.
 
-### Through hostcap (preferred)
+### Through cap-gate (preferred)
 
-hostcap is a root-owned helper at `/usr/local/libexec/hostcap` that runs named,
-argument-checked commands from a root-owned policy. The worker is granted
-hostcap alone in sudoers, and each operation as a capability:
+cap-gate is a root-owned helper at `/usr/local/libexec/cap-gate` that runs
+named, argument-checked commands from a root-owned policy. The worker is granted
+cap-gate alone in sudoers, and each operation as a capability:
 
 ```
-swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/hostcap
+swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/cap-gate
 ```
 
 | Capability             | Runs                                                           |
@@ -178,15 +178,15 @@ swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/hostcap
 | `packages.apt.upgrade` | `apt-get upgrade --with-new-pkgs`, keeping local config files  |
 | `packages.dnf.upgrade` | `dnf upgrade --refresh`                                        |
 
-Their definitions, in hostcap's policy format, are in
+Their definitions, in cap-gate's policy format, are in
 [`capabilities.json`](capabilities.json); a host's policy includes the ones it
-is granted. The package asks `hostcap --list` before each privileged step and
+is granted. The package asks `cap-gate --list` before each privileged step and
 uses the capability when it is granted. Otherwise it falls back to the sudoers
 rules below, so hosts already set up that way keep working; a refusal names the
 capability first.
 
 `packages.apt.upgrade` is still root in effect — installing packages runs their
-maintainer scripts. What hostcap adds is that the grant is named and its
+maintainer scripts. What cap-gate adds is that the grant is named and its
 arguments fixed, rather than `apt-get` with anything.
 
 ### Through sudoers rules

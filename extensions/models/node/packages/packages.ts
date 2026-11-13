@@ -421,7 +421,7 @@ async function upgrade(
 /** The `@ehazlett/node/packages` model. */
 export const model = {
   type: "@ehazlett/node/packages",
-  version: "2026.11.13.1",
+  version: "2026.11.13.2",
   globalArguments: GlobalArgsSchema,
   resources: {
     updates: {

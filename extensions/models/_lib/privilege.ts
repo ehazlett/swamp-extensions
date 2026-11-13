@@ -71,9 +71,9 @@ export class PrivilegeError extends Error {
   /** Whether sudo itself is missing, rather than a rule. */
   readonly noSudo: boolean;
   /**
-   * The hostcap capability that would permit the operation, when the caller
+   * The cap-gate capability that would permit the operation, when the caller
    * has one. Granting it is the preferred remedy; the sudoers lines remain
-   * the alternative for hosts without hostcap.
+   * the alternative for hosts without cap-gate.
    */
   readonly capability?: string;
   constructor(
@@ -95,8 +95,8 @@ export class PrivilegeError extends Error {
 /** What to grant to clear a {@link PrivilegeError}, in one line. */
 export function privilegeRemedy(e: PrivilegeError): string {
   if (e.capability !== undefined) {
-    return `not granted: capability ${e.capability} in ${HOSTCAP_POLICY} ` +
-      `(or, without hostcap, sudoers ${e.sudoersLine})`;
+    return `not granted: capability ${e.capability} in ${CAP_GATE_POLICY} ` +
+      `(or, without cap-gate, sudoers ${e.sudoersLine})`;
   }
   return e.noSudo
     ? `sudo is not installed; install it and grant ${e.sudoersLine} (or exactly: ${e.exactLine})`
@@ -252,22 +252,22 @@ export async function trustedPath(
   throw new Error(`${cmd} is not installed in ${TRUSTED_DIRS.join(", ")}`);
 }
 
-// ---------------------------------------------------------------- hostcap
+// ---------------------------------------------------------------- cap-gate
 
 /**
- * hostcap: a root-owned helper that runs named, argument-checked commands
+ * cap-gate: a root-owned helper that runs named, argument-checked commands
  * ("capabilities") from a root-owned policy. A worker granted only this one
  * program in sudoers can do exactly what the policy names, with arguments the
  * policy constrains, instead of holding a rule for a whole binary.
  */
-export const HOSTCAP = "/usr/local/libexec/hostcap";
-/** Where hostcap reads its policy; named in remedies only. */
-export const HOSTCAP_POLICY = "/etc/hostcap/policy.json";
+export const CAP_GATE = "/usr/local/libexec/cap-gate";
+/** Where cap-gate reads its policy; named in remedies only. */
+export const CAP_GATE_POLICY = "/etc/cap-gate/policy.json";
 
-/** hostcap's refusals (sysexits): bad argument, not granted, bad policy. */
-const HOSTCAP_USAGE = 64;
-const HOSTCAP_NOPERM = 77;
-const HOSTCAP_CONFIG = 78;
+/** cap-gate's refusals (sysexits): bad argument, not granted, bad policy. */
+const CAP_GATE_USAGE = 64;
+const CAP_GATE_NOPERM = 77;
+const CAP_GATE_CONFIG = 78;
 
 /** A capability to run: its name and arguments, each one value or several. */
 export type Capability = {
@@ -278,7 +278,7 @@ export type Capability = {
 /** The legacy form of the same operation, for hosts without the capability. */
 export type Fallback = { cmd: string; args: string[] };
 
-/** `name=value` arguments for hostcap, in a stable order. */
+/** `name=value` arguments for cap-gate, in a stable order. */
 export function capabilityArgv(cap: Capability): string[] {
   const out = [cap.name];
   for (const key of Object.keys(cap.args ?? {}).sort()) {
@@ -289,22 +289,22 @@ export function capabilityArgv(cap: Capability): string[] {
 }
 
 /**
- * Whether hostcap is installed, and trustworthy enough to sudo: root-owned and
- * unwritable by others, as are its directories. A hostcap the worker could
+ * Whether cap-gate is installed, and trustworthy enough to sudo: root-owned and
+ * unwritable by others, as are its directories. A cap-gate the worker could
  * replace behind a sudoers rule would be root for the worker, so that is an
  * error, not an absence.
  */
-async function hostcapInstalled(
+async function capGateInstalled(
   run: Runner,
   timeoutMs: number,
 ): Promise<boolean> {
-  const dir = HOSTCAP.slice(0, HOSTCAP.lastIndexOf("/"));
-  for (const path of [HOSTCAP, dir]) {
+  const dir = CAP_GATE.slice(0, CAP_GATE.lastIndexOf("/"));
+  for (const path of [CAP_GATE, dir]) {
     let r: CommandResult;
     try {
       r = await run("stat", ["-L", "-c", "%u %a", "--", path], timeoutMs);
     } catch (e) {
-      // No GNU stat (macOS): hostcap is not looked for there yet.
+      // No GNU stat (macOS): cap-gate is not looked for there yet.
       if (e instanceof Deno.errors.NotFound) return false;
       throw e;
     }
@@ -313,22 +313,22 @@ async function hostcapInstalled(
     const bits = parseInt(mode, 8);
     if (uid !== "0" || Number.isNaN(bits) || (bits & 0o022) !== 0) {
       throw new Error(
-        `${path} is not root-owned and unwritable by others (owner ${uid}, mode ${mode}); refusing to run ${HOSTCAP} as root`,
+        `${path} is not root-owned and unwritable by others (owner ${uid}, mode ${mode}); refusing to run ${CAP_GATE} as root`,
       );
     }
   }
   return true;
 }
 
-/** The capabilities granted to this account, or null when hostcap is unusable. */
+/** The capabilities granted to this account, or null when cap-gate is unusable. */
 async function grantedCapabilities(
   run: Runner,
   timeoutMs: number,
 ): Promise<Set<string> | null> {
-  if (!await hostcapInstalled(run, timeoutMs)) return null;
+  if (!await capGateInstalled(run, timeoutMs)) return null;
   let r: CommandResult;
   try {
-    r = await run("sudo", ["-n", "--", HOSTCAP, "--list"], timeoutMs);
+    r = await run("sudo", ["-n", "--", CAP_GATE, "--list"], timeoutMs);
   } catch (e) {
     if (e instanceof Deno.errors.NotFound) return null;
     throw e;
@@ -337,7 +337,7 @@ async function grantedCapabilities(
   if (r.code !== 0 && NEEDS_GRANT.test(r.stderr)) return null;
   if (r.code !== 0) {
     throw new Error(
-      `${HOSTCAP} --list exited ${r.code}: ${
+      `${CAP_GATE} --list exited ${r.code}: ${
         r.stderr.trim() || r.stdout.trim()
       }`,
     );
@@ -346,12 +346,12 @@ async function grantedCapabilities(
   try {
     listed = JSON.parse(r.stdout);
   } catch {
-    throw new Error(`${HOSTCAP} --list printed something other than JSON`);
+    throw new Error(`${CAP_GATE} --list printed something other than JSON`);
   }
   const caps = (listed as { capabilities?: { name?: unknown }[] })
     ?.capabilities;
   if (!Array.isArray(caps)) {
-    throw new Error(`${HOSTCAP} --list has no capabilities array`);
+    throw new Error(`${CAP_GATE} --list has no capabilities array`);
   }
   return new Set(
     caps.map((c) => c?.name).filter((n): n is string => typeof n === "string"),
@@ -360,9 +360,9 @@ async function grantedCapabilities(
 
 /**
  * Run a privileged operation as the capability `cap` when this host grants it
- * through hostcap, and otherwise as `fallback` through {@link runAsRoot}, so a
+ * through cap-gate, and otherwise as `fallback` through {@link runAsRoot}, so a
  * host with a hand-written sudoers rule keeps working while the fleet moves to
- * hostcap. Root runs `fallback` directly: it needs no helper.
+ * cap-gate. Root runs `fallback` directly: it needs no helper.
  *
  * A refusal throws {@link PrivilegeError} carrying the capability, so the
  * remedy offered is the narrow grant rather than a rule for the whole binary.
@@ -391,23 +391,23 @@ export async function runCapability(
   const granted = await grantedCapabilities(run, timeoutMs);
   if (granted?.has(cap.name)) {
     const argv = capabilityArgv(cap);
-    const r = await run("sudo", ["-n", "--", HOSTCAP, ...argv], timeoutMs, {
+    const r = await run("sudo", ["-n", "--", CAP_GATE, ...argv], timeoutMs, {
       onTimeout: opts.onTimeout,
       output: opts.output,
     });
-    const fromHostcap = /^hostcap: /m.test(r.stderr);
-    // With output discarded, hostcap's message is lost, but the list above
+    const fromCapGate = /^cap-gate: /m.test(r.stderr);
+    // With output discarded, cap-gate's message is lost, but the list above
     // just granted this capability; no package manager exits 77.
     if (
-      r.code === HOSTCAP_NOPERM && (fromHostcap || opts.output === "discard")
+      r.code === CAP_GATE_NOPERM && (fromCapGate || opts.output === "discard")
     ) {
       throw capabilityRefused(who, cap, fallback, "was revoked while running");
     }
     if (
-      fromHostcap && (r.code === HOSTCAP_USAGE || r.code === HOSTCAP_CONFIG)
+      fromCapGate && (r.code === CAP_GATE_USAGE || r.code === CAP_GATE_CONFIG)
     ) {
       throw new Error(
-        `${HOSTCAP} refused ${cap.name}: ${r.stderr.trim()} ` +
+        `${CAP_GATE} refused ${cap.name}: ${r.stderr.trim()} ` +
           `(the host's policy and this extension disagree about the capability)`,
       );
     }
@@ -429,7 +429,7 @@ export async function runCapability(
       cap,
       fallback,
       granted === null
-        ? "hostcap is not usable on this host"
+        ? "cap-gate is not usable on this host"
         : "is not granted",
       e,
     );
@@ -449,13 +449,13 @@ function capabilityRefused(
     `${who.user} ALL=(root) NOPASSWD: ${
       [fallback.cmd, ...fallback.args.map(sudoersEscape)].join(" ")
     }`;
-  const hostcapMissing = why.startsWith("hostcap");
+  const capGateMissing = why.startsWith("cap-gate");
   return new PrivilegeError(
     `${who.user} may not ${cap.name} as root: ` +
-      (hostcapMissing
-        ? `${why}. Install ${HOSTCAP}, grant ${who.user} ALL=(root) NOPASSWD: ${HOSTCAP}, and grant capability ${cap.name} in ${HOSTCAP_POLICY}`
-        : `capability ${cap.name} ${why}; grant it in ${HOSTCAP_POLICY}`) +
-      ` (or, without hostcap, grant in sudoers: ${line})`,
+      (capGateMissing
+        ? `${why}. Install ${CAP_GATE}, grant ${who.user} ALL=(root) NOPASSWD: ${CAP_GATE}, and grant capability ${cap.name} in ${CAP_GATE_POLICY}`
+        : `capability ${cap.name} ${why}; grant it in ${CAP_GATE_POLICY}`) +
+      ` (or, without cap-gate, grant in sudoers: ${line})`,
     line,
     exact,
     legacy?.noSudo ?? false,

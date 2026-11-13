@@ -15,9 +15,9 @@ import CAPABILITIES from "./capabilities.json" with { type: "json" };
 import {
   assertWellFormed,
   expandCapability,
-} from "../../_lib/hostcap_testing.ts";
+} from "../../_lib/cap_gate_testing.ts";
 
-const HOSTCAP = "/usr/local/libexec/hostcap";
+const CAP_GATE = "/usr/local/libexec/cap-gate";
 const expand = (argv: string[]) => expandCapability(CAPABILITIES, argv);
 
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
@@ -51,8 +51,8 @@ function aptHost(opts: {
   listFailsAfterUpgrade?: boolean;
   hostname?: string;
   planFails?: boolean;
-  /** Capabilities granted through hostcap; absent means no hostcap. */
-  hostcap?: string[];
+  /** Capabilities granted through cap-gate; absent means no cap-gate. */
+  capGate?: string[];
 } = {}) {
   const pending: Record<string, [string, string]> = {
     ...(opts.pending ?? {
@@ -83,8 +83,8 @@ function aptHost(opts: {
         const path = args.at(-1)!;
         return Promise.resolve(
           BINS.includes(path) || DIRS.includes(path) ||
-            (opts.hostcap !== undefined &&
-              [HOSTCAP, "/usr/local/libexec"].includes(path))
+            (opts.capGate !== undefined &&
+              [CAP_GATE, "/usr/local/libexec"].includes(path))
             ? ok("0 755\n")
             : { code: 1, stdout: "", stderr: "No such file" },
         );
@@ -103,8 +103,8 @@ function aptHost(opts: {
         );
       }
       if (key.startsWith("sudo -n -- ")) {
-        // noSudo withholds the rules for package managers, not hostcap's.
-        if (opts.noSudo && !key.startsWith(`sudo -n -- ${HOSTCAP} `)) {
+        // noSudo withholds the rules for package managers, not cap-gate's.
+        if (opts.noSudo && !key.startsWith(`sudo -n -- ${CAP_GATE} `)) {
           return Promise.resolve({
             code: 1,
             stdout: "",
@@ -112,12 +112,12 @@ function aptHost(opts: {
           });
         }
         key = key.slice("sudo -n -- ".length);
-        if (key === `${HOSTCAP} --list`) {
+        if (key === `${CAP_GATE} --list`) {
           return Promise.resolve(ok(JSON.stringify({
-            capabilities: (opts.hostcap ?? []).map((name) => ({ name })),
+            capabilities: (opts.capGate ?? []).map((name) => ({ name })),
           })));
         }
-        if (key.startsWith(`${HOSTCAP} `)) {
+        if (key.startsWith(`${CAP_GATE} `)) {
           key = expand(key.split(" ").slice(1)).join(" ");
         }
       }
@@ -248,15 +248,15 @@ Deno.test("a refused refresh still surveys, marked not refreshed, with the rule 
   assertEquals([r.refreshed, r.count], [false, 2]);
   assertEquals(
     r.refreshError,
-    "not granted: capability packages.apt.refresh in /etc/hostcap/policy.json (or, without hostcap, sudoers swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get)",
+    "not granted: capability packages.apt.refresh in /etc/cap-gate/policy.json (or, without cap-gate, sudoers swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get)",
   );
 });
 
-Deno.test("a host granting the capabilities refreshes and upgrades through hostcap", async () => {
+Deno.test("a host granting the capabilities refreshes and upgrades through cap-gate", async () => {
   const { host, calls, pending } = aptHost({
     uid: 1001,
     noSudo: true,
-    hostcap: ["packages.apt.refresh", "packages.apt.upgrade"],
+    capGate: ["packages.apt.refresh", "packages.apt.upgrade"],
   });
   const t = ctx();
   await exec("check_updates", {}, host, t.context);
@@ -267,13 +267,13 @@ Deno.test("a host granting the capabilities refreshes and upgrades through hostc
   await exec("upgrade", { confirm: true }, host, t.context);
   assertEquals(Object.keys(pending), []);
   assertEquals(calls.filter((c) => c.startsWith("sudo")), [
-    `sudo -n -- ${HOSTCAP} --list`,
-    `sudo -n -- ${HOSTCAP} packages.apt.refresh lockWait=270`,
+    `sudo -n -- ${CAP_GATE} --list`,
+    `sudo -n -- ${CAP_GATE} packages.apt.refresh lockWait=270`,
     // upgrade refreshes first.
-    `sudo -n -- ${HOSTCAP} --list`,
-    `sudo -n -- ${HOSTCAP} packages.apt.refresh lockWait=270`,
-    `sudo -n -- ${HOSTCAP} --list`,
-    `sudo -n -- ${HOSTCAP} packages.apt.upgrade lockWait=300`,
+    `sudo -n -- ${CAP_GATE} --list`,
+    `sudo -n -- ${CAP_GATE} packages.apt.refresh lockWait=270`,
+    `sudo -n -- ${CAP_GATE} --list`,
+    `sudo -n -- ${CAP_GATE} packages.apt.upgrade lockWait=300`,
   ]);
 });
 
@@ -281,7 +281,7 @@ Deno.test("a host granting only the refresh names the upgrade capability", async
   const { host } = aptHost({
     uid: 1001,
     noSudo: true,
-    hostcap: ["packages.apt.refresh"],
+    capGate: ["packages.apt.refresh"],
   });
   const t = ctx();
   await assertRejects(
@@ -292,7 +292,7 @@ Deno.test("a host granting only the refresh names the upgrade capability", async
   assertEquals(t.getWrittenResources(), []);
 });
 
-Deno.test("every capability this package defines is one hostcap accepts", () => {
+Deno.test("every capability this package defines is one cap-gate accepts", () => {
   assertWellFormed(CAPABILITIES);
 });
 

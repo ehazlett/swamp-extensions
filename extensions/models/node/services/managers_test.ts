@@ -4,8 +4,8 @@ import { PrivilegeError, type Runner } from "../../_lib/privilege.ts";
 import {
   assertWellFormed,
   expandCapability,
-  withHostcap,
-} from "../../_lib/hostcap_testing.ts";
+  withCapGate,
+} from "../../_lib/cap_gate_testing.ts";
 import CAPABILITIES from "./capabilities.json" with { type: "json" };
 import {
   detectManager,
@@ -513,9 +513,9 @@ Deno.test("launchd print failing other than not-found is an error", async () => 
   );
 });
 
-// ------------------------------------------------------------- hostcap
+// ------------------------------------------------------------- cap-gate
 
-const HOSTCAP = "/usr/local/libexec/hostcap";
+const CAP_GATE = "/usr/local/libexec/cap-gate";
 const STATE = {
   exists: true,
   state: "stopped" as const,
@@ -525,49 +525,49 @@ const STATE = {
   finished: false,
 };
 
-/** A worker host granting `granted` through hostcap and nothing in sudoers. */
-function hostcapCtx(
+/** A worker host granting `granted` through cap-gate and nothing in sudoers. */
+function capGateCtx(
   table: Record<string, CommandResult>,
   granted: string[],
-  hostcapCalls: string[] = [],
+  capGateCalls: string[] = [],
   calls: string[] = [],
 ): ManagerContext {
   const c = ctx(table, 1001, calls);
   return {
     ...c,
-    run: withHostcap(c.run, CAPABILITIES, granted, hostcapCalls),
+    run: withCapGate(c.run, CAPABILITIES, granted, capGateCalls),
   };
 }
 
-Deno.test("every capability this package defines is one hostcap accepts", () => {
+Deno.test("every capability this package defines is one cap-gate accepts", () => {
   assertWellFormed(CAPABILITIES);
 });
 
-Deno.test("a granted systemd action runs through hostcap as the same command", async () => {
-  const hostcapCalls: string[] = [];
+Deno.test("a granted systemd action runs through cap-gate as the same command", async () => {
+  const capGateCalls: string[] = [];
   const calls: string[] = [];
   const m = await detectManager(
     probe({ "/proc/1/comm": "systemd" }),
-    hostcapCtx(
+    capGateCtx(
       { "/usr/bin/systemctl restart -- web.service": ok() },
       ["services.systemd.restart"],
-      hostcapCalls,
+      capGateCalls,
       calls,
     ),
   );
   await m.act("restart", { ...STATE, name: "web.service" }, "system");
-  assertEquals(hostcapCalls, [
-    `sudo -n -- ${HOSTCAP} --list`,
-    `sudo -n -- ${HOSTCAP} services.systemd.restart unit=web.service`,
+  assertEquals(capGateCalls, [
+    `sudo -n -- ${CAP_GATE} --list`,
+    `sudo -n -- ${CAP_GATE} services.systemd.restart unit=web.service`,
   ]);
-  // What hostcap ran is exactly what sudo would have.
+  // What cap-gate ran is exactly what sudo would have.
   assertEquals(calls, ["/usr/bin/systemctl restart -- web.service"]);
 });
 
 Deno.test("an ungranted systemd action names its capability", async () => {
   const m = await detectManager(
     probe({ "/proc/1/comm": "systemd" }),
-    hostcapCtx(
+    capGateCtx(
       {
         "sudo -n -- /usr/bin/systemctl disable -- web.service": exit(
           1,
@@ -584,12 +584,12 @@ Deno.test("an ungranted systemd action names its capability", async () => {
   assertEquals(err.capability, "services.systemd.disable");
 });
 
-Deno.test("OpenRC disables out of each boot runlevel through hostcap", async () => {
-  const hostcapCalls: string[] = [];
+Deno.test("OpenRC disables out of each boot runlevel through cap-gate", async () => {
+  const capGateCalls: string[] = [];
   const calls: string[] = [];
   const m = await detectManager(
     probe({ "/proc/1/comm": "init", "/run/openrc/softlevel": "default" }),
-    hostcapCtx(
+    capGateCtx(
       {
         "/sbin/rc-update del networking boot": ok(),
         "/sbin/rc-update del networking default": ok(),
@@ -601,7 +601,7 @@ Deno.test("OpenRC disables out of each boot runlevel through hostcap", async () 
         "services.openrc.enable",
         "services.openrc.restart",
       ],
-      hostcapCalls,
+      capGateCalls,
       calls,
     ),
   );
@@ -609,11 +609,11 @@ Deno.test("OpenRC disables out of each boot runlevel through hostcap", async () 
   await m.act("disable", s, "system");
   await m.act("enable", s, "system");
   await m.act("restart", s, "system");
-  assertEquals(hostcapCalls.filter((c) => !c.endsWith("--list")), [
-    `sudo -n -- ${HOSTCAP} services.openrc.disable runlevel=boot service=networking`,
-    `sudo -n -- ${HOSTCAP} services.openrc.disable runlevel=default service=networking`,
-    `sudo -n -- ${HOSTCAP} services.openrc.enable service=networking`,
-    `sudo -n -- ${HOSTCAP} services.openrc.restart service=networking`,
+  assertEquals(capGateCalls.filter((c) => !c.endsWith("--list")), [
+    `sudo -n -- ${CAP_GATE} services.openrc.disable runlevel=boot service=networking`,
+    `sudo -n -- ${CAP_GATE} services.openrc.disable runlevel=default service=networking`,
+    `sudo -n -- ${CAP_GATE} services.openrc.enable service=networking`,
+    `sudo -n -- ${CAP_GATE} services.openrc.restart service=networking`,
   ]);
   assertEquals(calls, [
     "/sbin/rc-update del networking boot",

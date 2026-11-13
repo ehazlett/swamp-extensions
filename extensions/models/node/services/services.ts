@@ -360,7 +360,7 @@ type Seam = { _host?: ServiceHost };
 /** The `@ehazlett/node/services` model. */
 export const model = {
   type: "@ehazlett/node/services",
-  version: "2026.11.13.1",
+  version: "2026.11.13.2",
   globalArguments: GlobalArgsSchema,
   resources: {
     service: {

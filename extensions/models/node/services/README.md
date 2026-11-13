@@ -162,15 +162,15 @@ A worker should not run as root: a compromised worker then exposes only what was
 dispatched to it, not the whole host. So reads are never escalated, and changes
 are run as root with `sudo -n`, which never prompts.
 
-### Through hostcap (preferred, systemd and OpenRC)
+### Through cap-gate (preferred, systemd and OpenRC)
 
-hostcap is a root-owned helper at `/usr/local/libexec/hostcap` that runs named,
-argument-checked commands from a root-owned policy. The worker is granted
-hostcap alone in sudoers, and each action as a capability, so a host can allow
+cap-gate is a root-owned helper at `/usr/local/libexec/cap-gate` that runs
+named, argument-checked commands from a root-owned policy. The worker is granted
+cap-gate alone in sudoers, and each action as a capability, so a host can allow
 restarting services without allowing them to be disabled:
 
 ```
-swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/hostcap
+swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/cap-gate
 ```
 
 | Capability                                                           | Runs                                                                     |
@@ -182,17 +182,17 @@ swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/hostcap
 
 A systemd unit must be a full unit name (`nginx.service`, `getty@tty1.service`,
 `apt-daily.timer`); an OpenRC service a plain service name. Their definitions,
-in hostcap's policy format, are in [`capabilities.json`](capabilities.json); a
+in cap-gate's policy format, are in [`capabilities.json`](capabilities.json); a
 host's policy can narrow the patterns, for example to a fixed list of units.
 
-The package asks `hostcap --list` before each action and uses the capability
+The package asks `cap-gate --list` before each action and uses the capability
 when it is granted. Otherwise it falls back to the sudoers rules below, so hosts
 already set up that way keep working; a refusal names the capability first.
 launchd is not yet covered and always uses the rules below.
 
 ### Through sudoers rules
 
-Without hostcap, the method fails at once without a rule:
+Without cap-gate, the method fails at once without a rule:
 
 ```
 swamp-worker may not run /usr/bin/systemctl as root without a password.

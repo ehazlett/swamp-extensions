@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/node/services"
-version: "2026.11.13.1"
+version: "2026.11.13.2"
 license: AGPL-3.0-only
 description: >-
   Read and control a node's services through systemd, OpenRC, or launchd with
