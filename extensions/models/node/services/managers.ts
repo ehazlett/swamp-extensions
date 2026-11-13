@@ -3,7 +3,9 @@
  * and start, stop, restart, enable, or disable it.
  *
  * Reads run as the worker. Changes run as root through `sudo -n` (see
- * `_lib/privilege.ts`), except launchd changes in the worker's own `gui/` or
+ * `_lib/privilege.ts`): as a hostcap capability where the host grants one
+ * (systemd and OpenRC; see `capabilities.json`), else the binary directly,
+ * except launchd changes in the worker's own `gui/` or
  * `user/` domain, which need no privilege. Linux binaries are resolved from
  * the system directories only, never the worker's PATH.
  *
@@ -11,8 +13,10 @@
  */
 import type { CommandResult } from "../../_lib/command.ts";
 import {
+  type Capability,
   type Identity,
   runAsRoot,
+  runCapability,
   type Runner,
   trustedPath,
 } from "../../_lib/privilege.ts";
@@ -284,7 +288,13 @@ function systemd(c: ManagerContext): Manager {
       check(
         systemctl,
         args,
-        await runAsRoot(c.run, c.who, systemctl, args, c.actionTimeoutMs),
+        await runCapability(
+          c.run,
+          c.who,
+          { name: `services.systemd.${verb}`, args: { unit: s.name } },
+          { cmd: systemctl, args },
+          c.actionTimeoutMs,
+        ),
       );
     },
   };
@@ -379,18 +389,34 @@ function openrc(c: ManagerContext): Manager {
         bin("rc-service"),
         bin("rc-update"),
       ]);
-      const steps: [string, string[]][] = verb === "enable"
-        ? [[rcUpdate, ["add", s.name, "default"]]]
+      const cap = `services.openrc.${verb}`;
+      const steps: [string, string[], Capability][] = verb === "enable"
+        ? [[rcUpdate, ["add", s.name, "default"], {
+          name: cap,
+          args: { service: s.name },
+        }]]
         : verb === "disable"
         // Out of every runlevel that starts it at boot, not just default.
         ? (s.runlevels ?? []).filter((r) => BOOT_RUNLEVELS.has(r))
-          .map((r) => [rcUpdate, ["del", s.name, r]])
-        : [[rcService, [s.name, verb]]];
-      for (const [cmd, args] of steps) {
+          .map((r) => [rcUpdate, ["del", s.name, r], {
+            name: cap,
+            args: { service: s.name, runlevel: r },
+          }])
+        : [[rcService, [s.name, verb], {
+          name: cap,
+          args: { service: s.name },
+        }]];
+      for (const [cmd, args, capability] of steps) {
         check(
           cmd,
           args,
-          await runAsRoot(c.run, c.who, cmd, args, c.actionTimeoutMs),
+          await runCapability(
+            c.run,
+            c.who,
+            capability,
+            { cmd, args },
+            c.actionTimeoutMs,
+          ),
         );
       }
     },

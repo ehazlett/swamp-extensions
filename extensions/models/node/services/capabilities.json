@@ -1,0 +1,148 @@
+{
+  "capabilities": {
+    "services.systemd.start": {
+      "description": "Start one systemd unit",
+      "run": [
+        "/usr/bin/systemctl",
+        "start",
+        "--",
+        "{unit}"
+      ],
+      "args": {
+        "unit": {
+          "pattern": "[A-Za-z0-9:_.@\\\\-]+\\.(service|socket|timer|path|target|mount|automount|swap|slice)"
+        }
+      }
+    },
+    "services.systemd.stop": {
+      "description": "Stop one systemd unit",
+      "run": [
+        "/usr/bin/systemctl",
+        "stop",
+        "--",
+        "{unit}"
+      ],
+      "args": {
+        "unit": {
+          "pattern": "[A-Za-z0-9:_.@\\\\-]+\\.(service|socket|timer|path|target|mount|automount|swap|slice)"
+        }
+      }
+    },
+    "services.systemd.restart": {
+      "description": "Restart one systemd unit",
+      "run": [
+        "/usr/bin/systemctl",
+        "restart",
+        "--",
+        "{unit}"
+      ],
+      "args": {
+        "unit": {
+          "pattern": "[A-Za-z0-9:_.@\\\\-]+\\.(service|socket|timer|path|target|mount|automount|swap|slice)"
+        }
+      }
+    },
+    "services.systemd.enable": {
+      "description": "Enable at boot one systemd unit",
+      "run": [
+        "/usr/bin/systemctl",
+        "enable",
+        "--",
+        "{unit}"
+      ],
+      "args": {
+        "unit": {
+          "pattern": "[A-Za-z0-9:_.@\\\\-]+\\.(service|socket|timer|path|target|mount|automount|swap|slice)"
+        }
+      }
+    },
+    "services.systemd.disable": {
+      "description": "Disable at boot one systemd unit",
+      "run": [
+        "/usr/bin/systemctl",
+        "disable",
+        "--",
+        "{unit}"
+      ],
+      "args": {
+        "unit": {
+          "pattern": "[A-Za-z0-9:_.@\\\\-]+\\.(service|socket|timer|path|target|mount|automount|swap|slice)"
+        }
+      }
+    },
+    "services.openrc.start": {
+      "description": "Start one OpenRC service",
+      "run": [
+        "/sbin/rc-service",
+        "{service}",
+        "start"
+      ],
+      "args": {
+        "service": {
+          "pattern": "[A-Za-z0-9][A-Za-z0-9._@+-]*"
+        }
+      }
+    },
+    "services.openrc.stop": {
+      "description": "Stop one OpenRC service",
+      "run": [
+        "/sbin/rc-service",
+        "{service}",
+        "stop"
+      ],
+      "args": {
+        "service": {
+          "pattern": "[A-Za-z0-9][A-Za-z0-9._@+-]*"
+        }
+      }
+    },
+    "services.openrc.restart": {
+      "description": "Restart one OpenRC service",
+      "run": [
+        "/sbin/rc-service",
+        "{service}",
+        "restart"
+      ],
+      "args": {
+        "service": {
+          "pattern": "[A-Za-z0-9][A-Za-z0-9._@+-]*"
+        }
+      }
+    },
+    "services.openrc.enable": {
+      "description": "Add one OpenRC service to the default runlevel",
+      "run": [
+        "/sbin/rc-update",
+        "add",
+        "{service}",
+        "default"
+      ],
+      "args": {
+        "service": {
+          "pattern": "[A-Za-z0-9][A-Za-z0-9._@+-]*"
+        }
+      }
+    },
+    "services.openrc.disable": {
+      "description": "Remove one OpenRC service from a boot runlevel",
+      "run": [
+        "/sbin/rc-update",
+        "del",
+        "{service}",
+        "{runlevel}"
+      ],
+      "args": {
+        "service": {
+          "pattern": "[A-Za-z0-9][A-Za-z0-9._@+-]*"
+        },
+        "runlevel": {
+          "oneOf": [
+            "sysinit",
+            "boot",
+            "default"
+          ]
+        }
+      }
+    }
+  }
+}

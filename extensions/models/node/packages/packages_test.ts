@@ -12,48 +12,13 @@ import {
   UpgradeSchema,
 } from "./packages.ts";
 import CAPABILITIES from "./capabilities.json" with { type: "json" };
+import {
+  assertWellFormed,
+  expandCapability,
+} from "../../_lib/hostcap_testing.ts";
 
 const HOSTCAP = "/usr/local/libexec/hostcap";
-
-type CapabilityDef = {
-  run: string[];
-  args?: Record<string, { pattern?: string; oneOf?: string[]; list?: boolean }>;
-};
-
-/**
- * What hostcap would run for `name=value` arguments under this package's own
- * capability definitions: placeholders substituted, each value checked as
- * hostcap checks it. Running the expansion through the same fake host as the
- * sudo path proves the two produce the same command.
- */
-function expandCapability(argv: string[]): string[] {
-  const [name, ...pairs] = argv;
-  const def =
-    (CAPABILITIES.capabilities as Record<string, CapabilityDef>)[name];
-  if (!def) throw new Error(`no capability ${name} in capabilities.json`);
-  const values: Record<string, string[]> = {};
-  for (const kv of pairs) {
-    const [k, v] = [
-      kv.slice(0, kv.indexOf("=")),
-      kv.slice(kv.indexOf("=") + 1),
-    ];
-    const spec = def.args?.[k];
-    if (!spec) throw new Error(`${name}: unknown argument ${k}`);
-    const fits = spec.pattern !== undefined
-      ? new RegExp(`^(?:${spec.pattern})$`).test(v)
-      : (spec.oneOf ?? []).includes(v);
-    if (!fits || v.startsWith("-")) throw new Error(`${name}: bad ${k}=${v}`);
-    (values[k] ??= []).push(v);
-  }
-  for (const k of Object.keys(def.args ?? {})) {
-    if (!values[k]) throw new Error(`${name}: missing ${k}`);
-  }
-  return def.run.flatMap((elem) => {
-    const list = /^\{(\w+)\.\.\.\}$/.exec(elem);
-    if (list) return values[list[1]];
-    return [elem.replace(/\{(\w+)\}/g, (_, k) => values[k][0])];
-  });
-}
+const expand = (argv: string[]) => expandCapability(CAPABILITIES, argv);
 
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
 const DIRS = [
@@ -153,7 +118,7 @@ function aptHost(opts: {
           })));
         }
         if (key.startsWith(`${HOSTCAP} `)) {
-          key = expandCapability(key.split(" ").slice(1)).join(" ");
+          key = expand(key.split(" ").slice(1)).join(" ");
         }
       }
       key = key.replace(/^\/usr\/bin\//, "");
@@ -328,18 +293,7 @@ Deno.test("a host granting only the refresh names the upgrade capability", async
 });
 
 Deno.test("every capability this package defines is one hostcap accepts", () => {
-  for (const [name, def] of Object.entries(CAPABILITIES.capabilities)) {
-    assertEquals(
-      /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(name),
-      true,
-      name,
-    );
-    assertEquals(
-      def.run[0].startsWith("/") && !def.run[0].includes("{"),
-      true,
-      name,
-    );
-  }
+  assertWellFormed(CAPABILITIES);
 });
 
 Deno.test("list_installed records every installed package, held ones included", async () => {
