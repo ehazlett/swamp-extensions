@@ -6,8 +6,8 @@
  *
  * @module
  */
-import { CONSOLE_PUB, keysDue, observeVm, readText, type VmData, VmSchema } from "./_lib/vmstatus.ts";
-import { agentCheckAndStage } from "./_lib/noxagent.ts";
+import { CONSOLE_PUB, keysDueByChange, observeVm, readText, type VmData, VmSchema } from "./_lib/vmstatus.ts";
+import { agentCheckAndStage, agentGetFile, agentHomeOf } from "./_lib/noxagent.ts";
 import { worthWriting } from "./_lib/worthwriting.ts";
 import { type LbStateLike, lbStatusChanged, type MemberLike, parseLinks, parseWgAllDump, overlayDue as dueNetworks } from "./_lib/hostwatch.ts";
 import { gatewayStatus } from "./_lib/lb.ts";
@@ -634,7 +634,14 @@ async function check(ctx: Ctx) {
         : prev?.agent ?? null;
       observed.set(v.name, data);
       if (worthWriting(prevStatus as Record<string, unknown> | null, data as unknown as Record<string, unknown>, ["syncedAt"], "syncedAt")) writes.push({ name: `vm-${v.name}`, data });
-      if (data.state === "running" && (await keysDue(await readText(`${dir}/${CONSOLE_PUB}`), v.keysData))) keysDueList.push(v.name);
+      // What the guest has, through its nox-agent (no login): a sync only when that or the wanted keys changed.
+      const sock = data.vsockSocket;
+      const readGuest = async (user: string) => {
+        if (!sock || !data.agent) return undefined;
+        const home = await agentHomeOf(sock, user);
+        return home ? await agentGetFile(sock, `${home}/.ssh/authorized_keys`) : undefined;
+      };
+      if (data.state === "running" && (await keysDueByChange(await readText(`${dir}/${CONSOLE_PUB}`), v.keysData, readGuest))) keysDueList.push(v.name);
     } catch (err) {
       ctx.logger.info("{vm}: couldn't check it: {err}", { vm: v.name, err: err instanceof Error ? err.message : String(err) });
     }
@@ -724,7 +731,7 @@ export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<s
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.11.15.1",
+  version: "2026.11.15.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -837,6 +844,11 @@ export const behavior = {
         const { rhizomeDue, ...rest } = old as Record<string, unknown> & { rhizomeDue?: unknown };
         return rhizomeDue === undefined || "overlayDue" in rest ? rest : { ...rest, overlayDue: rhizomeDue };
       },
+    },
+    {
+      toVersion: "2026.11.15.2",
+      description: "check lists a VM in keysDue when its keys changed or the guest's authorized_keys (read through nox-agent) lost nox's section, not hourly; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
   globalArguments: GlobalArgsSchema,

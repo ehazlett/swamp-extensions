@@ -4,9 +4,10 @@ description: >-
   Health check for every hypervisor host, every minute. Each host checks all
   its VMs in one step (state, config, nox-agent; recorded in the host's data
   only when something changed) and its own facts and health, and lists the VMs
-  whose SSH keys need a sync. Those VMs' keys are synced next (only running
-  VMs whose keys changed or were last checked over an hour ago are logged
-  into). The host's check also lists the overlay memberships and load
+  whose SSH keys need a sync: the keys it should have changed, or the guest's
+  authorized_keys (read through nox-agent) no longer holds nox's section.
+  Only those VMs' keys are synced next (a guest whose agent can't read files
+  is still checked hourly). The host's check also lists the overlay memberships and load
   balancers on it whose records are out of date (a link or handshake changed,
   a backend's health, what the gateway serves); only those get a status step,
   so a quiet fleet costs one dispatch per host. An offline host fails only its
@@ -42,7 +43,7 @@ jobs:
         condition: { type: completed }
     steps:
       - name: keys-${{ self.vm.attributes.name }}
-        description: Apply pending key changes; re-check the guest hourly
+        description: Apply the keys (they changed, or the guest's copy was edited; the host's check works that out through nox-agent)
         forEach:
           item: vm
           in: ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm"') }}
@@ -56,7 +57,8 @@ jobs:
           behaviorName: ${{ self.vm.attributes.name }}
           methodName: syncKeys
           inputs:
-            maxAgeMinutes: 60
+            # Only VMs their host listed get here, so apply rather than skip one checked lately.
+            maxAgeMinutes: 0
             consoleKey: ${{ data.latest(self.vm.attributes.name, "consoleKey").attributes.privateKey }}
   - name: overlay
     description: Refresh the status (bridge, WireGuard handshakes, DNS) of the memberships their host listed (overlayDue); the rest are skipped without a dispatch

@@ -88,6 +88,62 @@ export async function agentRequest(
   }
 }
 
+/**
+ * Read a small file in the guest (nox-agent's get, as root). Null when it doesn't exist;
+ * throws when the agent can't (too old for get, not answering, the file too big).
+ */
+export async function agentGetFile(socket: string, path: string, maxSize = 65536, timeoutMs = 5_000): Promise<string | null> {
+  const conn = await Deno.connect({ transport: "unix", path: socket });
+  const timer = setTimeout(() => {
+    try {
+      conn.close();
+    } catch { /* closed */ }
+  }, timeoutMs);
+  try {
+    await conn.write(new TextEncoder().encode(`CONNECT ${AGENT_VSOCK_PORT}\n`));
+    const hs = await readLine(conn);
+    if (!hs.line.startsWith("OK ")) throw new Error(`vsock handshake: ${hs.line}`);
+    await conn.write(new TextEncoder().encode(JSON.stringify({ op: "get", path, maxSize }) + "\n"));
+    const r = await readLine(conn);
+    const reply = JSON.parse(r.line) as AgentReply & { size?: number };
+    if (!reply.ok) {
+      if (/no such file|not exist/i.test(reply.error ?? "")) return null;
+      throw new Error(reply.error ?? "get failed");
+    }
+    const size = reply.size ?? 0;
+    let buf = r.rest;
+    const chunk = new Uint8Array(16384);
+    while (buf.length < size) {
+      const n = await conn.read(chunk);
+      if (n === null) throw new Error("connection closed");
+      const next = new Uint8Array(buf.length + n);
+      next.set(buf);
+      next.set(chunk.subarray(0, n), buf.length);
+      buf = next;
+    }
+    return new TextDecoder().decode(buf.subarray(0, size));
+  } catch (err) {
+    if (err instanceof Deno.errors.BadResource || err instanceof Deno.errors.Interrupted) throw new Error("nox-agent did not answer in time");
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    try {
+      conn.close();
+    } catch { /* closed */ }
+  }
+}
+
+/** A guest user's home, from the guest's /etc/passwd through nox-agent (null: no such user). */
+export async function agentHomeOf(socket: string, user: string): Promise<string | null> {
+  if (user === "root") return "/root";
+  const passwd = (await agentGetFile(socket, "/etc/passwd", 1 << 20)) ?? "";
+  for (const line of passwd.split("\n")) {
+    const f = line.split(":");
+    if (f[0] === user && f[5]) return f[5];
+  }
+  return null;
+}
+
 /** Ask nox-agent to run an action (sync, reboot, poweroff, trim); true when it accepted. */
 export async function agentRun(socket: string, cmd: "sync" | "reboot" | "poweroff" | "trim", timeoutMs?: number): Promise<AgentReply> {
   return await agentRequest(socket, { op: "run", cmd }, timeoutMs);

@@ -8,6 +8,7 @@
 import { z } from "npm:zod@4";
 import { ChClient } from "./chapi.ts";
 import { fingerprintOfLine } from "./sshkey.ts";
+import { renderAuthorizedKeys } from "./authkeys.ts";
 import { DEFAULT_CH_VERSION, DEFAULT_FW_TAG } from "./artifacts.ts";
 import { type ProcessStatus, type Supervisor, type SupervisorHandle, SupervisorHandleSchema } from "./supervisor/mod.ts";
 
@@ -113,6 +114,35 @@ export async function keysDue(
   const age = k.data.checkedAt ? now - Date.parse(k.data.checkedAt) : Infinity;
   const desired = await keysHash(consolePub, k.data.keys);
   return !(k.data.status === "in-sync" && k.data.appliedHash === desired && age < maxAgeMinutes * 60_000);
+}
+
+/**
+ * keysDue, by what changed rather than by age: a running VM needs a key sync
+ * when the keys it should have changed (or were never applied), or when the
+ * guest's authorized_keys no longer holds nox's section as nox would write it
+ * (edited by hand). `readGuest` reads that file (null: there's none; undefined:
+ * it can't be read, e.g. an agent too old for get), and only then does the old
+ * hourly re-check apply. A sync that failed for the same keys is tried again
+ * hourly, not every check.
+ */
+export async function keysDueByChange(
+  consolePub: string | null,
+  keys: unknown,
+  readGuest: (user: string) => Promise<string | null | undefined>,
+  now = Date.now(),
+): Promise<boolean> {
+  if (!consolePub) return false;
+  const k = KeysSchema.safeParse(keys);
+  if (!k.success) return true;
+  const desired = await keysHash(consolePub, k.data.keys);
+  const age = k.data.checkedAt ? now - Date.parse(k.data.checkedAt) : Infinity;
+  const hourly = age >= KEYS_RECHECK_MINUTES * 60_000;
+  if (k.data.status === "error") return k.data.desiredHash !== desired || hourly;
+  if (k.data.status !== "in-sync" || k.data.appliedHash !== desired) return true;
+  if (!k.data.loginUser) return hourly;
+  const current = await readGuest(k.data.loginUser).catch(() => undefined);
+  if (current === undefined) return hourly;
+  return (await renderAuthorizedKeys(current ?? "", consolePub, k.data.keys)) !== (current ?? "");
 }
 
 /** Combine supervisor and VMM state into a single VM state. */
