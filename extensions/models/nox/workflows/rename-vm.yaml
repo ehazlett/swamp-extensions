@@ -50,6 +50,11 @@ inputs:
       type: object
       default: {}
       description: "Strata settings from Admin → Volumes: url, caCert, prefix, source, class, extentKib"
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-providers, nox-vm-keys]
 jobs:
@@ -193,7 +198,7 @@ jobs:
         guard: ${{ inputs.overlay == "" }}
         forEach:
           item: m
-          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+          in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true

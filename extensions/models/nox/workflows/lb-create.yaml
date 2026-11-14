@@ -38,6 +38,11 @@ inputs:
       properties:
         x86_64: { type: string }
         aarch64: { type: string }
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-gateway, nox-vm-keys]
 jobs:
@@ -85,6 +90,7 @@ jobs:
           type: workflow
           workflowIdOrName: network-rules
           inputs:
+            skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}
             rules: ${{ self.r.rules }}
   - name: apply
@@ -126,6 +132,7 @@ jobs:
           type: workflow
           workflowIdOrName: gateway-apply
           inputs:
+            skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
   - name: route
     dependsOn:

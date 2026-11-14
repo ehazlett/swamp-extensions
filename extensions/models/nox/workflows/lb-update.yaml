@@ -27,6 +27,11 @@ inputs:
       default: []
       items: { type: object, properties: { network: { type: string }, host: { type: string } } }
       description: "Edges to give an address on the network first: [{network, host}]"
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-gateway]
 jobs:
@@ -54,6 +59,7 @@ jobs:
           type: workflow
           workflowIdOrName: network-rules
           inputs:
+            skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}
             rules: ${{ self.r.rules }}
   - name: apply
@@ -95,6 +101,7 @@ jobs:
           type: workflow
           workflowIdOrName: gateway-apply
           inputs:
+            skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
   - name: route
     dependsOn:

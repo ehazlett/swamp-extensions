@@ -21,6 +21,11 @@ inputs:
       default: []
       items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
       description: "The network's rule list without the LB's: [{network, rules}]"
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-gateway, nox-vm-keys]
 jobs:
@@ -97,6 +102,7 @@ jobs:
           type: workflow
           workflowIdOrName: network-rules
           inputs:
+            skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}
             rules: ${{ self.r.rules }}
   - name: forget

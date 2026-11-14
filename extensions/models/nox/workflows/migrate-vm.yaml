@@ -44,6 +44,11 @@ inputs:
       type: string
       default: ""
       description: "PEM CA certificate for signalUrl (empty: the hosts' own)"
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-providers, nox-vm-keys]
 jobs:
@@ -73,7 +78,7 @@ jobs:
         # The members before the join, and the target (the list is made before join runs).
         forEach:
           item: w
-          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').map(m, m.attributes.worker).filter(w, w != inputs.to) + [inputs.to] }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').map(m, m.attributes.worker).filter(w, w != inputs.to && !(w in inputs.skipMembers)) + [inputs.to] }}
         target: ${{ self.w }}
         queueTimeout: 120
         allowFailure: true
@@ -184,7 +189,7 @@ jobs:
             condition: { type: succeeded }
         forEach:
           item: m
-          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'') }}'
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, x.attributes.worker == inputs.to || !(x.attributes.worker in inputs.skipMembers)) }}'
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true

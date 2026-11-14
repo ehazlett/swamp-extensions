@@ -22,6 +22,11 @@ inputs:
       type: string
       default: ""
       description: The address other hosts reach this one on (empty = its default route's source)
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 jobs:
   - name: lease
@@ -71,7 +76,7 @@ jobs:
       - name: apply-${{ self.m.attributes.worker }}
         forEach:
           item: m
-          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"') }}
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').filter(x, x.attributes.worker == inputs.host || !(x.attributes.worker in inputs.skipMembers)) }}
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
         allowFailure: true

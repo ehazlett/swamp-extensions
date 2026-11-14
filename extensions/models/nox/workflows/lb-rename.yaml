@@ -38,6 +38,11 @@ inputs:
       type: array
       default: []
       items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-gateway, nox-vm-keys]
 jobs:
@@ -87,6 +92,7 @@ jobs:
           type: workflow
           workflowIdOrName: gateway-apply
           inputs:
+            skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
   - name: switch
     description: Edges move to the new LB in one reload, with its custom hostnames
