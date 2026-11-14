@@ -36,7 +36,7 @@ import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName 
 import { chPaths, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, firmwarePath, hostArch } from "./_lib/artifacts.ts";
 import { readHostConfig } from "./_lib/hostconfig.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
-import { agentCheckAndStage, agentRequest, agentRun, agentSetIp } from "./_lib/noxagent.ts";
+import { agentCheckAndStage, agentGetFile, agentHomeOf, agentPutFile, agentRequest, agentRun, agentSetIp } from "./_lib/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import type { LaunchConfig } from "./_lib/supervisor/types.ts";
 import {
@@ -1547,6 +1547,15 @@ async function applyKeys(ctx: Ctx, k: KeysData, privateKey: string): Promise<Key
     return { ...k, status: "error", checkedAt: now, lastError: msg.slice(0, 1000) };
   };
   if (!consolePub) return fail("VM has no console key (created before console keys; re-create it to manage keys)");
+  const desiredFirst = await keysHash(consolePub, k.keys);
+  // Through nox-agent when it can (no login, so it also repairs a guest whose console key was removed);
+  // over SSH with the console key when it can't (an agent too old for get/put, or none answering).
+  try {
+    const viaAgent = await applyKeysViaAgent(ctx, k, consolePub, desiredFirst, now);
+    if (viaAgent) return viaAgent;
+  } catch (e) {
+    ctx.logger.info("{vm}: couldn't apply keys through nox-agent ({err}); trying SSH", { vm: vmName(ctx), err: e instanceof Error ? e.message : String(e) });
+  }
   const ip = await guestIp(dir);
   if (!ip) return fail("VM has no IP address on record");
   const runner = ctx._runner ?? denoRunner;
@@ -1613,6 +1622,60 @@ async function applyKeys(ctx: Ctx, k: KeysData, privateKey: string): Promise<Key
   }
 }
 
+/**
+ * applyKeys through the guest's nox-agent: find the login user (the one given,
+ * else the first usual one whose authorized_keys holds the console key), read
+ * its authorized_keys, write nox's section back when it differs (0600, owned by
+ * the user), and read it back. Null when the agent can't do it, so SSH is tried.
+ */
+async function applyKeysViaAgent(ctx: Ctx, k: KeysData, consolePub: string, desiredHash: string, now: string): Promise<KeysData | null> {
+  const sock = `${vmDirOf(ctx)}/vsock.sock`;
+  if (!(await pathExists(sock))) return null;
+  const blob = consolePub.trim().split(/\s+/)[1] ?? "";
+  const fileOf = async (user: string) => {
+    const home = await agentHomeOf(sock, user);
+    return home ? `${home}/.ssh/authorized_keys` : null;
+  };
+  let user = k.loginUser ?? ctx.globalArgs.loginUser ?? null;
+  if (!user) {
+    for (const u of LOGIN_CANDIDATES) {
+      const f = await fileOf(u);
+      if (f && blob && ((await agentGetFile(sock, f)) ?? "").includes(blob)) {
+        user = u;
+        break;
+      }
+    }
+    if (!user) return null; // SSH tries each candidate and says which failed
+    ctx.logger.info("Guest login user for {vm} is {user}", { vm: vmName(ctx), user });
+  }
+  const file = await fileOf(user);
+  if (!file) throw new Error(`there's no user ${user} in the guest`);
+  const current = (await agentGetFile(sock, file)) ?? "";
+  const next = await renderAuthorizedKeys(current, consolePub, k.keys);
+  let driftFixedAt = k.driftFixedAt;
+  if (next !== current) {
+    if (k.appliedHash === desiredHash) {
+      driftFixedAt = now;
+      ctx.logger.warning("authorized_keys in {vm} had been edited; restored nox's section", { vm: vmName(ctx) });
+    }
+    await agentPutFile(sock, file, next, { mode: 0o600, owner: user });
+    if ((await agentGetFile(sock, file)) !== next) throw new Error("authorized_keys did not read back as written");
+    ctx.logger.info("Wrote {n} key(s) to {user}@{vm} through nox-agent", { n: k.keys.length, user, vm: vmName(ctx) });
+  }
+  return {
+    ...k,
+    loginUser: user,
+    status: "in-sync" as const,
+    desiredHash,
+    appliedHash: desiredHash,
+    appliedAt: next !== current || !k.appliedAt ? now : k.appliedAt,
+    checkedAt: now,
+    driftFixedAt,
+    unmanagedKeys: (await unmanagedKeys(next)).length,
+    lastError: null,
+  };
+}
+
 const BOOT_GRACE_MS = 5 * 60_000;
 
 /** Whether the VM was (re)started within `ms` (launched.hash is written at each start). */
@@ -1642,7 +1705,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.11.12.1",
+  version: "2026.11.15.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1769,6 +1832,11 @@ export const behavior = {
     {
       toVersion: "2026.11.12.1",
       description: "Renamed from @ehazlett/nox/cloud-hypervisor; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.15.1",
+      description: "Keys are written through nox-agent (get/put, no login; repairs a guest whose console key was removed), over SSH only when the agent can't; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

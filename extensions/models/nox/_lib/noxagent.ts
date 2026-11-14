@@ -133,6 +133,14 @@ export async function agentGetFile(socket: string, path: string, maxSize = 65536
   }
 }
 
+/** Write a file in the guest atomically through nox-agent's put (its directory must exist). */
+export async function agentPutFile(socket: string, path: string, content: string, opts: { mode: number; owner?: string }, timeoutMs = 10_000): Promise<void> {
+  const body = new TextEncoder().encode(content);
+  const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", body)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const r = await agentRequest(socket, { op: "put", path, size: body.length, sha256: sha, mode: opts.mode, ...(opts.owner ? { owner: opts.owner } : {}) }, timeoutMs, body);
+  if (!r.ok) throw new Error(`put ${path}: ${r.error ?? "failed"}`);
+}
+
 /** A guest user's home, from the guest's /etc/passwd through nox-agent (null: no such user). */
 export async function agentHomeOf(socket: string, user: string): Promise<string | null> {
   if (user === "root") return "/root";
