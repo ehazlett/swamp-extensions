@@ -96,7 +96,7 @@ ExecStart=${chBinary} --api-socket path=${dir}/api.sock --log-file ${dir}/hyperv
 `;
 }
 
-/** The host part of a rhizome member endpoint ("10.0.0.5:51821" → "10.0.0.5"). */
+/** The host part of a overlay member endpoint ("10.0.0.5:51821" → "10.0.0.5"). */
 export function endpointHost(endpoint: string): string {
   const h = endpoint.trim().replace(/:\d+$/, "").replace(/^\[(.*)\]$/, "$1");
   if (!/^[A-Za-z0-9.:-]{1,253}$/.test(h)) throw new Error(`bad host endpoint ${endpoint}`);

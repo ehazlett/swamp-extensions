@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1.0.19";
-import { lbStatusChanged, type LbStateLike, type MemberLike, parseLinks, parseWgAllDump, rhizomeDue } from "./hostwatch.ts";
+import { lbStatusChanged, type LbStateLike, type MemberLike, parseLinks, parseWgAllDump, overlayDue } from "./hostwatch.ts";
 
 const ifaces = (net: string) => ({ bridge: `rz-${net}`, wg: `rzw-${net}`, dnsUnit: `rhizome-${net}-dns.service`, freshSeconds: 300 });
 const now = 1_800_000_000;
@@ -25,29 +25,29 @@ Deno.test("parseLinks and parseWgAllDump read names and each peer's handshake", 
   assertEquals([...facts.handshakes], [["rzw-apps K2", now - 60]]);
 });
 
-Deno.test("rhizomeDue: nothing when this host's links match its records", () => {
+Deno.test("overlayDue: nothing when this host's links match its records", () => {
   const { members, facts } = world();
-  assertEquals(rhizomeDue("h1", members, facts), []);
+  assertEquals(overlayDue("h1", members, facts), []);
 });
 
-Deno.test("rhizomeDue: a peer's handshake going stale, a bridge gone or DNS down makes that network due", () => {
+Deno.test("overlayDue: a peer's handshake going stale, a bridge gone or DNS down makes that network due", () => {
   let w = world();
   w.facts.nowSeconds = now + 600; // the last handshake is now 660 s old
-  assertEquals(rhizomeDue("h1", w.members, w.facts), ["apps"]);
+  assertEquals(overlayDue("h1", w.members, w.facts), ["apps"]);
   w = world();
   w.facts.links.delete("rz-lab");
-  assertEquals(rhizomeDue("h1", w.members, w.facts), ["lab"]);
+  assertEquals(overlayDue("h1", w.members, w.facts), ["lab"]);
   w = world();
   w.facts.activeUnits.delete("rhizome-apps-dns.service");
-  assertEquals(rhizomeDue("h1", w.members, w.facts), ["apps"]);
+  assertEquals(overlayDue("h1", w.members, w.facts), ["apps"]);
 });
 
-Deno.test("rhizomeDue: a stale record catching up is due too, and a record without ifaces is due once", () => {
+Deno.test("overlayDue: a stale record catching up is due too, and a record without ifaces is due once", () => {
   const w = world();
   w.members[0].peers = [{ worker: "h2", fresh: false }]; // the handshake came back
   delete w.members[2].ifaces;
-  assertEquals(rhizomeDue("h1", w.members, w.facts), ["apps", "lab"]);
-  assertEquals(rhizomeDue("h3", w.members, w.facts), [], "only this host's memberships");
+  assertEquals(overlayDue("h1", w.members, w.facts), ["apps", "lab"]);
+  assertEquals(overlayDue("h3", w.members, w.facts), [], "only this host's memberships");
 });
 
 const lb = (): LbStateLike => ({

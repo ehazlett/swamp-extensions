@@ -11,7 +11,7 @@ inputs:
   required: [name, network, host, pools, routes, imageUrls]
   properties:
     name: { type: string, description: "LB name (its VM is lb-<name>, its edge route lb-<name>)" }
-    network: { type: string, description: The rhizome network it serves }
+    network: { type: string, description: The overlay network it serves }
     hostnames: { type: array, items: { type: string }, default: [], description: Hostnames the edge routes to it }
     pools: { type: array, items: { type: object }, description: "[{name, select (tag or vm:<name>), port, check: {path, intervalSeconds, timeoutSeconds, rise, fall}}]" }
     routes: { type: array, items: { type: object }, description: "[{name, path, pool, hosts?}]" }
@@ -42,7 +42,7 @@ inputs:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-gateway, nox-vm-keys]
 jobs:
@@ -122,7 +122,7 @@ jobs:
           methodName: ports
           inputs:
             lb: ${{ inputs.name }}
-            address: '${{ data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.name).?attributes.?ip.orValue("") }}'
+            address: '${{ data.latest("overlay-" + inputs.network, "lease-lb-" + inputs.name).?attributes.?ip.orValue("") }}'
             listeners: ${{ inputs.listeners }}
       - name: apply
         dependsOn:
@@ -149,7 +149,7 @@ jobs:
             name: ${{ "lb-" + inputs.name }}
             hosts: ${{ inputs.hostnames }}
             kind: http
-            upstream: ${{ "http://" + data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.name).attributes.ip + ":80" }}
+            upstream: ${{ "http://" + data.latest("overlay-" + inputs.network, "lease-lb-" + inputs.name).attributes.ip + ":80" }}
             certificate: ${{ inputs.certificate }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
 version: 1

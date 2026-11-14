@@ -1,6 +1,6 @@
 /**
  * Load balancers: the spec a user writes (pools picked by tag or VM, routes by
- * host and path, TCP and UDP listeners) and its compilation, against a rhizome
+ * host and path, TCP and UDP listeners) and its compilation, against an overlay
  * network's leases, into nox-gateway's lb config (host/nox-gateway LBConfig,
  * as JSON), and the published ports the edges relay to it.
  *

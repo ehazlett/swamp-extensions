@@ -453,7 +453,7 @@ Deno.test("vm: the nox-agent install script's text isn't part of the config hash
   assert(a.hash !== b.hash, "other user-data still counts");
 });
 
-Deno.test("vm: isolated NICs (e.g. on a rhizome network) carry their MTU and isolate the bridge port", async () => {
+Deno.test("vm: isolated NICs (e.g. on an overlay network) carry their MTU and isolate the bridge port", async () => {
   const g = {
     vcpus: 1,
     memoryMb: 512,

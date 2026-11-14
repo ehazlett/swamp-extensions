@@ -2,7 +2,7 @@
 
 Networks that span hosts, set up and kept in line by swamp workers.
 
-A rhizome network has a **name**, a DNS **domain** and a **subnet**. Hosts
+An overlay network has a **name**, a DNS **domain** and a **subnet**. Hosts
 (swamp workers) join it; things attach to it on any member host (nox attaches
 VM NICs) and keep their address wherever they run.
 

@@ -1,14 +1,14 @@
 id: 366c3f6a-4db0-4045-9582-40e802322116
 name: network-edge
 description: >-
-  Give a host an edge address on a rhizome network and join it (an edge-only
+  Give a host an edge address on an overlay network and join it (an edge-only
   host joins with nothing attached), then apply on every member. The address
   is a lease of kind edge (edge-<host>): it sits on the host's bridge, the
   host's connections into the network come from it, other members route it
   to the host, and only rules from "edge" let it reach anything. A gateway
   edge needs one on each network it proxies into. network-leave releases it.
 tags:
-  domain: rhizome
+  domain: overlay
 inputs:
   type: object
   required: [network, host]
@@ -26,7 +26,7 @@ inputs:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 jobs:
   - name: lease
@@ -35,18 +35,18 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.network }}
+          behaviorName: ${{ "overlay-" + inputs.network }}
           methodName: allocate
           globalArgs:
-            name: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.name }}
-            domain: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.domain }}
-            subnet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.subnet }}
-            port: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.port }}
-            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.mtu }}
-            internet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.internet }}
-            nameservers: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.nameservers }}
-            reserved: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.reserved }}
-            dns: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.dns }}
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
           inputs:
             name: ${{ "edge-" + inputs.host }}
             host: ${{ inputs.host }}
@@ -61,7 +61,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + inputs.host }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + inputs.host }}
           methodName: join
           globalArgs:
             network: ${{ inputs.network }}
@@ -83,7 +83,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.network }}

@@ -1,7 +1,7 @@
 id: 1c3817f1-0ba7-4ccb-8a88-3adc3ebb46f6
 name: migrate-vm
 description: >-
-  Live-migrate a running VM on a rhizome network to another host: copy its
+  Live-migrate a running VM on an overlay network to another host: copy its
   disks while it runs, then cloud-hypervisor moves its memory; at the pause
   the disks' last changes go across, and the VM resumes on the target with
   the same IP, MAC and name. A target that isn't on the VM's network yet joins
@@ -24,7 +24,7 @@ inputs:
       description: Worker to move it to; joined to the VM's network first when it isn't a member
     network:
       type: string
-      description: The VM's rhizome network
+      description: The VM's overlay network
     downtimeMs:
       type: integer
       default: 300
@@ -48,26 +48,26 @@ inputs:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-providers, nox-vm-keys]
 jobs:
   - name: join
-    description: Put the target on the VM's rhizome network when it isn't on it yet (as network-join does)
+    description: Put the target on the VM's overlay network when it isn't on it yet (as network-join does)
     steps:
       - name: join
-        guard: ${{ data.latest("rhizome-" + inputs.network + "-" + inputs.to, "member") != null }}
+        guard: ${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member") != null }}
         target: ${{ inputs.to }}
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + inputs.to }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + inputs.to }}
           methodName: join
           globalArgs:
             network: ${{ inputs.network }}
             worker: ${{ inputs.to }}
           inputs:
-            # The address other hosts already reach the target on (its endpoint on another rhizome
+            # The address other hosts already reach the target on (its endpoint on another overlay
             # network) when it has one; otherwise its default route's source.
             address: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
       - name: peer-${{ self.w }}
@@ -85,7 +85,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.w }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.w }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.network }}
@@ -117,7 +117,7 @@ jobs:
           inputs:
             export: ${{ steps.export.outputs.export }}
             worker: ${{ inputs.to }}
-            endpoint: ${{ data.latest("rhizome-" + inputs.network + "-" + inputs.to, "member").attributes.endpoint }}
+            endpoint: ${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").attributes.endpoint }}
             volumeSignal: '${{ size(inputs.volumes) > 0 ? dyn({"url": inputs.signalUrl, "ca": inputs.signalCa, "token": vault.get("nox-providers", "migrate-signal-" + inputs.name)}) : dyn(null) }}'
       - name: send
         description: On the source, move the running VM (disks, memory, the paused delta)
@@ -135,7 +135,7 @@ jobs:
             fingerprint: ${{ steps.incoming.outputs.fingerprint }}
             token: ${{ steps.incoming.outputs.token }}
             downtimeMs: ${{ inputs.downtimeMs }}
-            peerKey: ${{ data.latest("rhizome-" + inputs.network + "-" + inputs.to, "member").attributes.publicKey }}
+            peerKey: ${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").attributes.publicKey }}
       - name: release-volumes
         description: On the source, let go of the VM's volumes (the old VM is gone)
         guard: ${{ size(inputs.volumes) == 0 }}
@@ -167,18 +167,18 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.network }}
+          behaviorName: ${{ "overlay-" + inputs.network }}
           methodName: place
           globalArgs:
-            name: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.name }}
-            domain: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.domain }}
-            subnet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.subnet }}
-            port: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.port }}
-            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.mtu }}
-            internet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.internet }}
-            nameservers: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.nameservers }}
-            reserved: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.reserved }}
-            dns: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.dns }}
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
           inputs:
             name: ${{ inputs.name }}
             host: ${{ inputs.to }}
@@ -196,7 +196,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.network }}

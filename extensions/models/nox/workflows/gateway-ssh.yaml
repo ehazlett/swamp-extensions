@@ -27,17 +27,17 @@ inputs:
       type: array
       default: []
       items: { type: object, properties: { network: { type: string }, host: { type: string } } }
-      description: "Edges to give an address on a rhizome network first: [{network, host}]"
+      description: "Edges to give an address on an overlay network first: [{network, host}]"
     networkRules:
       type: array
       default: []
       items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
-      description: "Rhizome networks' new allow rules (edge → VMs on tcp 22), whole rule lists: [{network, rules}]"
+      description: "Overlay networks' new allow rules (edge → VMs on tcp 22), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-gateway]
 jobs:

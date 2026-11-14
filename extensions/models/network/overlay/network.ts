@@ -11,7 +11,7 @@
 import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
 import { allocateIp, inSubnet, macFor, parseCidr } from "./_lib/ipam.ts";
-import { bridgeOf, checkSubnet, gatewayOf, NetConfigSchema, NetName } from "./_lib/net.ts";
+import { bridgeOf, checkSubnet, gatewayOf, NetConfigSchema, NetName, networkBehavior } from "./_lib/net.ts";
 import { ResourceName } from "./_lib/host.ts";
 import { checkRules, RuleSchema, TAG_RE } from "./_lib/rules.ts";
 
@@ -134,7 +134,7 @@ export async function checkResize(ctx: Ctx): Promise<void> {
   if (outside.length) {
     throw new Error(`${outside.map((l) => `${l.name} (${l.ip})`).join(", ")} ${outside.length > 1 ? "are" : "is"} outside ${g.subnet}; re-address ${outside.length > 1 ? "them" : "it"} first`);
   }
-  ctx.logger.info("rhizome {name}: resizing {from} to {to}", { name: g.name, from: prev.subnet, to: g.subnet });
+  ctx.logger.info("overlay network {name}: resizing {from} to {to}", { name: g.name, from: prev.subnet, to: g.subnet });
 }
 
 const AllocateArgs = z.object({
@@ -158,7 +158,7 @@ const RenameArgs = z.object({ name: ResourceName.describe("The attachment's old 
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/network/overlay",
-  version: "2026.11.12.1",
+  version: "2026.11.15.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -196,6 +196,11 @@ export const behavior = {
       description: "Renamed from @ehazlett/rhizome/network; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.15.1",
+      description: "Overlay names: the network's behavior is overlay-<net> (was rhizome-<net>); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -224,12 +229,12 @@ export const behavior = {
       description: "Record (or update) the network's config. Hosts join it with member.join.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
-        if (ctx.definition.name !== `rhizome-${ctx.globalArgs.name}`) {
-          throw new Error(`name the behavior rhizome-${ctx.globalArgs.name} (got ${ctx.definition.name})`);
+        if (ctx.definition.name !== networkBehavior(ctx.globalArgs.name)) {
+          throw new Error(`name the behavior ${networkBehavior(ctx.globalArgs.name)} (got ${ctx.definition.name})`);
         }
         await checkResize(ctx);
         const h = await snapshot(ctx);
-        ctx.logger.info("rhizome {name}: {subnet}, domain {domain}, port {port}", {
+        ctx.logger.info("overlay network {name}: {subnet}, domain {domain}, port {port}", {
           name: ctx.globalArgs.name,
           subnet: ctx.globalArgs.subnet,
           domain: ctx.globalArgs.domain,

@@ -1,11 +1,11 @@
 id: 1f36cb60-8121-437d-b6c0-8548def170dd
 name: network-delete
 description: >-
-  Delete a rhizome network: refused while anything is attached to it; takes
+  Delete an overlay network: refused while anything is attached to it; takes
   every member host off it (bridge, WireGuard, firewall, resolver and key),
   then forgets its config and rules.
 tags:
-  domain: rhizome
+  domain: overlay
 inputs:
   type: object
   required: [network]
@@ -38,7 +38,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: leave
           globalArgs:
             network: ${{ inputs.network }}
@@ -58,16 +58,16 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.network }}
+          behaviorName: ${{ "overlay-" + inputs.network }}
           methodName: delete
           globalArgs:
-            name: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.name }}
-            domain: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.domain }}
-            subnet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.subnet }}
-            port: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.port }}
-            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.mtu }}
-            internet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.internet }}
-            nameservers: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.nameservers }}
-            reserved: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.reserved }}
-            dns: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.dns }}
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
 version: 1

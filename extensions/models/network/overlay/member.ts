@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/network/overlay/member` — one host's part in a rhizome network (one
+ * `@ehazlett/network/overlay/member` — one host's part in an overlay network (one
  * instance per network × host, named `rhizome-<net>-<worker>`). `join` makes
  * the host's WireGuard key (the private key never leaves the host) and
  * publishes its public key and endpoint; `apply` renders the bridge,
@@ -16,8 +16,12 @@ import {
   bridgeOf,
   dnsDir,
   dnsUnitOf,
+  ETC_DIR,
   gatewayMac,
   keyPath,
+  LEGACY,
+  memberBehavior,
+  STATE_DIR,
   type NetConfig,
   NetName,
   netDir,
@@ -38,9 +42,9 @@ import { type Lease, leaseKind } from "./network.ts";
 import { compileRules, type Rule } from "./_lib/rules.ts";
 
 const GlobalArgsSchema = z.object({
-  network: NetName.describe("The network (its behavior is rhizome-<network>)"),
+  network: NetName.describe("The network (its behavior is overlay-<network>)"),
   worker: z.string().min(1).describe("This host's swamp worker name"),
-  stateDir: AbsPath.default("/var/lib/rhizome").describe("Where this host keeps its networks' files"),
+  stateDir: AbsPath.default(STATE_DIR).describe("Where this host keeps its networks' files"),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
@@ -105,7 +109,7 @@ const MEMBER_TYPE = "@ehazlett/network/overlay/member";
  */
 function requireOwnHost(me: Member | null, worker: string): void {
   if (me?.hostname && me.hostname !== Deno.hostname()) {
-    throw new Error(`rhizome member ${worker} lives on ${me.hostname}, but this is ${Deno.hostname()}: the step was placed on the wrong worker`);
+    throw new Error(`overlay member ${worker} lives on ${me.hostname}, but this is ${Deno.hostname()}: the step was placed on the wrong worker`);
   }
 }
 
@@ -147,11 +151,20 @@ async function underlayAddress(runner: Runner, given: string | null | undefined)
 }
 
 /**
- * Another rhizome network on this host already listening on `port`, or null.
+ * Another overlay network on this host already listening on `port`, or null.
  * Reads the other networks' network.json under `stateDir` (or the wg.conf an
  * apply before nox-host left). Exported for tests.
  */
 export async function portTakenBy(stateDir: string, net: string, port: number): Promise<string | null> {
+  // A host part-way off the old layout keeps some networks under the old path.
+  for (const root of [...new Set([stateDir, LEGACY.stateDir])]) {
+    const other = await portTakenIn(root, net, port);
+    if (other) return other;
+  }
+  return null;
+}
+
+async function portTakenIn(stateDir: string, net: string, port: number): Promise<string | null> {
   try {
     for await (const e of Deno.readDir(stateDir)) {
       if (!e.isDirectory || e.name === net) continue;
@@ -174,7 +187,7 @@ export async function portTakenBy(stateDir: string, net: string, port: number): 
 
 /**
  * Refuse a WireGuard port something else on this host already listens on:
- * another rhizome network, or anything else (e.g. another WireGuard tunnel),
+ * another overlay network, or anything else (e.g. another WireGuard tunnel),
  * which would otherwise fail later as "Address already in use".
  */
 export async function requireFreePort(runner: Runner, g: { stateDir: string; network: string; worker: string }, port: number): Promise<void> {
@@ -249,6 +262,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   await requireFreePort(runner, g, cfg.port);
   const dir = netDir(g.stateDir, g.network);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+  await adoptLegacyKey(g.network);
 
   const local = leases.filter((l) => l.host === g.worker && leaseKind(l) === "attachment").map((l) => l.ip);
   const edgeIp = leases.find((l) => l.host === g.worker && leaseKind(l) === "edge")?.ip ?? null;
@@ -266,6 +280,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   const sd = new Systemd(runner);
   await bringUp(ctx, runner, sd, dir);
   const dns = await applyDns(runner, sd, { ...cfg, dns: cfg.dns ?? true }, leases);
+  if (await retireLegacy(runner, sd, g.network)) ctx.logger.info("{net} on {host}: moved off the old rhizome names and paths", { net: g.network, host: g.worker });
 
   const ages = parseWgDump((await runner.run("wg", ["show", wgOf(g.network), "dump"], { allowFailure: true })).stdout);
   const member: Member = {
@@ -303,6 +318,60 @@ const SCRIPT_FILES = ["up.sh", "down.sh", "wg.conf"];
  * and apply runs it now. A network the scripts set up switches here: nox-host
  * changes only what differs, and the scripts' files go.
  */
+/** Give o+x to a directory (creating it 0755) so dnsmasq can get through it, leaving its other bits. */
+async function ensureTraversable(d: string): Promise<void> {
+  await Deno.mkdir(d, { recursive: true, mode: 0o755 });
+  const mode = (await Deno.stat(d)).mode ?? 0o755;
+  if ((mode & 0o111) !== 0o111) await Deno.chmod(d, (mode & 0o7777) | 0o111);
+}
+
+/** The network's WireGuard key from the old path, when the new one has none (its public key stays the same). */
+async function adoptLegacyKey(net: string): Promise<void> {
+  const key = keyPath(net), old = LEGACY.keyPath(net);
+  if ((await pathExists(key)) || !(await pathExists(old))) return;
+  await Deno.mkdir(ETC_DIR, { recursive: true, mode: 0o755 });
+  await Deno.mkdir(`${ETC_DIR}/wg`, { recursive: true, mode: 0o700 });
+  await writeFileAtomic(key, await Deno.readTextFile(old), 0o600);
+}
+
+/** Stop and remove the old resolver unit, if this host still has it. */
+async function stopLegacyDns(sd: Systemd, net: string): Promise<void> {
+  const unit = LEGACY.dnsUnit(net);
+  if (!(await pathExists(`/etc/systemd/system/${unit}`))) return;
+  await sd.systemctl("disable", "--now", unit).catch(() => {});
+  if (await sd.removeUnitPath(unit)) await sd.daemonReload();
+}
+
+/**
+ * Move this host's part of the network off the old names, once the new ones run:
+ * the old unit (it has no stop action, so the bridge and WireGuard stay up), its
+ * firewall table (the new one is loaded), the old files and key. Says whether
+ * there was anything to retire.
+ */
+async function retireLegacy(runner: Runner, sd: Systemd, net: string): Promise<boolean> {
+  let any = false;
+  const unit = LEGACY.unit(net);
+  if (await pathExists(`/etc/systemd/system/${unit}`)) {
+    any = true;
+    await sd.systemctl("disable", unit).catch(() => {});
+    await sd.systemctl("stop", unit).catch(() => {});
+    if (await sd.removeUnitPath(unit)) await sd.daemonReload();
+  }
+  if ((await runner.run("nft", ["list", "table", "inet", LEGACY.table(net)], { allowFailure: true })).code === 0) {
+    any = true;
+    await runner.run("nft", ["delete", "table", "inet", LEGACY.table(net)], { allowFailure: true });
+  }
+  for (const p of [netDir(LEGACY.stateDir, net), LEGACY.dnsDir(net), LEGACY.keyPath(net)]) {
+    if (await pathExists(p)) {
+      any = true;
+      await Deno.remove(p, { recursive: true }).catch(() => {});
+    }
+  }
+  // The old roots go once nothing is left in them.
+  for (const d of [`${LEGACY.etcDir}/wg`, `${LEGACY.etcDir}/dns`, LEGACY.etcDir, LEGACY.stateDir]) await Deno.remove(d).catch(() => {});
+  return any;
+}
+
 async function bringUp(ctx: Ctx, runner: Runner, sd: Systemd, dir: string): Promise<void> {
   const net = ctx.globalArgs.network, unit = unitOf(net);
   const bin = ctx._hostBin ?? HOST_BIN;
@@ -327,8 +396,9 @@ async function applyDns(runner: Runner, sd: Systemd, cfg: NetConfig, leases: Lea
     return false;
   }
   // Every directory on the way must be traversable by dnsmasq's unprivileged user
-  // (only /etc/rhizome/wg, which holds keys, is private).
-  for (const d of ["/etc/rhizome", "/etc/rhizome/dns", dir]) {
+  // (only wg/, which holds keys, is private). /etc/nox may hold other things: it only gets o+x.
+  await ensureTraversable("/etc/nox");
+  for (const d of [ETC_DIR, `${ETC_DIR}/dns`, dir]) {
     await Deno.mkdir(d, { recursive: true, mode: 0o755 });
     await Deno.chmod(d, 0o755);
   }
@@ -336,6 +406,8 @@ async function applyDns(runner: Runner, sd: Systemd, cfg: NetConfig, leases: Lea
   const upstream = (await pathExists("/run/systemd/resolve/resolv.conf")) ? "/run/systemd/resolve/resolv.conf" : "/etc/resolv.conf";
   const hostsChanged = await writeIfChanged(`${dir}/hosts`, renderHosts(cfg, leases), 0o644);
   const confChanged = await writeIfChanged(`${dir}/dnsmasq.conf`, renderDnsmasq(cfg, dir, upstream), 0o644);
+  // The old resolver holds port 53 on the gateway: it goes first (a second or two without DNS, once).
+  await stopLegacyDns(sd, cfg.name);
   const unitChanged = await sd.writeUnit(unit, renderDnsUnit(cfg.name, dir));
   if (unitChanged) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
@@ -354,7 +426,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.14.2",
+  version: "2026.11.15.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -421,6 +493,11 @@ export const behavior = {
       description: "Member data names its interfaces (ifaces), so the host's check runs sync only when the record is out of date; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.15.1",
+      description: "Overlay names: behaviors overlay-<net>-<worker>; on the host nox-overlay-<net>[-dns].service, nft table nox_overlay_<net>, /var/lib/nox-overlay and /etc/nox/overlay (apply moves a host off the old rhizome ones in place; leave removes either); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -441,8 +518,8 @@ export const behavior = {
         requireLinuxRoot();
         const runner = ctx._runner ?? denoRunner;
         const g = ctx.globalArgs;
-        if (ctx.definition.name !== `rhizome-${g.network}-${g.worker}`) {
-          throw new Error(`name the behavior rhizome-${g.network}-${g.worker} (got ${ctx.definition.name})`);
+        if (ctx.definition.name !== memberBehavior(g.network, g.worker)) {
+          throw new Error(`name the behavior ${memberBehavior(g.network, g.worker)} (got ${ctx.definition.name})`);
         }
         const cfg = await networkConfig(ctx);
         // Before anything is published: without nox-host, nothing here could bring the network up.
@@ -451,9 +528,10 @@ export const behavior = {
         const pkgs = await ensurePackages(runner, ["wg", "bridge", "nft"]);
         if (pkgs.length) ctx.logger.info("Installed {pkgs}", { pkgs: pkgs.join(" ") });
         const key = keyPath(g.network);
+        await adoptLegacyKey(g.network);
         if (args.rotate || !(await pathExists(key))) {
-          await Deno.mkdir("/etc/rhizome", { recursive: true, mode: 0o755 });
-          await Deno.mkdir("/etc/rhizome/wg", { recursive: true, mode: 0o700 });
+          await Deno.mkdir(ETC_DIR, { recursive: true, mode: 0o755 });
+          await Deno.mkdir(`${ETC_DIR}/wg`, { recursive: true, mode: 0o700 });
           const priv = (await runner.run("wg", ["genkey"])).stdout.trim();
           await writeFileAtomic(key, priv + "\n", 0o600);
           ctx.logger.info("Made a WireGuard key for {net} on {host}", { net: g.network, host: g.worker });
@@ -517,7 +595,9 @@ export const behavior = {
         await Deno.remove(dnsDir(g.network), { recursive: true }).catch(() => {});
         const bin = ctx._hostBin ?? HOST_BIN;
         await requireHostNets(runner, bin);
-        await sd.systemctl("disable", unitOf(g.network)).catch(() => {});
+        // It has no stop action (the teardown is net down, below): stopping it only stops systemd
+        // listing it as active once its file is gone.
+        await sd.systemctl("disable", "--now", unitOf(g.network)).catch(() => {});
         if (await sd.removeUnitPath(unitOf(g.network))) await sd.daemonReload();
         // network.json names what to remove; one that's missing (or a network whose config is gone)
         // is rendered from the names alone.
@@ -529,6 +609,11 @@ export const behavior = {
         else ctx.logger.warning("{net}: no network.json or network config here; its links and firewall table may remain", { net: g.network });
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await Deno.remove(keyPath(g.network)).catch(() => {});
+        // A host that never moved off the old names: take those down too.
+        await stopLegacyDns(sd, g.network);
+        const old = netDir(LEGACY.stateDir, g.network);
+        if (await pathExists(`${old}/network.json`)) await runner.run(bin, ["net", "down", `${old}/network.json`], { allowFailure: true });
+        await retireLegacy(runner, sd, g.network);
         await ctx.deleteResource("member");
         ctx.logger.info("{host} left {net}", { host: g.worker, net: g.network });
         return { dataHandles: [] };

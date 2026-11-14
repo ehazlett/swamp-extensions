@@ -6,7 +6,7 @@ description: >-
   its network connections reset: it gets a lease on the target's local network,
   with the same address when it's free there, and otherwise a new one that the
   guest's nox-agent moves it to. On any failure before the hand-over it keeps
-  running where it was. VMs on a rhizome network keep their connections; use
+  running where it was. VMs on an overlay network keep their connections; use
   migrate-vm for those.
 tags:
   domain: vm
@@ -75,7 +75,7 @@ jobs:
           inputs:
             export: ${{ steps.export.outputs.export }}
             worker: ${{ inputs.to }}
-            # The address hosts already reach this one on (a rhizome member endpoint) when it has one;
+            # The address hosts already reach this one on (a overlay member endpoint) when it has one;
             # otherwise migrateIn uses its address on its route to the source.
             endpoint: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
             nics:

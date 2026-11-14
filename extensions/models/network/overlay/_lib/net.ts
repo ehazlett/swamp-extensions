@@ -1,5 +1,5 @@
 /**
- * rhizome networks: names, config and the host-side rendering (bridge,
+ * overlay networks: names, config and the host-side rendering (bridge,
  * WireGuard, routes, firewall, DNS) shared by `@ehazlett/network/overlay` and
  * `@ehazlett/network/overlay/member`. Pure apart from `gatewayMac`'s hashing.
  *
@@ -66,13 +66,33 @@ export function checkSubnet(subnet: string) {
 
 export const bridgeOf = (net: string) => `rz-${ifaceId(net)}`;
 export const wgOf = (net: string) => `rzw-${ifaceId(net)}`;
-export const tableOf = (net: string) => `rhizome_${ifaceId(net).replace(/-/g, "_")}`;
-export const unitOf = (net: string) => `rhizome-${net}.service`;
-export const dnsUnitOf = (net: string) => `rhizome-${net}-dns.service`;
+export const tableOf = (net: string) => `nox_overlay_${ifaceId(net).replace(/-/g, "_")}`;
+export const unitOf = (net: string) => `nox-overlay-${net}.service`;
+export const dnsUnitOf = (net: string) => `nox-overlay-${net}-dns.service`;
 /** The network's behavior name (one per network). */
-export const networkBehavior = (net: string) => `rhizome-${net}`;
+export const networkBehavior = (net: string) => `overlay-${net}`;
 /** A member's behavior name (one per network × host). */
-export const memberBehavior = (net: string, worker: string) => `rhizome-${net}-${worker}`;
+export const memberBehavior = (net: string, worker: string) => `overlay-${net}-${worker}`;
+
+/** Where a host keeps its networks' files (network.json, firewall), by default; root-only. */
+export const STATE_DIR = "/var/lib/nox-overlay";
+/** Config readable by the resolver (dns/) and the WireGuard keys (wg/, root-only). */
+export const ETC_DIR = "/etc/nox/overlay";
+
+/**
+ * The names and paths a host used before 2026.11.15 (when overlay networks were
+ * rhizome networks). apply moves a host off them in place (retireLegacy); leave
+ * removes either. The bridge and WireGuard interface names didn't change.
+ */
+export const LEGACY = {
+  table: (net: string) => `rhizome_${ifaceId(net).replace(/-/g, "_")}`,
+  unit: (net: string) => `rhizome-${net}.service`,
+  dnsUnit: (net: string) => `rhizome-${net}-dns.service`,
+  stateDir: "/var/lib/rhizome",
+  etcDir: "/etc/rhizome",
+  dnsDir: (net: string) => `/etc/rhizome/dns/${net}`,
+  keyPath: (net: string) => `/etc/rhizome/wg/${net}.key`,
+};
 
 /** Where a member host keeps the network's files (network.json, firewall, DNS); root-only. */
 export function netDir(stateDir: string, net: string): string {
@@ -83,9 +103,9 @@ export function netDir(stateDir: string, net: string): string {
  * unprivileged user dnsmasq drops to (the network's dir is root-only: it holds
  * the WireGuard config).
  */
-export const dnsDir = (net: string) => `/etc/rhizome/dns/${net}`;
+export const dnsDir = (net: string) => `${ETC_DIR}/dns/${net}`;
 /** WireGuard private key (never leaves the host). */
-export const keyPath = (net: string) => `/etc/rhizome/wg/${net}.key`;
+export const keyPath = (net: string) => `${ETC_DIR}/wg/${net}.key`;
 
 /** The gateway: the subnet's first address, the same on every host. */
 export function gatewayOf(subnet: string): string {
@@ -172,7 +192,7 @@ export function renderNetJson(cfg: NetConfig, dir: string, gwMac: string, localI
 export function renderUnit(net: string, dir: string, hostBin: string): string {
   return `# Managed by @ehazlett/network/overlay — do not edit.
 [Unit]
-Description=rhizome network ${net}
+Description=nox overlay network ${net}
 After=network-online.target
 Wants=network-online.target
 Before=multi-user.target
@@ -224,7 +244,7 @@ log-facility=-
 export function renderDnsUnit(net: string, dir: string): string {
   return `# Managed by @ehazlett/network/overlay — do not edit.
 [Unit]
-Description=rhizome network ${net} DNS
+Description=nox overlay network ${net} DNS
 After=${unitOf(net)}
 Requires=${unitOf(net)}
 PartOf=${unitOf(net)}

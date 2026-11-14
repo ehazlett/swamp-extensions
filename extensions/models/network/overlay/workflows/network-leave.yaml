@@ -1,11 +1,11 @@
 id: f3f9210d-fd2e-4d94-b6cf-e40687a5edd6
 name: network-leave
 description: >-
-  Take a host off a rhizome network (refused while anything on the network runs
+  Take a host off an overlay network (refused while anything on the network runs
   there), release its edge address if it had one, then apply on the remaining
   members.
 tags:
-  domain: rhizome
+  domain: overlay
 inputs:
   type: object
   required: [network, host]
@@ -23,7 +23,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + inputs.host }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + inputs.host }}
           methodName: leave
           globalArgs:
             network: ${{ inputs.network }}
@@ -38,18 +38,18 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.network }}
+          behaviorName: ${{ "overlay-" + inputs.network }}
           methodName: release
           globalArgs:
-            name: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.name }}
-            domain: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.domain }}
-            subnet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.subnet }}
-            port: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.port }}
-            mtu: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.mtu }}
-            internet: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.internet }}
-            nameservers: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.nameservers }}
-            reserved: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.reserved }}
-            dns: ${{ data.latest("rhizome-" + inputs.network, "network").?attributes.dns }}
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
           inputs:
             name: ${{ "edge-" + inputs.host }}
   - name: apply
@@ -67,7 +67,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.network }}

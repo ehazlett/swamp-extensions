@@ -64,17 +64,17 @@ inputs:
     overlay:
       type: string
       default: ""
-      description: Put the VM on this rhizome network (the host must have joined it) instead of the host's local network
+      description: Put the VM on this overlay network (the host must have joined it) instead of the host's local network
     skipMembers:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of the rhizome network to leave out of the overlay job, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of the overlay network to leave out of the overlay job, because they're offline; the caller re-applies them when they're back
     tags:
       type: array
       items: { type: string }
       default: []
-      description: Firewall tags on the rhizome network
+      description: Firewall tags on the overlay network
 target: ${{ inputs.host }}
 writes: true
 jobs:
@@ -138,8 +138,8 @@ jobs:
             vm: ${{ inputs.name }}
             ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
       - name: ovlease
-        description: Lease the VM's address on the rhizome network (kept on any host)
-        # After network (skipped on a rhizome network), not host: steps start a level at a time, and
+        description: Lease the VM's address on the overlay network (kept on any host)
+        # After network (skipped on an overlay network), not host: steps start a level at a time, and
         # this puts the lease in the same level as the volume clone, so they run side by side.
         dependsOn:
           - step: network
@@ -148,18 +148,18 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.overlay }}
+          behaviorName: ${{ "overlay-" + inputs.overlay }}
           methodName: allocate
           globalArgs:
-            name: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.name }}
-            domain: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.domain }}
-            subnet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.subnet }}
-            port: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.port }}
-            mtu: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.mtu }}
-            internet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.internet }}
-            nameservers: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.nameservers }}
-            reserved: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.reserved }}
-            dns: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.dns }}
+            name: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.dns }}
           inputs:
             name: ${{ inputs.name }}
             host: ${{ inputs.host }}
@@ -215,7 +215,7 @@ jobs:
           behaviorName: ${{ inputs.name }}
           methodName: start
   - name: overlay
-    description: On a rhizome network, bring every member in line (routes, WireGuard peers, DNS and tags now include the VM)
+    description: On an overlay network, bring every member in line (routes, WireGuard peers, DNS and tags now include the VM)
     dependsOn:
       - job: provision
         condition: { type: succeeded }
@@ -231,7 +231,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.overlay + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.overlay }}

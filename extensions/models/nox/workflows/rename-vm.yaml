@@ -24,11 +24,11 @@ inputs:
     network:
       type: string
       default: lan
-      description: Its local network (when not on a rhizome network); its lease is in <network>-<host>
+      description: Its local network (when not on an overlay network); its lease is in <network>-<host>
     overlay:
       type: string
       default: ""
-      description: The rhizome network the VM is on (empty = the host's local network)
+      description: The overlay network the VM is on (empty = the host's local network)
     rootDisk:
       type: string
       description: The root disk file now (<dataDir>/volumes/<name>-root.raw)
@@ -54,7 +54,7 @@ inputs:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-providers, nox-vm-keys]
 jobs:
@@ -124,7 +124,7 @@ jobs:
             vm: ${{ inputs.name }}
             to: ${{ inputs.to }}
       - name: ovlease
-        description: Its lease on the rhizome network moves to the new name, with the rules naming it
+        description: Its lease on the overlay network moves to the new name, with the rules naming it
         dependsOn:
           - step: vm
             condition: { type: succeeded }
@@ -132,18 +132,18 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.overlay }}
+          behaviorName: ${{ "overlay-" + inputs.overlay }}
           methodName: rename
           globalArgs:
-            name: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.name }}
-            domain: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.domain }}
-            subnet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.subnet }}
-            port: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.port }}
-            mtu: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.mtu }}
-            internet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.internet }}
-            nameservers: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.nameservers }}
-            reserved: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.reserved }}
-            dns: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.dns }}
+            name: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.dns }}
           inputs:
             name: ${{ inputs.name }}
             to: ${{ inputs.to }}
@@ -189,7 +189,7 @@ jobs:
             from: ${{ inputs.name }}
             to: ${{ inputs.to }}
   - name: overlay
-    description: On a rhizome network, bring every member in line (DNS names the VM by its new name)
+    description: On an overlay network, bring every member in line (DNS names the VM by its new name)
     dependsOn:
       - job: rename
         condition: { type: succeeded }
@@ -205,7 +205,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.overlay + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.overlay }}

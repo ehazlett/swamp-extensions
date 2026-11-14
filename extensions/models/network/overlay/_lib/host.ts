@@ -1,5 +1,5 @@
 /**
- * Host helpers for rhizome's member methods: they must run on the Linux host
+ * Host helpers for the overlay extension's member methods: they must run on the Linux host
  * they configure (as root), and install the few OS packages they need.
  *
  * @module
@@ -49,7 +49,7 @@ export function requireLinuxRoot(): void {
   if (Deno.uid?.() !== 0) throw new Error("this method must run as root (the swamp worker's service user)");
 }
 
-/** Debian/Ubuntu package providing each tool rhizome uses. */
+/** Debian/Ubuntu package providing each tool the overlay extension uses. */
 export const DEBIAN_PACKAGES: Record<string, string> = {
   ip: "iproute2",
   bridge: "iproute2",

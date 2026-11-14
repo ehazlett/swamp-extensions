@@ -1,12 +1,12 @@
 id: d26a2d5f-d29e-43c5-8ae2-f469a58f4915
 name: network-apply
 description: >-
-  Bring every member host of a rhizome network in line with its leases and
+  Bring every member host of an overlay network in line with its leases and
   members: WireGuard peers, VM routes and the firewall. Idempotent; run after
-  any change (the rhizome workflows run it; so should anything that
+  any change (the overlay network workflows run it; so should anything that
   attaches or detaches).
 tags:
-  domain: rhizome
+  domain: overlay
 inputs:
   type: object
   required: [network]
@@ -17,7 +17,7 @@ inputs:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 jobs:
   - name: apply
@@ -32,7 +32,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.network + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.network }}

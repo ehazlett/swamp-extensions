@@ -1,6 +1,6 @@
 /**
  * `@ehazlett/lb/balancer` (behavior `loadbalancer-<name>`): a load balancer, a
- * small VM (`lb-<name>`) on a rhizome network running `nox-gateway --role lb`.
+ * small VM (`lb-<name>`) on an overlay network running `nox-gateway --role lb`.
  * The edge ends TLS for its hostnames and forwards plain HTTP to it; it routes
  * by host and path to pools of the network's attachments (picked by tag or
  * VM) and health-checks them. TCP and UDP listeners send connections and
@@ -73,7 +73,7 @@ async function spec(ctx: Ctx): Promise<LbSpec> {
 }
 
 async function leases(ctx: Ctx, net: string): Promise<LeaseLike[]> {
-  const recs = await ctx.readModelData(`rhizome-${net}`, "lease");
+  const recs = await ctx.readModelData(`overlay-${net}`, "lease");
   return recs.map((r) => r.attributes as unknown as LeaseLike).filter((l) => l && typeof l.ip === "string");
 }
 

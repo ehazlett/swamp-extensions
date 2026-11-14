@@ -1,7 +1,7 @@
 id: 86452094-59f2-4a60-8000-4a3ea83dd371
 name: network-create
 description: >-
-  Create (or update) a rhizome network: a named network with a DNS domain and
+  Create (or update) an overlay network: a named network with a DNS domain and
   a subnet that spans hosts over WireGuard. What's attached to it (e.g. VMs)
   keeps its address on any host, can't reach anything else on it unless a
   rule allows it, reaches the outside through its host (unless internet is
@@ -10,7 +10,7 @@ description: >-
   network-join. Re-running it with new settings (e.g. another domain) updates
   the network and applies the change on every member host.
 tags:
-  domain: rhizome
+  domain: overlay
 inputs:
   type: object
   required: [name, domain, subnet]
@@ -52,7 +52,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.name + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.name + "-" + self.m.attributes.worker }}
           methodName: checkPort
           globalArgs:
             network: ${{ inputs.name }}
@@ -68,7 +68,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.name }}
+          behaviorName: ${{ "overlay-" + inputs.name }}
           methodName: create
           globalArgs:
             name: ${{ inputs.name }}
@@ -94,7 +94,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.name + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.name + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.name }}

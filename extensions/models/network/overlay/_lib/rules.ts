@@ -1,5 +1,5 @@
 /**
- * rhizome firewall rules: allow-only, stateful, no order. A rule says traffic
+ * overlay firewall rules: allow-only, stateful, no order. A rule says traffic
  * from one set of VMs to another is allowed on some ports; anything no rule
  * allows is dropped (see the network's `to_vm` chain). Rules are written with
  * tags, so they survive VMs being re-created:

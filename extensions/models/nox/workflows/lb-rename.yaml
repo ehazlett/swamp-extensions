@@ -42,7 +42,7 @@ inputs:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of rhizome networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
 vaults: [nox-gateway, nox-vm-keys]
 jobs:
@@ -82,7 +82,7 @@ jobs:
           inputs:
             lb: ${{ inputs.to }}
             from: ${{ inputs.from }}
-            address: ${{ data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.to).attributes.ip }}
+            address: ${{ data.latest("overlay-" + inputs.network, "lease-lb-" + inputs.to).attributes.ip }}
             listeners: ${{ inputs.listeners }}
       - name: apply
         dependsOn:
@@ -108,7 +108,7 @@ jobs:
           inputs:
             from: ${{ "lb-" + inputs.from }}
             to: ${{ "lb-" + inputs.to }}
-            upstream: ${{ "http://" + data.latest("rhizome-" + inputs.network, "lease-lb-" + inputs.to).attributes.ip + ":80" }}
+            upstream: ${{ "http://" + data.latest("overlay-" + inputs.network, "lease-lb-" + inputs.to).attributes.ip + ":80" }}
   - name: retire
     description: Delete the old LB (its route already moved)
     dependsOn:

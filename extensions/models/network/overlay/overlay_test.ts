@@ -12,6 +12,8 @@ import {
   renderFirewall,
   renderHosts,
   renderNetJson,
+  LEGACY,
+  unitOf,
 } from "./_lib/net.ts";
 import { checkRules, compileRules, parsePorts } from "./_lib/rules.ts";
 import { parseWgDump, portTakenBy, requireFreePort, withPort } from "./member.ts";
@@ -46,7 +48,7 @@ Deno.test("firewall denies traffic to attachments by default; internet toggles N
   assert(on.includes('oifname "rz-lab" ip daddr 10.250.0.0/16 ct state established,related accept'));
   assert(on.includes('counter drop comment "default deny"'));
   assert(on.includes("ip saddr 10.250.0.0/16 ip daddr != 10.250.0.0/16 masquerade"));
-  assert(on.includes("delete table inet rhizome_lab"), "replaced atomically");
+  assert(on.includes("delete table inet nox_overlay_lab"), "replaced atomically");
   const off = renderFirewall({ ...NET, internet: false });
   assert(!off.includes("masquerade") && off.includes('counter drop comment "internet off"'));
 });
@@ -63,15 +65,15 @@ Deno.test("DNS answers <name>.<domain> and <name> on the gateway only; the domai
   const h = renderHosts(NET, [{ name: "web1", ip: "10.250.0.11" }, { name: "db1", ip: "10.250.0.20" }]);
   assert(h.includes("10.250.0.1 gateway.lab.internal"));
   assert(h.includes("10.250.0.20 db1.lab.internal db1\n10.250.0.11 web1.lab.internal web1"), "sorted, FQDN and short name");
-  const c = renderDnsmasq(NET, "/etc/rhizome/dns/lab", "/run/systemd/resolve/resolv.conf");
-  for (const want of ["interface=rz-lab", "bind-interfaces", "listen-address=10.250.0.1", "no-dhcp-interface=rz-lab", "local=/lab.internal/", "addn-hosts=/etc/rhizome/dns/lab/hosts", "no-hosts"]) {
+  const c = renderDnsmasq(NET, "/etc/nox/overlay/dns/lab", "/run/systemd/resolve/resolv.conf");
+  for (const want of ["interface=rz-lab", "bind-interfaces", "listen-address=10.250.0.1", "no-dhcp-interface=rz-lab", "local=/lab.internal/", "addn-hosts=/etc/nox/overlay/dns/lab/hosts", "no-hosts"]) {
     assert(c.includes(want), want);
   }
   assert(!/dhcp-range/.test(c), "DNS only");
   const other = renderDnsmasq({ ...NET, domain: "corp.example" }, "/d", "/etc/resolv.conf");
   assert(other.includes("local=/corp.example/") && other.includes("domain=corp.example"));
   const u = renderDnsUnit("lab", "/d");
-  assert(u.includes("Requires=rhizome-lab.service") && u.includes("ExecReload=/bin/kill -HUP $MAINPID"));
+  assert(u.includes("Requires=nox-overlay-lab.service") && u.includes("ExecReload=/bin/kill -HUP $MAINPID"));
 });
 
 Deno.test("rules: parse and check", () => {
@@ -133,7 +135,7 @@ Deno.test("network delete refuses while anything is attached or joined, then for
   const deleted: string[] = [];
   const ctx = (leases: unknown[], members: unknown[]) => ({
     globalArgs: { name: "edge" },
-    definition: { name: "rhizome-edge" },
+    definition: { name: "overlay-edge" },
     logger: { info() {} },
     readModelData: () => Promise.resolve(leases.map((attributes) => ({ name: "lease-x", attributes }))),
     queryData: () => Promise.resolve(members),
@@ -156,7 +158,7 @@ Deno.test("rename moves an attachment's lease and the rules that name it; edges 
   ]);
   const ctx = {
     globalArgs: { name: "apps", subnet: "10.251.0.0/24", port: 51820, mtu: 1420, reserved: [], nameservers: [], dns: true, internet: true, domain: "apps.internal" },
-    definition: { name: "rhizome-apps" },
+    definition: { name: "overlay-apps" },
     logger: { info() {} },
     readResource: (n: string) => Promise.resolve(store.get(n) ?? null),
     writeResource: (_s: string, n: string, d: Record<string, unknown>) => Promise.resolve(void store.set(n, d)).then(() => ({ name: n })),
@@ -214,7 +216,7 @@ Deno.test("network names: DNS labels; interfaces named by the name when short, e
   for (const ok of ["apps", "lab", "prism-workers", "a", "web-01-eu-west", "x".padEnd(63, "y")]) NetName.parse(ok);
   for (const bad of ["Apps", "1lab", "prism-", "-x", "a_b", "a.b", "x".padEnd(64, "y"), ""]) assertThrows(() => NetName.parse(bad));
   // Every network from before keeps its interfaces and table.
-  assertEquals([bridgeOf("apps"), wgOf("apps"), tableOf("apps")], ["rz-apps", "rzw-apps", "rhizome_apps"]);
+  assertEquals([bridgeOf("apps"), wgOf("apps"), tableOf("apps")], ["rz-apps", "rzw-apps", "nox_overlay_apps"]);
   assertEquals(ifaceId("abcdefghijk"), "abcdefghijk");
   // Longer or dashed names: x- and a stable hash, within Linux's 15 characters, never equal to a short name.
   const id = ifaceId("prism-workers");
@@ -223,7 +225,7 @@ Deno.test("network names: DNS labels; interfaces named by the name when short, e
   assertEquals(ifaceId("abcdefghijkl").length, 9);
   for (const n of ["prism-workers", "abcdefghijkl", "x".padEnd(63, "y")]) {
     assert(wgOf(n).length <= 15 && bridgeOf(n).length <= 15, wgOf(n));
-    assertMatch(tableOf(n), /^rhizome_x_[0-9a-z]{7}$/);
+    assertMatch(tableOf(n), /^nox_overlay_x_[0-9a-z]{7}$/);
   }
   assert(ifaceId("prism-workers") !== ifaceId("prism-worker"));
 });
@@ -233,7 +235,7 @@ Deno.test("network.json describes the network; the unit runs nox-host with it", 
   const cfg = { name: "prism-workers", domain: "prism.internal", subnet: "10.251.0.0/20", port: 51830, mtu: 1420, internet: true, nameservers: [], dns: true };
   const mac = await gatewayMac(cfg.name);
   const peers = [{ worker: "hv2", publicKey: "k2", endpoint: "10.0.0.2:51830", ips: ["10.251.0.9", "10.251.0.3"] }];
-  const j = JSON.parse(renderNetJson(cfg, "/var/lib/rhizome/prism-workers", mac, ["10.251.0.5", "10.251.0.2"], "10.251.0.7", peers));
+  const j = JSON.parse(renderNetJson(cfg, "/var/lib/nox-overlay/prism-workers", mac, ["10.251.0.5", "10.251.0.2"], "10.251.0.7", peers));
   assertEquals(j, {
     version: 1,
     name: "prism-workers",
@@ -245,9 +247,9 @@ Deno.test("network.json describes the network; the unit runs nox-host with it", 
     mtu: 1420,
     edge: "10.251.0.7",
     local: ["10.251.0.2", "10.251.0.5"],
-    fwFile: "/var/lib/rhizome/prism-workers/fw.nft",
-    fwTable: "rhizome_x_8x0pr6c",
-    keyFile: "/etc/rhizome/wg/prism-workers.key",
+    fwFile: "/var/lib/nox-overlay/prism-workers/fw.nft",
+    fwTable: "nox_overlay_x_8x0pr6c",
+    keyFile: "/etc/nox/overlay/wg/prism-workers.key",
     listenPort: 51830,
     peers: [{ name: "hv2", publicKey: "k2", endpoint: "10.0.0.2:51830", allowedIps: ["10.251.0.3/32", "10.251.0.9/32"], keepalive: 25 }],
   });
@@ -260,7 +262,7 @@ Deno.test("network create: a resize keeps the gateway and every lease", async ()
   const leases = [{ name: "web1", ip: "10.250.0.2" }, { name: "web2", ip: "10.250.0.8" }];
   const ctx = (subnet: string | null, ls = leases) => ({
     globalArgs: g,
-    definition: { name: "rhizome-apps" },
+    definition: { name: "overlay-apps" },
     logger: { info: () => {} },
     readResource: (n: string) => Promise.resolve(n === "network" && subnet ? { subnet, gateway: "10.250.0.1" } : null),
     readModelData: () => Promise.resolve(ls.map((l) => ({ name: `lease-${l.name}`, attributes: l }))),
@@ -294,7 +296,7 @@ Deno.test("member forget drops only the record, refuses while something runs the
   const deleted: string[] = [];
   const ctx = (me: unknown, leases: unknown[]) => ({
     globalArgs: { network: "lab", worker: "gone-1" },
-    definition: { name: "rhizome-lab-gone-1" },
+    definition: { name: "overlay-lab-gone-1" },
     logger: { info() {}, warning() {} },
     readResource: () => Promise.resolve(me),
     readModelData: () => Promise.resolve(leases.map((attributes) => ({ name: "lease-x", attributes }))),
@@ -311,4 +313,16 @@ Deno.test("member forget drops only the record, refuses while something runs the
   // Its edge lease and another host's VM don't stop it (network-forget releases the edge lease).
   await forget(ctx(me, [{ name: "edge-gone-1", ip: "10.251.0.3", host: "gone-1", kind: "edge" }, { name: "web2", ip: "10.251.0.4", host: "hv-2", kind: "attachment" }]));
   assertEquals(deleted, ["member"]);
+});
+
+Deno.test("the legacy names are the ones hosts had before the rename (apply retires them, leave removes them)", () => {
+  assertEquals([LEGACY.table("apps"), LEGACY.unit("apps"), LEGACY.dnsUnit("apps"), LEGACY.keyPath("apps"), LEGACY.dnsDir("apps")], [
+    "rhizome_apps",
+    "rhizome-apps.service",
+    "rhizome-apps-dns.service",
+    "/etc/rhizome/wg/apps.key",
+    "/etc/rhizome/dns/apps",
+  ]);
+  assertMatch(LEGACY.table("prism-workers"), /^rhizome_x_[0-9a-z]{7}$/);
+  assertEquals([tableOf("apps"), unitOf("apps")], ["nox_overlay_apps", "nox-overlay-apps.service"]);
 });

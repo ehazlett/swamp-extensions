@@ -5,7 +5,7 @@ description: >-
   nox-host, nox-bootstrap) from the nox UI it joined through, and record it in
   its enrollment. When units on it still run the old shell scripts (host data
   capabilities.noxHost.scriptUnits), it then re-applies what runs on it (its
-  rhizome networks, its local NAT network, its VMs' units), so all of it runs
+  overlay networks, its local NAT network, its VMs' units), so all of it runs
   with nox-host: each changes in place, nothing restarts. Otherwise those
   steps are skipped.
 tags:
@@ -44,8 +44,8 @@ jobs:
       - job: update
         condition: { type: succeeded }
     steps:
-      - name: rhizome-${{ self.m.attributes.network }}
-        description: The host's part of a rhizome network, with nox-host
+      - name: overlay-${{ self.m.attributes.network }}
+        description: The host's part of an overlay network, with nox-host
         guard: '${{ size(data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?scriptUnits.orValue([])) == 0 }}'
         forEach:
           item: m
@@ -56,7 +56,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + self.m.attributes.network + "-" + inputs.host }}
+          behaviorName: ${{ "overlay-" + self.m.attributes.network + "-" + inputs.host }}
           methodName: apply
           globalArgs:
             network: ${{ self.m.attributes.network }}

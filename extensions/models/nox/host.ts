@@ -9,7 +9,7 @@
 import { CONSOLE_PUB, keysDue, observeVm, readText, type VmData, VmSchema } from "./_lib/vmstatus.ts";
 import { agentCheckAndStage } from "./_lib/noxagent.ts";
 import { worthWriting } from "./_lib/worthwriting.ts";
-import { type LbStateLike, lbStatusChanged, type MemberLike, parseLinks, parseWgAllDump, rhizomeDue } from "./_lib/hostwatch.ts";
+import { type LbStateLike, lbStatusChanged, type MemberLike, parseLinks, parseWgAllDump, overlayDue as dueNetworks } from "./_lib/hostwatch.ts";
 import { gatewayStatus } from "./_lib/lb.ts";
 import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
@@ -169,7 +169,7 @@ const HostSchema = z.object({
   ),
   health: z.object({ ok: z.boolean(), issues: z.array(z.string()) }),
   keysDue: z.array(z.string()).optional().describe("Running VMs here whose SSH keys need a sync (check works it out; check-hosts runs syncKeys on them)"),
-  rhizomeDue: z.array(z.string()).optional().describe("Overlay networks whose member record for this host is out of date (check-hosts runs the member's sync on them)"),
+  overlayDue: z.array(z.string()).optional().describe("Overlay networks whose member record for this host is out of date (check-hosts runs the member's sync on them)"),
   lbsDue: z.array(z.string()).optional().describe("Load balancers here whose record no longer matches what their gateway reports (check-hosts runs their status)"),
   committed: z.object({ vcpus: z.number(), memoryMb: z.number() }),
   capacity: z.object({ vcpus: z.number(), memoryMb: z.number() })
@@ -481,7 +481,7 @@ async function provision(
     await Deno.mkdir(d, { recursive: true, mode: 0o755 });
   }
   await Deno.mkdir(L.vms, { recursive: true, mode: 0o700 });
-  // VMs' NAT and rhizome routing need forwarding, from boot (not only once a network's unit runs).
+  // VMs' NAT and overlay network routing need forwarding, from boot (not only once a network's unit runs).
   const sysctl = "# Managed by @ehazlett/nox — VM networks route through this host.\nnet.ipv4.ip_forward = 1\n";
   if (await writeIfChanged("/etc/sysctl.d/90-nox.conf", sysctl, 0o644)) changed.push("/etc/sysctl.d/90-nox.conf");
   await runner.run("sysctl", ["-qw", "net.ipv4.ip_forward=1"], { allowFailure: true });
@@ -655,7 +655,7 @@ async function check(ctx: Ctx) {
   const worker = ctx.globalArgs.worker ?? ctx.definition.name.replace(/^host-/, "");
   const rz = await overlayDue(ctx, runner, worker);
   const lbs = await lbsDueHere(ctx, observed);
-  const data = { ...(await collectHost(runner, ctx.globalArgs, vms, orphans)), keysDue: keysDueList.sort(), rhizomeDue: rz, lbsDue: lbs };
+  const data = { ...(await collectHost(runner, ctx.globalArgs, vms, orphans)), keysDue: keysDueList.sort(), overlayDue: rz, lbsDue: lbs };
   for (const issue of data.health.issues) ctx.logger.info("Issue: {issue}", { issue });
   ctx.logger.info("Host {hostname}: {n} VM(s) checked, {w} changed, {k} need a key sync, {r} network status(es) and {l} load balancer status(es) to refresh", { hostname: data.hostname, n: observed.size, w: writes.length, k: keysDueList.length, r: rz.length, l: lbs.length });
   handles.push(await ctx.writeResource("host", "host", data));
@@ -677,7 +677,7 @@ async function overlayDue(ctx: Ctx, runner: Runner, worker: string): Promise<str
     const out = (await runner.run("systemctl", ["is-active", ...units], { allowFailure: true })).stdout.split("\n");
     units.forEach((u, i) => out[i]?.trim() === "active" && active.add(u));
   }
-  return rhizomeDue(worker, members, {
+  return dueNetworks(worker, members, {
     links: parseLinks((await runner.run("ip", ["-o", "link", "show"], { allowFailure: true })).stdout),
     handshakes: parseWgAllDump((await runner.run("wg", ["show", "all", "dump"], { allowFailure: true })).stdout),
     activeUnits: active,
@@ -702,7 +702,7 @@ async function lbsDueHere(ctx: Ctx, observed: Map<string, VmData>): Promise<stri
 /**
  * The units on this host still running the shell scripts from before nox-host:
  * a VM whose drop-in runs run.sh, a NAT network with its scripts drop-in, a
- * rhizome network whose unit runs up.sh. Host update moves each to nox-host
+ * overlay network whose unit runs up.sh. Host update moves each to nox-host
  * in place. Exported for tests.
  */
 export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<string[]> {
@@ -724,7 +724,7 @@ export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<s
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.11.14.1",
+  version: "2026.11.15.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -827,8 +827,16 @@ export const behavior = {
     },
     {
       toVersion: "2026.11.14.1",
-      description: "check also lists overlay memberships (rhizomeDue) and load balancers (lbsDue) whose records are out of date, so their status steps run only then; arguments unchanged",
+      description: "check also lists overlay memberships (overlayDue) and load balancers (lbsDue) whose records are out of date, so their status steps run only then; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.15.1",
+      description: "Host data's rhizomeDue is overlayDue (overlay networks were rhizome networks); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => {
+        const { rhizomeDue, ...rest } = old as Record<string, unknown> & { rhizomeDue?: unknown };
+        return rhizomeDue === undefined || "overlayDue" in rest ? rest : { ...rest, overlayDue: rhizomeDue };
+      },
     },
   ],
   globalArguments: GlobalArgsSchema,
@@ -850,7 +858,7 @@ export const behavior = {
     adopt: adoptMethod,
     check: {
       description:
-        "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), the overlay memberships and load balancers here whose records are out of date (rhizomeDue, lbsDue), and refresh the host's facts. check-hosts runs it each minute.",
+        "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), the overlay memberships and load balancers here whose records are out of date (overlayDue, lbsDue), and refresh the host's facts. check-hosts runs it each minute.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => await check(ctx),
     },

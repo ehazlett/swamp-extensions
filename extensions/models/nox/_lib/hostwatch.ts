@@ -1,7 +1,7 @@
 /**
  * What the host's check notices besides its VMs, so the status steps after it
  * run only for what changed: overlay network memberships whose record no
- * longer matches the host's links (rhizomeDue), and load balancers whose
+ * longer matches the host's links (overlayDue), and load balancers whose
  * record no longer matches what their gateway reports (lbsDue).
  *
  * Both compare what the record says with what the host sees now, on the
@@ -60,7 +60,7 @@ export function parseWgAllDump(out: string): Map<string, number> {
  * record without `ifaces` (written before members named them) is, once: its
  * next sync adds them.
  */
-export function rhizomeDue(worker: string, members: MemberLike[], f: LinkFacts): string[] {
+export function overlayDue(worker: string, members: MemberLike[], f: LinkFacts): string[] {
   const keyOf = new Map(members.map((m) => [`${m.network} ${m.worker}`, m.publicKey ?? ""]));
   const due: string[] = [];
   for (const m of members) {

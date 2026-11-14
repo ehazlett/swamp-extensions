@@ -73,8 +73,8 @@ const NicSchema = z.looseObject({
   prefix: z.number().int().optional(),
   gateway: z.string().optional(),
   nameservers: z.array(z.string()).optional(),
-  mtu: z.number().int().min(576).max(9000).optional().describe("Guest MTU (e.g. 1420 on a rhizome network)"),
-  isolated: z.boolean().optional().describe("Isolate the bridge port: the VM reaches others only through the host's router (rhizome networks)"),
+  mtu: z.number().int().min(576).max(9000).optional().describe("Guest MTU (e.g. 1420 on an overlay network)"),
+  isolated: z.boolean().optional().describe("Isolate the bridge port: the VM reaches others only through the host's router (overlay networks)"),
 });
 
 const CloudInitSchema = z.object({
@@ -901,7 +901,7 @@ const MigrateInArgs = z.object({
   export: ExportSchema.describe("migrateExport's record from the source (${{ steps.export.outputs.export }})"),
   worker: z.string().min(1).describe("This host's worker name (the VM's new worker)"),
   endpoint: z.string().nullish().describe(
-    "An address of this host the source can reach (a rhizome member endpoint; any port is dropped). Without it, this host's address on its route to the source.",
+    "An address of this host the source can reach (a overlay member endpoint; any port is dropped). Without it, this host's address on its route to the source.",
   ),
   nics: z.array(NicSchema).nullish().describe(
     "The VM's NICs here (a lease on this host's local network), replacing the source's; an address that changes is moved in the guest after the move (migrateSetIp)",
@@ -921,13 +921,13 @@ const MigrateOutArgs = z.object({
   token: z.string().regex(/^[0-9a-f]{64}$/),
   downtimeMs: z.number().int().min(50).max(10_000).default(300),
   peerKey: z.string().regex(/^[A-Za-z0-9+/]{42,43}=$/).nullish().describe(
-    "The target's WireGuard key on the VM's rhizome network: at the pause this host routes the VM's address to it",
+    "The target's WireGuard key on the VM's overlay network: at the pause this host routes the VM's address to it",
   ),
 });
 
-/** The VM's rhizome NIC (bridge rz-<net>) and address, if it has one. */
+/** The VM's overlay NIC (bridge rz-<net>) and address, if it has one. */
 function rhizomeNic(nics: { bridge: string; ip?: string | null }[]): { bridge: string; wg: string; ip: string } | null {
-  // rhizome bridges: rz-<name>, or rz-x-<hash> for a long or dashed name.
+  // overlay bridges: rz-<name>, or rz-x-<hash> for a long or dashed name.
   const n = nics.find((x) => /^rz-(x-[0-9a-z]{7}|[a-z][a-z0-9]{0,10})$/.test(x.bridge) && x.ip);
   return n ? { bridge: n.bridge, wg: n.bridge.replace(/^rz-/, "rzw-"), ip: n.ip! } : null;
 }
@@ -1693,7 +1693,7 @@ export const behavior = {
     },
     {
       toVersion: "2026.11.04.13",
-      description: "NICs take optional mtu and isolated (rhizome networks); no migration",
+      description: "NICs take optional mtu and isolated (overlay networks); no migration",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
@@ -1713,7 +1713,7 @@ export const behavior = {
     },
     {
       toVersion: "2026.11.07.1",
-      description: "Recognises rhizome bridges of long or dashed network names (rz-x-<hash>); arguments unchanged",
+      description: "Recognises overlay bridges of long or dashed network names (rz-x-<hash>); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {

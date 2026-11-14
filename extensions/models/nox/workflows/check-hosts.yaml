@@ -58,8 +58,8 @@ jobs:
           inputs:
             maxAgeMinutes: 60
             consoleKey: ${{ data.latest(self.vm.attributes.name, "consoleKey").attributes.privateKey }}
-  - name: rhizome
-    description: Refresh the status (bridge, WireGuard handshakes, DNS) of the memberships their host listed (rhizomeDue); the rest are skipped without a dispatch
+  - name: overlay
+    description: Refresh the status (bridge, WireGuard handshakes, DNS) of the memberships their host listed (overlayDue); the rest are skipped without a dispatch
     dependsOn:
       - job: keys
         condition: { type: completed }
@@ -69,7 +69,7 @@ jobs:
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member"') }}
-        guard: '${{ !(self.m.attributes.network in data.latest("host-" + self.m.attributes.worker, "host").?attributes.?rhizomeDue.orValue([])) }}'
+        guard: '${{ !(self.m.attributes.network in data.latest("host-" + self.m.attributes.worker, "host").?attributes.?overlayDue.orValue([])) }}'
         target: ${{ self.m.attributes.worker }}
         # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
         # the run, and every VM's up/agent state behind it, for minutes.
@@ -78,7 +78,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
           methodName: sync
           globalArgs:
             network: ${{ self.m.attributes.network }}

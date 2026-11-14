@@ -26,12 +26,12 @@ inputs:
     overlay:
       type: string
       default: ""
-      description: The rhizome network the VM is on (empty = the host's local network)
+      description: The overlay network the VM is on (empty = the host's local network)
     skipMembers:
       type: array
       items: { type: string }
       default: []
-      description: Members (workers) of the rhizome network to leave out of the overlay job, because they're offline; the caller re-applies them when they're back
+      description: Members (workers) of the overlay network to leave out of the overlay job, because they're offline; the caller re-applies them when they're back
 target: ${{ inputs.host }}
 writes: true
 jobs:
@@ -74,7 +74,7 @@ jobs:
           inputs:
             vm: ${{ inputs.name }}
       - name: ovlease-release
-        description: Release the VM's address on the rhizome network
+        description: Release the VM's address on the overlay network
         dependsOn:
           - step: vm-delete
             condition: { type: succeeded }
@@ -82,22 +82,22 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
-          behaviorName: ${{ "rhizome-" + inputs.overlay }}
+          behaviorName: ${{ "overlay-" + inputs.overlay }}
           methodName: release
           globalArgs:
-            name: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.name }}
-            domain: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.domain }}
-            subnet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.subnet }}
-            port: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.port }}
-            mtu: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.mtu }}
-            internet: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.internet }}
-            nameservers: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.nameservers }}
-            reserved: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.reserved }}
-            dns: ${{ data.latest("rhizome-" + inputs.overlay, "network").?attributes.dns }}
+            name: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.dns }}
           inputs:
             name: ${{ inputs.name }}
   - name: overlay
-    description: On a rhizome network, drop the VM's route, WireGuard entry and DNS name on every member
+    description: On an overlay network, drop the VM's route, WireGuard entry and DNS name on every member
     dependsOn:
       - job: teardown
         condition: { type: succeeded }
@@ -113,7 +113,7 @@ jobs:
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
-          behaviorName: ${{ "rhizome-" + inputs.overlay + "-" + self.m.attributes.worker }}
+          behaviorName: ${{ "overlay-" + inputs.overlay + "-" + self.m.attributes.worker }}
           methodName: apply
           globalArgs:
             network: ${{ inputs.overlay }}
