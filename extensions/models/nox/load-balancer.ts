@@ -19,7 +19,7 @@ import { denoRunner, pathExists, type Runner, sleep } from "./_lib/exec.ts";
 import { agentSource, fetchGateway, GATEWAY_BINARY } from "./_lib/consoleagent.ts";
 import { agentRequest } from "./_lib/noxagent.ts";
 import { configHash } from "./_lib/gateway.ts";
-import { compile, type LbGatewayStatus, LbGatewayStatusSchema, type LbSpec, LbSpecSchema, type LeaseLike } from "./_lib/lb.ts";
+import { compile, gatewayStatus, type LbGatewayStatus, type LbSpec, LbSpecSchema, type LeaseLike } from "./_lib/lb.ts";
 
 const StateSchema = z.object({
   name: z.string(),
@@ -96,17 +96,6 @@ async function awaitAgent(socket: string, timeoutMs: number): Promise<void> {
     await sleep(3_000);
   }
   throw new Error(`nox-agent in the LB VM didn't answer in ${Math.round(timeoutMs / 1000)} s (${last})`);
-}
-
-async function gatewayStatus(socket: string): Promise<LbGatewayStatus | null> {
-  const r = await agentRequest(socket, { op: "gateway", kind: "status" }, 10_000).catch(() => null);
-  if (!r?.ok || !r.output) return null;
-  try {
-    const s = LbGatewayStatusSchema.safeParse(JSON.parse(r.output));
-    return s.success ? s.data : null;
-  } catch {
-    return null;
-  }
 }
 
 async function send(socket: string, kind: "binary" | "config", body: Uint8Array<ArrayBuffer>): Promise<string> {

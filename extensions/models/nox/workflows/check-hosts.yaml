@@ -6,8 +6,11 @@ description: >-
   only when something changed) and its own facts and health, and lists the VMs
   whose SSH keys need a sync. Those VMs' keys are synced next (only running
   VMs whose keys changed or were last checked over an hour ago are logged
-  into). Then each rhizome member's link status. An offline host fails only
-  its own steps, after a short wait.
+  into). The host's check also lists the overlay memberships and load
+  balancers on it whose records are out of date (a link or handshake changed,
+  a backend's health, what the gateway serves); only those get a status step,
+  so a quiet fleet costs one dispatch per host. An offline host fails only its
+  own steps, after a short wait.
 tags:
   domain: vm
 trigger:
@@ -56,7 +59,7 @@ jobs:
             maxAgeMinutes: 60
             consoleKey: ${{ data.latest(self.vm.attributes.name, "consoleKey").attributes.privateKey }}
   - name: rhizome
-    description: Refresh each rhizome member's status (bridge, WireGuard handshakes) for the UI
+    description: Refresh the status (bridge, WireGuard handshakes, DNS) of the memberships their host listed (rhizomeDue); the rest are skipped without a dispatch
     dependsOn:
       - job: keys
         condition: { type: completed }
@@ -66,6 +69,7 @@ jobs:
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member"') }}
+        guard: '${{ !(self.m.attributes.network in data.latest("host-" + self.m.attributes.worker, "host").?attributes.?rhizomeDue.orValue([])) }}'
         target: ${{ self.m.attributes.worker }}
         # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
         # the run, and every VM's up/agent state behind it, for minutes.
@@ -79,4 +83,27 @@ jobs:
           globalArgs:
             network: ${{ self.m.attributes.network }}
             worker: ${{ self.m.attributes.worker }}
+  - name: lbs
+    description: Refresh the status (backends' health, what it serves) of the load balancers their host listed (lbsDue); the rest are skipped without a dispatch
+    dependsOn:
+      - job: hosts
+        condition: { type: completed }
+    steps:
+      - name: lb-${{ self.l.attributes.name }}
+        description: Record what the LB's gateway reports
+        forEach:
+          item: l
+          in: ${{ data.query('modelType == "@ehazlett/lb/balancer" && name == "state"') }}
+        guard: '${{ !(self.l.attributes.name in data.latest("host-" + data.latest(self.l.attributes.vm, "vm").attributes.worker, "host").?attributes.?lbsDue.orValue([])) }}'
+        target: ${{ data.latest(self.l.attributes.vm, "vm").attributes.worker }}
+        queueTimeout: 20
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/lb/balancer"
+          behaviorName: ${{ "loadbalancer-" + self.l.attributes.name }}
+          methodName: status
+          inputs:
+            vsockSocket: ${{ data.latest(self.l.attributes.vm, "vm").attributes.vsockSocket }}
+            worker: ${{ data.latest(self.l.attributes.vm, "vm").attributes.worker }}
 version: 1

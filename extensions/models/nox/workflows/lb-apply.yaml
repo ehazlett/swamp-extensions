@@ -3,12 +3,11 @@ name: lb-apply
 description: >-
   Send every load balancer (or one) its config compiled against its network's
   current leases, so VMs tagged into a pool join it and deleted ones leave, and
-  record the backends' health. Unchanged configs aren't reloaded. Runs every
-  two minutes.
+  record the backends' health. Unchanged configs aren't reloaded. nox-ui runs
+  it for a load balancer when what it should pick has changed (or it isn't
+  serving its config); check-hosts refreshes health when that changes.
 tags:
   domain: lb
-trigger:
-  schedule: "*/2 * * * *"
 inputs:
   type: object
   properties:

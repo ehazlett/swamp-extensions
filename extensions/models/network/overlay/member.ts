@@ -74,6 +74,12 @@ const MemberSchema = z.object({
   hostCheck: z.array(z.string()).optional(),
   /** When up/dns/handshake ages were last read (apply or sync); a handshake happened checkedAt − age. */
   checkedAt: z.string().optional(),
+  /**
+   * What sync reads on the host, so the host's own check can tell whether this record is out of date
+   * (and only then have sync run): the bridge, the WireGuard interface, the DNS unit, and how recent
+   * a handshake must be to count as fresh. Records from before 2026.11.14.2 lack it.
+   */
+  ifaces: z.object({ bridge: z.string(), wg: z.string(), dnsUnit: z.string(), freshSeconds: z.number() }).optional(),
 });
 type Member = z.infer<typeof MemberSchema>;
 
@@ -192,6 +198,9 @@ export async function requireFreePort(runner: Runner, g: { stateDir: string; net
 /** A handshake this recent means the tunnel to that peer works (WireGuard rekeys every 2 minutes; nox-ui calls older stale). */
 export const HANDSHAKE_FRESH_S = 300;
 
+/** The member record's `ifaces`: what the host's check reads to tell whether this record is current. */
+export const ifacesOf = (net: string) => ({ bridge: bridgeOf(net), wg: wgOf(net), dnsUnit: dnsUnitOf(net), freshSeconds: HANDSHAKE_FRESH_S });
+
 /** A peer record with its `fresh` flag. */
 export function withFresh<T extends { handshakeAgeSeconds: number | null }>(p: T): T & { fresh: boolean } {
   return { ...p, fresh: p.handshakeAgeSeconds !== null && p.handshakeAgeSeconds <= HANDSHAKE_FRESH_S };
@@ -208,6 +217,7 @@ export const SYNC_HEARTBEAT_MS = 10 * 60_000;
 export function syncWorthWriting(prev: Member, next: Member, now = Date.now()): boolean {
   const at = Date.parse(prev.checkedAt ?? "");
   if (!Number.isFinite(at) || now - at >= SYNC_HEARTBEAT_MS) return true;
+  if (JSON.stringify(prev.ifaces ?? null) !== JSON.stringify(next.ifaces ?? null)) return true;
   const view = (m: Member) => JSON.stringify({ up: m.up, dns: m.dns, peers: m.peers.map((p) => [p.worker, p.endpoint, p.vms, p.fresh ?? null]) });
   return view(prev) !== view(next);
 }
@@ -272,6 +282,7 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     appliedAt: new Date().toISOString(),
     appliedBy: "nox-host",
     checkedAt: new Date().toISOString(),
+    ifaces: ifacesOf(g.network),
   };
   ctx.logger.info("{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s){edge}", {
     net: g.network,
@@ -343,7 +354,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.14.1",
+  version: "2026.11.14.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -403,6 +414,11 @@ export const behavior = {
     {
       toVersion: "2026.11.14.1",
       description: "Adds forget (drop a member whose host is gone, without touching the host); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.14.2",
+      description: "Member data names its interfaces (ifaces), so the host's check runs sync only when the record is out of date; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -549,7 +565,7 @@ export const behavior = {
         const byWorker = new Map(members.map((m) => [m.worker, m]));
         const peers = me.peers.map((p) => withFresh({ ...p, handshakeAgeSeconds: ages.get(byWorker.get(p.worker)?.publicKey ?? "") ?? null }));
         const dns = (await runner.run("systemctl", ["is-active", dnsUnitOf(g.network)], { allowFailure: true })).stdout.trim() === "active";
-        const next = { ...me, up, dns, peers, checkedAt: new Date().toISOString() };
+        const next = { ...me, up, dns, peers, checkedAt: new Date().toISOString(), ifaces: ifacesOf(g.network) };
         // Handshake ages change every check; what matters is whether each peer is fresh (and up, dns).
         if (!syncWorthWriting(me, next)) return { dataHandles: [] };
         return { dataHandles: [await ctx.writeResource("member", "member", next)] };

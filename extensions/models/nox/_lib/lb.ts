@@ -7,6 +7,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { agentRequest } from "./noxagent.ts";
 
 /** LB names become VM names (lb-<name>) and edge route names. */
 export const LbName = z.string().regex(/^[a-z][a-z0-9-]{0,29}$/, "1-30 lowercase letters, digits and dashes, starting with a letter");
@@ -227,3 +228,15 @@ export const LbGatewayStatusSchema = z.object({
   })).optional(),
 }).passthrough();
 export type LbGatewayStatus = z.infer<typeof LbGatewayStatusSchema>;
+
+/** The LB VM's nox-gateway status over its nox-agent (null: no answer, or one this can't read). */
+export async function gatewayStatus(socket: string): Promise<LbGatewayStatus | null> {
+  const r = await agentRequest(socket, { op: "gateway", kind: "status" }, 10_000).catch(() => null);
+  if (!r?.ok || !r.output) return null;
+  try {
+    const s = LbGatewayStatusSchema.safeParse(JSON.parse(r.output));
+    return s.success ? s.data : null;
+  } catch {
+    return null;
+  }
+}
