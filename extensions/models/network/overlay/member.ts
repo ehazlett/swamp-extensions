@@ -343,7 +343,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.12.1",
+  version: "2026.11.14.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -398,6 +398,11 @@ export const behavior = {
     {
       toVersion: "2026.11.12.1",
       description: "Renamed from @ehazlett/rhizome/member; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.14.1",
+      description: "Adds forget (drop a member whose host is gone, without touching the host); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -510,6 +515,21 @@ export const behavior = {
         await Deno.remove(keyPath(g.network)).catch(() => {});
         await ctx.deleteResource("member");
         ctx.logger.info("{host} left {net}", { host: g.worker, net: g.network });
+        return { dataHandles: [] };
+      },
+    },
+    forget: {
+      description:
+        "Drop this member without touching its host (one that's gone or won't come back online): only its record goes, so the rest stop peering with it on their next apply. Run it on serve, not the host. Should the host come back, its old interfaces are still there: join it again, then leave.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        const g = ctx.globalArgs;
+        if (!(await ctx.readResource("member"))) throw new Error(`${g.worker} isn't a member of ${g.network}`);
+        // As with leave: what runs there must move first (its edge address goes with it).
+        const local = (await leasesOf(ctx)).filter((l) => l.host === g.worker && leaseKind(l) === "attachment");
+        if (local.length) throw new Error(`${local.map((l) => l.name).join(", ")} still run on ${g.worker} on ${g.network}; move or delete them first`);
+        await ctx.deleteResource("member");
+        ctx.logger.warning("{host} forgotten on {net}; nothing on the host was changed", { host: g.worker, net: g.network });
         return { dataHandles: [] };
       },
     },

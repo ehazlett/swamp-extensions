@@ -139,8 +139,10 @@ jobs:
             ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
       - name: ovlease
         description: Lease the VM's address on the rhizome network (kept on any host)
+        # After network (skipped on a rhizome network), not host: steps start a level at a time, and
+        # this puts the lease in the same level as the volume clone, so they run side by side.
         dependsOn:
-          - step: host
+          - step: network
             condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
         guard: ${{ inputs.overlay == "" }}
         task:

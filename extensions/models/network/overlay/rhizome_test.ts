@@ -289,3 +289,26 @@ Deno.test("member sync writes only when up, dns or a peer's freshness changed, o
   assertEquals(syncWorthWriting({ ...base, checkedAt: "2026-11-08T17:45:00Z" } as never, later as never, now), true, "heartbeat");
   assertEquals(withFresh({ handshakeAgeSeconds: null }).fresh, false);
 });
+
+Deno.test("member forget drops only the record, refuses while something runs there, and never touches the host", async () => {
+  const deleted: string[] = [];
+  const ctx = (me: unknown, leases: unknown[]) => ({
+    globalArgs: { network: "lab", worker: "gone-1" },
+    definition: { name: "rhizome-lab-gone-1" },
+    logger: { info() {}, warning() {} },
+    readResource: () => Promise.resolve(me),
+    readModelData: () => Promise.resolve(leases.map((attributes) => ({ name: "lease-x", attributes }))),
+    deleteResource: (n: string) => Promise.resolve(void deleted.push(n)),
+    // A runner that fails: forget must not run anything.
+    _runner: { run: () => Promise.reject(new Error("ran a command")) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const forget = (c: any) => member.methods.forget.execute({}, c);
+  await assertRejects(() => forget(ctx(null, [])), Error, "isn't a member of lab");
+  const me = { worker: "gone-1", hostname: "somewhere-else" };
+  await assertRejects(() => forget(ctx(me, [{ name: "web1", ip: "10.251.0.2", host: "gone-1", kind: "attachment" }])), Error, "web1 still run");
+  assertEquals(deleted, []);
+  // Its edge lease and another host's VM don't stop it (network-forget releases the edge lease).
+  await forget(ctx(me, [{ name: "edge-gone-1", ip: "10.251.0.3", host: "gone-1", kind: "edge" }, { name: "web2", ip: "10.251.0.4", host: "hv-2", kind: "attachment" }]));
+  assertEquals(deleted, ["member"]);
+});

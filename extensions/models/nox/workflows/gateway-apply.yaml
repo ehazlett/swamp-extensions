@@ -69,7 +69,9 @@ jobs:
           item: w
           in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/gateway/edge" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
         target: ${{ self.w }}
-        queueTimeout: 120
+        # An offline edge gives up fast instead of holding the run; nox-ui pushes to it alone once it's
+        # back and its check shows it out of sync.
+        queueTimeout: 30
         allowFailure: true
         task:
           type: behavior
