@@ -240,3 +240,109 @@ export async function gatewayStatus(socket: string): Promise<LbGatewayStatus | n
     return null;
   }
 }
+
+// ---- Metrics history: nox-gateway's `metrics` command (GET /metrics on the status port)
+
+/** One client in a bucket's rankings. */
+const MetricsClientSchema = z.object({
+  address: z.string(),
+  requests: z.number().describe("Requests (connections or flows on TCP/UDP)"),
+  bytes: z.number().describe("Body bytes both ways"),
+}).passthrough();
+
+const MetricsClientsSchema = z.object({
+  exact: z.boolean().describe("The rankings are exact (not Space-Saving estimates)"),
+  byRequests: z.array(MetricsClientSchema),
+  byBytes: z.array(MetricsClientSchema),
+}).passthrough();
+
+export const MetricsHttpBucketSchema = z.object({
+  t: z.string().describe("The bucket's start (RFC 3339, on a step boundary)"),
+  requests: z.number(),
+  bytesIn: z.number().describe("Request bodies read for backends"),
+  bytesOut: z.number().describe("Response bodies"),
+  status: z.object({ "1xx": z.number(), "2xx": z.number(), "3xx": z.number(), "4xx": z.number(), "5xx": z.number() }).passthrough(),
+  lb: z.object({ "404": z.number(), "502": z.number(), "503": z.number() }).passthrough().describe("Responses the LB made itself (also counted in status)"),
+  canceled: z.number().describe("Clients that left before any response"),
+  latency: z.object({
+    sumMs: z.number(),
+    maxMs: z.number(),
+    boundsMs: z.array(z.number()),
+    counts: z.array(z.number()).describe("One per bound, then the overflow"),
+  }).passthrough(),
+  clients: MetricsClientsSchema,
+}).passthrough();
+
+export const MetricsListenerBucketSchema = z.object({
+  t: z.string(),
+  connections: z.number().describe("TCP connections, UDP flows, and attempts no backend took"),
+  failed: z.number().describe("Those no backend took"),
+  bytesIn: z.number(),
+  bytesOut: z.number(),
+  clients: MetricsClientsSchema,
+}).passthrough();
+
+export const MetricsHttpSeriesSchema = z.object({
+  route: z.string().describe("The route (unrouted: the LB's own 404s; _other: past the series cap)"),
+  pool: z.string(),
+  configured: z.boolean(),
+  buckets: z.array(MetricsHttpBucketSchema),
+}).passthrough();
+
+export const MetricsListenerSeriesSchema = z.object({
+  name: z.string(),
+  protocol: z.string(),
+  pool: z.string(),
+  configured: z.boolean(),
+  buckets: z.array(MetricsListenerBucketSchema),
+}).passthrough();
+
+/** The document `nox-gateway metrics` writes (format 1). Buckets with no traffic are left out. */
+export const LbMetricsDocSchema = z.object({
+  version: z.literal(1),
+  now: z.string(),
+  since: z.string(),
+  stepSeconds: z.number(),
+  retentionMinutes: z.number(),
+  topN: z.number(),
+  http: z.array(MetricsHttpSeriesSchema).default([]),
+  listeners: z.array(MetricsListenerSeriesSchema).default([]),
+}).passthrough();
+export type LbMetricsDoc = z.infer<typeof LbMetricsDocSchema>;
+
+/** The command that prints the LB's history (it finds the status port in the default LB config). */
+export function metricsArgv(q: { since?: string | null; step: number; top: number }): string[] {
+  return ["/usr/local/bin/nox-gateway", "metrics", "--step", String(q.step), "--top", String(q.top), ...(q.since ? ["--since", q.since] : [])];
+}
+
+/** Read `nox-gateway metrics`'s stdout; throws when it isn't a format-1 document. */
+export function parseMetrics(stdout: Uint8Array | string): LbMetricsDoc {
+  const text = typeof stdout === "string" ? stdout : new TextDecoder().decode(stdout);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(`the gateway's metrics aren't JSON (${text.trim() ? `${text.trim().slice(0, 80)}…` : "empty"})`);
+  }
+  const v = (raw as { version?: unknown } | null)?.version;
+  if (v !== 1) throw new Error(`unknown metrics format ${JSON.stringify(v ?? null)} (this reads format 1)`);
+  const r = LbMetricsDocSchema.safeParse(raw);
+  if (!r.success) {
+    const i = r.error.issues[0];
+    throw new Error(`the gateway's metrics aren't in the expected form (${i.path.join(".") || "document"}: ${i.message})`);
+  }
+  return r.data;
+}
+
+/** One line saying why `nox-gateway metrics` failed in the LB VM. */
+export function metricsError(exit: { code: number; signal?: string | null; timedOut?: boolean; error?: string | null }, stderr: string): string {
+  const lines = stderr.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (exit.timedOut) return "nox-gateway metrics timed out in the LB VM";
+  const usage = lines.find((l) => l.startsWith("usage:"));
+  if (exit.code === 2 && usage && !usage.includes("metrics")) return "nox-gateway in the LB is too old for metrics; run lb-apply with refresh";
+  const said = lines.filter((l) => l.startsWith("nox-gateway: ")).at(-1);
+  if (said) return `nox-gateway metrics failed: ${said.slice("nox-gateway: ".length)}`;
+  if (exit.error) return `nox-gateway metrics failed in the LB VM: ${exit.error}`;
+  if (exit.signal) return `nox-gateway metrics was killed (${exit.signal})`;
+  return `nox-gateway metrics exited ${exit.code}${lines.length ? `: ${lines.at(-1)}` : " without saying why"}`;
+}

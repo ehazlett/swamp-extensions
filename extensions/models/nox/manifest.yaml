@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.11.15.3
+version: 2026.11.15.4
 license: AGPL-3.0-only
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -51,6 +51,7 @@ workflows:
   - workflows/lb-apply.yaml
   - workflows/lb-create.yaml
   - workflows/lb-delete.yaml
+  - workflows/lb-metrics.yaml
   - workflows/lb-rename.yaml
   - workflows/lb-update.yaml
   - workflows/host-connect.yaml

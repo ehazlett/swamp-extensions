@@ -1,0 +1,36 @@
+id: 68b9d64c-2c2c-46a1-b731-1a0c5527a4d6
+name: lb-metrics
+description: >-
+  Read one load balancer's last 24 h of traffic history from nox-gateway in
+  its VM (requests, status codes, latency and top clients per bucket) and
+  record it as the balancer's metrics data. nox-ui runs it when the LB page
+  opens; a failed read fails the run and leaves the last good record.
+tags:
+  domain: lb
+inputs:
+  type: object
+  required: [name]
+  properties:
+    name: { type: string, description: The load balancer }
+    step: { type: integer, default: 5, description: "Minutes per bucket: 1, 5, 15 or 60" }
+    top: { type: integer, default: 10, description: "Clients per ranking in each bucket, 1-10" }
+    since: { type: string, default: "", description: "RFC 3339 start; empty for the last 24 h" }
+writes: true
+jobs:
+  - name: metrics
+    steps:
+      - name: metrics
+        target: ${{ data.latest("lb-" + inputs.name, "vm").attributes.worker }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/lb/balancer"
+          behaviorName: ${{ "loadbalancer-" + inputs.name }}
+          methodName: metrics
+          inputs:
+            vsockSocket: ${{ data.latest("lb-" + inputs.name, "vm").attributes.vsockSocket }}
+            worker: ${{ data.latest("lb-" + inputs.name, "vm").attributes.worker }}
+            step: ${{ inputs.step }}
+            top: ${{ inputs.top }}
+            since: ${{ inputs.since }}
+version: 1

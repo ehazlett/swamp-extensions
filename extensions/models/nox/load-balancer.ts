@@ -9,7 +9,9 @@
  * `set` records the spec (pure data). `apply` runs on the VM's host: it
  * compiles the spec against the network's leases (so a VM tagged into a pool
  * joins it), sends nox-gateway and the config to the guest over vsock
- * (nox-agent), and records what the LB reports. `status` only reads.
+ * (nox-agent), and records what the LB reports. `status` and `metrics` only
+ * read: `metrics` runs `nox-gateway metrics` in the VM through nox-agent's exec
+ * and records the gateway's last 24 h of per-minute history (`lb-metrics`).
  *
  * @module
  */
@@ -17,9 +19,20 @@ import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, pathExists, type Runner, sleep } from "./_lib/exec.ts";
 import { agentSource, fetchGateway, GATEWAY_BINARY } from "./_lib/consoleagent.ts";
-import { agentRequest } from "./_lib/noxagent.ts";
+import { agentExec, agentRequest } from "./_lib/noxagent.ts";
 import { configHash } from "./_lib/gateway.ts";
-import { compile, gatewayStatus, type LbGatewayStatus, type LbSpec, LbSpecSchema, type LeaseLike } from "./_lib/lb.ts";
+import {
+  compile,
+  gatewayStatus,
+  type LbGatewayStatus,
+  LbMetricsDocSchema,
+  type LbSpec,
+  LbSpecSchema,
+  type LeaseLike,
+  metricsArgv,
+  metricsError,
+  parseMetrics,
+} from "./_lib/lb.ts";
 
 const StateSchema = z.object({
   name: z.string(),
@@ -56,6 +69,22 @@ const StateSchema = z.object({
 });
 type State = z.infer<typeof StateSchema>;
 
+/** The LB's history as nox-gateway reported it: who and when it was read, then the gateway's document. */
+const MetricsSchema = z.object({
+  name: z.string(),
+  network: z.string(),
+  vm: z.string(),
+  worker: z.string().describe("The host the LB VM ran on when it was read"),
+  readAt: z.string(),
+  query: z.object({
+    since: z.string().nullable().describe("null: the whole 24 h"),
+    step: z.number().describe("Minutes per bucket"),
+    top: z.number().describe("Clients per ranking"),
+  }),
+  format: z.literal(1).describe("The gateway document's format (its version field)"),
+}).extend(LbMetricsDocSchema.omit({ version: true }).shape).passthrough();
+type Metrics = z.infer<typeof MetricsSchema>;
+
 type Ctx = {
   definition: { name: string };
   logger: { info(msg: string, props?: Record<string, unknown>): void };
@@ -64,6 +93,8 @@ type Ctx = {
   deleteResource: (name: string) => Promise<void>;
   readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
   _runner?: Runner;
+  /** nox-agent's transport (tests point it at a fake agent). */
+  _agent?: { request: typeof agentRequest; exec: typeof agentExec };
 };
 
 async function spec(ctx: Ctx): Promise<LbSpec> {
@@ -150,6 +181,18 @@ const VmArgs = z.object({
   vsockSocket: z.string().min(1).describe("The LB VM's vsock socket on its host (the VM's data)"),
   worker: z.string().min(1).describe("The host the LB VM runs on"),
 });
+const MetricsArgs = VmArgs.extend({
+  step: z.union([z.literal(1), z.literal(5), z.literal(15), z.literal(60)]).default(5)
+    .describe("Minutes per bucket: 1, 5, 15 or 60 (a whole day at 1 can be very large)"),
+  top: z.number().int().min(1).max(10).default(10).describe("Clients per ranking in each bucket"),
+  since: z.string().refine((s) => s === "" || !Number.isNaN(Date.parse(s)), "an RFC 3339 time").default("").describe("RFC 3339 start; empty: 24 h ago"),
+  maxMegabytes: z.number().int().min(1).max(1024).default(64).describe("Refuse a history larger than this many MiB"),
+});
+/** The guest kills nox-gateway metrics after this long (its own HTTP timeout is 60 s). */
+const METRICS_TIMEOUT_SECONDS = 90;
+/** The host gives up 30 s after that: time for the exit frame, and the guest may have gone away. */
+const METRICS_DEADLINE_MS = 120_000;
+
 const ApplyArgs = VmArgs.extend({
   refresh: z.boolean().default(false).describe("Fetch nox-gateway again from the nox UI and send it, even if the LB runs the same version"),
   bootSeconds: z.number().int().min(5).max(600).default(240).describe("How long to wait for a new VM's nox-agent"),
@@ -157,7 +200,7 @@ const ApplyArgs = VmArgs.extend({
 
 export const behavior = {
   type: "@ehazlett/lb/balancer",
-  version: "2026.11.12.1",
+  version: "2026.11.15.1",
   upgrades: [
     { toVersion: "2026.11.06.1", description: "First version", upgradeAttributes: (old: Record<string, unknown>) => old },
     {
@@ -176,6 +219,11 @@ export const behavior = {
       description: "Renamed from @ehazlett/nox/load-balancer; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.15.1",
+      description: "Adds the metrics method and resource (the gateway's 24h history); delete also forgets metrics; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -190,6 +238,13 @@ export const behavior = {
       schema: StateSchema,
       lifetime: "infinite",
       garbageCollection: 10,
+    },
+    metrics: {
+      description: "The LB's last 24h of per-minute traffic history as nox-gateway reported it",
+      schema: MetricsSchema,
+      lifetime: "infinite",
+      // Refreshed whenever the LB page opens, and a record can be several MB.
+      garbageCollection: 5,
     },
   },
   methods: {
@@ -264,10 +319,59 @@ export const behavior = {
         return { dataHandles: [await ctx.writeResource("state", "state", state)] };
       },
     },
+    metrics: {
+      description:
+        "On the LB VM's host: read nox-gateway's last 24 h of traffic history (requests, status codes, latency and top clients per bucket) through nox-agent, and record it",
+      arguments: MetricsArgs,
+      execute: async (a: z.infer<typeof MetricsArgs>, ctx: Ctx) => {
+        const agent = ctx._agent ?? { request: agentRequest, exec: agentExec };
+        const s = await spec(ctx);
+        const hello = await agent.request(a.vsockSocket, { op: "hello" }, 5_000).catch((err: Error) => {
+          throw new Error(`nox-agent in ${s.vm} isn't answering: ${err.message}`);
+        });
+        if (!hello.ok) throw new Error(`nox-agent in ${s.vm} isn't answering: ${hello.error ?? "it refused hello"}`);
+        if (!hello.caps?.includes("exec")) {
+          throw new Error(`nox-agent ${hello.version ?? "(unknown version)"} in ${s.vm} can't run commands (no exec); update the host's nox components`);
+        }
+        const query = { since: a.since || null, step: a.step, top: a.top };
+        const run = await agent.exec(a.vsockSocket, metricsArgv(query), {
+          timeoutSeconds: METRICS_TIMEOUT_SECONDS,
+          deadlineMs: METRICS_DEADLINE_MS,
+          maxStdout: a.maxMegabytes * 1024 * 1024,
+        });
+        if (run.code !== 0 || run.timedOut) throw new Error(metricsError(run, run.stderr));
+        const doc = parseMetrics(run.stdout);
+        const { version, ...rest } = doc;
+        const m: Metrics = MetricsSchema.parse({
+          name: s.name,
+          network: s.network,
+          vm: s.vm,
+          worker: a.worker,
+          readAt: new Date().toISOString(),
+          query,
+          format: version,
+          ...rest,
+        });
+        const buckets = (xs: { buckets: unknown[] }[]) => xs.reduce((n, x) => n + x.buckets.length, 0);
+        ctx.logger.info("{vm}: {http} HTTP series ({hb} buckets), {l4} listener series ({lbk} buckets) since {since}, {step} min steps, {kb} KiB", {
+          vm: s.vm,
+          http: m.http.length,
+          hb: buckets(m.http),
+          l4: m.listeners.length,
+          lbk: buckets(m.listeners),
+          since: m.since,
+          step: m.stepSeconds / 60,
+          kb: Math.round(run.stdout.length / 1024),
+        });
+        // Last: anything that failed above leaves the previous record as it was.
+        return { dataHandles: [await ctx.writeResource("metrics", "metrics", m)] };
+      },
+    },
     delete: {
-      description: "Forget the load balancer's spec and state (lb-delete removes its VM, edge route and rules first)",
+      description: "Forget the load balancer's spec, state and metrics (lb-delete removes its VM, edge route and rules first)",
       arguments: z.object({}),
       execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        await ctx.deleteResource("metrics").catch(() => {});
         await ctx.deleteResource("state").catch(() => {});
         await ctx.deleteResource("spec").catch(() => {});
         ctx.logger.info("Forgot {name}", { name: ctx.definition.name });
