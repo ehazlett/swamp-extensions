@@ -48,6 +48,7 @@ import {
   incomingDropInPath,
   MIGRATE_BIN,
   MIGRATE_DIR,
+  targetDiskPath,
   type Migration,
   MigrationSchema,
   pickPort,
@@ -1070,7 +1071,13 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   }
   const ch = chPaths(exp.chVersion!);
   for (const p of [ch.vmm, ch.remote, MIGRATE_BIN]) if (!(await pathExists(p))) throw new Error(`${p} not found on this host`);
-  const spec = GlobalArgsSchema.parse({ ...exp.spec, worker: args.worker, dataDir: g0.dataDir, ...(args.nics?.length ? { nics: args.nics } : {}) });
+  // Disks go under this host's storage path (hosts keep theirs at different paths): the source's
+  // stream and config name them by its paths, which nox-migrate receive maps to these.
+  const volDir = layout(host.storageDir).volumes;
+  const diskTo = new Map(exp.disks.map((d) => [d.path, targetDiskPath(d.path, volDir)]));
+  const moved = (p: string) => diskTo.get(p) ?? p;
+  const spec0 = GlobalArgsSchema.parse({ ...exp.spec, worker: args.worker, dataDir: g0.dataDir, ...(args.nics?.length ? { nics: args.nics } : {}) });
+  const spec = { ...spec0, disks: spec0.disks.map((d) => ({ ...d, path: moved(d.path) })) };
   // Addresses that change on the way (a lease on this host's local network): the guest's nox-agent moves them after.
   const before = GlobalArgsSchema.parse(exp.spec).nics;
   const moves = spec.nics.flatMap((n, i) => {
@@ -1088,9 +1095,15 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
       throw new Error(`bridge ${n.bridge} doesn't exist here; join this host to the VM's network first`);
     }
   }
+  if (exp.disks.some((d) => moved(d.path) !== d.path)) {
+    const help = await runner.run(MIGRATE_BIN, ["receive", "-h"], { allowFailure: true });
+    if (!`${help.stdout}${help.stderr}`.includes("SRC=DST")) {
+      throw new Error(`this host keeps disks under ${volDir}, not where ${exp.source} does, and its nox-migrate can't take them there; update its nox components first (Rolling Update)`);
+    }
+  }
   const need = exp.disks.reduce((a, d) => a + d.allocatedBytes, 0) + 1024 ** 3;
-  await Deno.mkdir(layout(g0.dataDir).volumes, { recursive: true });
-  const avail = Number((await runner.run("df", ["-B1", "--output=avail", layout(g0.dataDir).volumes])).stdout.trim().split("\n").pop());
+  await Deno.mkdir(volDir, { recursive: true });
+  const avail = Number((await runner.run("df", ["-B1", "--output=avail", volDir])).stdout.trim().split("\n").pop());
   if (avail < need) throw new Error(`needs ${(need / 1024 ** 3).toFixed(1)} GiB free for the disks; this host has ${(avail / 1024 ** 3).toFixed(1)} GiB`);
 
   await Deno.remove(movedNote(ctx)).catch(() => {});
@@ -1106,7 +1119,8 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   // A VM that moved away from here before may have left its disk behind (older cleanups only
   // looked under the data dir): with this host's "moved away" note, it's stale, not in use.
   const leftHere = await movedAway(ctx);
-  for (const d of exp.disks) {
+  for (const d0 of exp.disks) {
+    const d = { ...d0, path: moved(d0.path) };
     if ((await pathExists(d.path)) && leftHere) {
       ctx.logger.warning("Replacing {path}: left behind when {name} moved to {to}", { path: d.path, name, to: leftHere });
       await Deno.remove(d.path);
@@ -1161,7 +1175,7 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   await runner.run("systemd-run", [
     "--unit", unit, "--collect", "-p", "RuntimeMaxSec=3600", "--",
     MIGRATE_BIN, "receive", "-listen", `0.0.0.0:${port}`, "-token-file", tokenFile, "-ready-file", ready,
-    "-api", `${dir}/api.sock`, "-ch-remote", ch.remote, ...exp.disks.flatMap((d) => ["-disk", d.path]),
+    "-api", `${dir}/api.sock`, "-ch-remote", ch.remote, ...exp.disks.flatMap((d) => ["-disk", moved(d.path) === d.path ? d.path : `${d.path}=${moved(d.path)}`]),
     ...exp.volumes.flatMap((v) => ["-move-dm", `${v.name}=${dmName(v.serial)}`]),
     ...(sig
       ? [

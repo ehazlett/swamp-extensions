@@ -60,6 +60,17 @@ export const ExportSchema = z.object({
 });
 export type Export = z.infer<typeof ExportSchema>;
 
+/**
+ * Where the target keeps each of the VM's disks: one in the source's nox
+ * volumes dir (<storage>/volumes) goes in the target's (hosts keep their
+ * storage at different paths); any other disk keeps its path.
+ */
+export function targetDiskPath(path: string, volumesDir: string): string {
+  const i = path.lastIndexOf("/");
+  const dir = path.slice(0, i), base = path.slice(i + 1);
+  return dir.endsWith("/volumes") && base && !base.startsWith(".") ? `${volumesDir.replace(/\/+$/, "")}/${base}` : path;
+}
+
 /** The migration record (resource `migration`). */
 export const MigrationSchema = z.object({
   phase: z.enum(["exported", "incoming", "sent", "finished", "cleaned", "aborted"]),
