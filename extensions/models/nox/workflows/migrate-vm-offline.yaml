@@ -1,0 +1,280 @@
+id: 983d9cca-35b8-4b7c-8303-74e0aa2a9db7
+name: migrate-vm-offline
+description: >-
+  Move a VM to another host while it's stopped, for hosts a running VM can't
+  move between (their CPUs differ: a running guest can't lose CPU features).
+  The source shuts the VM down, the target builds it from the source's export
+  (same identity, MAC and overlay address; disks under its own storage path),
+  nox-migrate copies the disks (a full pass, a checked final pass), and the VM
+  boots on the target. On a failure the target is undone and the VM starts
+  again on the source. Not for VMs with durable volumes yet.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, from, to, network]
+  properties:
+    name:
+      type: string
+      description: VM name
+    from:
+      type: string
+      description: Worker the VM is on
+    to:
+      type: string
+      description: Worker to move it to
+    network:
+      type: string
+      description: The VM's overlay network
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+writes: true
+vaults: [nox-vm-keys]
+jobs:
+  - name: join
+    description: Put the target on the VM's overlay network when it isn't on it yet (as network-join does)
+    steps:
+      - name: join
+        guard: ${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member") != null }}
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + inputs.to }}
+          methodName: join
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ inputs.to }}
+          inputs:
+            # The address other hosts already reach the target on (its endpoint on another overlay
+            # network) when it has one; otherwise its default route's source.
+            address: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
+      - name: peer-${{ self.w }}
+        description: After a join, every member and the new one peer with each other
+        dependsOn:
+          - step: join
+            condition: { type: succeeded }
+        # The members before the join, and the target (the list is made before join runs).
+        forEach:
+          item: w
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').map(m, m.attributes.worker).filter(w, w != inputs.to && !(w in inputs.skipMembers)) + [inputs.to] }}
+        target: ${{ self.w }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.w }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.w }}
+  - name: move
+    dependsOn:
+      - job: join
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+    steps:
+      - name: stop
+        description: On the source, shut the VM down (ACPI; synced, then stopped, if it doesn't power off)
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: stop
+          inputs:
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+      - name: export
+        description: On the source, record what the target needs to build the same VM
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateExport
+          inputs:
+            offline: true
+      - name: incoming
+        description: On the target, build the VM (disks under its storage path) and wait for its disks
+        dependsOn:
+          - step: export
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateIn
+          inputs:
+            offline: true
+            export: ${{ steps.export.outputs.export }}
+            worker: ${{ inputs.to }}
+            endpoint: ${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").attributes.endpoint }}
+      - name: send
+        description: On the source, copy the stopped VM's disks to the target
+        dependsOn:
+          - step: incoming
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateOut
+          inputs:
+            offline: true
+            address: ${{ steps.incoming.outputs.address }}
+            fingerprint: ${{ steps.incoming.outputs.fingerprint }}
+            token: ${{ steps.incoming.outputs.token }}
+      - name: finish
+        description: On the target, boot the VM and make it this host's
+        dependsOn:
+          - step: send
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateFinish
+          inputs:
+            offline: true
+      - name: place
+        description: Record on the network that the VM runs on the target (it already routes there from the source and target)
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay"
+          behaviorName: ${{ "overlay-" + inputs.network }}
+          methodName: place
+          globalArgs:
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
+          inputs:
+            name: ${{ inputs.name }}
+            host: ${{ inputs.to }}
+      - name: apply-${{ self.m.attributes.worker }}
+        description: Every member routes the VM's address to the target now
+        dependsOn:
+          - step: place
+            condition: { type: succeeded }
+        forEach:
+          item: m
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, x.attributes.worker == inputs.to || !(x.attributes.worker in inputs.skipMembers)) }}'
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+      - name: cleanup
+        description: On the source, remove the VM's files and disks
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateCleanup
+          inputs:
+            to: ${{ inputs.to }}
+      - name: restart-export
+        description: "export failed: start the VM again on the source"
+        dependsOn:
+          - step: export
+            condition: { type: failed }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+      - name: abort-incoming
+        description: "incoming failed: undo the target"
+        dependsOn:
+          - step: incoming
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: restart-incoming
+        description: "incoming failed: start the VM again on the source"
+        dependsOn:
+          - step: abort-incoming
+            condition: { type: completed }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+      - name: abort-send
+        description: "send failed: undo the target"
+        dependsOn:
+          - step: send
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: restart-send
+        description: "send failed: start the VM again on the source"
+        dependsOn:
+          - step: abort-send
+            condition: { type: completed }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+      - name: abort-finish
+        description: "finish failed: undo the target"
+        dependsOn:
+          - step: finish
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: restart-finish
+        description: "finish failed: start the VM again on the source"
+        dependsOn:
+          - step: abort-finish
+            condition: { type: completed }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+version: 1

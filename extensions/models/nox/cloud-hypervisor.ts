@@ -898,7 +898,11 @@ async function renameFrom(ctx: Ctx, args: z.infer<typeof RenameFromArgs>): Promi
 
 // ---- live migration (docs/design/live-migration.md) ------------------------
 
+const OfflineArg = z.boolean().default(false).describe(
+  "Move the VM while it's stopped (migrate-vm-offline): its disks only, then it boots on the target. For hosts a running VM can't move between (its CPU features differ).",
+);
 const MigrateInArgs = z.object({
+  offline: OfflineArg,
   export: ExportSchema.describe("migrateExport's record from the source (${{ steps.export.outputs.export }})"),
   worker: z.string().min(1).describe("This host's worker name (the VM's new worker)"),
   endpoint: z.string().nullish().describe(
@@ -917,6 +921,7 @@ const MigrateCleanupArgs = z.object({
   to: z.string().min(1).describe("Where the VM went (noted here, so a sync queued before the move leaves its record alone)"),
 });
 const MigrateOutArgs = z.object({
+  offline: OfflineArg,
   address: z.string().regex(/^[A-Za-z0-9.:\[\]-]+:\d+$/).describe("The target's nox-migrate receive (host:port)"),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   token: z.string().regex(/^[0-9a-f]{64}$/),
@@ -1001,11 +1006,14 @@ function handleOf(ctx: Ctx, prev: VmData | null): SupervisorHandle {
 }
 
 /** Source: what the target needs to build the same VM. Read-only. */
-async function migrateExport(ctx: Ctx): Promise<Migration> {
+async function migrateExport(ctx: Ctx, offline = false): Promise<Migration> {
   await requireHypervisorHost();
   const h = await requireHandle(ctx);
   const { sup } = deps(ctx, h.kind);
-  if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here; only a running VM moves live`);
+  const st = (await sup.status(h)).state;
+  if (offline) {
+    if (st === "running" || st === "starting" || st === "stopping") throw new Error(`VM ${vmName(ctx)} is ${st} here; it moves while stopped (stop it first)`);
+  } else if (st !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here; only a running VM moves live`);
   const dir = vmDirOf(ctx);
   const vols = await readVolumes(dir);
   const runner0 = ctx._runner ?? denoRunner;
@@ -1024,7 +1032,7 @@ async function migrateExport(ctx: Ctx): Promise<Migration> {
   const source = (await specWorker(dir)) ?? ctx.globalArgs.worker ?? Deno.hostname();
   const runner = ctx._runner ?? denoRunner;
   let guestCaps: string[] = [];
-  if (await pathExists(`${dir}/vsock.sock`)) {
+  if (!offline && await pathExists(`${dir}/vsock.sock`)) {
     guestCaps = await agentRequest(`${dir}/vsock.sock`, { op: "hello" }, 5_000).then((h) => h.caps ?? []).catch(() => []);
   }
   const route = (await runner.run("ip", ["-4", "route", "get", "1.1.1.1"], { allowFailure: true })).stdout;
@@ -1044,6 +1052,7 @@ async function migrateExport(ctx: Ctx): Promise<Migration> {
   };
   if (!exp.instanceId) throw new Error(`${dir}/instance-id is missing`);
   if (!exp.chVersion || !exp.firmwareTag) throw new Error("VMs with an override cloud-hypervisor binary or firmware can't move");
+  if (offline && volumes.length) throw new Error(`${vmName(ctx)} has volumes attached (${volumes.map((v) => v.name).join(", ")}); moving it while stopped doesn't carry them yet, so detach them first`);
   return { ...emptyMigration("exported"), source, export: exp };
 }
 
@@ -1064,13 +1073,16 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   const here = await sup.status(h);
   if (here.state === "running" || here.state === "starting") throw new Error(`${unitName(name)} is already ${here.state} on this host`);
   const host = await readHostConfig(g0.dataDir);
-  if (host.cloudHypervisorVersion !== exp.chVersion || host.firmwareTag !== exp.firmwareTag) {
+  const off = args.offline;
+  if (off && exp.volumes.length) throw new Error(`${name} has volumes; moving it while stopped doesn't carry them yet`);
+  // Moving while stopped, it boots here on this host's own cloud-hypervisor and firmware.
+  if (!off && (host.cloudHypervisorVersion !== exp.chVersion || host.firmwareTag !== exp.firmwareTag)) {
     throw new Error(
       `the VM runs cloud-hypervisor ${exp.chVersion} with firmware ${exp.firmwareTag}; this host has ${host.cloudHypervisorVersion} and ${host.firmwareTag} selected. Upgrade the hosts to the same versions first.`,
     );
   }
-  const ch = chPaths(exp.chVersion!);
-  for (const p of [ch.vmm, ch.remote, MIGRATE_BIN]) if (!(await pathExists(p))) throw new Error(`${p} not found on this host`);
+  const ch = chPaths(off ? host.cloudHypervisorVersion : exp.chVersion!);
+  for (const p of off ? [MIGRATE_BIN] : [ch.vmm, ch.remote, MIGRATE_BIN]) if (!(await pathExists(p))) throw new Error(`${p} not found on this host`);
   // Disks go under this host's storage path (hosts keep theirs at different paths): the source's
   // stream and config name them by its paths, which nox-migrate receive maps to these.
   const volDir = layout(host.storageDir).volumes;
@@ -1085,6 +1097,7 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
     if (before[i] && before[i].mac !== n.mac) throw new Error(`NIC ${i}'s MAC would change (${before[i].mac} -> ${n.mac}); a running VM can't change it`);
     return old && n.ip && old !== n.ip ? [{ old, new: n.ip, prefix: n.prefix ?? 24, gateway: n.gateway ?? "" }] : [];
   });
+  if (moves.length && off) throw new Error(`${name} would get a new address here (${moves.map((m) => `${m.old} -> ${m.new}`).join(", ")}); moving it while stopped keeps addresses only`);
   if (moves.length && !exp.guestCaps.includes("setip")) {
     throw new Error(
       `${name} would get a new address here (${moves.map((m) => `${m.old} -> ${m.new}`).join(", ")}), but its nox-agent can't change it yet (the update applies at the guest's next reboot). Reboot it first, or move it to a host where its address is free.`,
@@ -1095,11 +1108,12 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
       throw new Error(`bridge ${n.bridge} doesn't exist here; join this host to the VM's network first`);
     }
   }
-  if (exp.disks.some((d) => moved(d.path) !== d.path)) {
-    const help = await runner.run(MIGRATE_BIN, ["receive", "-h"], { allowFailure: true });
-    if (!`${help.stdout}${help.stderr}`.includes("SRC=DST")) {
-      throw new Error(`this host keeps disks under ${volDir}, not where ${exp.source} does, and its nox-migrate can't take them there; update its nox components first (Rolling Update)`);
-    }
+  const recvHelp = await runner.run(MIGRATE_BIN, ["receive", "-h"], { allowFailure: true });
+  if (exp.disks.some((d) => moved(d.path) !== d.path) && !`${recvHelp.stdout}${recvHelp.stderr}`.includes("SRC=DST")) {
+    throw new Error(`this host keeps disks under ${volDir}, not where ${exp.source} does, and its nox-migrate can't take them there; update its nox components first (Rolling Update)`);
+  }
+  if (off && !`${recvHelp.stdout}${recvHelp.stderr}`.includes("-offline")) {
+    throw new Error("this host's nox-migrate can't move a stopped VM; update its nox components first (Rolling Update)");
   }
   const need = exp.disks.reduce((a, d) => a + d.allocatedBytes, 0) + 1024 ** 3;
   await Deno.mkdir(volDir, { recursive: true });
@@ -1151,12 +1165,14 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   await applyConfig({ ...ctx, globalArgs: spec });
   // Not at boot until it's finished here: a reboot mid-migration mustn't start a half-copied VM.
   await sup.setAutostart(h, false);
-  await Deno.mkdir(incomingDropInPath(h.ref).replace(/\/[^/]+$/, ""), { recursive: true });
-  await Deno.writeTextFile(incomingDropInPath(h.ref), renderIncomingDropIn(ch.vmm, dir));
-  await runner.run("systemctl", ["daemon-reload"]);
-  await sup.start(h);
-  const api = ctx._ch ?? new ChClient(`${dir}/api.sock`);
-  if (!(await waitFor(() => api.ping(), 15_000, ctx.signal))) throw new Error("the incoming cloud-hypervisor didn't come up");
+  if (!off) {
+    await Deno.mkdir(incomingDropInPath(h.ref).replace(/\/[^/]+$/, ""), { recursive: true });
+    await Deno.writeTextFile(incomingDropInPath(h.ref), renderIncomingDropIn(ch.vmm, dir));
+    await runner.run("systemctl", ["daemon-reload"]);
+    await sup.start(h);
+    const api = ctx._ch ?? new ChClient(`${dir}/api.sock`);
+    if (!(await waitFor(() => api.ping(), 15_000, ctx.signal))) throw new Error("the incoming cloud-hypervisor didn't come up");
+  }
 
   const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
   const tokenFile = `${dir}/${MIGRATE_DIR}/token`;
@@ -1175,7 +1191,7 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   await runner.run("systemd-run", [
     "--unit", unit, "--collect", "-p", "RuntimeMaxSec=3600", "--",
     MIGRATE_BIN, "receive", "-listen", `0.0.0.0:${port}`, "-token-file", tokenFile, "-ready-file", ready,
-    "-api", `${dir}/api.sock`, "-ch-remote", ch.remote, ...exp.disks.flatMap((d) => ["-disk", moved(d.path) === d.path ? d.path : `${d.path}=${moved(d.path)}`]),
+    ...(off ? ["-offline"] : ["-api", `${dir}/api.sock`, "-ch-remote", ch.remote]), ...exp.disks.flatMap((d) => ["-disk", moved(d.path) === d.path ? d.path : `${d.path}=${moved(d.path)}`]),
     ...exp.volumes.flatMap((v) => ["-move-dm", `${v.name}=${dmName(v.serial)}`]),
     ...(sig
       ? [
@@ -1184,7 +1200,8 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
       ]
       : []),
     ...(() => {
-      const rz = rhizomeNic(spec.nics);
+      // Moving while stopped, the network's members route it here once it's placed (place, apply).
+      const rz = off ? null : rhizomeNic(spec.nics);
       return rz ? ["-route-dev", rz.bridge, "-route-ip", rz.ip] : [];
     })(),
   ]);
@@ -1267,7 +1284,11 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   const { sup } = deps(ctx, h.kind);
   const runner = ctx._runner ?? denoRunner;
   const dir = vmDirOf(ctx);
-  if ((await sup.status(h)).state !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here`);
+  const off = args.offline;
+  const st = (await sup.status(h)).state;
+  if (off ? st === "running" || st === "starting" || st === "stopping" : st !== "running") {
+    throw new Error(off ? `VM ${vmName(ctx)} is ${st} here; stop it first` : `VM ${vmName(ctx)} isn't running here`);
+  }
   const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as {
     chVersion: string;
     memoryMb?: number;
@@ -1278,8 +1299,9 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   // Durable volumes: at the pause this host lets go of each one's device, so it can move to the target.
   const vols = await readVolumes(dir);
   for (const v of vols) if (!v.device) throw new Error(`volume ${v.name} has no device here; is it attached?`);
+  if (off && vols.length) throw new Error(`${vmName(ctx)} has volumes; moving it while stopped doesn't carry them yet`);
   // Free blocks the guest discards become holes here, so the copy skips them (best effort).
-  if (await pathExists(`${dir}/vsock.sock`)) {
+  if (!off && await pathExists(`${dir}/vsock.sock`)) {
     ctx.logger.info("Trimming free space in the guest");
     try {
       const t = await agentRun(`${dir}/vsock.sock`, "trim", 120_000);
@@ -1293,7 +1315,7 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   const tokenFile = `${dir}/${MIGRATE_DIR}/token-out`;
   await Deno.writeTextFile(tokenFile, args.token + "\n", { mode: 0o600 });
   try {
-    const argv = [
+    const argv = off ? ["send", "-offline", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile, "-api", `${dir}/api.sock`, ...disks.flatMap((d) => ["-disk", d])] : [
       "send", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile,
       "-api", `${dir}/api.sock`, "-ch-remote", chPaths(cfg.chVersion).remote, "-downtime-ms", String(args.downtimeMs),
       "-memory-bytes", String((cfg.memoryMb ?? 0) * 1024 * 1024),
@@ -1305,7 +1327,11 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
     const r = ctx._runner ? await runner.run(MIGRATE_BIN, argv, { allowFailure: true, signal: ctx.signal }) : await streamed(ctx, MIGRATE_BIN, argv);
     const out = sendOutcome(r.stdout);
     if (r.code !== 0 || !out.done) {
-      throw new Error(`migration failed (the VM keeps running here): ${out.error ?? (r.stderr || r.stdout).trim().slice(-1500)}`);
+      throw new Error(`${off ? "move failed (the VM stays here, stopped)" : "migration failed (the VM keeps running here)"}: ${out.error ?? (r.stderr || r.stdout).trim().slice(-1500)}`);
+    }
+    if (off) {
+      ctx.logger.info("{name}'s disks moved to {to} in {s}s", { name: vmName(ctx), to: args.address, s: Math.round(Number(out.done.pausedMs ?? 0) / 1000) });
+      return { ...emptyMigration("sent"), address: args.address, result: out.done };
     }
     ctx.logger.info("{name} moved to {to}: paused {p} ms ({hold} ms of it for the disks)", {
       name: vmName(ctx),
@@ -1320,7 +1346,7 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
 }
 
 /** Target: the VM runs here now; drop the incoming override and record it. */
-async function migrateFinish(ctx: Ctx): Promise<VmData> {
+async function migrateFinish(ctx: Ctx, offline = false): Promise<VmData> {
   await requireHypervisorHost();
   const name = vmName(ctx);
   const runner = ctx._runner ?? denoRunner;
@@ -1330,14 +1356,26 @@ async function migrateFinish(ctx: Ctx): Promise<VmData> {
   const { sup } = deps(ctx, h.kind);
   if (!(await pathExists(`${dir}/${INCOMING_MARKER}`))) throw new Error(`no migration into this host is waiting to finish for ${name}`);
   const api = ctx._ch ?? new ChClient(`${dir}/api.sock`);
+  if (offline) {
+    // Its disks are here: boot it (as start does) on this host's cloud-hypervisor.
+    await runner.run("systemctl", ["stop", `nox-migrate-in-${name}`], { allowFailure: true });
+    if ((await sup.status(h)).state !== "running") {
+      await sup.start(h);
+      const hash = await readText(`${dir}/config.hash`);
+      if (hash) await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
+    }
+  }
   const running = await waitFor(async () => {
     try {
       return (await api.info()).state === "Running";
     } catch {
       return false;
     }
-  }, 30_000, ctx.signal);
-  if (!running) throw new Error(`${name} isn't running here after the migration`);
+  }, offline ? 60_000 : 30_000, ctx.signal);
+  if (!running) {
+    if (offline) await sup.kill(h).catch(() => {}); // so abort can undo it, and it starts again on the source
+    throw new Error(`${name} isn't running here after the ${offline ? "move" : "migration"}`);
+  }
   await runner.run("systemctl", ["stop", `nox-migrate-in-${name}`], { allowFailure: true });
   await Deno.remove(incomingDropInPath(h.ref)).catch(() => {});
   await Deno.remove(incomingDropInPath(h.ref).replace(/\/[^/]+$/, "")).catch(() => {}); // only if empty
@@ -2144,8 +2182,8 @@ export const behavior = {
     },
     migrateExport: {
       description: "Live migration, on the source: record what the target needs to build the same VM (read-only)",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => ({ dataHandles: [await migrateRecord(ctx, await migrateExport(ctx))] }),
+      arguments: z.object({ offline: OfflineArg }),
+      execute: async (args: { offline: boolean }, ctx: Ctx) => ({ dataHandles: [await migrateRecord(ctx, await migrateExport(ctx, args.offline))] }),
     },
     migrateIn: {
       description:
@@ -2160,9 +2198,9 @@ export const behavior = {
     },
     migrateFinish: {
       description: "Live migration, on the target: the VM runs here; make it this host's (unit, boot start) and record it",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => {
-        const data = await migrateFinish(ctx);
+      arguments: z.object({ offline: OfflineArg }),
+      execute: async (args: { offline: boolean }, ctx: Ctx) => {
+        const data = await migrateFinish(ctx, args.offline);
         return { dataHandles: [await ctx.writeResource("vm", "vm", data), await migrateRecord(ctx, { ...emptyMigration("finished"), target: data.worker })] };
       },
     },
