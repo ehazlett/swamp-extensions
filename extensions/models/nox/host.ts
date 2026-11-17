@@ -93,11 +93,25 @@ export const REQUIRED_TOOLS = [
 /** VM types whose data is counted toward placement on this host. */
 const VM_TYPES = ["@ehazlett/vm/cloud-hypervisor"];
 
+/** The first CPU's model and feature flags, from /proc/cpuinfo's text (undefined without flags). */
+export function cpuInfo(text: string): { model: string; flags: string[] } | undefined {
+  const first = text.split(/\n\s*\n/)[0];
+  const field = (k: string) => new RegExp(`^${k}\\s*:\\s*(.*)$`, "m").exec(first)?.[1]?.trim();
+  const flags = (field("flags") ?? field("Features") ?? "").split(/\s+/).filter(Boolean);
+  if (!flags.length) return undefined;
+  const model = field("model name") ?? (field("CPU implementer") ? `${field("CPU implementer")}/${field("CPU part") ?? "?"}` : "unknown");
+  return { model, flags: [...new Set(flags)].sort() };
+}
+
 const HostSchema = z.object({
   hostname: z.string(),
   kernel: z.string(),
   arch: z.string(),
   cpus: z.number(),
+  cpu: z.object({
+    model: z.string(),
+    flags: z.array(z.string()).describe("/proc/cpuinfo flags (x86) or Features (arm64): a running VM moves live only to a host with all of its host's"),
+  }).optional().describe("The CPU's model and features"),
   memoryBytes: z.number(),
   memoryAvailableBytes: z.number(),
   dataDir: z.string(),
@@ -383,6 +397,8 @@ export async function collectHost(
     kernel: Deno.osRelease(),
     arch: Deno.build.arch,
     cpus: navigator.hardwareConcurrency,
+    // Read with cat, like the other facts here (the worker may not let the extension read /proc).
+    cpu: cpuInfo((await runner.run("cat", ["/proc/cpuinfo"], { allowFailure: true })).stdout),
     memoryBytes: mem.total,
     memoryAvailableBytes: mem.available,
     dataDir: L.root,
