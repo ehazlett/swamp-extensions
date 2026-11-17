@@ -50,9 +50,14 @@ export async function cloneSparse(
   if (await pathExists(dst)) throw new Error(`${dst} already exists`);
   const tmp = `${dst}.partial`;
   await Deno.remove(tmp).catch(() => {});
-  await runner.run("cp", ["--sparse=always", "--reflink=auto", src, tmp]);
-  await Deno.chmod(tmp, 0o600);
-  await durableRename(tmp, dst);
+  try {
+    await runner.run("cp", ["--sparse=always", "--reflink=auto", src, tmp]);
+    await Deno.chmod(tmp, 0o600);
+    await durableRename(tmp, dst);
+  } catch (e) {
+    await Deno.remove(tmp).catch(() => {}); // a failed copy (a full disk) mustn't keep its space
+    throw e;
+  }
 }
 
 /** Grow `path` to `bytes` (sparse). Refuses to shrink. Returns true if changed. */

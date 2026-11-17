@@ -177,7 +177,8 @@ jobs:
           methodName: create
           globalArgs:
             sizeGb: ${{ inputs.diskGb }}
-            image: ${{ data.latest(inputs.image + "-" + inputs.host, "image").attributes.path }}
+            # From the image step when it pulled in this run (its record doesn't exist when globalArgs resolve); else the record.
+            image: '${{ has(steps.image) && steps.image.status == "succeeded" ? steps.image.outputs.path : data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?path.orValue("") }}'
             dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
       - name: vm-create
         description: Write VM config, cloud-init seed and systemd unit

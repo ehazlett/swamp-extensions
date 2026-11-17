@@ -143,8 +143,13 @@ export const behavior = {
             await cloneSparse(runner, dl, dest);
           } else {
             const tmp = `${dest}.partial`;
-            await runner.run("qemu-img", ["convert", "-f", info.format, "-O", "raw", "-S", "4k", dl, tmp]);
-            await durableRename(tmp, dest);
+            try {
+              await runner.run("qemu-img", ["convert", "-f", info.format, "-O", "raw", "-S", "4k", dl, tmp]);
+              await durableRename(tmp, dest);
+            } catch (e) {
+              await Deno.remove(tmp).catch(() => {}); // a failed convert (a full disk) mustn't keep its space
+              throw e;
+            }
           }
           const u = await usage(dest);
           const now = new Date().toISOString();
