@@ -2,7 +2,7 @@ import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/asse
 import { behavior as network, renderNatJson, renderNft, resolveConfig } from "./network.ts";
 import { buildPlan, deriveState, renamedSpec, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
-import { healthIssues, inUse, isDrift } from "./host.ts";
+import { checkVms, healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, renderLaunch, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
 import { CLOUD_HYPERVISOR, compareVersions, DEFAULT_CH_VERSION, DEFAULT_FW_TAG, LATEST_CH_VERSION } from "./_lib/artifacts.ts";
@@ -743,4 +743,18 @@ Deno.test("lb delete: forgets spec, state and metrics, and LBs that never read m
   const strict = { ...ctx, deleteResource: (n: string) => store.has(n) ? ctx.deleteResource(n) : Promise.reject(new Error(`no ${n}`)) };
   await lb.methods.delete.execute({}, strict);
   assertEquals(store.size, 0);
+});
+
+Deno.test("host check: a VM part way through a migration isn't an orphan", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    for (const n of ["arriving", "leaving", "stray"]) await Deno.mkdir(`${dir}/${n}`);
+    await Deno.writeTextFile(`${dir}/arriving/.migrate-incoming`, "hv-1\n"); // migrateIncoming, until migrateFinish
+    await Deno.mkdir(`${dir}/leaving/.migrate`); // migrateOut, while it sends
+    const sup = { list: () => Promise.resolve(["arriving", "leaving", "stray"]) } as unknown as Parameters<typeof checkVms>[0];
+    const { orphans } = await checkVms(sup, dir, []);
+    assertEquals(orphans, [{ name: "stray", kind: "unit" }, { name: "stray", kind: "dir" }]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

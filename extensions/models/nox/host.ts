@@ -11,6 +11,7 @@ import { agentCheckAndStage, agentGetFile, agentHomeOf } from "./_lib/noxagent.t
 import { worthWriting } from "./_lib/worthwriting.ts";
 import { type LbStateLike, lbStatusChanged, type MemberLike, parseLinks, parseWgAllDump, overlayDue as dueNetworks } from "./_lib/hostwatch.ts";
 import { gatewayStatus } from "./_lib/lb.ts";
+import { INCOMING_MARKER, MIGRATE_DIR } from "./_lib/migrate.ts";
 import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
 import { commandExists, denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
@@ -286,7 +287,7 @@ export function isDrift(recorded: string, observed: string): boolean {
 }
 
 /** Compare recorded VMs with what the supervisor and data dir show. */
-async function checkVms(
+export async function checkVms(
   sup: Supervisor,
   vmsDir: string,
   placed: PlacedVm[],
@@ -309,12 +310,16 @@ async function checkVms(
     });
   }
   const known = new Set(placed.map((v) => v.name));
+  // A VM part way through a migration, into this host or out of it, isn't an orphan: its record names
+  // the host it's leaving until the move finishes.
+  const moving = async (name: string) =>
+    await pathExists(`${vmsDir}/${name}/${INCOMING_MARKER}`) || await pathExists(`${vmsDir}/${name}/${MIGRATE_DIR}`);
   const orphans: HostData["orphans"] = [];
-  for (const name of await sup.list()) if (!known.has(name)) orphans.push({ name, kind: "unit" });
+  for (const name of await sup.list()) if (!known.has(name) && !(await moving(name))) orphans.push({ name, kind: "unit" });
   try {
     for await (const e of Deno.readDir(vmsDir)) {
       // Dot-dirs are nox's own bookkeeping (e.g. .moved, notes of VMs that migrated away), not VMs.
-      if (e.isDirectory && !e.name.startsWith(".") && !known.has(e.name)) orphans.push({ name: e.name, kind: "dir" });
+      if (e.isDirectory && !e.name.startsWith(".") && !known.has(e.name) && !(await moving(e.name))) orphans.push({ name: e.name, kind: "dir" });
     }
   } catch (err) {
     if (!(err instanceof Deno.errors.NotFound)) throw err;
@@ -747,7 +752,7 @@ export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<s
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.11.15.2",
+  version: "2026.11.17.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -864,6 +869,11 @@ export const behavior = {
     {
       toVersion: "2026.11.15.2",
       description: "check lists a VM in keysDue when its keys changed or the guest's authorized_keys (read through nox-agent) lost nox's section, not hourly; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.17.1",
+      description: "A VM part way through a migration (into or out of the host) isn't reported as an orphaned unit or dir; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
