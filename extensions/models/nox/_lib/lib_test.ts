@@ -212,6 +212,10 @@ Deno.test("migrate: progress lines read the way the UI parses them", async () =>
   const { progressText } = await import("./migrate.ts");
   assertEquals(progressText({ phase: "disk-full-progress", disk: "/v/rc-root.raw", done: 1.2e9, total: 2.4e9 }), "Copying rc-root.raw: 1.2 of 2.4 GB");
   assertEquals(progressText({ phase: "memory-progress", passes: 12, bytes: 3.1e9 }), "Memory: 3.1 GB sent");
+  assertEquals(progressText({ phase: "done", precopy: true, elapsedMs: 41_200 }), "Disks copied while running, in 41.2 s");
+  assertEquals(progressText({ phase: "done", offline: true, pausedMs: 1_800 }), "Disks moved: 1.8 s while stopped");
+  assertEquals(progressText({ phase: "done", pausedMs: 2_200, holdMs: 0, memoryPasses: 0, memoryBytes: 0 }), "Disks moved: 2.2 s while stopped");
+  assertEquals(progressText({ phase: "disk-stopped", disk: "/v/rc-root.raw", stats: { dataRecords: 14 } }), "Stopped: last disk changes for rc-root.raw, 14 blocks");
   assertEquals(progressText({ phase: "memory-progress", passes: 61, bytes: 4.1e9, total: 4294967296 }), "Memory: 4.1 of 4.3 GB sent");
   assertEquals(progressText({ phase: "memory-progress", passes: 70, bytes: 5e9, total: 4294967296 }), "Memory: 4.3 of 4.3 GB sent");
   assertEquals(progressText({ phase: "done", pausedMs: 443, holdMs: 389 }), "Moved: paused 443 ms (389 ms of it for the disks)");

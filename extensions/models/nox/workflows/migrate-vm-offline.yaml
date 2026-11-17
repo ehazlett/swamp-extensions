@@ -3,11 +3,12 @@ name: migrate-vm-offline
 description: >-
   Move a VM to another host while it's stopped, for hosts a running VM can't
   move between (their CPUs differ: a running guest can't lose CPU features).
-  The source shuts the VM down, the target builds it from the source's export
-  (same identity, MAC and overlay address; disks under its own storage path),
-  nox-migrate copies the disks (a full pass, a checked final pass), and the VM
-  boots on the target. On a failure the target is undone and the VM starts
-  again on the source. Not for VMs with durable volumes yet.
+  The target builds the VM from the source's export (same identity, MAC and
+  overlay address; disks under its own storage path), nox-migrate copies the
+  disks while the VM still runs, then the source shuts the VM down and sends
+  only the blocks that changed since (checked), and the VM boots on the
+  target. On a failure the target is undone; once it was stopped, the VM
+  starts again on the source. Not for VMs with durable volumes yet.
 tags:
   domain: vm
 inputs:
@@ -77,21 +78,8 @@ jobs:
       - job: join
         condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     steps:
-      - name: stop
-        description: On the source, shut the VM down (ACPI; synced, then stopped, if it doesn't power off)
-        target: ${{ inputs.from }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: stop
-          inputs:
-            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
       - name: export
         description: On the source, record what the target needs to build the same VM
-        dependsOn:
-          - step: stop
-            condition: { type: succeeded }
         target: ${{ inputs.from }}
         task:
           type: behavior
@@ -116,10 +104,40 @@ jobs:
             export: ${{ steps.export.outputs.export }}
             worker: ${{ inputs.to }}
             endpoint: ${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").attributes.endpoint }}
-      - name: send
-        description: On the source, copy the stopped VM's disks to the target
+      - name: precopy
+        description: On the source, copy the disks to the target while the VM still runs
         dependsOn:
           - step: incoming
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateOut
+          inputs:
+            offline: true
+            precopy: true
+            address: ${{ steps.incoming.outputs.address }}
+            fingerprint: ${{ steps.incoming.outputs.fingerprint }}
+            token: ${{ steps.incoming.outputs.token }}
+      - name: stop
+        description: On the source, shut the VM down (ACPI; synced, then stopped, if it doesn't power off)
+        dependsOn:
+          - step: precopy
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: stop
+          inputs:
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+      - name: send
+        description: On the source, send what changed on the stopped VM's disks since the pre-copy
+        dependsOn:
+          - step: stop
             condition: { type: succeeded }
         target: ${{ inputs.from }}
         task:
@@ -200,19 +218,8 @@ jobs:
           methodName: migrateCleanup
           inputs:
             to: ${{ inputs.to }}
-      - name: restart-export
-        description: "export failed: start the VM again on the source"
-        dependsOn:
-          - step: export
-            condition: { type: failed }
-        target: ${{ inputs.from }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: start
       - name: abort-incoming
-        description: "incoming failed: undo the target"
+        description: "incoming failed: undo the target (the VM keeps running here)"
         dependsOn:
           - step: incoming
             condition: { type: failed }
@@ -222,10 +229,32 @@ jobs:
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: migrateAbort
-      - name: restart-incoming
-        description: "incoming failed: start the VM again on the source"
+      - name: abort-precopy
+        description: "precopy failed: undo the target (the VM keeps running here)"
         dependsOn:
-          - step: abort-incoming
+          - step: precopy
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: abort-stop
+        description: "stop failed: undo the target"
+        dependsOn:
+          - step: stop
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: restart-stop
+        description: "stop failed: start the VM again on the source"
+        dependsOn:
+          - step: abort-stop
             condition: { type: completed }
         target: ${{ inputs.from }}
         task:

@@ -48,6 +48,7 @@ import {
   incomingDropInPath,
   MIGRATE_BIN,
   MIGRATE_DIR,
+  PRECOPY_STATE,
   targetDiskPath,
   type Migration,
   MigrationSchema,
@@ -922,6 +923,9 @@ const MigrateCleanupArgs = z.object({
 });
 const MigrateOutArgs = z.object({
   offline: OfflineArg,
+  precopy: z.boolean().default(false).describe(
+    "With offline: copy the disks while the VM still runs, so the send after it's stopped carries only what changed since (the VM keeps running here)",
+  ),
   address: z.string().regex(/^[A-Za-z0-9.:\[\]-]+:\d+$/).describe("The target's nox-migrate receive (host:port)"),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   token: z.string().regex(/^[0-9a-f]{64}$/),
@@ -1012,7 +1016,8 @@ async function migrateExport(ctx: Ctx, offline = false): Promise<Migration> {
   const { sup } = deps(ctx, h.kind);
   const st = (await sup.status(h)).state;
   if (offline) {
-    if (st === "running" || st === "starting" || st === "stopping") throw new Error(`VM ${vmName(ctx)} is ${st} here; it moves while stopped (stop it first)`);
+    // A cold move exports and pre-copies while the VM still runs; it stops just before the final send.
+    if (st === "starting" || st === "stopping") throw new Error(`VM ${vmName(ctx)} is ${st} here; try again once it's settled`);
   } else if (st !== "running") throw new Error(`VM ${vmName(ctx)} isn't running here; only a running VM moves live`);
   const dir = vmDirOf(ctx);
   const vols = await readVolumes(dir);
@@ -1285,8 +1290,9 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   const runner = ctx._runner ?? denoRunner;
   const dir = vmDirOf(ctx);
   const off = args.offline;
+  const pre = off && args.precopy;
   const st = (await sup.status(h)).state;
-  if (off ? st === "running" || st === "starting" || st === "stopping" : st !== "running") {
+  if (pre ? st === "starting" || st === "stopping" : off ? st === "running" || st === "starting" || st === "stopping" : st !== "running") {
     throw new Error(off ? `VM ${vmName(ctx)} is ${st} here; stop it first` : `VM ${vmName(ctx)} isn't running here`);
   }
   const cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`)) as {
@@ -1301,7 +1307,13 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   for (const v of vols) if (!v.device) throw new Error(`volume ${v.name} has no device here; is it attached?`);
   if (off && vols.length) throw new Error(`${vmName(ctx)} has volumes; moving it while stopped doesn't carry them yet`);
   // Free blocks the guest discards become holes here, so the copy skips them (best effort).
-  if (!off && await pathExists(`${dir}/vsock.sock`)) {
+  const sendHelp = off ? (await runner.run(MIGRATE_BIN, ["send", "-h"], { allowFailure: true })) : null;
+  const canPrecopy = !!sendHelp && `${sendHelp.stdout}${sendHelp.stderr}`.includes("-precopy");
+  if (pre && !canPrecopy) {
+    ctx.logger.info("This host's nox-migrate can't copy while the VM runs; its disks copy once it's stopped (Rolling Update to shorten that)");
+    return { ...emptyMigration("precopied"), address: args.address, result: { skipped: true } };
+  }
+  if ((!off || (pre && st === "running")) && await pathExists(`${dir}/vsock.sock`)) {
     ctx.logger.info("Trimming free space in the guest");
     try {
       const t = await agentRun(`${dir}/vsock.sock`, "trim", 120_000);
@@ -1315,7 +1327,13 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
   const tokenFile = `${dir}/${MIGRATE_DIR}/token-out`;
   await Deno.writeTextFile(tokenFile, args.token + "\n", { mode: 0o600 });
   try {
-    const argv = off ? ["send", "-offline", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile, "-api", `${dir}/api.sock`, ...disks.flatMap((d) => ["-disk", d])] : [
+    const argv = off
+      ? [
+        "send", "-offline", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile, "-api", `${dir}/api.sock`,
+        ...(canPrecopy ? ["-state", `${dir}/${PRECOPY_STATE}`] : []), ...(pre ? ["-precopy"] : []),
+        ...disks.flatMap((d) => ["-disk", d]),
+      ]
+      : [
       "send", "-to", args.address, "-fingerprint", args.fingerprint, "-token-file", tokenFile,
       "-api", `${dir}/api.sock`, "-ch-remote", chPaths(cfg.chVersion).remote, "-downtime-ms", String(args.downtimeMs),
       "-memory-bytes", String((cfg.memoryMb ?? 0) * 1024 * 1024),
@@ -1327,10 +1345,14 @@ async function migrateOut(ctx: Ctx, args: z.infer<typeof MigrateOutArgs>): Promi
     const r = ctx._runner ? await runner.run(MIGRATE_BIN, argv, { allowFailure: true, signal: ctx.signal }) : await streamed(ctx, MIGRATE_BIN, argv);
     const out = sendOutcome(r.stdout);
     if (r.code !== 0 || !out.done) {
-      throw new Error(`${off ? "move failed (the VM stays here, stopped)" : "migration failed (the VM keeps running here)"}: ${out.error ?? (r.stderr || r.stdout).trim().slice(-1500)}`);
+      throw new Error(`${pre ? "copying the disks failed (the VM keeps running here)" : off ? "move failed (the VM stays here, stopped)" : "migration failed (the VM keeps running here)"}: ${out.error ?? (r.stderr || r.stdout).trim().slice(-1500)}`);
+    }
+    if (pre) {
+      ctx.logger.info("{name}'s disks copied to {to} while it runs, in {s}s", { name: vmName(ctx), to: args.address, s: Math.round(Number(out.done.elapsedMs ?? 0) / 1000) });
+      return { ...emptyMigration("precopied"), address: args.address, result: out.done };
     }
     if (off) {
-      ctx.logger.info("{name}'s disks moved to {to} in {s}s", { name: vmName(ctx), to: args.address, s: Math.round(Number(out.done.pausedMs ?? 0) / 1000) });
+      ctx.logger.info("{name}'s disks moved to {to}: {s} s while stopped", { name: vmName(ctx), to: args.address, s: (Number(out.done.pausedMs ?? 0) / 1000).toFixed(1) });
       return { ...emptyMigration("sent"), address: args.address, result: out.done };
     }
     ctx.logger.info("{name} moved to {to}: paused {p} ms ({hold} ms of it for the disks)", {

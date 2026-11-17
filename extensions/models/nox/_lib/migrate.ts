@@ -42,6 +42,8 @@ export const MIGRATE_PORT_LAST = 7469;
 export const INCOMING_MARKER = ".migrate-incoming";
 /** Per-migration state (token, ready file) in the VM dir. */
 export const MIGRATE_DIR = ".migrate";
+/** A cold move's pre-copy state on the source (nox-migrate send -offline -state), beside MIGRATE_DIR: it outlives the pre-copy step. */
+export const PRECOPY_STATE = "migrate-precopy.state";
 
 /** What the source hands the target: enough to build the same VM there. */
 export const ExportSchema = z.object({
@@ -73,7 +75,7 @@ export function targetDiskPath(path: string, volumesDir: string): string {
 
 /** The migration record (resource `migration`). */
 export const MigrationSchema = z.object({
-  phase: z.enum(["exported", "incoming", "sent", "finished", "cleaned", "aborted"]),
+  phase: z.enum(["exported", "incoming", "precopied", "sent", "finished", "cleaned", "aborted"]),
   source: z.string().nullable(),
   target: z.string().nullable(),
   export: ExportSchema.nullable().describe("Set by migrateExport"),
@@ -167,11 +169,18 @@ export function progressText(v: Record<string, unknown>): string | null {
       return n("total") > 0
         ? `Memory: ${size(Math.min(n("bytes"), n("total")), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))} sent`
         : `Memory: ${size(n("bytes"))} sent`;
+    case "disk-stopped":
+      return `Stopped: last disk changes for ${base(v.disk)}, ${st.dataRecords ?? 0} blocks`;
+    case "disk-stopped-progress":
+      return `Stopped: checking ${base(v.disk)} for changes, ${size(n("done"), n("total")).replace(/ [GM]B$/, "")} of ${size(n("total"))}`;
     case "disk-final":
       return `Paused: last disk changes for ${base(v.disk)}, ${st.dataRecords ?? 0} blocks`;
     case "switched":
       return `Paused: ${String(v.ip ?? "its address")} now routes to the target`;
     case "done":
+      if (v.precopy) return `Disks copied while running, in ${(n("elapsedMs") / 1000).toFixed(1)} s`;
+      // A cold move never pauses (an older nox-migrate sends no offline flag; it moves no memory either).
+      if (v.offline || (v.memoryPasses === 0 && v.memoryBytes === 0)) return `Disks moved: ${(n("pausedMs") / 1000).toFixed(1)} s while stopped`;
       return `Moved: paused ${n("pausedMs")} ms (${n("holdMs")} ms of it for the disks)`;
     case "failed":
       return `Failed: ${String(v.error ?? "")}`;
