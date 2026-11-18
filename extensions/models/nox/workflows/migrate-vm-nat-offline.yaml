@@ -1,0 +1,337 @@
+id: 06f8992b-485c-41b8-9be9-b5032ff122ac
+name: migrate-vm-nat-offline
+description: >-
+  Move a VM on its host's local NAT network to another host while it's
+  stopped, for what can't move running: nested virtualization on, or hosts
+  whose CPUs differ. It gets a lease on the target's local network (made like
+  the source's if needed), with the same address when it's free there.
+  nox-migrate copies the disks while the VM still runs, then the source shuts
+  it down and sends only the blocks that changed since, and it boots on the
+  target; a new address is set by its nox-agent once it's up. On a failure
+  the target is undone and its lease given back; once it was stopped, the VM
+  starts again on the source. Not for VMs with durable volumes.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, from, to, natNetwork]
+  properties:
+    name: { type: string, description: VM name }
+    from: { type: string, description: Worker the VM is on }
+    to: { type: string, description: Worker to move it to }
+    natNetwork:
+      type: string
+      description: The local network's name, without the host (e.g. lan for lan-<host>)
+writes: true
+vaults: [nox-vm-keys]
+jobs:
+  - name: move
+    steps:
+      - name: export
+        description: On the source, record what the target needs to build the same VM
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateExport
+          inputs:
+            offline: true
+      - name: network
+        description: The target's local network, made like the source's when it has none (an existing one is used as it is)
+        dependsOn:
+          - step: export
+            condition: { type: succeeded }
+        guard: ${{ data.latest(inputs.natNetwork + "-" + inputs.to, "network") != null }}
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: ensure
+          globalArgs:
+            bridge: ${{ data.latest(inputs.natNetwork + "-" + inputs.from, "network").attributes.bridge }}
+            subnet: ${{ data.latest(inputs.natNetwork + "-" + inputs.from, "network").attributes.subnet }}
+      - name: lease
+        description: A lease there with the VM's MAC, and its address when it's free
+        dependsOn:
+          - step: network
+            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: allocate
+          inputs:
+            vm: ${{ inputs.name }}
+            preferIp: ${{ data.latest(inputs.name, "vm").attributes.nics[0].ip }}
+            mac: ${{ data.latest(inputs.name, "vm").attributes.nics[0].mac }}
+      - name: incoming
+        description: On the target, build the VM on its lease there (disks under its storage path) and wait for its disks
+        dependsOn:
+          - step: lease
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateIn
+          inputs:
+            offline: true
+            export: ${{ steps.export.outputs.export }}
+            worker: ${{ inputs.to }}
+            endpoint: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
+            nics:
+              - ${{ steps.lease.outputs }}
+      - name: precopy
+        description: On the source, copy the disks to the target while the VM still runs
+        dependsOn:
+          - step: incoming
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateOut
+          inputs:
+            offline: true
+            precopy: true
+            address: ${{ steps.incoming.outputs.address }}
+            fingerprint: ${{ steps.incoming.outputs.fingerprint }}
+            token: ${{ steps.incoming.outputs.token }}
+      - name: stop
+        description: On the source, shut the VM down (ACPI; synced, then stopped, if it doesn't power off)
+        dependsOn:
+          - step: precopy
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: stop
+          inputs:
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+      - name: send
+        description: On the source, send what changed on the stopped VM's disks since the pre-copy
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateOut
+          inputs:
+            offline: true
+            address: ${{ steps.incoming.outputs.address }}
+            fingerprint: ${{ steps.incoming.outputs.fingerprint }}
+            token: ${{ steps.incoming.outputs.token }}
+      - name: finish
+        description: On the target, boot the VM and make it this host's
+        dependsOn:
+          - step: send
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateFinish
+          inputs:
+            offline: true
+      - name: setip
+        description: When the address changed, the guest moves to the new one once it's up (nox-agent)
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateSetIp
+      - name: release
+        description: The VM's lease on the source's local network
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.from }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: cleanup
+        description: On the source, remove the VM's files and disks
+        dependsOn:
+          - step: finish
+            condition: { type: succeeded }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateCleanup
+          inputs:
+            to: ${{ inputs.to }}
+      - name: abort-incoming
+        description: "incoming failed: undo the target (the VM keeps running here)"
+        dependsOn:
+          - step: incoming
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: unlease-incoming
+        description: Give back the target's lease (the VM stays on the source)
+        dependsOn:
+          - step: abort-incoming
+            condition: { type: completed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: abort-precopy
+        description: "precopy failed: undo the target (the VM keeps running here)"
+        dependsOn:
+          - step: precopy
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: unlease-precopy
+        description: Give back the target's lease (the VM stays on the source)
+        dependsOn:
+          - step: abort-precopy
+            condition: { type: completed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: abort-stop
+        description: "stop failed: undo the target"
+        dependsOn:
+          - step: stop
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: unlease-stop
+        description: Give back the target's lease (the VM stays on the source)
+        dependsOn:
+          - step: abort-stop
+            condition: { type: completed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: restart-stop
+        description: "stop failed: start the VM again on the source"
+        dependsOn:
+          - step: abort-stop
+            condition: { type: completed }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+      - name: abort-send
+        description: "send failed: undo the target"
+        dependsOn:
+          - step: send
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: unlease-send
+        description: Give back the target's lease (the VM stays on the source)
+        dependsOn:
+          - step: abort-send
+            condition: { type: completed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: restart-send
+        description: "send failed: start the VM again on the source"
+        dependsOn:
+          - step: abort-send
+            condition: { type: completed }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+      - name: abort-finish
+        description: "finish failed: undo the target"
+        dependsOn:
+          - step: finish
+            condition: { type: failed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: migrateAbort
+      - name: unlease-finish
+        description: Give back the target's lease (the VM stays on the source)
+        dependsOn:
+          - step: abort-finish
+            condition: { type: completed }
+        target: ${{ inputs.to }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.natNetwork + "-" + inputs.to }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+      - name: restart-finish
+        description: "finish failed: start the VM again on the source"
+        dependsOn:
+          - step: abort-finish
+            condition: { type: completed }
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+version: 1

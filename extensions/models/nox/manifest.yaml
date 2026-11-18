@@ -61,6 +61,8 @@ workflows:
   - workflows/host-upgrade.yaml
   - workflows/migrate-vm.yaml
   - workflows/migrate-vm-nat.yaml
+  - workflows/migrate-vm-nat-offline.yaml
+  - workflows/migrate-vm-offline.yaml
   - workflows/nat-network-apply.yaml
   - workflows/network-resize.yaml
   - workflows/rename-vm.yaml

@@ -1041,7 +1041,8 @@ async function migrateExport(ctx: Ctx, offline = false): Promise<Migration> {
   const source = (await specWorker(dir)) ?? ctx.globalArgs.worker ?? Deno.hostname();
   const runner = ctx._runner ?? denoRunner;
   let guestCaps: string[] = [];
-  if (!offline && await pathExists(`${dir}/vsock.sock`)) {
+  // A cold move exports while the VM still runs, so it asks too (a new address there is set after it boots).
+  if (st === "running" && await pathExists(`${dir}/vsock.sock`)) {
     guestCaps = await agentRequest(`${dir}/vsock.sock`, { op: "hello" }, 5_000).then((h) => h.caps ?? []).catch(() => []);
   }
   const route = (await runner.run("ip", ["-4", "route", "get", "1.1.1.1"], { allowFailure: true })).stdout;
@@ -1106,7 +1107,6 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
     if (before[i] && before[i].mac !== n.mac) throw new Error(`NIC ${i}'s MAC would change (${before[i].mac} -> ${n.mac}); a running VM can't change it`);
     return old && n.ip && old !== n.ip ? [{ old, new: n.ip, prefix: n.prefix ?? 24, gateway: n.gateway ?? "" }] : [];
   });
-  if (moves.length && off) throw new Error(`${name} would get a new address here (${moves.map((m) => `${m.old} -> ${m.new}`).join(", ")}); moving it while stopped keeps addresses only`);
   if (moves.length && !exp.guestCaps.includes("setip")) {
     throw new Error(
       `${name} would get a new address here (${moves.map((m) => `${m.old} -> ${m.new}`).join(", ")}), but its nox-agent can't change it yet (the update applies at the guest's next reboot). Reboot it first, or move it to a host where its address is free.`,
@@ -1277,6 +1277,11 @@ async function migrateSetIp(ctx: Ctx): Promise<string[]> {
     moves = JSON.parse(await Deno.readTextFile(`${dir}/${MIGRATE_DIR}/moves.json`));
   } catch { /* none recorded: nothing changed */ }
   const done: string[] = [];
+  // After a cold move the guest has just booted here: wait for its nox-agent to answer first.
+  if (moves.length) {
+    const up = await waitFor(() => agentRequest(`${dir}/vsock.sock`, { op: "hello" }, 5_000).then(() => true, () => false), 180_000, ctx.signal);
+    if (!up) throw new Error(`moved, but its nox-agent didn't answer, so the guest is still on ${moves.map((m) => m.old).join(", ")} (its lease here is ${moves.map((m) => m.new).join(", ")})`);
+  }
   for (const m of moves) {
     const r = await agentSetIp(`${dir}/vsock.sock`, m);
     if (!r.ok) throw new Error(`moved, but the guest didn't take its new address ${m.new} (still ${m.old}): ${r.error ?? "no answer"}`);
@@ -1783,7 +1788,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.11.17.2",
+  version: "2026.11.18.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1925,6 +1930,11 @@ export const behavior = {
     {
       toVersion: "2026.11.17.2",
       description: "resize can turn nested virtualization on or off (nested); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.18.1",
+      description: "A VM on its host's local network can move while stopped (migrate-vm-nat-offline): a new address there is set by nox-agent once it boots; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
