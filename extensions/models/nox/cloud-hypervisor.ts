@@ -97,6 +97,7 @@ const GlobalArgsSchema = z.object({
   loginUser: z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/).nullish()
     .describe("The image's default user, which cloud-init gives the SSH keys (found by trying common names when unset)"),
   autostart: z.boolean().default(true).describe("Start the VM when the host boots"),
+  nested: z.boolean().default(false).describe("Nested virtualization: the guest gets vmx/svm and can run its own VMs with KVM (x86_64, on a host whose KVM has nested on)"),
   stopTimeoutSeconds: z.number().int().min(1).default(60).describe("Grace period for ACPI shutdown before a hard stop"),
   supervisor: SupervisorKind.default("systemd"),
   firmware: AbsPath.optional().describe("Override firmware (default: the host's selected build, see host.upgrade)"),
@@ -419,7 +420,7 @@ export async function buildPlan(
     "--firmware",
     firmware,
     "--cpus",
-    `boot=${g.vcpus}`,
+    `boot=${g.vcpus}${g.nested ? ",nested=on" : ""}`,
     "--memory",
     `size=${g.memoryMb}M`,
     "--disk",
@@ -639,6 +640,7 @@ async function applyConfig(ctx: Ctx, mintKey = false, quiet = false): Promise<{ 
         nics: plan.nics,
         chVersion: plan.chVersion,
         firmwareTag: plan.firmwareTag,
+        ...(g.nested ? { nested: true } : {}),
       },
       null,
       2,
@@ -1779,7 +1781,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.11.15.1",
+  version: "2026.11.17.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1911,6 +1913,11 @@ export const behavior = {
     {
       toVersion: "2026.11.15.1",
       description: "Keys are written through nox-agent (get/put, no login; repairs a guest whose console key was removed), over SSH only when the agent can't; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.17.1",
+      description: "nested argument (default off) turns on nested virtualization; VM data reports nested; existing VMs unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

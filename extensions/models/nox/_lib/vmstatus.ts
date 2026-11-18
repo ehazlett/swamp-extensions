@@ -23,6 +23,7 @@ export const VmSchema = z.object({
   pid: z.number().nullable(),
   supervisor: SupervisorHandleSchema,
   autostart: z.boolean(),
+  nested: z.boolean().optional().describe("Nested virtualization is on (the guest can run KVM)"),
   vcpus: z.number(),
   memoryMb: z.number(),
   vmDir: z.string(),
@@ -245,6 +246,7 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     nics: VmData["nics"];
     chVersion?: string | null;
     firmwareTag?: string | null;
+    nested?: boolean;
   } | null = null;
   try {
     cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`));
@@ -259,6 +261,7 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     pid: ps.pid ?? null,
     supervisor: h,
     autostart: ps.autostart,
+    nested: cfg?.nested === true,
     vcpus: cfg?.vcpus ?? o.vcpus,
     memoryMb: cfg?.memoryMb ?? o.memoryMb,
     vmDir: dir,

@@ -94,6 +94,7 @@ Deno.test("vm: launch plan wires disks, seed, NICs and taps", async () => {
     nics: [{ bridge: "nox0", mac: "02:aa:bb:cc:dd:ee", ip: "10.210.0.2", prefix: 24, gateway: "10.210.0.1" }],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd",
     dataDir: "/var/lib/nox",
@@ -348,6 +349,7 @@ Deno.test("vm: launch plan uses the host's selected build", async () => {
     nics: [],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd" as const,
     dataDir: "/var/lib/nox",
@@ -359,6 +361,11 @@ Deno.test("vm: launch plan uses the host's selected build", async () => {
   assert(a.hash !== b.hash, "a new build changes the config hash, so running VMs show restart required");
   const o = await buildPlan("a", { ...g, chBinary: "/usr/bin/cloud-hypervisor" }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
   assertEquals(o.chVersion, null);
+  // Nested virt adds nested=on to --cpus (and so changes the hash); off leaves the command as it was.
+  const n = await buildPlan("a", { ...g, nested: true }, "a-1", "x86_64", { ch: "v54.0", fw: DEFAULT_FW_TAG });
+  assertEquals(n.command[n.command.indexOf("--cpus") + 1], `boot=${g.vcpus},nested=on`);
+  assertEquals(b.command[b.command.indexOf("--cpus") + 1], `boot=${g.vcpus}`);
+  assert(n.hash !== b.hash);
 });
 
 Deno.test("vm: stop scripts press ACPI, flush disks, and stay out of the config hash", async () => {
@@ -369,6 +376,7 @@ Deno.test("vm: stop scripts press ACPI, flush disks, and stay out of the config 
     nics: [],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd" as const,
     dataDir: "/var/lib/nox",
@@ -390,6 +398,7 @@ Deno.test("vm: every VM gets a vsock device and the nox-agent install, without t
     nics: [],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd" as const,
     dataDir: "/var/lib/nox",
@@ -445,6 +454,7 @@ Deno.test("vm: the nox-agent install script's text isn't part of the config hash
     nics: [],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd" as const,
     dataDir: "/var/lib/nox",
@@ -464,6 +474,7 @@ Deno.test("vm: isolated NICs (e.g. on an overlay network) carry their MTU and is
     nics: [{ bridge: "rz-lab", mac: "02:00:00:00:00:01", ip: "10.250.0.11", prefix: 16, gateway: "10.250.0.1", mtu: 1420, isolated: true }],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd" as const,
     dataDir: "/var/lib/nox",
@@ -507,6 +518,7 @@ Deno.test("vm: units call nox-host with launch.json", async () => {
     nics: [{ bridge: "rz-x-8x0pr6c", mac: "02:00:00:00:00:01", ip: "10.251.0.2", prefix: 20, isolated: true }],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd" as const,
     dataDir: "/var/lib/nox",
@@ -599,6 +611,7 @@ Deno.test("vm: attached volumes are disks by their serial, outside the boot disk
     nics: [],
     cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
     autostart: true,
+    nested: false,
     stopTimeoutSeconds: 60,
     supervisor: "systemd" as const,
     dataDir: "/var/lib/nox",

@@ -95,6 +95,20 @@ export const REQUIRED_TOOLS = [
 const VM_TYPES = ["@ehazlett/vm/cloud-hypervisor"];
 
 /** The first CPU's model and feature flags, from /proc/cpuinfo's text (undefined without flags). */
+/**
+ * KVM's nested virtualization is on: the loaded kvm_intel or kvm_amd module's `nested` parameter
+ * is Y or 1. Only x86_64: cloud-hypervisor can't turn it on for a guest elsewhere. Read with cat,
+ * like /proc/cpuinfo (the worker may not let the extension read /sys).
+ */
+export async function nestedKvm(runner: Runner): Promise<boolean> {
+  if (Deno.build.arch !== "x86_64") return false;
+  for (const mod of ["kvm_intel", "kvm_amd"]) {
+    const r = await runner.run("cat", [`/sys/module/${mod}/parameters/nested`], { allowFailure: true });
+    if (r.code === 0 && /^(y|1)$/i.test(r.stdout.trim())) return true;
+  }
+  return false;
+}
+
 export function cpuInfo(text: string): { model: string; flags: string[] } | undefined {
   const first = text.split(/\n\s*\n/)[0];
   const field = (k: string) => new RegExp(`^${k}\\s*:\\s*(.*)$`, "m").exec(first)?.[1]?.trim();
@@ -128,6 +142,7 @@ const HostSchema = z.object({
   missingTools: z.array(z.string()),
   capabilities: z.object({
     kvm: z.boolean(),
+    nested: z.boolean().optional().describe("KVM has nested virtualization on (kvm_intel/kvm_amd's nested parameter), so its VMs can have it; x86_64 only"),
     cloudHypervisor: z.object({
       version: z.string().nullable(),
       binary: z.string(),
@@ -376,6 +391,7 @@ export async function collectHost(
     chVersion = r.code === 0 ? (r.stdout.trim().split(/\s+/).pop() ?? null) : null;
   }
   const kvm = await kvmPresent(runner);
+  const nested = kvm && await nestedKvm(runner);
   const firmware = fwPath !== "" && await pathExists(fwPath);
 
   const rootExists = await pathExists(L.root);
@@ -414,6 +430,7 @@ export async function collectHost(
     missingTools,
     capabilities: {
       kvm,
+      nested,
       migration: { version: migrateVersion },
       bootstrap: { version: bootstrapVersion },
       noxHost: { version: noxHostVersion, scriptUnits },
@@ -752,7 +769,7 @@ export async function unitsOnScripts(unitDir = "/etc/systemd/system"): Promise<s
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.11.17.1",
+  version: "2026.11.17.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -874,6 +891,11 @@ export const behavior = {
     {
       toVersion: "2026.11.17.1",
       description: "A VM part way through a migration (into or out of the host) isn't reported as an orphaned unit or dir; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.17.2",
+      description: "Host data reports nested KVM support (capabilities.nested); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

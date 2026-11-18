@@ -53,6 +53,10 @@ inputs:
       type: string
       default: ""
       description: Request a specific address (empty = next free)
+    nested:
+      type: boolean
+      default: false
+      description: Turn on nested virtualization (the host's KVM must have nested on)
     loginUser:
       type: string
       default: ""
@@ -199,6 +203,7 @@ jobs:
             loginUser: '${{ inputs.loginUser == "" ? null : inputs.loginUser }}'
             vcpus: ${{ inputs.vcpus }}
             memoryMb: ${{ inputs.memoryMb }}
+            nested: ${{ inputs.nested }}
             disks:
               - path: ${{ steps.volume.outputs.path }}
             nics:
