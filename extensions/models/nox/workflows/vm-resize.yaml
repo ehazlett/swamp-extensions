@@ -1,9 +1,10 @@
 id: 3841c0fd-f599-4dfe-8f25-4eed1698e8d1
 name: vm-resize
 description: >-
-  Change a VM's vCPUs, memory and/or root disk size, then restart it so the
-  change takes effect. 0 means "leave as is". Disks only grow; the guest grows
-  its root filesystem on the next boot.
+  Modify a VM: its vCPUs, memory, root disk size and/or nested virtualization,
+  then restart it so the change takes effect. 0 (or "" for nested) means
+  "leave as is". Disks only grow; the guest grows its root filesystem on the
+  next boot.
 tags:
   domain: vm
 inputs:
@@ -28,6 +29,11 @@ inputs:
       type: integer
       default: 0
       description: New root disk size in GiB, must not be smaller (0 = unchanged)
+    nested:
+      type: string
+      enum: ["", "on", "off"]
+      default: ""
+      description: Nested virtualization on or off ("" = unchanged); on needs a host whose KVM has nested on
     restart:
       type: boolean
       default: true
@@ -39,8 +45,8 @@ jobs:
   - name: resize
     steps:
       - name: vm-resize
-        description: Rewrite the VM config with the new vCPU/memory values
-        guard: ${{ inputs.vcpus == 0 && inputs.memoryMb == 0 }}
+        description: Rewrite the VM config with the new vCPU/memory/nested values
+        guard: ${{ inputs.vcpus == 0 && inputs.memoryMb == 0 && inputs.nested == "" }}
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -49,6 +55,7 @@ jobs:
           inputs:
             vcpus: '${{ inputs.vcpus == 0 ? null : inputs.vcpus }}'
             memoryMb: '${{ inputs.memoryMb == 0 ? null : inputs.memoryMb }}'
+            nested: ${{ inputs.nested }}
       - name: disk-grow
         description: Grow the root volume file
         dependsOn:
@@ -69,7 +76,7 @@ jobs:
           - step: disk-grow
             # A skipped step (nothing to change there) mustn't skip the rest.
             condition: { type: or, conditions: [{ type: completed }, { type: skipped }] }
-        guard: ${{ !inputs.restart || (inputs.vcpus == 0 && inputs.memoryMb == 0 && inputs.diskGb == 0) }}
+        guard: ${{ !inputs.restart || (inputs.vcpus == 0 && inputs.memoryMb == 0 && inputs.diskGb == 0 && inputs.nested == "") }}
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"

@@ -731,6 +731,7 @@ async function setPrefix(ctx: Ctx, args: z.infer<typeof SetPrefixArgs>): Promise
 const ResizeArgs = z.object({
   vcpus: z.number().int().min(1).max(254).nullish().describe("New vCPU count (omit to keep)"),
   memoryMb: z.number().int().min(256).nullish().describe("New memory in MiB (omit to keep)"),
+  nested: z.enum(["", "on", "off"]).nullish().describe('Turn nested virtualization "on" or "off" ("" or omit to keep); x86_64, on a host whose KVM has nested on'),
 });
 
 /** Merge resize args into the saved spec. Exported for tests. */
@@ -740,6 +741,7 @@ export function resizedSpec(spec: unknown, args: z.infer<typeof ResizeArgs>): Gl
     ...base,
     ...(args.vcpus != null ? { vcpus: args.vcpus } : {}),
     ...(args.memoryMb != null ? { memoryMb: args.memoryMb } : {}),
+    ...(args.nested ? { nested: args.nested === "on" } : {}),
   };
 }
 
@@ -1781,7 +1783,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.11.17.1",
+  version: "2026.11.17.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1920,6 +1922,11 @@ export const behavior = {
       description: "nested argument (default off) turns on nested virtualization; VM data reports nested; existing VMs unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.17.2",
+      description: "resize can turn nested virtualization on or off (nested); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -2003,15 +2010,17 @@ export const behavior = {
     },
     resize: {
       description:
-        "Change vCPUs and/or memory, keeping disks, NICs and cloud-init from the spec saved on the host. A running VM picks it up on `restart`. Note: `update` re-applies the definition's own arguments.",
+        "Change vCPUs, memory and/or nested virtualization, keeping disks, NICs and cloud-init from the spec saved on the host. A running VM picks it up on `restart`. Note: `update` re-applies the definition's own arguments.",
       arguments: ResizeArgs,
       execute: async (args: z.infer<typeof ResizeArgs>, ctx: Ctx) => {
         await requireHandle(ctx);
+        if (args.nested === "on" && Deno.build.arch !== "x86_64") throw new Error("nested virtualization is x86_64 only (cloud-hypervisor can't turn it on here)");
         const next = resizedSpec(await loadSpec(ctx), args);
-        ctx.logger.info("Resizing {name} to {vcpus} vCPU / {mem} MiB", {
+        ctx.logger.info("Modifying {name}: {vcpus} vCPU / {mem} MiB, nested virt {nested}", {
           name: vmName(ctx),
           vcpus: next.vcpus,
           mem: next.memoryMb,
+          nested: next.nested ? "on" : "off",
         });
         return await write(ctx, (await applyConfig({ ...ctx, globalArgs: next })).data);
       },

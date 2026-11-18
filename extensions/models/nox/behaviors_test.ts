@@ -148,6 +148,10 @@ Deno.test("vm: resize keeps disks, NICs and cloud-init from the saved spec", () 
   assertEquals(r.cloudInit.sshAuthorizedKeys, ["ssh-ed25519 AAAA test"]);
   assertEquals(r.worker, "hv-1");
   assertEquals(resizedSpec(spec, { memoryMb: 4096, vcpus: null }).vcpus, 2);
+  // Nested virt: set when given, kept when omitted.
+  assertEquals(resizedSpec(spec, { nested: "on" }).nested, true);
+  assertEquals(resizedSpec({ ...spec, nested: true }, { vcpus: 4, nested: "" }).nested, true);
+  assertEquals(resizedSpec({ ...spec, nested: true }, { nested: "off" }).nested, false);
   assertThrows(() => resizedSpec({ ...spec, vcpus: 0 }, {}));
 });
 
