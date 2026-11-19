@@ -23,10 +23,27 @@ import {
   renderPlist,
   resolveDomain,
 } from "./_lib/launchd.ts";
+import {
+  Env,
+  type ExecResult,
+  runInGuest,
+  runSteps,
+  Shell,
+  type Step,
+  type StepResult,
+  StepsSchema,
+  tail,
+  waitForAgent,
+  withEnv,
+} from "./_lib/guest.ts";
 import { setArgs, Tart, type TartSettings, type TartVm } from "./_lib/tart.ts";
 
 /** Schema identifier of a VM record. */
 export const VM_SCHEMA = "ehazlett.tart.vm/v1" as const;
+/** Schema identifier of one guest command's record. */
+export const EXEC_SCHEMA = "ehazlett.tart.exec/v1" as const;
+/** Schema identifier of a bootstrap run's record. */
+export const BOOTSTRAP_SCHEMA = "ehazlett.tart.bootstrap/v1" as const;
 
 const AbsPath = z.string().regex(/^\/[^\0]*$/, "an absolute path");
 
@@ -40,11 +57,13 @@ const VmState = z.enum(["absent", "stopped", "running", "suspended"]);
 
 const Action = z.enum([
   "create",
+  "update",
   "start",
   "stop",
   "restart",
   "suspend",
   "sync",
+  "ip",
   "delete",
 ]);
 
@@ -61,6 +80,9 @@ export const VmSchema = z.object({
   memoryMb: z.number().int().nullable(),
   diskGb: z.number().int().nullable(),
   display: z.string().nullable(),
+  ip: z.string().nullable().describe(
+    "The guest's address while it runs and has one",
+  ),
   tartHome: z.string().nullable().describe(
     "TART_HOME; null for Tart's default",
   ),
@@ -85,6 +107,50 @@ export const VmSchema = z.object({
 
 /** One VM record. */
 export type VmRecord = z.infer<typeof VmSchema>;
+
+/** One command run in the guest. */
+export const ExecSchema = z.object({
+  schema: z.literal(EXEC_SCHEMA),
+  vm: z.string(),
+  hostname: z.string(),
+  command: z.array(z.string()).describe("argv, without its environment"),
+  envNames: z.array(z.string()).describe(
+    "Names of the variables it was given; values are not recorded",
+  ),
+  exitCode: z.number().int().nullable().describe("null when it timed out"),
+  timedOut: z.boolean().describe(
+    "Whether it outlived its timeout; it may still run in the guest",
+  ),
+  stdout: z.string().describe("The last 16 KiB"),
+  stderr: z.string().describe("The last 16 KiB"),
+  durationMs: z.number().int(),
+  at: z.string().datetime(),
+});
+
+/** One exec record. */
+export type ExecRecord = z.infer<typeof ExecSchema>;
+
+const StepStatus = z.enum(["ran", "skipped", "failed", "timedOut", "notRun"]);
+
+/** One bootstrap run. */
+export const BootstrapSchema = z.object({
+  schema: z.literal(BOOTSTRAP_SCHEMA),
+  vm: z.string(),
+  hostname: z.string(),
+  ok: z.boolean().describe("Every step ran or was skipped"),
+  steps: z.array(z.object({
+    name: z.string(),
+    status: StepStatus,
+    exitCode: z.number().int().nullable(),
+    durationMs: z.number().int(),
+    stdout: z.string().describe("The last 16 KiB"),
+    stderr: z.string().describe("The last 16 KiB"),
+  })),
+  at: z.string().datetime(),
+});
+
+/** One bootstrap record. */
+export type BootstrapRecord = z.infer<typeof BootstrapSchema>;
 
 /** The VM's specification. */
 export const GlobalArgsSchema = z.object({
@@ -137,6 +203,16 @@ export const GlobalArgsSchema = z.object({
     .describe("Upper bound on a clone, which may pull tens of GB"),
   startTimeoutMs: z.number().int().min(5000).max(900_000).default(120_000)
     .describe("How long a started VM has to report running"),
+  agentTimeoutMs: z.number().int().min(5000).max(1_800_000).default(300_000)
+    .describe(
+      "How long exec and bootstrap wait for the guest agent to answer after boot",
+    ),
+  ipResolver: z.enum(["dhcp", "arp", "agent"]).default("dhcp").describe(
+    "How tart ip finds the guest's address: dhcp for Tart's NAT network, agent for any",
+  ),
+  bootstrap: StepsSchema.default([]).describe(
+    "Steps the bootstrap method runs in the guest, in order",
+  ),
 });
 
 /** The VM's specification, parsed. */
@@ -335,8 +411,16 @@ async function record(
   action: z.infer<typeof Action>,
   vm: TartVm | null,
   changed: boolean,
+  ip?: string | null,
 ): Promise<{ dataHandles: { name: string }[] }> {
   const job = await s.launchd.print(s.label);
+  // A quick look, not a wait: a VM that has just started may have no
+  // address yet, and the ip method is there to wait for one.
+  const addr = ip !== undefined
+    ? ip
+    : vm?.state === "running"
+    ? await s.tart.ip(s.vm, 0, s.g.ipResolver)
+    : null;
   let plist: string | null = null;
   for (const p of plists(s)) if ((await s.host.kind(p)) === "file") plist = p;
   const data = VmSchema.parse({
@@ -351,6 +435,7 @@ async function record(
     memoryMb: vm?.memoryMb ?? null,
     diskGb: vm?.diskGb ?? null,
     display: vm?.display ?? null,
+    ip: vm?.state === "running" ? addr : null,
     tartHome: s.g.tartHome ?? null,
     tartVersion: s.version,
     autostart: s.g.autostart,
@@ -421,14 +506,97 @@ async function startVm(s: Session): Promise<TartVm> {
   );
 }
 
-/** Shut a running VM down and wait for Tart to report it stopped. */
+/** What a macOS guest's agent is asked to run to shut it down. */
+export const DARWIN_SHUTDOWN = ["sudo", "-n", "/sbin/shutdown", "-h", "now"];
+
+/**
+ * Tell a macOS guest to shut down through its agent. Best effort: with no
+ * agent or no password-less sudo it does nothing, and the power button and
+ * then force follow. On success tart exec usually fails, as the guest goes
+ * away under it. Returns whether sudo refused, warning the first time.
+ */
+async function shutdownByAgent(
+  s: Session,
+  warned: boolean,
+): Promise<boolean> {
+  const r = await runInGuest(s.host, s.tart, s.vm, DARWIN_SHUTDOWN, 15_000);
+  if (r.exitCode !== 0 && /sudo:|password/i.test(r.stderr)) {
+    if (!warned) {
+      s.log.warning(
+        "VM {vm}'s agent user cannot shut it down without a password; asking through its power button instead",
+        { vm: s.vm },
+      );
+    }
+    return true;
+  }
+  return false;
+}
+
+/** How often a guest that has not gone down is asked again. */
+const ASK_AGAIN_MS = 5000;
+
+/** Signal `tart run` takes as "ask the guest to shut down". */
+export const GRACEFUL_STOP_SIGNAL = "SIGUSR2";
+
+/**
+ * Shut a running VM down and wait for Tart to report it stopped.
+ *
+ * `tart stop` stops the VM at once, as pulling the plug would, so the guest
+ * is first asked to shut itself down: `tart run` passes SIGUSR2 on to it as a
+ * press of its power button. Linux guests shut down on that; macOS asks the
+ * logged-in user what to do, so a macOS guest is also told to shut down
+ * through its agent. Only a guest that is still up after stopTimeoutSeconds
+ * is forced off.
+ */
 async function stopVm(s: Session): Promise<TartVm> {
-  await s.tart.stop(s.vm, s.g.stopTimeoutSeconds);
-  let vm: TartVm | null = null;
-  await until(s.host, 30_000, POLL_MS, async () => {
+  let vm: TartVm | null = await read(s);
+  const down = () => async () => {
     vm = await read(s);
     return vm === null || vm.state !== "running";
-  });
+  };
+  const job = await s.launchd.print(s.label);
+  const supervised = job.loaded && job.pid !== null;
+  const darwin = vm?.os === "darwin";
+  if (!supervised) {
+    s.log.warning(
+      "VM {vm} is not running under its launchd job {label}, so its power button cannot be pressed",
+      { vm: s.vm, label: s.label },
+    );
+  }
+  // A guest still booting misses a request, so it is asked again until it
+  // goes down.
+  let warned = false;
+  const ask = async () => {
+    if (darwin) warned = await shutdownByAgent(s, warned) || warned;
+    if (supervised) await s.launchd.kill(GRACEFUL_STOP_SIGNAL, s.label);
+  };
+  let off = false;
+  if (supervised || darwin) {
+    let next = 0;
+    off = await until(
+      s.host,
+      s.g.stopTimeoutSeconds * 1000,
+      POLL_MS,
+      async () => {
+        if (await down()()) return true;
+        if (s.host.now().getTime() >= next) {
+          await ask();
+          next = s.host.now().getTime() + ASK_AGAIN_MS;
+        }
+        return false;
+      },
+    );
+  }
+  if (!off) {
+    s.log.warning(
+      "VM {vm} did not shut down within {timeout}s; forcing it off",
+      { vm: s.vm, timeout: s.g.stopTimeoutSeconds },
+    );
+  }
+  if (!off && (await read(s))?.state === "running") {
+    await s.tart.stop(s.vm, 5);
+    await until(s.host, 30_000, POLL_MS, down());
+  }
   await unload(s, true);
   const now = vm as TartVm | null;
   if (now === null) throw new Error(`VM ${s.vm} disappeared while stopping`);
@@ -439,6 +607,16 @@ async function stopVm(s: Session): Promise<TartVm> {
 }
 
 type Seam = { _host?: TartHost };
+
+/** Read the VM and refuse unless it is running. */
+async function running(s: Session): Promise<TartVm> {
+  const vm = await read(s);
+  if (vm === null) throw missingVm(s);
+  if (vm.state !== "running") {
+    throw new Error(`VM ${s.vm} is ${vm.state}; start it first`);
+  }
+  return vm;
+}
 const Confirm = z.object({
   confirm: z.boolean().default(false).describe(
     "Must be true: this interrupts or destroys the VM",
@@ -479,6 +657,165 @@ async function create(ctx: Context, host: TartHost) {
     }
   }
   return await record(s, ctx, "create", vm, changed);
+}
+
+async function update(ctx: Context, host: TartHost) {
+  const s = await open(ctx, host);
+  let vm = await read(s);
+  if (vm === null) throw missingVm(s);
+  const args = setArgs(vm, settings(s.g));
+  if (args.length === 0) {
+    s.log.info("VM {vm} already matches its arguments; nothing to do", {
+      vm: s.vm,
+    });
+    return await record(s, ctx, "update", vm, false);
+  }
+  if (s.g.diskGb !== undefined && s.g.diskGb < vm.diskGb) {
+    throw new Error(
+      `VM ${s.vm}'s disk is ${vm.diskGb} GB; a disk can only grow, not shrink to ${s.g.diskGb} GB`,
+    );
+  }
+  if (vm.state !== "stopped") {
+    throw new Error(
+      `VM ${s.vm} is ${vm.state}; stop it first to apply ${args.join(" ")}`,
+    );
+  }
+  s.log.info("Updating {vm}: {args}", { vm: s.vm, args: args.join(" ") });
+  await s.tart.set(s.vm, args);
+  vm = await s.tart.get(s.vm);
+  return await record(s, ctx, "update", vm, true);
+}
+
+async function ip(ctx: Context, host: TartHost, waitSeconds: number) {
+  const s = await open(ctx, host);
+  const vm = await running(s);
+  const addr = await s.tart.ip(s.vm, waitSeconds, s.g.ipResolver);
+  if (addr === null) {
+    throw new Error(
+      `VM ${s.vm} has no IP address after ${waitSeconds}s (resolver ${s.g.ipResolver}); a guest on a bridged network needs ipResolver arp or agent`,
+    );
+  }
+  s.log.info("VM {vm} is at {ip}", { vm: s.vm, ip: addr });
+  return await record(s, ctx, "ip", vm, false, addr);
+}
+
+const ExecArgs = z.object({
+  command: z.array(z.string()).min(1).optional().describe(
+    "argv to run, without a shell; give this or script",
+  ),
+  script: z.string().min(1).optional().describe(
+    "Script to run with `shell -c`; give this or command",
+  ),
+  env: Env.describe(
+    "Environment for the command; names are recorded, values are not",
+  ),
+  shell: Shell.describe("The shell a script runs with"),
+  timeoutSeconds: z.number().int().min(1).max(86_400).default(600),
+  allowFailure: z.boolean().default(false).describe(
+    "Record a non-zero exit instead of failing the method",
+  ),
+});
+type ExecArgsT = z.infer<typeof ExecArgs> & Seam;
+
+async function exec(ctx: Context, host: TartHost, a: ExecArgsT) {
+  if ((a.command === undefined) === (a.script === undefined)) {
+    throw new Error("exec takes exactly one of command or script");
+  }
+  const argv = a.command ?? [a.shell, "-c", a.script!];
+  const s = await open(ctx, host);
+  await running(s);
+  await waitForAgent(s.host, s.tart, s.vm, s.g.agentTimeoutMs);
+  s.log.info("Running in {vm}: {command}", {
+    vm: s.vm,
+    command: argv.join(" "),
+  });
+  const r: ExecResult = await runInGuest(
+    s.host,
+    s.tart,
+    s.vm,
+    withEnv(argv, a.env),
+    a.timeoutSeconds * 1000,
+  );
+  const data = ExecSchema.parse({
+    schema: EXEC_SCHEMA,
+    vm: s.vm,
+    hostname: s.node,
+    command: argv,
+    envNames: Object.keys(a.env).sort(),
+    exitCode: r.exitCode,
+    timedOut: r.timedOut,
+    stdout: tail(r.stdout),
+    stderr: tail(r.stderr),
+    durationMs: r.durationMs,
+    at: s.host.now().toISOString(),
+  });
+  const handle = await ctx.writeResource("exec", "exec", data);
+  if (r.timedOut) {
+    throw new Error(
+      `${
+        argv.join(" ")
+      } did not finish in ${a.timeoutSeconds}s; it may still be running in VM ${s.vm}`,
+    );
+  }
+  if (r.exitCode !== 0 && !a.allowFailure) {
+    throw new Error(
+      `${argv.join(" ")} exited ${r.exitCode} in VM ${s.vm}${
+        r.exitCode === 125 ? " (125: tart exec could not start it)" : ""
+      }: ${tail(r.stderr.trim() || r.stdout.trim(), 2000)}`,
+    );
+  }
+  return { dataHandles: [handle] };
+}
+
+const BootstrapArgs = z.object({
+  steps: StepsSchema.optional().describe(
+    "Steps to run instead of the behavior's bootstrap argument",
+  ),
+});
+type BootstrapArgsT = z.infer<typeof BootstrapArgs> & Seam;
+
+async function bootstrap(ctx: Context, host: TartHost, a: BootstrapArgsT) {
+  const steps: Step[] = a.steps ?? ctx.globalArgs.bootstrap;
+  const s = await open(ctx, host);
+  await running(s);
+  let results: StepResult[] = [];
+  if (steps.length === 0) {
+    s.log.info("VM {vm} has no bootstrap steps; nothing to do", { vm: s.vm });
+  } else {
+    await waitForAgent(s.host, s.tart, s.vm, s.g.agentTimeoutMs);
+    results = await runSteps(s.host, s.tart, s.vm, steps, (st, r) => {
+      const level = r.status === "ran" || r.status === "skipped"
+        ? "info"
+        : "warning";
+      s.log[level]("Step {step}: {status} ({ms}ms)", {
+        step: st.name,
+        status: r.status,
+        ms: r.durationMs,
+      });
+    });
+  }
+  const bad = results.find((r) =>
+    r.status === "failed" || r.status === "timedOut"
+  );
+  const data = BootstrapSchema.parse({
+    schema: BOOTSTRAP_SCHEMA,
+    vm: s.vm,
+    hostname: s.node,
+    ok: bad === undefined,
+    steps: results,
+    at: s.host.now().toISOString(),
+  });
+  const handle = await ctx.writeResource("bootstrap", "bootstrap", data);
+  if (bad !== undefined) {
+    throw new Error(
+      bad.status === "timedOut"
+        ? `bootstrap step "${bad.name}" did not finish in time; it may still be running in VM ${s.vm}`
+        : `bootstrap step "${bad.name}" exited ${bad.exitCode} in VM ${s.vm}: ${
+          tail(bad.stderr.trim() || bad.stdout.trim(), 2000)
+        }`,
+    );
+  }
+  return { dataHandles: [handle] };
 }
 
 async function start(ctx: Context, host: TartHost) {
@@ -600,13 +937,27 @@ const none = z.object({});
 /** The `@ehazlett/tart/vm` behavior. */
 export const model = {
   type: "@ehazlett/tart/vm",
-  version: "2026.11.19.1",
+  version: "2026.11.19.2",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
       description:
         "The VM's state and launchd job after the last method (ehazlett.tart.vm/v1)",
       schema: VmSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    exec: {
+      description:
+        "The last command run in the guest: its exit code and output (ehazlett.tart.exec/v1)",
+      schema: ExecSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    bootstrap: {
+      description:
+        "The last bootstrap run: what became of each step (ehazlett.tart.bootstrap/v1)",
+      schema: BootstrapSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
@@ -617,6 +968,12 @@ export const model = {
         "Clone the VM from its image (pulling it if needed) and apply cpu, memory, disk, and display; does not start it. Does nothing if it exists",
       arguments: none,
       execute: (a: Seam, ctx: Context) => create(ctx, a._host ?? liveHost()),
+    },
+    update: {
+      description:
+        "Apply changed cpu, memory, disk, and display to the stopped VM; a disk can only grow",
+      arguments: none,
+      execute: (a: Seam, ctx: Context) => update(ctx, a._host ?? liveHost()),
     },
     start: {
       description: "Start the VM under its launchd job and wait until it runs",
@@ -649,6 +1006,29 @@ export const model = {
         requireConfirm("suspend", ctx.definition.name, a.confirm);
         return await suspend(ctx, a._host ?? liveHost());
       },
+    },
+    ip: {
+      description:
+        "Wait for the running VM's IP address and record it with the VM",
+      arguments: z.object({
+        waitSeconds: z.number().int().min(0).max(900).default(120),
+      }),
+      execute: (a: { waitSeconds: number } & Seam, ctx: Context) =>
+        ip(ctx, a._host ?? liveHost(), a.waitSeconds),
+    },
+    exec: {
+      description:
+        "Run one command or script in the running VM through the Tart Guest Agent and record its exit code and output",
+      arguments: ExecArgs,
+      execute: (a: ExecArgsT, ctx: Context) =>
+        exec(ctx, a._host ?? liveHost(), a),
+    },
+    bootstrap: {
+      description:
+        "Run the bootstrap steps in the running VM in order, skipping those whose unless check passes, stopping at the first failure",
+      arguments: BootstrapArgs,
+      execute: (a: BootstrapArgsT, ctx: Context) =>
+        bootstrap(ctx, a._host ?? liveHost(), a),
     },
     sync: {
       description:

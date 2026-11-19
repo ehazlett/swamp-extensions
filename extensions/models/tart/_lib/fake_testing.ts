@@ -4,7 +4,7 @@
  *
  * @module
  */
-import type { CommandResult } from "../../_lib/command.ts";
+import { type CommandResult, CommandTimeout } from "../../_lib/command.ts";
 import type { TartHost } from "./host.ts";
 
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
@@ -46,6 +46,17 @@ export type FakeOptions = {
   noTart?: boolean;
   /** Images `tart clone` can pull, with the VM each makes. */
   images?: Record<string, FakeVm>;
+  /** The guest ignores a shutdown request (SIGUSR2 to tart run). */
+  ignoresShutdown?: boolean;
+  /** The guest's address; none when null. */
+  ip?: string | null;
+  /** The guest has no agent: tart exec cannot reach it. */
+  noAgent?: boolean;
+  /**
+   * What the guest does with a command: its result, or "hang" to outlive any
+   * timeout. Unset, every command succeeds with no output.
+   */
+  guest?: (argv: string[]) => CommandResult | "hang";
 };
 
 export const UID = 501;
@@ -68,6 +79,8 @@ export function fakeMac(opts: FakeOptions = {}) {
   const files = new Map<string, string>();
   const dirs = new Set<string>([HOME]);
   const calls: string[] = [];
+  /** Commands run in guests, as argv, with the VM's name first. */
+  const guestCalls: string[][] = [];
   const env: Record<string, string>[] = [];
   const images = opts.images ??
     { "ghcr.io/cirruslabs/macos-sequoia-base:latest": MACOS };
@@ -178,6 +191,13 @@ export function fakeMac(opts: FakeOptions = {}) {
         vm.state = "suspended";
         exited(name);
         return ok();
+      case "ip": {
+        if (!vm || vm.state !== "running") {
+          return fail(1, `VM "${name}" is not running`);
+        }
+        const ip = opts.ip === undefined ? "192.168.64.3" : opts.ip;
+        return ip === null ? fail(1, "no IP address found") : ok(`${ip}\n`);
+      }
       case "delete":
         if (!vm) return fail(1, `the specified VM "${name}" does not exist`);
         if (vm.state === "running") return fail(1, `VM "${name}" is running`);
@@ -233,6 +253,19 @@ export function fakeMac(opts: FakeOptions = {}) {
         if (/<key>RunAtLoad<\/key>\s*<true\/>/.test(text)) spawn(l, job);
         return ok();
       }
+      case "kill": {
+        // launchctl kill <signal> <domain>/<label>
+        const j = jobs.get(args[2].replace(/^(gui|user)\/\d+\//, ""));
+        if (!j || !j.pid) return fail(3, "No such process");
+        const name = labelVm(args[2].replace(/^(gui|user)\/\d+\//, ""));
+        const v = vms.get(name);
+        if (args[1] === "SIGUSR2" && v && !opts.ignoresShutdown) {
+          // The guest shuts itself down and tart run exits cleanly.
+          v.state = "stopped";
+          exited(name);
+        }
+        return ok();
+      }
       case "bootout": {
         const j = jobs.get(label);
         if (!j) return fail(3, "Boot-out failed: 3: No such process");
@@ -255,6 +288,38 @@ export function fakeMac(opts: FakeOptions = {}) {
       calls.push([cmd, ...args].join(" "));
       if (cmd === TART) {
         env.push(o?.env ?? {});
+        if (args[0] === "exec") {
+          const [, name, ...argv] = args;
+          const v = vms.get(name);
+          if (!v || v.state !== "running") {
+            return Promise.resolve(fail(1, `VM "${name}" is not running`));
+          }
+          if (opts.noAgent) {
+            return Promise.resolve(
+              fail(1, "Failed to connect to the guest agent"),
+            );
+          }
+          guestCalls.push([name, ...argv]);
+          if (argv.join(" ") === "sudo -n /sbin/shutdown -h now") {
+            if (opts.ignoresShutdown) {
+              return Promise.resolve(fail(1, "sudo: a password is required"));
+            }
+            // The guest goes away under tart exec.
+            v.state = "stopped";
+            exited(name);
+            return Promise.resolve(
+              fail(1, "Error: unavailable (14): Transport became inactive"),
+            );
+          }
+          const r = opts.guest?.(argv) ?? ok();
+          if (r === "hang") {
+            clock += _t;
+            return Promise.reject(
+              new CommandTimeout(`tart exec timed out after ${_t}ms`, false),
+            );
+          }
+          return Promise.resolve(r);
+        }
         return Promise.resolve(tart(args));
       }
       if (cmd === "/bin/launchctl") return Promise.resolve(launchctl(args));
@@ -278,5 +343,5 @@ export function fakeMac(opts: FakeOptions = {}) {
     now: () => new Date(clock),
     sleep: (ms) => Promise.resolve(void (clock += ms)),
   };
-  return { host, vms, jobs, files, dirs, calls, env };
+  return { host, vms, jobs, files, dirs, calls, env, guestCalls };
 }

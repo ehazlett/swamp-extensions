@@ -7,6 +7,10 @@ import {
 } from "jsr:@std/assert@1.0.19";
 import { fakeMac, type FakeOptions, HOME, MACOS } from "./_lib/fake_testing.ts";
 import {
+  type BootstrapRecord,
+  BootstrapSchema,
+  type ExecRecord,
+  ExecSchema,
   type GlobalArgs,
   logPath,
   model,
@@ -23,9 +27,13 @@ const LABEL = "com.ehazlett.tart.dev";
 /** A context for the behavior `dev` that keeps what it writes. */
 function ctx(args: Record<string, unknown> = {}, name = "dev") {
   const written: VmRecord[] = [];
+  const execs: ExecRecord[] = [];
+  const boots: BootstrapRecord[] = [];
   const warnings: string[] = [];
   return {
     written,
+    execs,
+    boots,
     warnings,
     last: () => written.at(-1)!,
     context: {
@@ -40,7 +48,9 @@ function ctx(args: Record<string, unknown> = {}, name = "dev") {
         inst: string,
         data: Record<string, unknown>,
       ) => {
-        written.push(VmSchema.parse(data));
+        if (_spec === "exec") execs.push(ExecSchema.parse(data));
+        else if (_spec === "bootstrap") boots.push(BootstrapSchema.parse(data));
+        else written.push(VmSchema.parse(data));
         return Promise.resolve({ name: inst });
       },
     },
@@ -224,12 +234,15 @@ for (const m of ["stop", "restart", "suspend", "delete"] as const) {
   });
 }
 
-Deno.test("stop shuts the guest down and unloads its job", async () => {
+Deno.test("stop asks the guest to shut down and unloads its job", async () => {
   const { mac } = await created();
   await exec("start", {}, mac, ctx({ stopTimeoutSeconds: 30 }));
   const c = ctx({ stopTimeoutSeconds: 30 });
   await exec("stop", { confirm: true }, mac, c);
-  assert(mac.calls.includes("/opt/homebrew/bin/tart stop dev --timeout 30"));
+  assert(mac.calls.includes(`/bin/launchctl kill SIGUSR2 gui/501/${LABEL}`));
+  // tart stop pulls the plug; a guest that shuts down needs no forcing.
+  assert(!mac.calls.some((x) => x.includes("tart stop")));
+  assertEquals(c.warnings, []);
   assertEquals([c.last().state, c.last().changed, c.last().supervisor.loaded], [
     "stopped",
     true,
@@ -377,4 +390,303 @@ Deno.test("runArgs follows graphics and suspendable", () => {
 Deno.test("records carry an ISO timestamp", async () => {
   const { c } = await created();
   assertMatch(c.last().at, /^\d{4}-\d\d-\d\dT/);
+});
+
+Deno.test("stop forces off a guest that ignores the shutdown request", async () => {
+  const { mac } = await created({ ignoresShutdown: true });
+  await exec("start", {}, mac, ctx());
+  const c = ctx({ stopTimeoutSeconds: 20 });
+  const t0 = mac.host.now().getTime();
+  await exec("stop", { confirm: true }, mac, c);
+  assert(mac.host.now().getTime() - t0 >= 20_000);
+  assert(mac.calls.includes("/opt/homebrew/bin/tart stop dev --timeout 5"));
+  assertEquals(c.last().state, "stopped");
+  assert(c.warnings.some((w) => /forcing it off/.test(w)));
+  assert(c.warnings.some((w) => /without a password/.test(w)));
+});
+
+Deno.test("update applies changed settings to a stopped VM", async () => {
+  const { mac } = await created();
+  const c = ctx({ cpu: 8, memoryMb: 16384, diskGb: 80 });
+  await exec("update", {}, mac, c);
+  assertEquals(
+    [c.last().cpu, c.last().memoryMb, c.last().diskGb, c.last().changed],
+    [8, 16384, 80, true],
+  );
+  const again = ctx({ cpu: 8, memoryMb: 16384, diskGb: 80 });
+  await exec("update", {}, mac, again);
+  assertEquals(again.last().changed, false);
+});
+
+Deno.test("update refuses a running VM and a shrinking disk", async () => {
+  const { mac } = await created();
+  await exec("start", {}, mac, ctx());
+  await assertRejects(
+    () => exec("update", {}, mac, ctx({ cpu: 8 })),
+    Error,
+    "stop it first to apply --cpu 8",
+  );
+  await assertRejects(
+    () => exec("update", {}, mac, ctx({ diskGb: 20 })),
+    Error,
+    "can only grow",
+  );
+  assertEquals(mac.vms.get("dev")!.cpu, MACOS.cpu);
+});
+
+Deno.test("ip waits for and records the guest's address", async () => {
+  const { mac } = await created();
+  await exec("start", {}, mac, ctx());
+  const c = ctx({ ipResolver: "agent" });
+  await exec("ip", { waitSeconds: 30 }, mac, c);
+  assertEquals([c.last().action, c.last().ip], ["ip", "192.168.64.3"]);
+  assert(
+    mac.calls.includes(
+      "/opt/homebrew/bin/tart ip dev --wait 30 --resolver agent",
+    ),
+  );
+});
+
+Deno.test("records of a running VM carry its address, stopped ones none", async () => {
+  const { mac } = await created();
+  const c = ctx();
+  await exec("start", {}, mac, c);
+  assertEquals(c.last().ip, "192.168.64.3");
+  await exec("stop", { confirm: true }, mac, c);
+  assertEquals(c.last().ip, null);
+});
+
+Deno.test("ip fails when the guest has no address, or is stopped", async () => {
+  const { mac } = await created({ ip: null });
+  await assertRejects(() => exec("ip", {}, mac, ctx()), Error, "start it");
+  await exec("start", {}, mac, ctx());
+  await assertRejects(
+    () => exec("ip", { waitSeconds: 1 }, mac, ctx()),
+    Error,
+    "no IP address after 1s",
+  );
+});
+
+const said = (stdout: string, code = 0, stderr = "") => ({
+  code,
+  stdout,
+  stderr,
+});
+
+Deno.test("exec runs a command with its environment and records it", async () => {
+  const { mac } = await created({
+    guest: (argv) => argv.at(-1) === "uname" ? said("Darwin\n") : said(""),
+  });
+  await exec("start", {}, mac, ctx());
+  const c = ctx();
+  await exec("exec", { command: ["uname"], env: { B: "2", A: "1" } }, mac, c);
+  assertEquals(mac.guestCalls.at(-1), [
+    "dev",
+    "/usr/bin/env",
+    "A=1",
+    "B=2",
+    "uname",
+  ]);
+  const r = c.execs[0];
+  assertEquals([r.command, r.envNames, r.exitCode, r.stdout], [
+    ["uname"],
+    ["A", "B"],
+    0,
+    "Darwin\n",
+  ]);
+  // Values may be secrets; only their names are kept.
+  assert(!JSON.stringify(r).includes("A=1"));
+});
+
+Deno.test("exec runs a script with the shell", async () => {
+  const { mac } = await created();
+  await exec("start", {}, mac, ctx());
+  await exec("exec", { script: "echo hi", shell: "/bin/bash" }, mac, ctx());
+  assertEquals(mac.guestCalls.at(-1), ["dev", "/bin/bash", "-c", "echo hi"]);
+});
+
+Deno.test("exec fails on a non-zero exit unless allowed, recording it either way", async () => {
+  const { mac } = await created({
+    guest: (argv) => argv[0] === "true" ? said("") : said("", 3, "nope\n"),
+  });
+  await exec("start", {}, mac, ctx());
+  const c = ctx();
+  await assertRejects(
+    () => exec("exec", { command: ["false"] }, mac, c),
+    Error,
+    "exited 3 in VM dev: nope",
+  );
+  await exec("exec", { command: ["false"], allowFailure: true }, mac, c);
+  assertEquals(c.execs.map((r) => r.exitCode), [3, 3]);
+});
+
+Deno.test("exec that times out says it may still be running", async () => {
+  const { mac } = await created({
+    guest: (argv) => argv[0] === "true" ? said("") : "hang",
+  });
+  await exec("start", {}, mac, ctx());
+  const c = ctx();
+  await assertRejects(
+    () =>
+      exec("exec", { command: ["sleep", "999"], timeoutSeconds: 5 }, mac, c),
+    Error,
+    "may still be running",
+  );
+  assertEquals([c.execs[0].timedOut, c.execs[0].exitCode], [true, null]);
+});
+
+Deno.test("exec refuses bad requests before touching the guest", async () => {
+  const { mac } = await created();
+  await exec("start", {}, mac, ctx());
+  await assertRejects(
+    () => exec("exec", {}, mac, ctx()),
+    Error,
+    "exactly one of command or script",
+  );
+  await assertRejects(
+    () => exec("exec", { command: ["-x"] }, mac, ctx()),
+    Error,
+    'must not start with "-"',
+  );
+  assertEquals(mac.guestCalls.filter((g) => g[1] !== "true"), []);
+});
+
+Deno.test("exec without a guest agent says the image needs one", async () => {
+  const { mac } = await created({ noAgent: true });
+  await exec("start", {}, mac, ctx());
+  await assertRejects(
+    () =>
+      exec("exec", { command: ["true"] }, mac, ctx({ agentTimeoutMs: 10_000 })),
+    Error,
+    "needs tart-guest-agent",
+  );
+});
+
+Deno.test("exec on a stopped VM says to start it", async () => {
+  const { mac } = await created();
+  await assertRejects(
+    () => exec("exec", { command: ["true"] }, mac, ctx()),
+    Error,
+    "is stopped; start it first",
+  );
+});
+
+/** A guest where `test -x /opt/tool` holds once the tool step has run. */
+function toolGuest(failOn?: string) {
+  let installed = false;
+  return (argv: string[]) => {
+    const script = argv.at(-1)!;
+    if (script === "test -x /opt/tool") return said("", installed ? 0 : 1);
+    if (script === failOn) return said("", 2, "boom\n");
+    if (script === "install tool") installed = true;
+    return said("done\n");
+  };
+}
+
+const STEPS = [
+  { name: "tool", run: "install tool", unless: "test -x /opt/tool" },
+  { name: "config", run: "write config", env: { MODE: "ci" } },
+];
+
+Deno.test("bootstrap runs steps in order and skips those already done", async () => {
+  const { mac } = await created({ guest: toolGuest() });
+  await exec("start", {}, mac, ctx());
+  const c = ctx({ bootstrap: STEPS });
+  await exec("bootstrap", {}, mac, c);
+  assertEquals(c.boots[0].ok, true);
+  assertEquals(c.boots[0].steps.map((s) => s.status), ["ran", "ran"]);
+  assertEquals(mac.guestCalls.at(-1), [
+    "dev",
+    "/usr/bin/env",
+    "MODE=ci",
+    "/bin/sh",
+    "-c",
+    "write config",
+  ]);
+  await exec("bootstrap", {}, mac, c);
+  assertEquals(c.boots[1].steps.map((s) => s.status), ["skipped", "ran"]);
+});
+
+Deno.test("bootstrap stops at the first failing step", async () => {
+  const { mac } = await created({ guest: toolGuest("install tool") });
+  await exec("start", {}, mac, ctx());
+  const c = ctx({ bootstrap: STEPS });
+  await assertRejects(
+    () => exec("bootstrap", {}, mac, c),
+    Error,
+    'bootstrap step "tool" exited 2 in VM dev: boom',
+  );
+  assertEquals(c.boots[0].ok, false);
+  assertEquals(c.boots[0].steps.map((s) => s.status), ["failed", "notRun"]);
+  assert(!mac.guestCalls.some((g) => g.at(-1) === "write config"));
+});
+
+Deno.test("bootstrap's steps argument replaces the behavior's", async () => {
+  const { mac } = await created();
+  await exec("start", {}, mac, ctx());
+  const c = ctx({ bootstrap: STEPS });
+  await exec("bootstrap", { steps: [{ name: "only", run: "echo" }] }, mac, c);
+  assertEquals(c.boots[0].steps.map((s) => s.name), ["only"]);
+});
+
+Deno.test("bootstrap with no steps does nothing but record it", async () => {
+  const { mac } = await created();
+  await exec("start", {}, mac, ctx());
+  const c = ctx();
+  await exec("bootstrap", {}, mac, c);
+  assertEquals([c.boots[0].ok, c.boots[0].steps], [true, []]);
+  assertEquals(mac.guestCalls, []);
+});
+
+Deno.test("bootstrap step names must be unique", () => {
+  const r = model.globalArguments.safeParse({
+    image: IMAGE,
+    bootstrap: [{ name: "a", run: "x" }, { name: "a", run: "y" }],
+  });
+  assert(!r.success);
+  assertStringIncludes(r.error.message, "used twice");
+});
+
+const UBUNTU = { ...MACOS, os: "linux" as const };
+
+Deno.test("stop shuts a macOS guest down through its agent", async () => {
+  const { mac } = await created();
+  await exec("start", {}, mac, ctx());
+  const c = ctx();
+  await exec("stop", { confirm: true }, mac, c);
+  assertEquals(mac.guestCalls.at(-1), [
+    "dev",
+    "sudo",
+    "-n",
+    "/sbin/shutdown",
+    "-h",
+    "now",
+  ]);
+  assertEquals([c.last().state, c.warnings], ["stopped", []]);
+  assert(!mac.calls.some((x) => x.includes("tart stop")));
+});
+
+Deno.test("stop presses a Linux guest's power button, without its agent", async () => {
+  const { mac } = await created({ images: { [IMAGE]: UBUNTU } });
+  await exec("start", {}, mac, ctx());
+  await exec("stop", { confirm: true }, mac, ctx());
+  assertEquals(mac.guestCalls, []);
+  assert(mac.calls.includes(`/bin/launchctl kill SIGUSR2 gui/501/${LABEL}`));
+});
+
+Deno.test("stop asks again a guest that misses the first request", async () => {
+  const { mac } = await created({ images: { [IMAGE]: UBUNTU } });
+  await exec("start", {}, mac, ctx());
+  // Still booting: the first press is lost.
+  let presses = 0;
+  const run = mac.host.run;
+  mac.host.run = (cmd, args, t, o) => {
+    if (args[0] === "kill" && ++presses === 1) {
+      return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+    }
+    return run(cmd, args, t, o);
+  };
+  const c = ctx();
+  await exec("stop", { confirm: true }, mac, c);
+  assertEquals([presses, c.last().state, c.warnings], [2, "stopped", []]);
 });

@@ -7,11 +7,17 @@ arguments are the VM's specification.
 
 - `create` clones the VM from an OCI image (pulling it if needed) or a local VM,
   and applies cpu, memory, disk, and display. It does not start the VM.
+- `update` applies changed cpu, memory, disk, and display to a stopped VM.
 - `start` runs `tart run` under a launchd job of its own,
   `com.ehazlett.tart.<vm>`, so the VM keeps running after the method returns,
   and waits for Tart to report it running.
+- `ip` waits for the running guest's address and records it.
+- `exec` runs one command or script in the guest; `bootstrap` runs a list of
+  steps there (installing tools, writing configuration), skipping those already
+  done. Both go through the Tart Guest Agent (`tart exec`).
 - `stop`, `restart`, `suspend`, and `delete` interrupt or destroy a VM, so they
-  refuse to run without `confirm: true`.
+  refuse to run without `confirm: true`. `stop` asks the guest to shut down and
+  forces it off only if it has not after `stopTimeoutSeconds`.
 - Every method reads the VM first and does nothing that is already done, so
   re-running one is safe. Each records the VM afterwards as
   `ehazlett.tart.vm/v1` data.
@@ -69,8 +75,65 @@ globalArguments:
 ```sh
 swamp behavior run build-01 create
 swamp behavior run build-01 start
+swamp behavior run build-01 ip
+swamp behavior run build-01 exec --input 'command:json=["sw_vers"]'
 swamp behavior run build-01 stop --input confirm=true
 ```
+
+## Running commands in the guest
+
+`exec` and `bootstrap` need the Tart Guest Agent in the guest. Cirrus Labs
+images other than the vanilla ones have it; for others, install
+[tart-guest-agent](https://github.com/cirruslabs/tart-guest-agent). Commands run
+as the agent's user (`admin` in Cirrus Labs images, which has password-less
+`sudo`). Both methods first wait up to `agentTimeoutMs` for the agent to answer,
+so they can run straight after `start`.
+
+`exec` takes either `command`, an argv run without a shell, or `script`, run
+with `shell -c` (`/bin/sh` unless set). `env` sets variables for it. It records
+the exit code and the last 16 KiB of each output stream as
+`ehazlett.tart.exec/v1`, and fails on a non-zero exit unless
+`allowFailure: true`. The names of `env` variables are recorded; their values
+are not, so they may come from a vault.
+
+```sh
+swamp behavior run build-01 exec \
+  --input script='brew --version' --input shell=/bin/zsh
+```
+
+`bootstrap` runs the behavior's `bootstrap` steps, or the method's `steps`
+instead when given, in order. Each step is a script, with:
+
+| Field            | Default   | Meaning                                              |
+| ---------------- | --------- | ---------------------------------------------------- |
+| `name`           | required  | Unique within the list; names the step in the record |
+| `run`            | required  | Script, run with `shell -c`                          |
+| `unless`         | unset     | Check script; when it exits 0 the step is skipped    |
+| `env`            | `{}`      | Variables for both scripts                           |
+| `shell`          | `/bin/sh` | Shell for both scripts                               |
+| `timeoutSeconds` | `1800`    | Upper bound on the step                              |
+
+The first step that fails or times out stops the rest. Each run records every
+step's status (`ran`, `skipped`, `failed`, `timedOut`, `notRun`), exit code, and
+output as `ehazlett.tart.bootstrap/v1`. With `unless` checks, running
+`bootstrap` again only does what is not done yet.
+
+```yaml
+globalArguments:
+  image: ghcr.io/cirruslabs/macos-tahoe-base:latest
+  bootstrap:
+    - name: xcodes
+      unless: command -v xcodes
+      shell: /bin/zsh
+      run: |
+        eval "$(/opt/homebrew/bin/brew shellenv)"
+        brew install xcodesorg/made/xcodes
+    - name: hostname
+      run: sudo scutil --set HostName build-01
+```
+
+A command that outlives its timeout is recorded as `timedOut`, but `tart exec`
+cannot stop it in the guest: it may still be running there.
 
 ## Arguments
 
@@ -85,18 +148,21 @@ swamp behavior run build-01 stop --input confirm=true
 | `autostart`          | `false`                  | Start the VM when the worker user logs in                       |
 | `graphics`           | `false`                  | Open a window for the VM (needs a GUI session)                  |
 | `suspendable`        | `false`                  | Run with `--suspendable`, so `suspend` works                    |
-| `stopTimeoutSeconds` | `60`                     | Grace period before a shutting-down guest is forced off         |
+| `stopTimeoutSeconds` | `60`                     | How long the guest has to shut down before it is forced off     |
 | `tartPath`           | `/opt/homebrew/bin/tart` | The tart binary; launchd jobs have no Homebrew `PATH`           |
 | `tartHome`           | Tart's (`~/.tart`)       | Tart's data directory (`TART_HOME`), e.g. on an external volume |
 | `launchdDomain`      | `auto`                   | `auto`, `gui/<uid>`, or `user/<uid>` of the worker user         |
 | `commandTimeoutMs`   | `30000`                  | Upper bound on each tart or launchctl read                      |
 | `cloneTimeoutMs`     | `10800000`               | Upper bound on a clone, which may pull tens of GB               |
 | `startTimeoutMs`     | `120000`                 | How long a started VM has to report running                     |
+| `agentTimeoutMs`     | `300000`                 | How long `exec` and `bootstrap` wait for the guest agent        |
+| `ipResolver`         | `dhcp`                   | `dhcp` (Tart's NAT network), `arp`, or `agent` (any network)    |
+| `bootstrap`          | `[]`                     | Steps `bootstrap` runs in the guest                             |
 
-Changes to `cpu`, `memoryMb`, `diskGb`, and `display` after `create` are not
-applied yet; `create` warns when the VM differs from them. Changes to
-`graphics`, `suspendable`, `tartPath`, and `tartHome` apply at the next `start`
-or `restart`.
+Changes to `cpu`, `memoryMb`, `diskGb`, and `display` after `create` are applied
+by `update`, to a stopped VM; `create` only warns when the VM differs from them.
+A disk can grow, never shrink. Changes to `graphics`, `suspendable`, `tartPath`,
+and `tartHome` apply at the next `start` or `restart`.
 
 ### Tart data directory
 
@@ -124,6 +190,15 @@ with its output in
 restarts `tart run` if it fails, but not after it exits cleanly: a guest that
 shuts itself down, a `stop`, and a `suspend` all leave the VM down.
 
+`stop` asks the guest to shut itself down and waits for it. It sends the job
+`SIGUSR2`, which `tart run` passes on to the guest as a press of its power
+button; Linux guests shut down on that. macOS asks the logged-in user what to do
+instead, so a macOS guest is also told to shut down through its agent
+(`sudo -n /sbin/shutdown -h now`, which needs password-less `sudo`, as Cirrus
+Labs images have). A guest still booting misses the request, so it is asked
+again every 5 seconds. Only a guest still up after `stopTimeoutSeconds` is
+forced off with `tart stop`, which stops the VM at once, like pulling its plug.
+
 The job's property list is written by `start` and removed by `stop`, except for
 an `autostart` VM, whose job stays in `~/Library/LaunchAgents` so it starts
 again at the next login. Others live in
@@ -132,9 +207,10 @@ loads on its own.
 
 ## Commands run
 
-`tart` (`--version`, `list`, `get`, `clone`, `set`, `stop`, `suspend`,
-`delete`), `/bin/launchctl` (`print`, `bootstrap`, `bootout`) in the worker
-user's own domain, and `id -u`. Nothing runs as root.
+`tart` (`--version`, `list`, `get`, `clone`, `set`, `ip`, `exec`, `stop`,
+`suspend`, `delete`), `/bin/launchctl` (`print`, `bootstrap`, `kill`, `bootout`)
+in the worker user's own domain, and `id -u`. Nothing runs as root on the Mac;
+in the guest, commands run as the guest agent's user.
 
 ## Testing
 

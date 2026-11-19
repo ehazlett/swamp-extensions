@@ -212,4 +212,50 @@ export class Tart {
   async delete(name: string): Promise<void> {
     await this.call(["delete", name], Math.max(this.cfg.timeoutMs, 120_000));
   }
+
+  /**
+   * The VM's IP address, waiting up to `waitS` for it to boot far enough to
+   * have one; null when it has none yet.
+   */
+  async ip(
+    name: string,
+    waitS: number,
+    resolver: IpResolver,
+  ): Promise<string | null> {
+    const args = ["ip", name, "--wait", String(waitS), "--resolver", resolver];
+    const r = await this.run(
+      this.cfg.path,
+      args,
+      this.cfg.timeoutMs + waitS * 1000,
+      { env: this.env() },
+    );
+    const ip = r.stdout.trim();
+    if (r.code === 0 && ip !== "") return ip;
+    // Tart exits non-zero both when there is no address yet and when the VM
+    // is missing or stopped; the caller has already read which.
+    return null;
+  }
+
+  /**
+   * Run `argv` in the running VM through the Tart Guest Agent. Resolves with
+   * the guest command's exit code and output, whatever the code. Tart itself
+   * exits 125 when the command cannot be started (not found, or no agent).
+   * A timeout kills `tart exec` only: the guest's command keeps running.
+   */
+  async exec(
+    name: string,
+    argv: string[],
+    timeoutMs: number,
+  ): Promise<CommandResult> {
+    if (argv.length === 0 || argv[0].startsWith("-")) {
+      // tart exec has no "--": a leading "-" would be read as its option.
+      throw new Error(`a guest command must not start with "-": ${argv[0]}`);
+    }
+    return await this.run(this.cfg.path, ["exec", name, ...argv], timeoutMs, {
+      env: this.env(),
+    });
+  }
 }
+
+/** How `tart ip` finds a VM's address. */
+export type IpResolver = "dhcp" | "arp" | "agent";

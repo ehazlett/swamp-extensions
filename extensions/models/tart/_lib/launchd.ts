@@ -180,6 +180,15 @@ export class Launchd {
     await this.ctl(["kickstart", `${this.domain}/${label}`]);
   }
 
+  /**
+   * Send `signal` (e.g. `SIGUSR2`) to a loaded job's process; nothing to do
+   * if it has just exited.
+   */
+  async kill(signal: string, label: string): Promise<void> {
+    // 3 (no such process): the job's process is already gone.
+    await this.ctl(["kill", signal, `${this.domain}/${label}`], [0, 3]);
+  }
+
   /** Unload a job, ending its process; nothing to do if it is not loaded. */
   async bootout(label: string): Promise<void> {
     // 3 (no such process) and 113 (not found): already unloaded.
