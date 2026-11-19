@@ -56,7 +56,7 @@ export type FakeOptions = {
    * What the guest does with a command: its result, or "hang" to outlive any
    * timeout. Unset, every command succeeds with no output.
    */
-  guest?: (argv: string[]) => CommandResult | "hang";
+  guest?: (argv: string[], stdin?: string) => CommandResult | "hang";
 };
 
 export const UID = 501;
@@ -289,7 +289,8 @@ export function fakeMac(opts: FakeOptions = {}) {
       if (cmd === TART) {
         env.push(o?.env ?? {});
         if (args[0] === "exec") {
-          const [, name, ...argv] = args;
+          const rest = args[1] === "-i" ? args.slice(2) : args.slice(1);
+          const [name, ...argv] = rest;
           const v = vms.get(name);
           if (!v || v.state !== "running") {
             return Promise.resolve(fail(1, `VM "${name}" is not running`));
@@ -311,7 +312,7 @@ export function fakeMac(opts: FakeOptions = {}) {
               fail(1, "Error: unavailable (14): Transport became inactive"),
             );
           }
-          const r = opts.guest?.(argv) ?? ok();
+          const r = opts.guest?.(argv, o?.stdin) ?? ok();
           if (r === "hang") {
             clock += _t;
             return Promise.reject(

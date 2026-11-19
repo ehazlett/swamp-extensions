@@ -36,6 +36,12 @@ export type RunOptions = {
    * fails, and dpkg treats that as fatal mid-transaction.
    */
   output?: "capture" | "discard";
+  /**
+   * Text to write to the command's standard input, which is then closed.
+   * Unset, standard input is /dev/null. For secrets, which would show in the
+   * process list as arguments.
+   */
+  stdin?: string;
 };
 
 /** Raised when a command outlives its timeout. */
@@ -91,13 +97,20 @@ export async function runCommand(
   // swamp-quality-ignore deno-command: no swamp primitive reads or manages the host
   const child = new Deno.Command(cmd, {
     args,
-    stdin: "null",
+    stdin: opts.stdin === undefined ? "null" : "piped",
     stdout: opts.output === "discard" ? "null" : "piped",
     stderr: opts.output === "discard" ? "null" : "piped",
     // LC_ALL fixes the locale; an empty LANGUAGE stops gettext translating
     // messages and labels (lscpu's "Model name:") regardless of it.
     env: { ...opts.env, LC_ALL: locale, LANGUAGE: "" },
   }).spawn();
+  if (opts.stdin !== undefined) {
+    const w = child.stdin.getWriter();
+    // A command that exits without reading its input closes the pipe; its
+    // exit code says what went wrong, not the failed write.
+    w.write(new TextEncoder().encode(opts.stdin)).then(() => w.close())
+      .catch(() => {});
+  }
   const output = child.output();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {

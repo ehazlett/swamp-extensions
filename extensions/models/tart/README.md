@@ -135,6 +135,53 @@ globalArguments:
 A command that outlives its timeout is recorded as `timedOut`, but `tart exec`
 cannot stop it in the guest: it may still be running there.
 
+## A swamp worker in the guest
+
+`connectWorker` makes the VM a swamp worker of its own, so one large Mac can
+offer both macOS and Linux workers. In the running guest it:
+
+1. installs swamp in `~/.local/bin` with swamp's installer, unless it is there
+   (or is not `swampVersion`, when that names a release);
+2. writes the enrollment token, and the server token when given, to
+   `~/.swamp-worker/` readable by the guest user only. Tokens travel on
+   `tart exec`'s standard input, never as arguments, and records keep only the
+   token's name;
+3. runs `swamp worker connect` as a service: a LaunchAgent
+   (`com.ehazlett.tart.guest-worker`) in a macOS guest, a systemd unit
+   (`swamp-worker.service`, as the agent's user, with `sudo`) in a Linux one. It
+   starts again when the VM boots;
+4. waits for the worker to enroll, and records its name, labels, and service as
+   `ehazlett.tart.worker/v1`.
+
+The worker is named after its enrollment token, so mint one per VM, named after
+it. A token the serve refuses (revoked, expired, or out of machines) fails the
+method at once, saying so, and leaves the service stopped.
+
+Its labels are `tart=guest`, `os=macos` or `os=linux`, `tart-host=<worker>` (the
+Mac's worker name, when the behavior's `worker` is set), and `tart-vm=<vm>`,
+under any `labels` given.
+
+```sh
+swamp behavior run build-01 connectWorker \
+  --input url=wss://swamp.example.com/ \
+  --input token='${{ vault.get(default, BUILD_01_WORKER_TOKEN) }}'
+```
+
+| Argument                | Default  | Meaning                                                   |
+| ----------------------- | -------- | --------------------------------------------------------- |
+| `url`                   | required | The serve's worker address, or a proxy's in front of it   |
+| `token`                 | required | Enrollment token (sensitive)                              |
+| `serverToken`           | unset    | Server access token, when the serve or proxy asks for one |
+| `labels`                | `{}`     | More labels, or overrides of the defaults                 |
+| `swampVersion`          | `stable` | Release to install; `stable` keeps whatever is installed  |
+| `installTimeoutSeconds` | `900`    | Upper bound on installing swamp                           |
+| `enrollTimeoutSeconds`  | `90`     | How long the worker has to enroll                         |
+
+Running it again with the same arguments changes nothing; changed tokens,
+labels, or URL restart the worker. `disconnectWorker` (with `confirm: true`)
+stops it and removes its service and tokens. Neither it nor `delete` can revoke
+the token: revoke it on the serve, so it cannot enroll again.
+
 ## Arguments
 
 | Argument             | Default                  | Meaning                                                         |

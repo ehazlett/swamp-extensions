@@ -37,6 +37,27 @@ import {
   withEnv,
 } from "./_lib/guest.ts";
 import { setArgs, Tart, type TartSettings, type TartVm } from "./_lib/tart.ts";
+import {
+  ensureSwamp,
+  GUEST_LABEL,
+  GUEST_UNIT,
+  guestPlist,
+  guestShell,
+  guestUnit,
+  guestUser,
+  LabelKey,
+  LabelValue,
+  removeService,
+  startService,
+  stopService,
+  SwampVersion,
+  Token,
+  waitForEnrollment,
+  workerPaths,
+  WorkerUrl,
+  writePrivate,
+  writeRoot,
+} from "./_lib/worker.ts";
 
 /** Schema identifier of a VM record. */
 export const VM_SCHEMA = "ehazlett.tart.vm/v1" as const;
@@ -44,6 +65,8 @@ export const VM_SCHEMA = "ehazlett.tart.vm/v1" as const;
 export const EXEC_SCHEMA = "ehazlett.tart.exec/v1" as const;
 /** Schema identifier of a bootstrap run's record. */
 export const BOOTSTRAP_SCHEMA = "ehazlett.tart.bootstrap/v1" as const;
+/** Schema identifier of a guest worker's record. */
+export const WORKER_SCHEMA = "ehazlett.tart.worker/v1" as const;
 
 const AbsPath = z.string().regex(/^\/[^\0]*$/, "an absolute path");
 
@@ -151,6 +174,34 @@ export const BootstrapSchema = z.object({
 
 /** One bootstrap record. */
 export type BootstrapRecord = z.infer<typeof BootstrapSchema>;
+
+/** The swamp worker inside the VM. */
+export const WorkerSchema = z.object({
+  schema: z.literal(WORKER_SCHEMA),
+  vm: z.string(),
+  hostname: z.string(),
+  connected: z.boolean().describe("Whether its service is set up and enrolled"),
+  name: z.string().nullable().describe("The worker name it enrolled as"),
+  tokenName: z.string().nullable().describe(
+    "The enrollment token's name; never its secret",
+  ),
+  url: z.string().nullable(),
+  labels: z.record(z.string(), z.string()),
+  os: z.enum(["darwin", "linux"]),
+  guestUser: z.string(),
+  service: z.object({
+    kind: z.enum(["launchd", "systemd"]),
+    name: z.string(),
+    path: z.string(),
+  }),
+  swampVersion: z.string().nullable(),
+  swampInstalled: z.boolean().describe("Whether this run installed swamp"),
+  changed: z.boolean(),
+  at: z.string().datetime(),
+});
+
+/** One guest worker record. */
+export type WorkerRecord = z.infer<typeof WorkerSchema>;
 
 /** The VM's specification. */
 export const GlobalArgsSchema = z.object({
@@ -818,6 +869,157 @@ async function bootstrap(ctx: Context, host: TartHost, a: BootstrapArgsT) {
   return { dataHandles: [handle] };
 }
 
+/** The labels a guest worker always carries, under any given ones. */
+export function guestLabels(
+  vm: string,
+  os: "darwin" | "linux",
+  macWorker: string | undefined,
+  extra: Record<string, string>,
+): Record<string, string> {
+  return {
+    tart: "guest",
+    os: os === "darwin" ? "macos" : "linux",
+    ...(macWorker ? { "tart-host": macWorker } : {}),
+    "tart-vm": vm,
+    ...extra,
+  };
+}
+
+const ConnectWorkerArgs = z.object({
+  url: WorkerUrl.describe(
+    "Where the worker connects: the serve's worker address, or a proxy's in front of it",
+  ),
+  token: Token.meta({ sensitive: true }).describe(
+    "Enrollment token; the worker is named after it",
+  ),
+  serverToken: Token.optional().meta({ sensitive: true }).describe(
+    "Server access token, when the serve or its proxy asks for one",
+  ),
+  labels: z.record(LabelKey, LabelValue).default({}).describe(
+    "Labels on top of tart=guest, os, tart-host, and tart-vm",
+  ),
+  swampVersion: SwampVersion.default("stable").describe(
+    "swamp release to install; stable keeps whatever is installed",
+  ),
+  installTimeoutSeconds: z.number().int().min(30).max(3600).default(900),
+  enrollTimeoutSeconds: z.number().int().min(5).max(600).default(90),
+});
+type ConnectWorkerArgsT = z.infer<typeof ConnectWorkerArgs> & Seam;
+
+/** Where the guest worker's service is defined. */
+function serviceOf(os: "darwin" | "linux", home: string) {
+  const p = workerPaths(home);
+  return os === "darwin"
+    ? { kind: "launchd" as const, name: GUEST_LABEL, path: p.plist }
+    : { kind: "systemd" as const, name: GUEST_UNIT, path: p.unit };
+}
+
+async function connectWorker(
+  ctx: Context,
+  host: TartHost,
+  a: ConnectWorkerArgsT,
+) {
+  const s = await open(ctx, host);
+  const vm = await running(s);
+  await waitForAgent(s.host, s.tart, s.vm, s.g.agentTimeoutMs);
+  const sh = guestShell(s.tart, s.vm);
+  const u = await guestUser(sh);
+  const p = workerPaths(u.home);
+  const sw = await ensureSwamp(
+    sh,
+    p.bin,
+    a.swampVersion,
+    a.installTimeoutSeconds * 1000,
+  );
+  if (sw.installed) {
+    s.log.info("Installed swamp {version} in {vm}", {
+      version: sw.version,
+      vm: s.vm,
+    });
+  }
+  const labels = guestLabels(s.vm, vm.os, s.g.worker, a.labels);
+  const spec = { url: a.url, labels, serverToken: a.serverToken !== undefined };
+  let changed = sw.installed;
+  changed = await writePrivate(sh, p.token, a.token) || changed;
+  if (a.serverToken !== undefined) {
+    changed = await writePrivate(sh, p.serverToken, a.serverToken) || changed;
+  }
+  changed =
+    (vm.os === "darwin"
+      ? await writePrivate(sh, p.plist, guestPlist(u, spec))
+      : await writeRoot(sh, p.unit, guestUnit(u, spec))) || changed;
+  await startService(sh, vm.os, u, changed);
+  let name: string;
+  try {
+    name = await waitForEnrollment(
+      s.host,
+      sh,
+      p.log,
+      a.enrollTimeoutSeconds * 1000,
+    );
+  } catch (e) {
+    // A refused token stays refused: stop the service rather than leave it
+    // retrying. connectWorker with a good token starts it again.
+    await stopService(sh, vm.os, u);
+    throw e;
+  }
+  s.log.info("The swamp worker in {vm} is enrolled as {name}", {
+    vm: s.vm,
+    name,
+  });
+  const data = WorkerSchema.parse({
+    schema: WORKER_SCHEMA,
+    vm: s.vm,
+    hostname: s.node,
+    connected: true,
+    name,
+    tokenName: a.token.slice(0, a.token.indexOf(".")),
+    url: a.url,
+    labels,
+    os: vm.os,
+    guestUser: u.user,
+    service: serviceOf(vm.os, u.home),
+    swampVersion: sw.version,
+    swampInstalled: sw.installed,
+    changed,
+    at: s.host.now().toISOString(),
+  });
+  return { dataHandles: [await ctx.writeResource("worker", "worker", data)] };
+}
+
+async function disconnectWorker(ctx: Context, host: TartHost) {
+  const s = await open(ctx, host);
+  const vm = await running(s);
+  await waitForAgent(s.host, s.tart, s.vm, s.g.agentTimeoutMs);
+  const sh = guestShell(s.tart, s.vm);
+  const u = await guestUser(sh);
+  const changed = await removeService(sh, vm.os, u);
+  s.log.info(
+    changed
+      ? "Removed the swamp worker from {vm}; revoke its token on the serve so it cannot enroll again"
+      : "VM {vm} has no swamp worker; nothing to do",
+    { vm: s.vm },
+  );
+  const data = WorkerSchema.parse({
+    schema: WORKER_SCHEMA,
+    vm: s.vm,
+    hostname: s.node,
+    connected: false,
+    name: null,
+    tokenName: null,
+    url: null,
+    labels: {},
+    os: vm.os,
+    guestUser: u.user,
+    service: serviceOf(vm.os, u.home),
+    swampVersion: null,
+    swampInstalled: false,
+    changed,
+    at: s.host.now().toISOString(),
+  });
+  return { dataHandles: [await ctx.writeResource("worker", "worker", data)] };
+}
+
 async function start(ctx: Context, host: TartHost) {
   const s = await open(ctx, host);
   let vm = await read(s);
@@ -937,7 +1139,7 @@ const none = z.object({});
 /** The `@ehazlett/tart/vm` behavior. */
 export const model = {
   type: "@ehazlett/tart/vm",
-  version: "2026.11.19.2",
+  version: "2026.11.19.3",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
@@ -958,6 +1160,13 @@ export const model = {
       description:
         "The last bootstrap run: what became of each step (ehazlett.tart.bootstrap/v1)",
       schema: BootstrapSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    worker: {
+      description:
+        "The swamp worker in the guest: its name, labels, and service (ehazlett.tart.worker/v1)",
+      schema: WorkerSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
@@ -1029,6 +1238,22 @@ export const model = {
       arguments: BootstrapArgs,
       execute: (a: BootstrapArgsT, ctx: Context) =>
         bootstrap(ctx, a._host ?? liveHost(), a),
+    },
+    connectWorker: {
+      description:
+        "Install swamp in the running VM and run a swamp worker there as a service, enrolled with the given token",
+      arguments: ConnectWorkerArgs,
+      execute: (a: ConnectWorkerArgsT, ctx: Context) =>
+        connectWorker(ctx, a._host ?? liveHost(), a),
+    },
+    disconnectWorker: {
+      description:
+        "Stop the VM's swamp worker and remove its service and tokens (requires confirm: true); revoke its token on the serve",
+      arguments: Confirm,
+      execute: async (a: ConfirmT, ctx: Context) => {
+        requireConfirm("disconnectWorker", ctx.definition.name, a.confirm);
+        return await disconnectWorker(ctx, a._host ?? liveHost());
+      },
     },
     sync: {
       description:

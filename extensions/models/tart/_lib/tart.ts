@@ -241,18 +241,26 @@ export class Tart {
    * the guest command's exit code and output, whatever the code. Tart itself
    * exits 125 when the command cannot be started (not found, or no agent).
    * A timeout kills `tart exec` only: the guest's command keeps running.
+   * `stdin`, when given, is the command's standard input: for secrets, which
+   * would show in the Mac's process list as arguments.
    */
   async exec(
     name: string,
     argv: string[],
     timeoutMs: number,
+    stdin?: string,
   ): Promise<CommandResult> {
     if (argv.length === 0 || argv[0].startsWith("-")) {
       // tart exec has no "--": a leading "-" would be read as its option.
       throw new Error(`a guest command must not start with "-": ${argv[0]}`);
     }
-    return await this.run(this.cfg.path, ["exec", name, ...argv], timeoutMs, {
+    // -i passes standard input on to the guest's command.
+    const args = stdin === undefined
+      ? ["exec", name, ...argv]
+      : ["exec", "-i", name, ...argv];
+    return await this.run(this.cfg.path, args, timeoutMs, {
       env: this.env(),
+      stdin,
     });
   }
 }
