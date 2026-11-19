@@ -15,6 +15,7 @@
  */
 import { z } from "npm:zod@4";
 import { liveHost, type TartHost } from "./_lib/host.ts";
+import { logPath, stateDir } from "./_lib/paths.ts";
 import {
   type Domain,
   jobLabel,
@@ -285,10 +286,7 @@ type Context = {
   ) => Promise<{ name: string }>;
 };
 
-/** Where this extension keeps its files in the worker user's home. */
-export function stateDir(home: string): string {
-  return `${home}/Library/Application Support/com.ehazlett.tart`;
-}
+export { logPath, stateDir };
 
 /** Where a VM's launchd job's property list goes. */
 export function plistPath(
@@ -301,11 +299,6 @@ export function plistPath(
   return autostart
     ? `${home}/Library/LaunchAgents/${file}`
     : `${stateDir(home)}/launchd/${file}`;
-}
-
-/** Where a VM's `tart run` output goes. */
-export function logPath(home: string, vm: string): string {
-  return `${stateDir(home)}/logs/${vm}.log`;
 }
 
 /** The arguments the VM's job passes to tart. */

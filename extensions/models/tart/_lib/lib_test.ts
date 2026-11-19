@@ -47,21 +47,27 @@ Deno.test("parseList keeps source and state; older output has no State", () => {
       source: "local",
       state: "stopped",
       diskGb: 20,
+      sizeGb: 5,
       sizeOnDiskGb: null,
+      accessed: "2026-11-19T13:55:11Z",
     },
     {
       name: "ghcr.io/cirruslabs/ubuntu:latest",
       source: "oci",
       state: "stopped",
       diskGb: 20,
+      sizeGb: 5,
       sizeOnDiskGb: null,
+      accessed: "2026-11-19T13:55:11Z",
     },
     {
       name: "old",
       source: "local",
       state: "running",
       diskGb: 20,
+      sizeGb: 4,
       sizeOnDiskGb: null,
+      accessed: null,
     },
   ]);
 });

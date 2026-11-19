@@ -30,6 +30,7 @@ const ListEntrySchema = z.object({
   SizeOnDisk: z.number().optional(),
   Running: z.boolean(),
   State: z.string().optional(),
+  Accessed: z.string().optional(),
 }).passthrough();
 
 /** What `tart get <vm> --format json` reports. */
@@ -51,7 +52,11 @@ export type TartListEntry = {
   source: "local" | "oci";
   state: TartState;
   diskGb: number | null;
+  /** The disk's allocated size, in GB. */
+  sizeGb: number | null;
   sizeOnDiskGb: number | null;
+  /** When Tart last used it (ISO 8601), if it says. */
+  accessed: string | null;
 };
 
 /** A local VM's configuration and state. */
@@ -83,7 +88,9 @@ export function parseList(text: string): TartListEntry[] {
     source: e.Source.toLowerCase() === "local" ? "local" : "oci",
     state: stateOf(e.Running, e.State),
     diskGb: e.Disk ?? null,
+    sizeGb: e.Size ?? null,
     sizeOnDiskGb: e.SizeOnDisk ?? null,
+    accessed: e.Accessed ?? null,
   }));
 }
 
@@ -186,6 +193,11 @@ export class Tart {
 
   async get(name: string): Promise<TartVm> {
     return parseGet(await this.call(["get", name, "--format", "json"]));
+  }
+
+  /** Pull an OCI image into Tart's cache. */
+  async pull(image: string, timeoutMs: number): Promise<void> {
+    await this.call(["pull", image], timeoutMs);
   }
 
   /** Clone `source` (an OCI reference, pulled if not cached, or a local VM). */

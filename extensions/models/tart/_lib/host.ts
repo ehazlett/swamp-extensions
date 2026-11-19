@@ -17,6 +17,8 @@ export type TartHost = {
   run: Runner;
   /** The worker user's uid. */
   uid(): Promise<number>;
+  /** `path` with its symbolic links resolved; null if it is missing. */
+  realPath(path: string): Promise<string | null>;
   /** Whether `path` is a directory, a file, or missing. */
   kind(path: string): Promise<"dir" | "file" | null>;
   mkdir(path: string): Promise<void>;
@@ -49,6 +51,14 @@ export function liveHost(): TartHost {
         throw new Error(`id -u failed: ${r.stderr.trim()}`);
       }
       return uid;
+    },
+    realPath: async (path) => {
+      try {
+        return await Deno.realPath(path);
+      } catch (e) {
+        if (missing(e)) return null;
+        throw e;
+      }
     },
     kind: async (path) => {
       try {

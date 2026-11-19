@@ -24,6 +24,10 @@ arguments are the VM's specification.
 
 Guests can be macOS or Linux, whatever the image is.
 
+Two more types look after the Mac itself: `@ehazlett/tart/host` checks and
+installs Tart, and `@ehazlett/tart/image` manages the cache of OCI images VMs
+are cloned from.
+
 ## Install
 
 ```sh
@@ -182,7 +186,57 @@ labels, or URL restart the worker. `disconnectWorker` (with `confirm: true`)
 stops it and removes its service and tokens. Neither it nor `delete` can revoke
 the token: revoke it on the serve, so it cannot enroll again.
 
-## Arguments
+## The Mac: `@ehazlett/tart/host`
+
+One behavior per Mac, on its worker.
+
+- `sync` records the Mac (macOS release, CPU, memory), Tart's version, the data
+  directory's volume (mount point, file system, free space), the launchd domain
+  VMs run in, and what the VMs take (how many run, their vCPUs and memory).
+  `problems` lists in words whatever would stop VMs from running: Tart missing,
+  an unmounted volume, a file system other than APFS (clones copy the whole
+  disk), or a volume launchd jobs may not use. For a data directory under
+  `/Volumes`, `sync` runs `tart list` once as a launchd job to see whether macOS
+  lets it in (`checkVolumeAccess: false` skips this).
+- `install` installs Tart from `openai/tools/tart` (trusting the tap first), or
+  with `upgrade: true` upgrades it. It refuses when Tart is installed from
+  another tap; uninstall that first.
+
+```yaml
+type: "@ehazlett/tart/host"
+name: mac-mini
+globalArguments:
+  worker: mac-mini
+  tartHome: /Volumes/VMs/tart
+```
+
+## Cached images: `@ehazlett/tart/image`
+
+One behavior per Mac's cache, with the same `worker`, `tartPath`, and `tartHome`
+as its VMs. Tart lists a pulled image twice, by tag and by digest; they are one
+copy on disk and one image here.
+
+- `pull` fetches an image ahead of the VMs that clone it, so `create` does not
+  wait on it. Nothing to do if it is cached.
+- `delete` (with `confirm: true`) removes one image, by tag or digest.
+- `prune` removes every image not in `keep`, or with `olderThanDays` only those
+  Tart has not used for that long. Without `confirm: true` it only records what
+  it would delete (`dryRun: true`, `removed`), so run it once without to see.
+- `sync` records the cache as `ehazlett.tart.images/v1`.
+
+Deleting a cached image never touches a VM cloned from it: a clone is a copy.
+Only a later `create` from that image is slower, pulling it again. Tart also
+prunes its cache on its own when a pull or clone runs short of space (unless
+`TART_NO_AUTO_PRUNE` is set in the worker's environment).
+
+```sh
+swamp behavior run mac-mini-images pull \
+  --input image=ghcr.io/cirruslabs/macos-tahoe-base:latest
+swamp behavior run mac-mini-images prune \
+  --input 'keep:json=["ghcr.io/cirruslabs/macos-tahoe-base:latest"]'
+```
+
+## VM arguments
 
 | Argument             | Default                  | Meaning                                                         |
 | -------------------- | ------------------------ | --------------------------------------------------------------- |
@@ -254,10 +308,13 @@ loads on its own.
 
 ## Commands run
 
-`tart` (`--version`, `list`, `get`, `clone`, `set`, `ip`, `exec`, `stop`,
-`suspend`, `delete`), `/bin/launchctl` (`print`, `bootstrap`, `kill`, `bootout`)
-in the worker user's own domain, and `id -u`. Nothing runs as root on the Mac;
-in the guest, commands run as the guest agent's user.
+`tart` (`--version`, `list`, `get`, `pull`, `clone`, `set`, `ip`, `exec`,
+`stop`, `suspend`, `delete`), `/bin/launchctl` (`print`, `bootstrap`, `kill`,
+`bootout`) in the worker user's own domain, and `id -u`; for `host`, also `df`,
+`mount`, `sysctl`, `sw_vers`, and `brew` (`list`, `trust`, `install`,
+`upgrade`). Nothing runs as root on the Mac. In the guest, commands run as the
+guest agent's user, and `connectWorker` uses `sudo` there for a Linux guest's
+systemd unit.
 
 ## Testing
 

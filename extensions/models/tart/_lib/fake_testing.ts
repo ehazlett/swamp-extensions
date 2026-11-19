@@ -57,6 +57,18 @@ export type FakeOptions = {
    * timeout. Unset, every command succeeds with no output.
    */
   guest?: (argv: string[], stdin?: string) => CommandResult | "hang";
+  /** Images already in the cache; all of `images` when unset. */
+  cached?: string[];
+  /** When cached images were last used; now when unset. */
+  accessed?: Record<string, string>;
+  /** The data directory's file system. */
+  fsType?: string;
+  /** macOS keeps launchd jobs off the data directory: they fail, or hang. */
+  volumeDenied?: "fails" | "hangs";
+  /** Homebrew's installed formulae; no brew at all when unset. */
+  brew?: string[];
+  /** The Tart version `brew upgrade` installs. */
+  upgradeTo?: string;
 };
 
 export const UID = 501;
@@ -78,6 +90,8 @@ export function fakeMac(opts: FakeOptions = {}) {
   const jobs = new Map<string, Job>();
   const files = new Map<string, string>();
   const dirs = new Set<string>([HOME]);
+  /** Symbolic links, to where they point. */
+  const links = new Map<string, string>();
   const calls: string[] = [];
   /** Commands run in guests, as argv, with the VM's name first. */
   const guestCalls: string[][] = [];
@@ -85,6 +99,33 @@ export function fakeMac(opts: FakeOptions = {}) {
   const images = opts.images ??
     { "ghcr.io/cirruslabs/macos-sequoia-base:latest": MACOS };
   let pid = 1000;
+  let tartVersion = "2.22.4";
+  const brewCalls: string[][] = [];
+  const formulae = opts.brew ? new Set(opts.brew) : null;
+  /** The OCI cache: each image under its tag and its digest. */
+  const cache = new Map<string, { digest: string; accessed: string }>();
+  const cacheRoot = () =>
+    `${env.at(-1)?.TART_HOME ?? `${HOME}/.tart`}/cache/OCIs`;
+  const digestFor = (ref: string) =>
+    `sha256:${
+      [...ref].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)
+        .toString(16).padStart(8, "0").repeat(8)
+    }`;
+  const repoOf = (ref: string) =>
+    ref.includes("@")
+      ? ref.slice(0, ref.indexOf("@"))
+      : ref.slice(0, ref.lastIndexOf(":"));
+  const addCached = (ref: string, accessed: string) => {
+    const digest = digestFor(ref);
+    const repo = repoOf(ref);
+    cache.set(ref, { digest, accessed });
+    cache.set(`${repo}@${digest}`, { digest, accessed });
+    const root = cacheRoot();
+    links.set(
+      `${root}/${repo}/${ref.slice(repo.length + 1)}`,
+      `${root}/${repo}/${digest}`,
+    );
+  };
   let clock = Date.parse("2026-11-19T12:00:00Z");
 
   const labelVm = (label: string) =>
@@ -94,6 +135,19 @@ export function fakeMac(opts: FakeOptions = {}) {
 
   /** launchd starting a job: `tart run` brings its VM up, or fails. */
   const spawn = (label: string, job: Job) => {
+    if (label === "com.ehazlett.tart.probe") {
+      // tart list under launchd: done at once, unless macOS refuses it.
+      if (opts.volumeDenied === "hangs") {
+        Object.assign(job, { state: "running", pid: ++pid });
+      } else {
+        Object.assign(job, {
+          state: "not running",
+          pid: null,
+          lastExit: opts.volumeDenied === "fails" ? "1" : "0",
+        });
+      }
+      return;
+    }
     const vm = vms.get(labelVm(label));
     if (opts.runFails || !vm) {
       job.state = "spawn scheduled";
@@ -120,15 +174,20 @@ export function fakeMac(opts: FakeOptions = {}) {
     const vm = name ? vms.get(name) : undefined;
     switch (verb) {
       case "--version":
-        return ok("2.22.4\n");
+        return ok(`${tartVersion}\n`);
+      case "pull": {
+        if (!images[name]) return fail(1, `failed to pull ${name}`);
+        addCached(name, new Date(clock).toISOString());
+        return ok();
+      }
       case "list":
         return ok(JSON.stringify([
-          ...Object.keys(images).map((i) => ({
-            Name: i,
+          ...[...cache].map(([n, c]) => ({
+            Name: n,
             Source: "OCI",
             Disk: 50,
             Size: 25,
-            SizeOnDisk: 25,
+            Accessed: c.accessed,
             Running: false,
             State: "stopped",
           })),
@@ -199,7 +258,13 @@ export function fakeMac(opts: FakeOptions = {}) {
         return ip === null ? fail(1, "no IP address found") : ok(`${ip}\n`);
       }
       case "delete":
-        if (!vm) return fail(1, `the specified VM "${name}" does not exist`);
+        if (cache.has(name)) {
+          // A tag or digest: the one copy on disk goes, under every name.
+          const d = cache.get(name)!.digest;
+          for (const [n, c] of cache) if (c.digest === d) cache.delete(n);
+          return ok();
+        }
+        if (!vm) return fail(2, `the specified VM "${name}" does not exist`);
         if (vm.state === "running") return fail(1, `VM "${name}" is running`);
         vms.delete(name);
         return ok();
@@ -324,13 +389,57 @@ export function fakeMac(opts: FakeOptions = {}) {
         return Promise.resolve(tart(args));
       }
       if (cmd === "/bin/launchctl") return Promise.resolve(launchctl(args));
+      if (cmd === "/bin/df") {
+        return Promise.resolve(ok(
+          [
+            "Filesystem   1024-blocks      Used  Available Capacity iused       ifree %iused  Mounted on",
+            "/dev/disk7s1  3906813744 912161848 2994178064    24%   15002 29941780640    0%   /Volumes/4TB",
+          ].join("\n"),
+        ));
+      }
+      if (cmd === "/sbin/mount") {
+        return Promise.resolve(ok(
+          `/dev/disk7s1 on /Volumes/4TB (${
+            opts.fsType ?? "apfs"
+          }, local, journaled)\n`,
+        ));
+      }
+      if (cmd === "/usr/sbin/sysctl") {
+        const v: Record<string, string> = {
+          "hw.memsize": "103079215104",
+          "hw.ncpu": "28",
+          "machdep.cpu.brand_string": "Apple M3 Ultra",
+        };
+        return Promise.resolve(ok(`${v[args[1]]}\n`));
+      }
+      if (cmd === "/usr/bin/sw_vers") return Promise.resolve(ok("26.6.2\n"));
+      if (cmd === "/opt/homebrew/bin/brew" && formulae) {
+        brewCalls.push(args);
+        switch (args[0]) {
+          case "list":
+            return Promise.resolve(ok([...formulae].join("\n") + "\n"));
+          case "trust":
+            return Promise.resolve(ok());
+          case "install":
+            formulae.add(args[1]);
+            tartVersion = "2.42.0";
+            return Promise.resolve(ok());
+          case "upgrade":
+            if (opts.upgradeTo) tartVersion = opts.upgradeTo;
+            return Promise.resolve(ok());
+        }
+      }
       return Promise.resolve(fail(127, `${cmd}: not found`));
     },
     uid: () => Promise.resolve(UID),
+    realPath: (p) =>
+      Promise.resolve(links.get(p) ?? (dirs.has(p) || files.has(p) ? p : null)),
     kind: (p) =>
       Promise.resolve(
-        p === TART
-          ? (opts.noTart ? null : "file")
+        p === "/opt/homebrew/bin/brew"
+          ? (formulae ? "file" : null)
+          : p === TART
+          ? (opts.noTart && !formulae?.has("openai/tools/tart") ? null : "file")
           : dirs.has(p)
           ? "dir"
           : files.has(p)
@@ -344,5 +453,20 @@ export function fakeMac(opts: FakeOptions = {}) {
     now: () => new Date(clock),
     sleep: (ms) => Promise.resolve(void (clock += ms)),
   };
-  return { host, vms, jobs, files, dirs, calls, env, guestCalls };
+  for (const i of opts.cached ?? Object.keys(images)) {
+    addCached(i, opts.accessed?.[i] ?? new Date(clock).toISOString());
+  }
+  return {
+    host,
+    vms,
+    jobs,
+    files,
+    dirs,
+    links,
+    calls,
+    env,
+    guestCalls,
+    cache,
+    brewCalls,
+  };
 }
