@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@ehazlett/tart"
+version: "2026.11.19.1"
+license: AGPL-3.0-only
+description: >-
+  Tart VMs on an Apple silicon Mac run as a swamp worker: clone macOS or Linux
+  VMs from OCI images and start, stop, restart, suspend, and delete them, each
+  kept running by its own launchd job in the worker user's domain. Disruptive
+  methods need an explicit confirm and every method is safe to re-run.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+behaviors:
+  - vm.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - darwin-aarch64
+labels:
+  - tart
+  - vm
+  - macos
+  - launchd

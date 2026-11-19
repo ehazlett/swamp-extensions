@@ -1,0 +1,215 @@
+/**
+ * The `tart` command line: reading VMs as JSON and changing them, with every
+ * call bounded in time and pointed at one Tart data directory.
+ *
+ * @module
+ */
+import { z } from "npm:zod@4";
+import type { CommandResult, RunOptions } from "../../_lib/command.ts";
+
+/** Runs a command without a shell; must reject once `timeoutMs` elapses. */
+export type Runner = (
+  cmd: string,
+  args: string[],
+  timeoutMs: number,
+  opts?: RunOptions,
+) => Promise<CommandResult>;
+
+/** A VM's run state, as Tart reports it. */
+export type TartState = "running" | "stopped" | "suspended";
+
+/**
+ * One entry of `tart list --format json`. Tart lists both local VMs
+ * (`Source: "local"`) and cached OCI images (`Source: "OCI"`).
+ */
+const ListEntrySchema = z.object({
+  Name: z.string(),
+  Source: z.string(),
+  Disk: z.number().optional(),
+  Size: z.number().optional(),
+  SizeOnDisk: z.number().optional(),
+  Running: z.boolean(),
+  State: z.string().optional(),
+}).passthrough();
+
+/** What `tart get <vm> --format json` reports. */
+const GetSchema = z.object({
+  OS: z.string(),
+  CPU: z.number().int(),
+  Memory: z.number().int(),
+  Disk: z.number().int(),
+  DiskFormat: z.string().optional(),
+  Size: z.string().optional(),
+  Display: z.string().optional(),
+  Running: z.boolean(),
+  State: z.string().optional(),
+}).passthrough();
+
+/** A local VM as listed. */
+export type TartListEntry = {
+  name: string;
+  source: "local" | "oci";
+  state: TartState;
+  diskGb: number | null;
+  sizeOnDiskGb: number | null;
+};
+
+/** A local VM's configuration and state. */
+export type TartVm = {
+  os: "darwin" | "linux";
+  cpu: number;
+  memoryMb: number;
+  diskGb: number;
+  display: string | null;
+  state: TartState;
+};
+
+/**
+ * The state from Tart's `State` field, which newer releases report, else from
+ * `Running`. Older releases have no `suspended`: a suspended VM reads as not
+ * running.
+ */
+export function stateOf(running: boolean, state?: string): TartState {
+  const s = state?.toLowerCase();
+  if (s === "running" || s === "stopped" || s === "suspended") return s;
+  return running ? "running" : "stopped";
+}
+
+/** Parse `tart list --format json`. */
+export function parseList(text: string): TartListEntry[] {
+  const raw = z.array(ListEntrySchema).parse(JSON.parse(text));
+  return raw.map((e) => ({
+    name: e.Name,
+    source: e.Source.toLowerCase() === "local" ? "local" : "oci",
+    state: stateOf(e.Running, e.State),
+    diskGb: e.Disk ?? null,
+    sizeOnDiskGb: e.SizeOnDisk ?? null,
+  }));
+}
+
+/** Parse `tart get <vm> --format json`. */
+export function parseGet(text: string): TartVm {
+  const g = GetSchema.parse(JSON.parse(text));
+  const os = g.OS.toLowerCase();
+  if (os !== "darwin" && os !== "linux") {
+    throw new Error(`tart get reported an unknown OS ${g.OS}`);
+  }
+  return {
+    os,
+    cpu: g.CPU,
+    memoryMb: g.Memory,
+    diskGb: g.Disk,
+    display: g.Display ?? null,
+    state: stateOf(g.Running, g.State),
+  };
+}
+
+/** The settings `tart set` can change. */
+export type TartSettings = {
+  cpu?: number;
+  memoryMb?: number;
+  diskGb?: number;
+  display?: string;
+};
+
+/** Arguments for `tart set` that make `have` into `want`; empty if it is. */
+export function setArgs(have: TartVm, want: TartSettings): string[] {
+  const a: string[] = [];
+  if (want.cpu !== undefined && want.cpu !== have.cpu) {
+    a.push("--cpu", String(want.cpu));
+  }
+  if (want.memoryMb !== undefined && want.memoryMb !== have.memoryMb) {
+    a.push("--memory", String(want.memoryMb));
+  }
+  if (want.diskGb !== undefined && want.diskGb !== have.diskGb) {
+    a.push("--disk-size", String(want.diskGb));
+  }
+  if (want.display !== undefined && want.display !== have.display) {
+    a.push("--display", want.display);
+  }
+  return a;
+}
+
+/** A failed `tart` call. */
+export class TartError extends Error {
+  constructor(args: string[], r: CommandResult) {
+    super(
+      `tart ${args.join(" ")} exited ${r.code}: ${
+        (r.stderr.trim() || r.stdout.trim()).slice(-2000)
+      }`,
+    );
+    this.name = "TartError";
+  }
+}
+
+/** How to reach one Tart installation. */
+export type TartConfig = {
+  /** Absolute path of the `tart` binary. */
+  path: string;
+  /** `TART_HOME`; null uses Tart's default (`~/.tart`). */
+  home: string | null;
+  /** Upper bound on reads and quick changes. */
+  timeoutMs: number;
+};
+
+/** The `tart` CLI for one data directory. */
+export class Tart {
+  constructor(private run: Runner, readonly cfg: TartConfig) {}
+
+  /** The environment every call (and the launchd job) runs with. */
+  env(): Record<string, string> {
+    return this.cfg.home ? { TART_HOME: this.cfg.home } : {};
+  }
+
+  async call(args: string[], timeoutMs = this.cfg.timeoutMs): Promise<string> {
+    const r = await this.run(this.cfg.path, args, timeoutMs, {
+      env: this.env(),
+    });
+    if (r.code !== 0) throw new TartError(args, r);
+    return r.stdout;
+  }
+
+  async version(): Promise<string> {
+    return (await this.call(["--version"])).trim();
+  }
+
+  async list(): Promise<TartListEntry[]> {
+    return parseList(await this.call(["list", "--format", "json"]));
+  }
+
+  /** A local VM, or null when there is none by that name. */
+  async find(name: string): Promise<TartListEntry | null> {
+    return (await this.list()).find((e) =>
+      e.source === "local" && e.name === name
+    ) ?? null;
+  }
+
+  async get(name: string): Promise<TartVm> {
+    return parseGet(await this.call(["get", name, "--format", "json"]));
+  }
+
+  /** Clone `source` (an OCI reference, pulled if not cached, or a local VM). */
+  async clone(source: string, name: string, timeoutMs: number): Promise<void> {
+    await this.call(["clone", source, name], timeoutMs);
+  }
+
+  async set(name: string, args: string[]): Promise<void> {
+    if (args.length > 0) await this.call(["set", name, ...args]);
+  }
+
+  /** Shut the guest down, forcing it off after `timeoutS`. */
+  async stop(name: string, timeoutS: number): Promise<void> {
+    await this.call(
+      ["stop", name, "--timeout", String(timeoutS)],
+      this.cfg.timeoutMs + timeoutS * 1000,
+    );
+  }
+
+  async suspend(name: string): Promise<void> {
+    await this.call(["suspend", name], Math.max(this.cfg.timeoutMs, 120_000));
+  }
+
+  async delete(name: string): Promise<void> {
+    await this.call(["delete", name], Math.max(this.cfg.timeoutMs, 120_000));
+  }
+}

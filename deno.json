@@ -7,8 +7,10 @@
     "test:nox": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net extensions/models/nox/",
     "check:overlay": "deno check extensions/models/network/overlay/",
     "test:overlay": "deno test --allow-read --allow-write --allow-env --allow-run extensions/models/network/overlay/",
-    "check:all": "deno task check && deno task check:nox && deno task check:overlay",
-    "test:all": "deno task test && deno task test:nox && deno task test:overlay"
+    "check:all": "deno task check && deno task check:nox && deno task check:overlay && deno task check:tart",
+    "test:all": "deno task test && deno task test:nox && deno task test:overlay && deno task test:tart",
+    "check:tart": "deno check extensions/models/tart/",
+    "test:tart": "deno test --allow-read --allow-write --allow-env --allow-run extensions/models/tart/"
   },
   "fmt": {
     "exclude": [
