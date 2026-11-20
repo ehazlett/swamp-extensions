@@ -33,7 +33,9 @@ export const StepSchema = z.object({
   unless: z.string().min(1).optional().describe(
     "Check script; when it exits 0 the step is already done and is skipped",
   ),
-  env: Env,
+  env: Env.describe(
+    "Environment for the step; values show in process lists, so no secrets",
+  ),
   shell: Shell,
   timeoutSeconds: z.number().int().min(1).max(86_400).default(1800),
 });
@@ -64,6 +66,24 @@ export const OUTPUT_BYTES = 16_384;
 /** The end of `s`, at most `n` UTF-16 units, marked when cut. */
 export function tail(s: string, n = OUTPUT_BYTES): string {
   return s.length <= n ? s : `…${s.slice(s.length - n)}`;
+}
+
+/** What a record keeps of a command's output, and whether it was cut. */
+export type Kept = {
+  stdout: string;
+  stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+};
+
+/** The ends of both streams, each flagged when it was cut. */
+export function kept(r: { stdout: string; stderr: string }): Kept {
+  return {
+    stdout: tail(r.stdout),
+    stderr: tail(r.stderr),
+    stdoutTruncated: r.stdout.length > OUTPUT_BYTES,
+    stderrTruncated: r.stderr.length > OUTPUT_BYTES,
+  };
 }
 
 /** `argv` with `env` set, through `/usr/bin/env`, which every guest has. */
@@ -145,9 +165,7 @@ export type StepResult = {
   status: "ran" | "skipped" | "failed" | "timedOut" | "notRun";
   exitCode: number | null;
   durationMs: number;
-  stdout: string;
-  stderr: string;
-};
+} & Kept;
 
 /**
  * Run `steps` in order. A step whose `unless` check exits 0 is skipped; the
@@ -169,8 +187,7 @@ export async function runSteps(
         status: "notRun",
         exitCode: null,
         durationMs: 0,
-        stdout: "",
-        stderr: "",
+        ...kept({ stdout: "", stderr: "" }),
       });
       continue;
     }
@@ -187,8 +204,7 @@ export async function runSteps(
         status: "skipped",
         exitCode: null,
         durationMs: check.durationMs,
-        stdout: tail(check.stdout),
-        stderr: tail(check.stderr),
+        ...kept(check),
       };
     } else {
       const x = await runInGuest(host, tart, vm, sh(step.run), ms);
@@ -197,8 +213,7 @@ export async function runSteps(
         status: x.timedOut ? "timedOut" : x.exitCode === 0 ? "ran" : "failed",
         exitCode: x.exitCode,
         durationMs: x.durationMs + (check?.durationMs ?? 0),
-        stdout: tail(x.stdout),
-        stderr: tail(x.stderr),
+        ...kept(x),
       };
       stopped = r.status !== "ran";
     }

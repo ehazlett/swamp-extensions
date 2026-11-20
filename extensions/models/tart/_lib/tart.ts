@@ -205,6 +205,11 @@ export class Tart {
     await this.call(["clone", source, name], timeoutMs);
   }
 
+  /** Rename a local VM. */
+  async rename(name: string, to: string): Promise<void> {
+    await this.call(["rename", name, to]);
+  }
+
   async set(name: string, args: string[]): Promise<void> {
     if (args.length > 0) await this.call(["set", name, ...args]);
   }

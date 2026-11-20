@@ -98,12 +98,15 @@ Deno.test("create clones the image, applies settings, and does not start", async
     memoryMb: 16384,
     diskGb: 80,
   });
-  assert(mac.calls.includes(`/opt/homebrew/bin/tart clone ${IMAGE} dev`));
+  assert(
+    mac.calls.includes(`/opt/homebrew/bin/tart clone ${IMAGE} _creating.dev`),
+  );
   assert(
     mac.calls.includes(
-      "/opt/homebrew/bin/tart set dev --cpu 6 --memory 16384 --disk-size 80",
+      "/opt/homebrew/bin/tart set _creating.dev --cpu 6 --memory 16384 --disk-size 80",
     ),
   );
+  assert(mac.calls.includes("/opt/homebrew/bin/tart rename _creating.dev dev"));
   const r = c.last();
   assertEquals(r.schema, VM_SCHEMA);
   assertEquals(
@@ -172,6 +175,55 @@ Deno.test("start falls back to the user domain with no GUI session", async () =>
   const c = ctx();
   await exec("start", {}, mac, c);
   assertEquals(c.last().supervisor.domain, "user/501");
+});
+
+Deno.test("create that fails to set the VM up leaves no VM under its name", async () => {
+  const mac = fakeMac();
+  // The image's disk is 50 GB; a disk cannot shrink.
+  await assertRejects(
+    () => exec("create", {}, mac, ctx({ diskGb: 20 })),
+    Error,
+    "disk can only grow",
+  );
+  assertEquals([...mac.vms.keys()], []);
+  // A re-run with good arguments builds it afresh.
+  await exec("create", {}, mac, ctx());
+  assertEquals([...mac.vms.keys()], ["dev"]);
+});
+
+Deno.test("create clears a staging VM an interrupted create left", async () => {
+  const { mac } = await created();
+  mac.vms.set("_creating.dev", mac.vms.get("dev")!);
+  mac.vms.delete("dev");
+  await exec("create", {}, mac, ctx());
+  assert(mac.calls.includes("/opt/homebrew/bin/tart delete _creating.dev"));
+  assertEquals([...mac.vms.keys()], ["dev"]);
+});
+
+Deno.test("a job loaded before a GUI login is followed into the user domain", async () => {
+  const opts = { noGui: true };
+  const mac = fakeMac(opts);
+  await exec("create", {}, mac, ctx());
+  await exec("start", {}, mac, ctx());
+  assertEquals(mac.jobs.get(LABEL)!.domain, "user/501");
+  opts.noGui = false;
+  const c = ctx({ stopTimeoutSeconds: 5 });
+  await exec("stop", { confirm: true }, mac, c);
+  assertEquals(c.last().supervisor.domain, "user/501");
+  assertEquals(mac.vms.get("dev")!.state, "stopped");
+  assertEquals(mac.jobs.size, 0);
+  // Gracefully: the power button, not a forced stop.
+  assert(!mac.calls.some((x) => / stop dev /.test(x)));
+});
+
+Deno.test("autostart is refused outside the gui domain", async () => {
+  const { mac } = await created({ noGui: true });
+  await assertRejects(
+    () => exec("start", {}, mac, ctx({ autostart: true })),
+    Error,
+    "autostart needs the gui domain",
+  );
+  assertEquals(mac.jobs.size, 0);
 });
 
 Deno.test("a launchd domain of another user is refused", async () => {

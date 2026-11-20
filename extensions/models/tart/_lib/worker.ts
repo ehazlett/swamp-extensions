@@ -36,6 +36,7 @@ export const WorkerUrl = z.string().regex(
 );
 
 /** A swamp token, `<name>.<secret>`. */
+// swamp-quality-ignore credentials-sensitive-field: a format; the arguments that use it are sensitive
 export const Token = z.string().regex(
   /^[A-Za-z0-9][A-Za-z0-9_-]*\.[^\s]+$/,
   "<name>.<secret>",
@@ -109,8 +110,17 @@ export function guestPlist(u: GuestUser, w: WorkerSpec): string {
   });
 }
 
-/** systemd quotes an argument with double quotes, escaping \ and ". */
-const sdQuote = (s: string) => `"${s.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+/**
+ * systemd quotes an argument with double quotes, escaping \ and ", and
+ * expands % specifiers and $ variables even inside quotes, so those double.
+ */
+export const sdQuote = (s: string) =>
+  `"${
+    s.replace(/[\\"]/g, (c) => `\\${c}`).replace(/%/g, "%%").replace(
+      /\$/g,
+      "$$$$",
+    )
+  }"`;
 
 /** The systemd unit that runs a Linux guest's worker. */
 export function guestUnit(u: GuestUser, w: WorkerSpec): string {
@@ -194,7 +204,9 @@ export async function ensureSwamp(
   }
   const dir = bin.slice(0, bin.lastIndexOf("/"));
   const r = await sh(
-    'mkdir -p "$1" && curl -fsSL "$3" | sh -s -- -d "$1" -V "$2"',
+    // Downloaded first: piped, a failed download would hand sh nothing to
+    // run, and it would succeed.
+    'mkdir -p "$1" && i=$(mktemp) && { curl -fsSL "$3" -o "$i" && sh "$i" -d "$1" -V "$2"; c=$?; rm -f "$i"; exit $c; }',
     [dir, version, INSTALLER],
     { timeoutMs },
   );

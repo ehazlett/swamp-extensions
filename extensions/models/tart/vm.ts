@@ -28,6 +28,7 @@ import {
 import {
   Env,
   type ExecResult,
+  kept,
   runInGuest,
   runSteps,
   Shell,
@@ -146,8 +147,10 @@ export const ExecSchema = z.object({
   timedOut: z.boolean().describe(
     "Whether it outlived its timeout; it may still run in the guest",
   ),
-  stdout: z.string().describe("The last 16 KiB"),
-  stderr: z.string().describe("The last 16 KiB"),
+  stdout: z.string().describe("The last 16384 characters, after … when cut"),
+  stderr: z.string().describe("The last 16384 characters, after … when cut"),
+  stdoutTruncated: z.boolean().describe("Whether stdout was cut"),
+  stderrTruncated: z.boolean().describe("Whether stderr was cut"),
   durationMs: z.number().int(),
   at: z.string().datetime(),
 });
@@ -168,8 +171,10 @@ export const BootstrapSchema = z.object({
     status: StepStatus,
     exitCode: z.number().int().nullable(),
     durationMs: z.number().int(),
-    stdout: z.string().describe("The last 16 KiB"),
-    stderr: z.string().describe("The last 16 KiB"),
+    stdout: z.string().describe("The last 16384 characters, after … when cut"),
+    stderr: z.string().describe("The last 16384 characters, after … when cut"),
+    stdoutTruncated: z.boolean().describe("Whether stdout was cut"),
+    stderrTruncated: z.boolean().describe("Whether stderr was cut"),
   })),
   at: z.string().datetime(),
 });
@@ -352,7 +357,18 @@ async function open(ctx: Context, host: TartHost): Promise<Session> {
     timeoutMs: t,
   });
   const [version, uid] = await Promise.all([tart.version(), host.uid()]);
-  const domain: Domain = await resolveDomain(host.run, uid, g.launchdDomain, t);
+  let domain: Domain = await resolveDomain(host.run, uid, g.launchdDomain, t);
+  // auto picks gui/ while someone is logged in and user/ otherwise, so a job
+  // loaded before a login or after a logout is in the other domain; it is
+  // followed there rather than left running unseen.
+  if (g.launchdDomain === "auto" && domain === `gui/${uid}`) {
+    const label = jobLabel(vm);
+    const bg: Domain = `user/${uid}`;
+    if (
+      !(await new Launchd(host.run, domain, t).print(label)).loaded &&
+      (await new Launchd(host.run, bg, t).print(label)).loaded
+    ) domain = bg;
+  }
   return {
     vm,
     g,
@@ -415,6 +431,13 @@ function plists(s: Session): string[] {
 
 /** Write the VM's job and load it, which starts it. */
 async function launch(s: Session): Promise<void> {
+  if (s.g.autostart && !s.launchd.domain.startsWith("gui/")) {
+    // A LaunchAgent is loaded into the GUI session at login, where it would
+    // start a second copy alongside this one.
+    throw new Error(
+      `autostart needs the gui domain, and ${s.vm} would run in ${s.launchd.domain}; log the worker user in to the Mac's GUI, or set autostart false`,
+    );
+  }
   const path = plistPath(s.host.home, s.vm, s.g.autostart);
   const log = logPath(s.host.home, s.vm);
   await Promise.all([
@@ -632,10 +655,15 @@ async function stopVm(s: Session): Promise<TartVm> {
       },
     );
   }
-  if (!off) {
+  if (!off && (supervised || darwin)) {
     s.log.warning(
       "VM {vm} did not shut down within {timeout}s; forcing it off",
       { vm: s.vm, timeout: s.g.stopTimeoutSeconds },
+    );
+  } else if (!off) {
+    s.log.warning(
+      "VM {vm} cannot be asked to shut down; forcing it off",
+      { vm: s.vm },
     );
   }
   if (!off && (await read(s))?.state === "running") {
@@ -643,7 +671,8 @@ async function stopVm(s: Session): Promise<TartVm> {
     await until(s.host, 30_000, POLL_MS, down());
   }
   await unload(s, true);
-  const now = vm as TartVm | null;
+  // Unloading ends tart run, and a VM it kept up goes down with it.
+  const now = await read(s);
   if (now === null) throw new Error(`VM ${s.vm} disappeared while stopping`);
   if (now.state === "running") {
     throw new Error(`VM ${s.vm} is still running after tart stop`);
@@ -669,6 +698,11 @@ const Confirm = z.object({
 });
 type ConfirmT = z.infer<typeof Confirm> & Seam;
 
+/** Where create builds a VM before it takes its name; never a valid VmName. */
+export function stagingName(vm: string): string {
+  return `_creating.${vm}`;
+}
+
 async function create(ctx: Context, host: TartHost) {
   const s = await open(ctx, host);
   let vm = await read(s);
@@ -679,9 +713,19 @@ async function create(ctx: Context, host: TartHost) {
       vm: s.vm,
       node: s.node,
     });
-    await s.tart.clone(s.g.image, s.vm, s.g.cloneTimeoutMs);
-    vm = await s.tart.get(s.vm);
-    await s.tart.set(s.vm, setArgs(vm, settings(s.g)));
+    // Built under a name no VM can have and renamed when done, so a create
+    // that fails or is interrupted never leaves a half-set-up VM behind
+    // under the real name, where a re-run would take it as finished.
+    const temp = stagingName(s.vm);
+    if ((await s.tart.find(temp)) !== null) await s.tart.delete(temp);
+    await s.tart.clone(s.g.image, temp, s.g.cloneTimeoutMs);
+    try {
+      await s.tart.set(temp, setArgs(await s.tart.get(temp), settings(s.g)));
+      await s.tart.rename(temp, s.vm);
+    } catch (e) {
+      await s.tart.delete(temp).catch(() => {});
+      throw e;
+    }
     vm = await s.tart.get(s.vm);
     changed = true;
   } else {
@@ -752,7 +796,7 @@ const ExecArgs = z.object({
     "Script to run with `shell -c`; give this or command",
   ),
   env: Env.describe(
-    "Environment for the command; names are recorded, values are not",
+    "Environment for the command; names are recorded, values are not, but they show in process lists: no secrets",
   ),
   shell: Shell.describe("The shell a script runs with"),
   timeoutSeconds: z.number().int().min(1).max(86_400).default(600),
@@ -789,8 +833,7 @@ async function exec(ctx: Context, host: TartHost, a: ExecArgsT) {
     envNames: Object.keys(a.env).sort(),
     exitCode: r.exitCode,
     timedOut: r.timedOut,
-    stdout: tail(r.stdout),
-    stderr: tail(r.stderr),
+    ...kept(r),
     durationMs: r.durationMs,
     at: s.host.now().toISOString(),
   });
@@ -1020,7 +1063,7 @@ async function start(ctx: Context, host: TartHost) {
   if (vm === null) throw missingVm(s);
   if (vm.state === "running") {
     const job = await s.launchd.print(s.label);
-    if (job.loaded && !failed(job)) {
+    if (job.pid !== null || job.state === "running") {
       s.log.info("VM {vm} is already running; nothing to do", { vm: s.vm });
     } else {
       s.log.warning(
@@ -1115,6 +1158,7 @@ async function remove(ctx: Context, host: TartHost) {
     await stopVm(s);
   }
   let changed = await unload(s, false);
+  await s.host.remove(logPath(s.host.home, s.vm));
   if (vm !== null) {
     await s.tart.delete(s.vm);
     s.log.info("Deleted VM {vm} from {node}", { vm: s.vm, node: s.node });

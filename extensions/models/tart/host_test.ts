@@ -102,7 +102,7 @@ Deno.test("sync records the Mac, its data directory, and its VMs", async () => {
   });
   assertEquals([h.launchd.gui, h.problems], [true, []]);
   // The probe's job is gone again.
-  assert(!mac.jobs.has("com.ehazlett.tart.probe"));
+  assert(!mac.jobs.has("com.ehazlett.tart._probe"));
 });
 
 for (const how of ["fails", "hangs"] as const) {
@@ -112,7 +112,7 @@ for (const how of ["fails", "hangs"] as const) {
     await run("sync", {}, mac, c);
     assertEquals(c.last().tartHome.volumeAccess, "denied");
     assert(c.last().problems.some((p) => p.includes("Full Disk Access")));
-    assert(!mac.jobs.has("com.ehazlett.tart.probe"));
+    assert(!mac.jobs.has("com.ehazlett.tart._probe"));
   });
 }
 

@@ -1,6 +1,8 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
 import { jobLabel, parsePrint, renderPlist } from "./launchd.ts";
 import { parseGet, parseList, setArgs, stateOf } from "./tart.ts";
+import { sdQuote } from "./worker.ts";
+import { kept, OUTPUT_BYTES } from "./guest.ts";
 
 // Captured from tart 2.42.0 (openai/tools) on macOS 26.6.2. Tart escapes `/`
 // in names. The last list entry is the shape older releases print, without
@@ -141,4 +143,18 @@ Deno.test("renderPlist escapes XML and restarts only after failure", () => {
   assertEquals(p.includes("<string>/Volumes/&lt;x&gt;</string>"), true);
   assertEquals(p.includes("<key>SuccessfulExit</key>\n\t\t<false/>"), true);
   assertEquals(p.includes("<key>RunAtLoad</key>\n\t<true/>"), true);
+});
+
+Deno.test("sdQuote keeps systemd from expanding % and $", () => {
+  assertEquals(
+    sdQuote('wss://h/w?x=%2F&y=$HOME"\\'),
+    '"wss://h/w?x=%%2F&y=$$HOME\\"\\\\"',
+  );
+});
+
+Deno.test("kept flags a stream it cut, and only that one", () => {
+  const k = kept({ stdout: "x".repeat(OUTPUT_BYTES + 1), stderr: "short" });
+  assertEquals(k.stdout, `…${"x".repeat(OUTPUT_BYTES)}`);
+  assertEquals([k.stdoutTruncated, k.stderrTruncated], [true, false]);
+  assertEquals(k.stderr, "short");
 });

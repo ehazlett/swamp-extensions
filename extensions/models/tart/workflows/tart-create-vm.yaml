@@ -86,10 +86,14 @@ jobs:
       - name: host
         description: >-
           Record the Mac's Tart installation and volume; skipped when its last
-          record shows no problems for this TART_HOME
+          record is of this TART_HOME, shows no problems, and checked launchd's
+          access to it (a host install record does not)
         guard: >-
           ${{ size(data.latest("tart-host-" + inputs.host, "host").?attributes.?problems.orValue(["no record"])) == 0
-          && (inputs.tartHome == "" || data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.path == inputs.tartHome) }}
+          && data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.volumeAccess != "notChecked"
+          && (inputs.tartHome == ""
+            ? data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.path.endsWith("/.tart")
+            : data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.path == inputs.tartHome) }}
         task:
           type: behavior
           behaviorType: "@ehazlett/tart/host"

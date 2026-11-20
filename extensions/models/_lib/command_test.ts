@@ -148,3 +148,26 @@ Deno.test("extra environment reaches the command, the fixed locale wins", async 
   );
   assertEquals(r.stdout, "noninteractive C");
 });
+
+Deno.test("runCommand writes stdin to the command and closes it", async () => {
+  const r = await runCommand("cat", [], 5000, undefined, { stdin: "secret\n" });
+  assertEquals(r, { code: 0, stdout: "secret\n", stderr: "" });
+});
+
+Deno.test("runCommand with stdin a command does not read still finishes", async () => {
+  const r = await runCommand("sh", ["-c", "exit 4"], 5000, undefined, {
+    stdin: "x".repeat(1 << 20),
+  });
+  assertEquals(r.code, 4);
+});
+
+Deno.test("runCommand with stdin still times out", async () => {
+  await assertRejects(
+    () =>
+      runCommand("sh", ["-c", "read -r x; sleep 5"], 200, undefined, {
+        stdin: "x\n",
+      }),
+    Error,
+    "timed out after 200ms",
+  );
+});

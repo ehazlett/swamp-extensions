@@ -26,6 +26,8 @@ export type FakeVm = {
 
 /** One loaded job in the fake launchd. */
 type Job = {
+  /** The domain it was loaded into; print, kill, and bootout see it only there. */
+  domain: string;
   plist: string;
   state: string;
   pid: number | null;
@@ -135,7 +137,7 @@ export function fakeMac(opts: FakeOptions = {}) {
 
   /** launchd starting a job: `tart run` brings its VM up, or fails. */
   const spawn = (label: string, job: Job) => {
-    if (label === "com.ehazlett.tart.probe") {
+    if (label === "com.ehazlett.tart._probe") {
       // tart list under launchd: done at once, unless macOS refuses it.
       if (opts.volumeDenied === "hangs") {
         Object.assign(job, { state: "running", pid: ++pid });
@@ -236,6 +238,14 @@ export function fakeMac(opts: FakeOptions = {}) {
         }
         return ok();
       }
+      case "rename": {
+        const [, , to] = args;
+        if (!vm) return fail(1, `the specified VM "${name}" does not exist`);
+        if (vms.has(to)) return fail(1, `VM "${to}" already exists`);
+        vms.delete(name);
+        vms.set(to, vm);
+        return ok();
+      }
       case "stop":
         if (!vm || vm.state !== "running") {
           return fail(1, `VM "${name}" is not running`);
@@ -280,9 +290,13 @@ export function fakeMac(opts: FakeOptions = {}) {
         : ok();
     }
     const label = target?.replace(/^(gui|user)\/\d+\//, "");
+    const inDomain = (t: string) => {
+      const j = jobs.get(t.replace(/^(gui|user)\/\d+\//, ""));
+      return j && t.startsWith(`${j.domain}/`) ? j : undefined;
+    };
     switch (verb) {
       case "print": {
-        const j = jobs.get(label);
+        const j = inDomain(target);
         if (!j) return fail(113, `Could not find service "${label}" in domain`);
         return ok(
           [
@@ -309,6 +323,7 @@ export function fakeMac(opts: FakeOptions = {}) {
           return fail(5, "Bootstrap failed: 5: Input/output error");
         }
         const job: Job = {
+          domain: args[1],
           plist,
           state: "not running",
           pid: null,
@@ -320,7 +335,7 @@ export function fakeMac(opts: FakeOptions = {}) {
       }
       case "kill": {
         // launchctl kill <signal> <domain>/<label>
-        const j = jobs.get(args[2].replace(/^(gui|user)\/\d+\//, ""));
+        const j = inDomain(args[2]);
         if (!j || !j.pid) return fail(3, "No such process");
         const name = labelVm(args[2].replace(/^(gui|user)\/\d+\//, ""));
         const v = vms.get(name);
@@ -332,7 +347,7 @@ export function fakeMac(opts: FakeOptions = {}) {
         return ok();
       }
       case "bootout": {
-        const j = jobs.get(label);
+        const j = inDomain(target);
         if (!j) return fail(3, "Boot-out failed: 3: No such process");
         // SIGTERM to tart run: the VM goes down with it.
         const v = vms.get(labelVm(label));

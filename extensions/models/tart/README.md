@@ -95,10 +95,12 @@ so they can run straight after `start`.
 
 `exec` takes either `command`, an argv run without a shell, or `script`, run
 with `shell -c` (`/bin/sh` unless set). `env` sets variables for it. It records
-the exit code and the last 16 KiB of each output stream as
-`ehazlett.tart.exec/v1`, and fails on a non-zero exit unless
-`allowFailure: true`. The names of `env` variables are recorded; their values
-are not, so they may come from a vault.
+the exit code and the last 16384 characters of each output stream as
+`ehazlett.tart.exec/v1` (`stdoutTruncated` and `stderrTruncated` say whether one
+was cut), and fails on a non-zero exit unless `allowFailure: true`. The names of
+`env` variables are recorded; their values are not. Values are passed to
+`tart exec` as arguments, though, so anyone on the Mac or in the guest can see
+them in the process list while the command runs: don't put secrets in `env`.
 
 ```sh
 swamp behavior run build-01 exec \
@@ -270,7 +272,14 @@ swamp workflow run @ehazlett/tart/create-vm \
 `cpu`, `memoryMb`, and `diskGb` of `0`, and `display` and `tartHome` left empty,
 keep the image's (or Tart's) own. Running it again converges: steps already done
 do nothing, and a VM that exists is left as it is, with a warning if its
-arguments changed (`update` applies them).
+arguments changed (`update` applies them). A create that fails part way leaves
+no VM behind: it is built under a staging name and renamed when it is ready.
+
+The workflow sets the VM behavior's arguments to its inputs, and arguments it
+has no input for go back to their defaults: re-running it on a VM you gave
+`suspendable`, `graphics`, or `stopTimeoutSeconds` by hand resets them. Set
+those again with `swamp behavior edit` afterwards, or create such VMs with
+`swamp behavior run` directly.
 
 `@ehazlett/tart/vm-action` runs one of `start`, `stop`, `restart`, `suspend`,
 `sync`, or `ip` on a VM. `@ehazlett/tart/delete-vm` takes the VM's worker down,

@@ -120,8 +120,11 @@ type Context = {
 
 type Seam = { _host?: TartHost };
 
-/** The launchd job that checks volume access, run once and removed. */
-export const PROBE = "probe";
+/**
+ * The launchd job that checks volume access, run once and removed. A VM name
+ * cannot start with `_`, so its label, plist, and log never collide with a VM's.
+ */
+export const PROBE = "_probe";
 
 /**
  * Whether a launchd job can list Tart's VMs in `home`. macOS privacy
