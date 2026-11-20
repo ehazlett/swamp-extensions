@@ -1,0 +1,95 @@
+id: e6101aaa-8b75-4fa1-81e7-919d27ac4822
+name: "@ehazlett/tart/vm-action"
+description: >-
+  Run one lifecycle action on an existing Tart VM: start, stop, restart,
+  suspend, sync or ip. Only the step matching action runs; the rest are
+  skipped by their guards. stop and restart shut the guest down cleanly and
+  force it off only after its grace period. Choosing the action is the
+  confirmation the VM's disruptive methods ask for.
+tags:
+  domain: vm
+  provider: tart
+inputs:
+  type: object
+  required: [name, action]
+  properties:
+    name:
+      type: string
+      description: VM name (its behavior's name)
+    action:
+      type: string
+      enum: [start, stop, restart, suspend, sync, ip]
+    host:
+      type: string
+      default: ""
+      description: swamp worker name of the Mac (empty = the one the VM's record names)
+jobs:
+  - name: check
+    description: Before anything runs on the Mac, find it (runs on the serve)
+    steps:
+      - name: has-host
+        task:
+          type: assert
+          expr: >-
+            inputs.host != "" || data.latest(inputs.name, "vm").?attributes.?worker.orValue("") != ""
+          message: >-
+            No record says which Mac ${{ inputs.name }} is on; pass host
+          severity: high
+  - name: action
+    writes: true
+    target: >-
+      ${{ inputs.host != "" ? inputs.host : data.latest(inputs.name, "vm").attributes.worker }}
+    affinity: true
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+    steps:
+      - name: start
+        description: Start the VM under its launchd job
+        guard: ${{ inputs.action != "start" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: start
+      - name: stop
+        description: Shut the guest down, forcing it off after the grace period
+        guard: ${{ inputs.action != "stop" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: stop
+          inputs:
+            confirm: true
+      - name: restart
+        description: Stop, then start
+        guard: ${{ inputs.action != "restart" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: restart
+          inputs:
+            confirm: true
+      - name: suspend
+        description: Suspend the VM to disk (it must run with suspendable)
+        guard: ${{ inputs.action != "suspend" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: suspend
+          inputs:
+            confirm: true
+      - name: sync
+        description: Record the VM's state without changing it
+        guard: ${{ inputs.action != "sync" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: sync
+      - name: ip
+        description: Wait for the guest's address and record it
+        guard: ${{ inputs.action != "ip" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: ip
+version: 1

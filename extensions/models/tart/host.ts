@@ -6,6 +6,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { unset } from "./_lib/args.ts";
 import { liveHost, type TartHost } from "./_lib/host.ts";
 import {
   type Domain,
@@ -29,13 +30,13 @@ const AbsPath = z.string().regex(/^\/[^\0]*$/, "an absolute path");
 
 /** The Mac's Tart installation. */
 export const GlobalArgsSchema = z.object({
-  worker: z.string().optional().describe(
+  worker: unset(z.string()).describe(
     "swamp worker name of the Mac; recorded for workflows to target",
   ),
   tartPath: AbsPath.default("/opt/homebrew/bin/tart").describe(
     "The tart binary",
   ),
-  tartHome: AbsPath.optional().describe(
+  tartHome: unset(AbsPath).describe(
     "Tart's data directory (TART_HOME), e.g. on an external volume",
   ),
   brewPath: AbsPath.default("/opt/homebrew/bin/brew").describe(
@@ -378,7 +379,7 @@ async function install(ctx: Context, host: TartHost, a: InstallArgsT) {
 /** The `@ehazlett/tart/host` behavior. */
 export const model = {
   type: "@ehazlett/tart/host",
-  version: "2026.11.19.1",
+  version: "2026.11.20.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     host: {

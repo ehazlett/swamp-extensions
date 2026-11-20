@@ -11,6 +11,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { unset } from "./_lib/args.ts";
 import { liveHost, type TartHost } from "./_lib/host.ts";
 import {
   type CachedImage,
@@ -33,11 +34,11 @@ export const ImageRef = z.string().regex(
 
 /** One Mac's image cache. */
 export const GlobalArgsSchema = z.object({
-  worker: z.string().optional().describe(
+  worker: unset(z.string()).describe(
     "swamp worker name of the Mac; recorded for workflows to target",
   ),
   tartPath: AbsPath.default("/opt/homebrew/bin/tart"),
-  tartHome: AbsPath.optional().describe(
+  tartHome: unset(AbsPath).describe(
     "Tart's data directory (TART_HOME); must exist",
   ),
   commandTimeoutMs: z.number().int().min(1000).max(300_000).default(30_000),
@@ -266,7 +267,7 @@ async function prune(ctx: Context, host: TartHost, a: PruneArgsT) {
 /** The `@ehazlett/tart/image` behavior. */
 export const model = {
   type: "@ehazlett/tart/image",
-  version: "2026.11.19.1",
+  version: "2026.11.20.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     images: {

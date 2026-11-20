@@ -1,0 +1,81 @@
+id: a64c0e15-bf19-45ca-ad76-2d266857c234
+name: "@ehazlett/tart/delete-vm"
+description: >-
+  Delete a Tart VM: take its swamp worker down if it has one, then shut the
+  guest down, remove its launchd job and delete the VM and its disk. The image
+  it was cloned from stays cached. Needs confirm, since the disk is gone for
+  good; safe to re-run. A worker's enrollment token stays valid on the serve:
+  revoke it there.
+tags:
+  domain: vm
+  provider: tart
+inputs:
+  type: object
+  required: [name]
+  properties:
+    name:
+      type: string
+      description: VM name (its behavior's name)
+    host:
+      type: string
+      default: ""
+      description: swamp worker name of the Mac (empty = the one the VM's record names)
+    confirm:
+      type: boolean
+      default: false
+      description: Must be true; deleting the VM deletes its disk
+jobs:
+  - name: check
+    description: Before anything runs on the Mac, check the request (runs on the serve)
+    steps:
+      - name: confirmed
+        task:
+          type: assert
+          expr: inputs.confirm == true
+          message: >-
+            Deleting ${{ inputs.name }} deletes its disk; run again with confirm=true
+          severity: high
+      - name: has-host
+        task:
+          type: assert
+          expr: >-
+            inputs.host != "" || data.latest(inputs.name, "vm").?attributes.?worker.orValue("") != ""
+          message: >-
+            No record says which Mac ${{ inputs.name }} is on; pass host
+          severity: high
+  - name: teardown
+    writes: true
+    target: >-
+      ${{ inputs.host != "" ? inputs.host : data.latest(inputs.name, "vm").attributes.worker }}
+    affinity: true
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+    steps:
+      - name: worker
+        description: >-
+          Stop and remove the guest's swamp worker service; skipped unless the
+          VM is running with a connected worker. Its failure doesn't stop the
+          delete, which takes the guest with it.
+        guard: >-
+          ${{ !data.latest(inputs.name, "worker").?attributes.?connected.orValue(false)
+          || data.latest(inputs.name, "vm").?attributes.?state.orValue("absent") != "running" }}
+        allowFailure: true
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: disconnectWorker
+          inputs:
+            confirm: true
+      - name: delete
+        description: Shut the guest down, remove its launchd job and delete the VM
+        dependsOn:
+          - step: worker
+            condition: { type: completed }
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: delete
+          inputs:
+            confirm: ${{ inputs.confirm }}
+version: 1

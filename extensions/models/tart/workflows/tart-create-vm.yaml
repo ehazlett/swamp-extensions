@@ -1,0 +1,223 @@
+id: 1938a7ca-a730-428c-972e-a2aeaa10d91d
+name: "@ehazlett/tart/create-vm"
+description: >-
+  Create a Tart VM on a Mac and bring it up: check the Mac is ready, pull the
+  image, clone and configure the VM, start it under launchd, wait for its
+  address, run its bootstrap steps, and optionally make it a swamp worker.
+  Every step is safe to re-run, so a run that stopped part way converges when
+  run again.
+tags:
+  domain: vm
+  provider: tart
+inputs:
+  type: object
+  required: [name, host]
+  properties:
+    name:
+      type: string
+      description: VM name; also the name of its behavior
+    host:
+      type: string
+      description: swamp worker name of the Mac to create the VM on
+    image:
+      type: string
+      default: ghcr.io/cirruslabs/macos-tahoe-base:latest
+      description: OCI image to clone, or a local VM's name (with pull false)
+    pull:
+      type: boolean
+      default: true
+      description: Pull the image into the Mac's cache first; false for a local VM
+    cpu:
+      type: integer
+      default: 0
+      description: vCPUs (0 = the image's)
+    memoryMb:
+      type: integer
+      default: 0
+      description: Memory in MiB (0 = the image's)
+    diskGb:
+      type: integer
+      default: 0
+      description: Disk size in GB, which can only grow (0 = the image's)
+    display:
+      type: string
+      default: ""
+      description: Display as WIDTHxHEIGHT (empty = the image's)
+    tartHome:
+      type: string
+      default: ""
+      description: Tart's data directory on the Mac (empty = ~/.tart)
+    autostart:
+      type: boolean
+      default: false
+      description: Start the VM when the Mac's worker user logs in
+    bootstrap:
+      type: array
+      default: []
+      description: "Steps to run in the guest once it is up: {name, run, unless?, env?, shell?, timeoutSeconds?}"
+      items: { type: object }
+    workerUrl:
+      type: string
+      default: ""
+      description: Make the VM a swamp worker that connects here (empty = don't)
+    vault:
+      type: string
+      default: ""
+      description: Vault holding the worker's tokens
+    tokenKey:
+      type: string
+      default: ""
+      description: Vault key of the worker's enrollment token
+    serverTokenKey:
+      type: string
+      default: ""
+      description: Vault key of the server access token, when the serve or its proxy asks for one
+    workerLabels:
+      type: object
+      default: {}
+      description: Labels for the VM's worker, on top of tart=guest, os, tart-host and tart-vm
+target: ${{ inputs.host }}
+writes: true
+jobs:
+  - name: provision
+    affinity: true
+    description: Every step runs on the Mac's worker
+    steps:
+      - name: host
+        description: >-
+          Record the Mac's Tart installation and volume; skipped when its last
+          record shows no problems for this TART_HOME
+        guard: >-
+          ${{ size(data.latest("tart-host-" + inputs.host, "host").?attributes.?problems.orValue(["no record"])) == 0
+          && (inputs.tartHome == "" || data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.path == inputs.tartHome) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/tart/host"
+          behaviorName: ${{ "tart-host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+            tartHome: '${{ inputs.tartHome == "" ? null : inputs.tartHome }}'
+      - name: host-ready
+        description: Stop here when the Mac has a problem a VM would run into
+        dependsOn:
+          - step: host
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            size(data.latest("tart-host-" + inputs.host, "host").attributes.problems) == 0
+          message: >-
+            ${{ inputs.host }} is not ready for Tart VMs: ${{ data.latest("tart-host-" + inputs.host, "host").attributes.problems.join("; ") }}
+          severity: high
+      - name: image
+        description: Pull the image into the Mac's cache; skipped when it is cached already
+        dependsOn:
+          - step: host-ready
+            condition: { type: succeeded }
+        guard: >-
+          ${{ !inputs.pull
+          || data.latest("tart-images-" + inputs.host, "images").?attributes.?images.orValue([]).exists(i, inputs.image in i.names) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/tart/image"
+          behaviorName: ${{ "tart-images-" + inputs.host }}
+          methodName: pull
+          globalArgs:
+            worker: ${{ inputs.host }}
+            tartHome: '${{ inputs.tartHome == "" ? null : inputs.tartHome }}'
+          inputs:
+            image: ${{ inputs.image }}
+      - name: create
+        description: Clone the VM from the image and set its CPU, memory, disk and display
+        dependsOn:
+          - step: image
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/tart/vm"
+          behaviorName: ${{ inputs.name }}
+          methodName: create
+          globalArgs:
+            image: ${{ inputs.image }}
+            worker: ${{ inputs.host }}
+            cpu: "${{ inputs.cpu == 0 ? null : inputs.cpu }}"
+            memoryMb: "${{ inputs.memoryMb == 0 ? null : inputs.memoryMb }}"
+            diskGb: "${{ inputs.diskGb == 0 ? null : inputs.diskGb }}"
+            display: '${{ inputs.display == "" ? null : inputs.display }}'
+            tartHome: '${{ inputs.tartHome == "" ? null : inputs.tartHome }}'
+            autostart: ${{ inputs.autostart }}
+            bootstrap: ${{ inputs.bootstrap }}
+      - name: start
+        description: Start the VM under its launchd job and wait for it to run
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: start
+      - name: ip
+        description: Wait for the guest's address and record it
+        dependsOn:
+          - step: start
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: ip
+      - name: bootstrap
+        description: Run the bootstrap steps in the guest; skipped when there are none
+        dependsOn:
+          - step: ip
+            condition: { type: succeeded }
+        guard: ${{ size(inputs.bootstrap) == 0 }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: bootstrap
+      # Two steps, one per token set: a guard is the only thing that keeps a
+      # vault reference from being looked up, so a missing server token can't
+      # be left out of a single step.
+      - name: worker
+        description: Make the VM a swamp worker, with an enrollment token only
+        dependsOn:
+          - step: bootstrap
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        guard: ${{ inputs.workerUrl == "" || inputs.serverTokenKey != "" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: connectWorker
+          inputs:
+            url: ${{ inputs.workerUrl }}
+            token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
+            labels: ${{ inputs.workerLabels }}
+      - name: worker-with-server-token
+        description: Make the VM a swamp worker, with an enrollment and a server access token
+        dependsOn:
+          - step: bootstrap
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        guard: ${{ inputs.workerUrl == "" || inputs.serverTokenKey == "" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: connectWorker
+          inputs:
+            url: ${{ inputs.workerUrl }}
+            token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
+            serverToken: ${{ vault.get(inputs.vault, inputs.serverTokenKey) }}
+            labels: ${{ inputs.workerLabels }}
+version: 1

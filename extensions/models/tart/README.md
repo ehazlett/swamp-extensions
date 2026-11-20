@@ -26,7 +26,7 @@ Guests can be macOS or Linux, whatever the image is.
 
 Two more types look after the Mac itself: `@ehazlett/tart/host` checks and
 installs Tart, and `@ehazlett/tart/image` manages the cache of OCI images VMs
-are cloned from.
+are cloned from. Workflows tie them together: see [Workflows](#workflows).
 
 ## Install
 
@@ -235,6 +235,55 @@ swamp behavior run mac-mini-images pull \
 swamp behavior run mac-mini-images prune \
   --input 'keep:json=["ghcr.io/cirruslabs/macos-tahoe-base:latest"]'
 ```
+
+## Workflows
+
+Three workflows do the common jobs end to end. They place every VM step on the
+Mac by its worker name, so run them through the serve the Mac's worker is
+connected to.
+
+`@ehazlett/tart/create-vm` takes a VM from nothing to running:
+
+1. `host`: records the Mac as behavior `tart-host-<host>` (skipped while its
+   last record shows no problems), then stops the run if it has one, such as
+   Tart missing or `tartHome` on an unmounted volume;
+2. `image`: pulls the image into `tart-images-<host>`'s cache (skipped when it
+   is cached, or with `pull=false` for a local VM);
+3. `create`, `start`, and `ip`: clones the VM as behavior `<name>`, starts it,
+   and waits for its address;
+4. `bootstrap`: runs `bootstrap` steps in the guest, when there are any;
+5. `worker`: makes the VM a swamp worker, when `workerUrl` is set. Its tokens
+   come from a vault by key name (`vault`, `tokenKey`, and `serverTokenKey` when
+   the serve asks for one), so they never pass through the run's inputs.
+
+```sh
+swamp vault put default BUILD_01_WORKER_TOKEN < build-01.token  # the token minted for build-01
+
+swamp workflow run @ehazlett/tart/create-vm \
+  --input name=build-01 --input host=mac-mini \
+  --input image=ghcr.io/cirruslabs/ubuntu:latest --input cpu=4 \
+  --input 'bootstrap:json=[{"name":"git","run":"sudo apt-get install -y git","unless":"command -v git"}]' \
+  --input workerUrl=wss://swamp.example.com/ \
+  --input vault=default --input tokenKey=BUILD_01_WORKER_TOKEN
+```
+
+`cpu`, `memoryMb`, and `diskGb` of `0`, and `display` and `tartHome` left empty,
+keep the image's (or Tart's) own. Running it again converges: steps already done
+do nothing, and a VM that exists is left as it is, with a warning if its
+arguments changed (`update` applies them).
+
+`@ehazlett/tart/vm-action` runs one of `start`, `stop`, `restart`, `suspend`,
+`sync`, or `ip` on a VM. `@ehazlett/tart/delete-vm` takes the VM's worker down,
+when it has one, and deletes the VM; it needs `confirm=true`. Both find the Mac
+from the VM's record, or take `host`.
+
+```sh
+swamp workflow run @ehazlett/tart/vm-action --input name=build-01 --input action=restart
+swamp workflow run @ehazlett/tart/delete-vm --input name=build-01 --input confirm=true
+```
+
+Deleting a VM leaves its worker's enrollment token valid: revoke it on the
+serve.
 
 ## VM arguments
 

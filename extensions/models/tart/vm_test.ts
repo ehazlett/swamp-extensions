@@ -12,6 +12,7 @@ import {
   type ExecRecord,
   ExecSchema,
   type GlobalArgs,
+  GlobalArgsSchema,
   logPath,
   model,
   plistPath,
@@ -20,6 +21,8 @@ import {
   type VmRecord,
   VmSchema,
 } from "./vm.ts";
+import { GlobalArgsSchema as HostArgs } from "./host.ts";
+import { GlobalArgsSchema as ImageArgs } from "./image.ts";
 
 const IMAGE = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
 const LABEL = "com.ehazlett.tart.dev";
@@ -689,4 +692,28 @@ Deno.test("stop asks again a guest that misses the first request", async () => {
   const c = ctx();
   await exec("stop", { confirm: true }, mac, c);
   assertEquals([presses, c.last().state, c.warnings], [2, "stopped", []]);
+});
+
+Deno.test("optional global arguments read null as unset, for workflows", () => {
+  const g = GlobalArgsSchema.parse({
+    image: "ghcr.io/cirruslabs/ubuntu:latest",
+    worker: null,
+    cpu: null,
+    memoryMb: null,
+    diskGb: null,
+    display: null,
+    tartHome: null,
+  });
+  for (
+    const k of ["worker", "cpu", "memoryMb", "diskGb", "display", "tartHome"]
+  ) {
+    assertEquals((g as Record<string, unknown>)[k], undefined, k);
+  }
+  assertEquals(GlobalArgsSchema.parse({ image: "x", cpu: 4 }).cpu, 4);
+  assertEquals(
+    GlobalArgsSchema.safeParse({ image: "x", cpu: 0 }).success,
+    false,
+  );
+  assertEquals(HostArgs.parse({ tartHome: null }).tartHome, undefined);
+  assertEquals(ImageArgs.parse({ worker: null }).worker, undefined);
 });

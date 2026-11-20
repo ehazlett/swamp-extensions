@@ -14,6 +14,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { unset } from "./_lib/args.ts";
 import { liveHost, type TartHost } from "./_lib/host.ts";
 import { logPath, stateDir } from "./_lib/paths.ts";
 import {
@@ -213,19 +214,19 @@ export const GlobalArgsSchema = z.object({
     .describe(
       "OCI image to clone (pulled if not cached, e.g. ghcr.io/cirruslabs/macos-sequoia-base:latest) or a local VM",
     ),
-  worker: z.string().optional().describe(
+  worker: unset(z.string()).describe(
     "swamp worker name of the Mac; recorded for workflows to target",
   ),
-  cpu: z.number().int().min(1).max(64).optional().describe(
+  cpu: unset(z.number().int().min(1).max(64)).describe(
     "vCPUs; the image's when unset",
   ),
-  memoryMb: z.number().int().min(1024).optional().describe(
+  memoryMb: unset(z.number().int().min(1024)).describe(
     "Memory in MiB; the image's when unset",
   ),
-  diskGb: z.number().int().min(10).optional().describe(
+  diskGb: unset(z.number().int().min(10)).describe(
     "Disk size in GB; can only grow; the image's when unset",
   ),
-  display: z.string().regex(/^\d{3,5}x\d{3,5}$/, "WIDTHxHEIGHT").optional(),
+  display: unset(z.string().regex(/^\d{3,5}x\d{3,5}$/, "WIDTHxHEIGHT")),
   autostart: z.boolean().default(false).describe(
     "Start the VM when the worker user logs in (gui domain only)",
   ),
@@ -241,7 +242,7 @@ export const GlobalArgsSchema = z.object({
   tartPath: AbsPath.default("/opt/homebrew/bin/tart").describe(
     "The tart binary; launchd jobs have no Homebrew PATH",
   ),
-  tartHome: AbsPath.optional().describe(
+  tartHome: unset(AbsPath).describe(
     "Tart's data directory (TART_HOME), e.g. on an external volume; must exist",
   ),
   launchdDomain: z.string().regex(/^(auto|(gui|user)\/\d+)$/).default("auto")
@@ -1132,7 +1133,7 @@ const none = z.object({});
 /** The `@ehazlett/tart/vm` behavior. */
 export const model = {
   type: "@ehazlett/tart/vm",
-  version: "2026.11.19.3",
+  version: "2026.11.20.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
