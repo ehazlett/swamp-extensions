@@ -69,9 +69,14 @@ jobs:
             confirm: true
       - name: delete
         description: Shut the guest down, remove its launchd job and delete the VM
+        # skipped too: "completed" doesn't count a guarded-off step, and
+        # most VMs have no guest worker.
         dependsOn:
           - step: worker
-            condition: { type: completed }
+            condition: {
+              type: or,
+              conditions: [{ type: completed }, { type: skipped }],
+            }
         task:
           type: behavior
           behavior: ${{ inputs.name }}
