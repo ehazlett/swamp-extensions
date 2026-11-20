@@ -133,7 +133,11 @@ jobs:
             image: ${{ inputs.image }}
       - name: create
         description: Clone the VM from the image and set its CPU, memory, disk and display
+        # host-ready too: a step skipped because its own dependency failed
+        # counts as skipped, so the image condition alone would let it run.
         dependsOn:
+          - step: host-ready
+            condition: { type: succeeded }
           - step: image
             condition: {
               type: or,
@@ -188,6 +192,8 @@ jobs:
       - name: worker
         description: Make the VM a swamp worker, with an enrollment token only
         dependsOn:
+          - step: ip
+            condition: { type: succeeded }
           - step: bootstrap
             condition: {
               type: or,
@@ -205,6 +211,8 @@ jobs:
       - name: worker-with-server-token
         description: Make the VM a swamp worker, with an enrollment and a server access token
         dependsOn:
+          - step: ip
+            condition: { type: succeeded }
           - step: bootstrap
             condition: {
               type: or,
