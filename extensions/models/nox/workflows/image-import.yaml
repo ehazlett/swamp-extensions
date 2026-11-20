@@ -1,0 +1,93 @@
+id: d7cdcbea-03c5-4370-a031-1690ec2bce1e
+name: image-import
+description: >-
+  Set up a base image across the fleet: one seed host per architecture pulls
+  it from its URL (download, checksum, convert to sparse raw, digest), then
+  the seed copies it to that architecture's other hosts (image-distribute),
+  so every host runs the same bytes. A seed that fails leaves the other
+  architectures to carry on.
+tags:
+  domain: image
+inputs:
+  type: object
+  required: [image, urls, seeds]
+  properties:
+    image:
+      type: string
+      description: Image name; stored per host as <image>-<host>
+    urls:
+      type: object
+      description: Image URL per architecture; each seed pulls the one for its own
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+    sha256s:
+      type: object
+      default: {}
+      description: Expected SHA-256 of each architecture's download (checked when given)
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+    osFamily:
+      type: string
+      default: linux
+    force:
+      type: boolean
+      default: false
+      description: Download again even where the seed has the image from the same URL
+    seeds:
+      type: array
+      description: One per architecture, the host that pulls it and the hosts it copies it to
+      items:
+        type: object
+        required: [host]
+        properties:
+          host: { type: string }
+          to:
+            type: array
+            items: { type: string }
+            default: []
+writes: true
+jobs:
+  - name: pull
+    steps:
+      - name: pull-${{ self.s.host }}
+        description: On each seed, pull the image from its URL
+        forEach:
+          item: s
+          in: ${{ inputs.seeds }}
+        target: ${{ self.s.host }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ inputs.image + "-" + self.s.host }}
+          methodName: pull
+          globalArgs:
+            urls: ${{ inputs.urls }}
+            sha256s: ${{ inputs.sha256s }}
+            osFamily: ${{ inputs.osFamily }}
+            dataDir: ${{ data.latest("host-" + self.s.host, "host").attributes.storageDir }}
+          inputs:
+            force: ${{ inputs.force }}
+  - name: distribute
+    dependsOn:
+      - job: pull
+        condition: { type: or, conditions: [{ type: succeeded }, { type: failed }] }
+    steps:
+      - name: distribute-${{ self.s.host }}
+        description: From each seed whose pull went through, copy the image to that architecture's other hosts
+        forEach:
+          item: s
+          in: ${{ inputs.seeds.filter(s, has(s.to) && size(s.to) > 0) }}
+        # Skipped when the seed has no image from these URLs (its pull failed).
+        guard: >-
+          ${{ data.latest(inputs.image + "-" + self.s.host, "image").?attributes.?present.orValue(false) != true || !(data.latest(inputs.image + "-" + self.s.host, "image").attributes.arch in inputs.urls) || inputs.urls[data.latest(inputs.image + "-" + self.s.host, "image").attributes.arch] != data.latest(inputs.image + "-" + self.s.host, "image").attributes.sourceUrl }}
+        task:
+          type: workflow
+          workflowIdOrName: image-distribute
+          inputs:
+            image: ${{ inputs.image }}
+            from: ${{ self.s.host }}
+            to: ${{ self.s.to }}
+version: 1

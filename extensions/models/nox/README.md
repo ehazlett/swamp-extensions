@@ -12,7 +12,7 @@ anywhere else.
 | Type | Owns | Methods |
 | --- | --- | --- |
 | `@ehazlett/vm/host` | One host: data dirs, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `sync` |
-| `@ehazlett/vm/image` | A base image converted to a sparse raw file | `pull`, `sync`, `delete` |
+| `@ehazlett/vm/image` | A base image converted to a sparse raw file, with its digest; copies of it between hosts | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort` |
 | `@ehazlett/vm/disk` | A VM disk as a sparse raw file, cloned from an image or blank | `create`, `resize`, `compact`, `sync`, `delete` |
 | `@ehazlett/volume/strata` | A durable volume on Strata, attached to a VM on any host it reaches | `create`, `resize`, `attach`, `bind`, `unbind`, `sync`, `snapshot`, `deleteSnapshot`, `clone`, `delete` |
 | `@ehazlett/vm/network` | A Linux bridge (default `nox0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases | `ensure`, `allocate`, `release`, `sync`, `delete` |
@@ -41,6 +41,29 @@ place, so a host crash never leaves them empty.
 VMs run as `nox-vm@<vm>.service` and networks as `nox-net@<net>.service`, so
 both survive host reboots without swamp. NAT rules go in a separate nftables
 table per network (`nox_<net>`), so other rulesets are left alone.
+
+## Images across hosts
+
+An image is pulled from its URL once per architecture, on a seed host, and
+copied from there to the other hosts, so every host runs the same bytes (a URL
+like Ubuntu's `noble/current/` changes under you). `pull` records `rawSha256`,
+the SHA-256 of the converted raw file; that digest is the image's identity.
+
+- `image-import`: each seed pulls the image (`seeds: [{host, to: [...]}]`, one
+  per architecture), then copies it to its `to` hosts with `image-distribute`.
+- `image-distribute`: `copyExport` on the source, `copyIn` on every target (it
+  starts `nox-migrate receive -offline` into `images/.<image>.incoming`),
+  one `copyOut` on the source that sends to all of them (a few at a time), then
+  `copyFinish` on each target, which checks the file against the digest before
+  it renames it into place. Targets that already have the digest are skipped;
+  a copy that didn't arrive whole is removed and only fails its own host.
+- `image-delete`: delete the image's file from hosts.
+- `create-vm` takes `imageDigest` (the host's image must have it) and
+  `imageSource` (copy the image from that host when this one doesn't have it,
+  instead of pulling from `imageUrls`).
+
+`pull` downloads only over https or http, and refuses files bigger than
+`maxDownloadBytes` (20 GiB by default).
 
 ## Wiring with CEL
 

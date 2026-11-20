@@ -1,0 +1,113 @@
+id: 8513acff-d745-4946-a087-65e550f2038d
+name: image-distribute
+description: >-
+  Copy a base image from a host that has it to other hosts of the same
+  architecture, over nox-migrate's disk stream (TLS, holes skipped), checked
+  on each target against the source's digest of the raw file. Hosts that
+  already have that digest are left as they are. The source sends to every
+  target in one step; a host whose copy fails fails only its own steps (and
+  the run), and the others still get the image.
+tags:
+  domain: image
+inputs:
+  type: object
+  required: [image, from, to]
+  properties:
+    image:
+      type: string
+      description: Image name; stored per host as <image>-<host>
+    from:
+      type: string
+      description: Worker that has the image
+    to:
+      type: array
+      items: { type: string }
+      description: Workers to copy it to (the same architecture as from; from itself is left out)
+    concurrency:
+      type: integer
+      default: 2
+      description: Targets the source sends to at once
+writes: true
+jobs:
+  - name: export
+    steps:
+      - name: export
+        description: On the source, record what the targets need (path, size, digest, provenance, its address)
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ inputs.image + "-" + inputs.from }}
+          methodName: copyExport
+          globalArgs:
+            dataDir: ${{ data.latest("host-" + inputs.from, "host").attributes.storageDir }}
+          inputs:
+            worker: ${{ inputs.from }}
+  - name: receive
+    dependsOn:
+      - job: export
+        condition: { type: succeeded }
+    steps:
+      - name: receive-${{ self.w }}
+        description: On each target, start a receiver for the image (or find it already there with that digest)
+        forEach:
+          item: w
+          in: ${{ inputs.to.filter(w, w != inputs.from) }}
+        target: ${{ self.w }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ inputs.image + "-" + self.w }}
+          methodName: copyIn
+          globalArgs:
+            dataDir: ${{ data.latest("host-" + self.w, "host").attributes.storageDir }}
+          inputs:
+            export: ${{ steps.export.outputs.export }}
+            worker: ${{ self.w }}
+            run: ${{ run.id }}
+  - name: send
+    description: The targets whose receiver started in this run (a failed one is left out)
+    dependsOn:
+      - job: receive
+        condition: { type: or, conditions: [{ type: succeeded }, { type: failed }] }
+    steps:
+      - name: send
+        description: On the source, send the image to every waiting target, a few at a time
+        target: ${{ inputs.from }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ inputs.image + "-" + inputs.from }}
+          methodName: copyOut
+          globalArgs:
+            dataDir: ${{ data.latest("host-" + inputs.from, "host").attributes.storageDir }}
+          inputs:
+            targets: >-
+              ${{ inputs.to.filter(w, w != inputs.from).map(w, data.latest(inputs.image + "-" + w, "transfer")).filter(t, t != null && t.attributes.run == run.id && t.attributes.phase == "incoming").map(t, {"target": t.attributes.target, "address": t.attributes.address, "fingerprint": t.attributes.fingerprint, "token": t.attributes.token}) }}
+            concurrency: ${{ inputs.concurrency }}
+  - name: finish
+    description: Every target whose receiver started, whether or not its send went through (a copy that didn't arrive whole is removed)
+    dependsOn:
+      - job: send
+        condition: { type: or, conditions: [{ type: succeeded }, { type: failed }] }
+    steps:
+      - name: finish-${{ self.w }}
+        description: On each target, check the copy against the digest and put it in place
+        forEach:
+          item: w
+          in: ${{ inputs.to.filter(w, w != inputs.from) }}
+        target: ${{ self.w }}
+        queueTimeout: 120
+        # Skipped where this run's receiver never started (that host's receive step already failed).
+        guard: '${{ data.latest(inputs.image + "-" + self.w, "transfer").?attributes.?run.orValue("") != run.id }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ inputs.image + "-" + self.w }}
+          methodName: copyFinish
+          globalArgs:
+            dataDir: ${{ data.latest("host-" + self.w, "host").attributes.storageDir }}
+          inputs:
+            run: ${{ run.id }}
+version: 1

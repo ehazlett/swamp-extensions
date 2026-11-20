@@ -1,8 +1,9 @@
 id: e1132433-dbd4-466d-a01a-ecb42ed00178
 name: create-vm
 description: >-
-  Create and boot a cloud-hypervisor VM on one host: prepare the host, pull the
-  base image, ensure the NAT network, lease an address, clone the root volume,
+  Create and boot a cloud-hypervisor VM on one host: prepare the host, get the
+  base image (copied from another host with image-distribute when imageSource
+  is given, else pulled from its URL), ensure the NAT network, lease an address, clone the root volume,
   write the VM config and start it. Every step is idempotent, so re-running
   converges.
 tags:
@@ -39,6 +40,21 @@ inputs:
       default:
         x86_64: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
         aarch64: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img
+    sha256s:
+      type: object
+      default: {}
+      description: Expected SHA-256 of each architecture's download, checked when the image is pulled
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+    imageDigest:
+      type: string
+      default: ""
+      description: The image's digest (rawSha256 of its raw file) for this host's architecture; when set, the host's image must have it (a copy without it is replaced)
+    imageSource:
+      type: string
+      default: ""
+      description: Copy the image from this worker (image-distribute) instead of pulling it from imageUrls, when this host doesn't have imageDigest
     network:
       type: string
       default: lan
@@ -82,7 +98,22 @@ inputs:
 target: ${{ inputs.host }}
 writes: true
 jobs:
+  - name: image
+    description: Copy the image here from imageSource first, when given and this host doesn't have imageDigest
+    steps:
+      - name: copy
+        guard: '${{ inputs.imageSource == "" || inputs.imageSource == inputs.host || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/")) }}'
+        task:
+          type: workflow
+          workflowIdOrName: image-distribute
+          inputs:
+            image: ${{ inputs.image }}
+            from: ${{ inputs.imageSource }}
+            to: ${{ [inputs.host] }}
   - name: provision
+    dependsOn:
+      - job: image
+        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
     # Co-locate this job's steps on the VM's host (job-level, so the overlay job's
     # per-member targets aren't pinned to it).
     affinity: true
@@ -99,8 +130,8 @@ jobs:
           globalArgs:
             worker: ${{ inputs.host }}
       - name: image
-        description: Pull and convert the base image (skipped when its data shows it present from these URLs under the host's storage path, so creates don't queue on the image's lock)
-        guard: '${{ data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch in inputs.imageUrls && inputs.imageUrls[data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch] == data.latest(inputs.image + "-" + inputs.host, "image").attributes.sourceUrl && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/") }}'
+        description: Pull and convert the base image (skipped when it was copied here, or its data shows it present under the host's storage path with imageDigest, or without one from these URLs, so creates don't queue on the image's lock)
+        guard: '${{ (inputs.imageSource != "" && inputs.imageSource != inputs.host) || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/") && (inputs.imageDigest != "" ? data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest : data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch in inputs.imageUrls && inputs.imageUrls[data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch] == data.latest(inputs.image + "-" + inputs.host, "image").attributes.sourceUrl)) }}'
         dependsOn:
           - step: host
             condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
@@ -111,6 +142,7 @@ jobs:
           methodName: pull
           globalArgs:
             urls: ${{ inputs.imageUrls }}
+            sha256s: ${{ inputs.sha256s }}
             # The host's storage path (host.configure): images and disks live together, so clones can reflink.
             dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
       - name: network
@@ -169,11 +201,22 @@ jobs:
             host: ${{ inputs.host }}
             ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
             tags: ${{ inputs.tags }}
-      - name: volume
-        description: Clone the root volume from the base image
+      - name: image-check
+        description: With imageDigest, the host's image must have it (a pull from a URL whose file changed upstream doesn't)
         dependsOn:
           - step: image
             condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        task:
+          type: assert
+          expr: >-
+            inputs.imageDigest == "" || data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest
+          message: >-
+            ${{ inputs.image }} on ${{ inputs.host }} isn't the catalog's image (digest ${{ inputs.imageDigest }}); copy it from a host that has it (imageSource)
+      - name: volume
+        description: Clone the root volume from the base image
+        dependsOn:
+          - step: image-check
+            condition: { type: succeeded }
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/disk"
@@ -181,8 +224,9 @@ jobs:
           methodName: create
           globalArgs:
             sizeGb: ${{ inputs.diskGb }}
-            # From the image step when it pulled in this run (its record doesn't exist when globalArgs resolve); else the record.
-            image: '${{ has(steps.image) && steps.image.status == "succeeded" ? steps.image.outputs.path : data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?path.orValue("") }}'
+            # From the image step when it pulled in this run (its record doesn't exist when globalArgs resolve); where
+            # the copy job put it when it copied it (the same: the path under the host's storage); else the record.
+            image: '${{ has(steps.image) && steps.image.status == "succeeded" ? steps.image.outputs.path : has(steps.copy) && steps.copy.status == "succeeded" ? data.latest("host-" + inputs.host, "host").attributes.storageDir + "/images/" + inputs.image + "-" + inputs.host + ".raw" : data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?path.orValue("") }}'
             dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
       - name: vm-create
         description: Write VM config, cloud-init seed and systemd unit

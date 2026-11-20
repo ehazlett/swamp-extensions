@@ -41,7 +41,6 @@ import { unitName } from "./_lib/supervisor/systemd.ts";
 import type { LaunchConfig } from "./_lib/supervisor/types.ts";
 import {
   emptyMigration,
-  endpointHost,
   type Export,
   ExportSchema,
   INCOMING_MARKER,
@@ -52,10 +51,11 @@ import {
   targetDiskPath,
   type Migration,
   MigrationSchema,
+  ownAddress,
   pickPort,
-  progressText,
   renderIncomingDropIn,
   sendOutcome,
+  streamed,
 } from "./_lib/migrate.ts";
 import { type Supervisor, supervisorFor, type SupervisorHandle, SupervisorKind } from "./_lib/supervisor/mod.ts";
 
@@ -1234,38 +1234,6 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
     fingerprint: i.fingerprint,
     token,
   };
-}
-
-/** Run a command, logging a readable line for each of its JSON progress lines as they come. */
-async function streamed(ctx: Ctx, cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = new Deno.Command(cmd, { args, stdout: "piped", stderr: "piped", signal: ctx.signal }).spawn();
-  const errText = new Response(child.stderr).text();
-  let all = "", buf = "";
-  for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
-    all += chunk;
-    buf += chunk;
-    let nl: number;
-    while ((nl = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, nl);
-      buf = buf.slice(nl + 1);
-      try {
-        const t = progressText(JSON.parse(line));
-        if (t) ctx.logger.info(t);
-      } catch { /* not a progress line */ }
-    }
-  }
-  const { code } = await child.status;
-  return { code, stdout: all, stderr: await errText };
-}
-
-/** An address of this host the source can reach: a given endpoint's host, else our source address toward it. */
-async function ownAddress(runner: Runner, endpoint: string | null | undefined, sourceAddress: string | null): Promise<string> {
-  if (endpoint) return endpointHost(endpoint);
-  if (!sourceAddress) throw new Error("no address to reach the source on (its export has none, and no endpoint was given)");
-  const r = (await runner.run("ip", ["-4", "route", "get", sourceAddress], { allowFailure: true })).stdout;
-  const src = /\bsrc (\d+\.\d+\.\d+\.\d+)/.exec(r)?.[1];
-  if (!src) throw new Error(`no route from this host to the source (${sourceAddress})`);
-  return src;
 }
 
 /** Target, after migrateFinish: move the guest's addresses that changed on the way (nox-agent setip). */
