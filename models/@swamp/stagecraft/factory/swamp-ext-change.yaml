@@ -29,9 +29,65 @@ globalArguments:
       too big for one change is split into child tickets, which a person
       approves; each is then worked as its own work item.
 
+      Work starts only once the tickets it is blocked by are shipped or closed, or a person approves starting it anyway.
+
     stages:
-      - id: plan
+      - id: dependencies
         initial: true
+        tracker: { status: open }
+        description: >-
+          Check that the tickets this work is blocked by are finished before
+          any work starts; a person can start it anyway.
+        work:
+          mode: interactive
+          skills: []
+          systemPrompt: |
+            Before any planning, read what this work item's ticket is blocked by,
+            now, not from memory or an earlier read. Run the tracker's fetch-issue
+            workflow for the ticket (its id is in this work item's externalRefs),
+            then read its relations-<id> record; no record means the ticket has no
+            relations. Every outgoing blocked_by entry must be resolved with
+            status shipped or closed for clear to be true. Anything else, an
+            unresolved entry included, goes in blockers as "<display id>: <status,
+            or the reason it is unresolved>". A work item with no ticket has
+            nothing blocking it.
+
+            Record dependencies with clear, checkedAt (the record's, else now) and
+            blockers. If clear is true, take start. If it is false, stop and tell
+            the person which tickets block this one; never start on your own
+            because a blocker looks done. When asked to check again, read the
+            relations again and record dependencies again. start-anyway is the
+            person's: it opens only once they approve start-while-blocked.
+        evidence:
+          - name: dependencies
+            schema:
+              type: object
+              required: [clear, checkedAt, blockers]
+              additionalProperties: false
+              properties:
+                clear: { type: boolean }
+                checkedAt: { type: string, minLength: 1 }
+                blockers:
+                  type: array
+                  items: { type: string, minLength: 1 }
+        transitions:
+          - name: start
+            to: plan
+            gates:
+              - type: evidence-recorded
+                config: { name: dependencies, requireField: { clear: true } }
+          - name: start-anyway
+            to: plan
+            manual: true
+            description: >-
+              A person decides the work starts while tickets it is blocked by are
+              still open.
+            gates:
+              - type: evidence-recorded
+                config: { name: dependencies, requireField: { clear: false } }
+              - type: human-approval
+                config: { id: start-while-blocked }
+      - id: plan
         maxCycles: 2
         tracker:
           status: open
@@ -651,12 +707,45 @@ globalArguments:
           - type: human-approval
             config: { id: abandon-confirmation }
   scenarios:
+    - scenario: blocked-ticket-waits-for-a-person
+      description: >-
+        A ticket blocked by an open ticket does not start on its own. A person
+        can start it anyway, which takes their approval.
+      steps:
+        - record: { evidence: dependencies }
+          payload: { clear: false, checkedAt: "2026-01-01T00:00:00Z", blockers: ["t-7: in_progress"] }
+        - move: start
+          expect: { refused: "" }
+        - move: start-anyway
+          manual: true
+          expect: { refused: "start-while-blocked" }
+        - approve: start-while-blocked
+        - move: start-anyway
+          manual: true
+        - expect: { stage: plan }
+    - scenario: blocker-finishes-then-work-starts
+      description: >-
+        The check finds a blocker open; once it is finished, the check is
+        recorded again and the work starts with no one asked.
+      steps:
+        - record: { evidence: dependencies }
+          payload: { clear: false, checkedAt: "2026-01-01T00:00:00Z", blockers: ["t-7: in_progress"] }
+        - move: start
+          expect: { refused: "" }
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-02T00:00:00Z", blockers: [] }
+        - move: start
+        - expect: { stage: plan }
     - scenario: split-from-plan
       description: >-
         The planner judges the work too big and the person agrees to split it.
         Nothing is filed until a person approves the children, and the work
         item ends only once every child has its ticket.
       steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+          note: Nothing blocks the ticket
+        - move: start
         - move: split
           expect: { refused: manual }
         - move: split
@@ -686,6 +775,10 @@ globalArguments:
         review blocks too, the cycle limit stops it for a person, who can split
         it without an override.
       steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+          note: Nothing blocks the ticket
+        - move: start
         - record: { artifact: plan }
           payload:
             summary: Big
@@ -710,6 +803,10 @@ globalArguments:
         feedback. revise is refused until the feedback is recorded, and the next plan
         lists the feedback it answers.
       steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+          note: Nothing blocks the ticket
+        - move: start
         - record: { artifact: plan }
           payload:
             summary: Add list
@@ -747,6 +844,10 @@ globalArguments:
         code-review finding each send the work back to implement; checks for
         another commit do not count.
       steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+          note: Nothing blocks the ticket
+        - move: start
         - record: { artifact: plan }
           payload:
             summary: Add list
@@ -864,6 +965,10 @@ globalArguments:
         duplicate; publish marks the ticket a duplicate and closes it.
       externalRefs: { builtin: dup-1, builtin.display: "#dup-1" }
       steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+          note: Nothing blocks the ticket
+        - move: start
         - record: { artifact: duplicate-of }
           payload: { primary: prim-1, display: "#prim-1", reason: same bug }
         - move: duplicate
@@ -878,6 +983,10 @@ globalArguments:
         primary, and the work is planned there.
       externalRefs: { builtin: prim-1, builtin.display: "#prim-1" }
       steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+          note: Nothing blocks the ticket
+        - move: start
         - record: { artifact: duplicate-of }
           payload: { primary: prim-1, display: "#prim-1", reason: same bug }
         - approve: duplicate-confirmation
@@ -897,6 +1006,10 @@ globalArguments:
         no way to merge from code-review, a decline keeps it held, and a
         change sent back for rework must be approved again before it merges.
       steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+          note: Nothing blocks the ticket
+        - move: start
         - record: { artifact: plan }
           payload:
             summary: Add a label filter to tart vm sync
