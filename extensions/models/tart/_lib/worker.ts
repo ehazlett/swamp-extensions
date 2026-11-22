@@ -284,12 +284,22 @@ export async function guestUser(sh: Sh): Promise<GuestUser> {
 /** What the guest knows of a user name. */
 export type UserLookup =
   | { exists: true; uid: number; home: string; marked: boolean }
-  | { exists: false; groupExists: boolean; maxId: number };
+  | {
+    exists: false;
+    /** A user record cut off part way: no uid or no home yet. */
+    partial: boolean;
+    marked: boolean;
+    uid: number | null;
+    /** A group of that name: none, one this extension made, or another. */
+    group: "none" | "ours" | "other";
+    maxId: number;
+  };
 
 /**
- * Look a user up. For one that does not exist, also the highest uid or gid in
- * use (below 60000) and the highest ever given out, so a new user never gets
- * a uid an earlier one had.
+ * Look a user up. Also the highest uid or gid in use (below 60000) and the
+ * highest ever given out, so a new user never gets a uid an earlier one had.
+ * A macOS user record without a uid or home (a create cut off part way) is
+ * `partial`, so a marked one can be finished or removed.
  */
 export async function lookupUser(
   sh: Sh,
@@ -300,34 +310,46 @@ export async function lookupUser(
     os === "darwin"
       ? `# tart: user lookup
 u="$1"; m="$2"; f="$3"
-if id -u "$u" >/dev/null 2>&1; then
+max=$({ dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; echo "x $(cat "$f" 2>/dev/null || echo 0)"; } | awk '$2 ~ /^[0-9]+$/ && $2 < 60000 && $2 > m { m = $2 } END { print m + 0 }')
+if dscl . -read "/Users/$u" >/dev/null 2>&1; then
+  uid=$(dscl . -read "/Users/$u" UniqueID 2>/dev/null | awk 'END { print $NF }')
   home=$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk 'END { print $NF }')
   if dscl . -read "/Users/$u" Comment 2>/dev/null | grep -qF "$m"; then k=1; else k=0; fi
-  printf 'exists %s %s %s\\n' "$(id -u "$u")" "$k" "$home"
-else
-  if dscl . -read "/Groups/$u" >/dev/null 2>&1; then g=1; else g=0; fi
-  max=$({ dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; echo "x $(cat "$f" 2>/dev/null || echo 0)"; } | awk '$2 ~ /^[0-9]+$/ && $2 < 60000 && $2 > m { m = $2 } END { print m + 0 }')
-  printf 'absent %s %s\\n' "$g" "$max"
-fi`
+  case "$uid" in ''|*[!0-9]*) uid=- ;; esac
+  case "$home" in /*) ;; *) home=- ;; esac
+  if [ "$uid" != - ] && [ "$home" != - ]; then s=exists; else s=partial; fi
+else s=absent; k=0; uid=-; home=-; fi
+if dscl . -read "/Groups/$u" >/dev/null 2>&1; then
+  if dscl . -read "/Groups/$u" Comment 2>/dev/null | grep -qF "$m"; then g=ours; else g=other; fi
+else g=none; fi
+printf '%s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home"`
       : `# tart: user lookup
 u="$1"; m="$2"; f="$3"
+max=$({ getent passwd | cut -d: -f3; getent group | cut -d: -f3; cat "$f" 2>/dev/null; } | awk '/^[0-9]+$/ && $1 < 60000 && $1 > m { m = $1 } END { print m + 0 }')
 if e=$(getent passwd "$u"); then
   case "$(echo "$e" | cut -d: -f5)" in *"$m"*) k=1 ;; *) k=0 ;; esac
-  printf 'exists %s %s %s\\n' "$(echo "$e" | cut -d: -f3)" "$k" "$(echo "$e" | cut -d: -f6)"
-else
-  if getent group "$u" >/dev/null; then g=1; else g=0; fi
-  max=$({ getent passwd | cut -d: -f3; getent group | cut -d: -f3; cat "$f" 2>/dev/null; } | awk '/^[0-9]+$/ && $1 < 60000 && $1 > m { m = $1 } END { print m + 0 }')
-  printf 'absent %s %s\\n' "$g" "$max"
-fi`,
+  s=exists; uid=$(echo "$e" | cut -d: -f3); home=$(echo "$e" | cut -d: -f6)
+else s=absent; k=0; uid=-; home=-; fi
+if getent group "$u" >/dev/null; then g=other; else g=none; fi
+printf '%s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home"`,
     [name, USER_MARK, UID_MARK_FILE[os]],
   );
-  const m = /^(exists (\d+) ([01]) (\/\S*)|absent ([01]) (\d+))\s*$/.exec(
-    r.stdout,
-  );
+  const m =
+    /^(exists|partial|absent) ([01]) (none|ours|other) (\d+|-) (\d+) (\/\S*|-)\s*$/
+      .exec(r.stdout);
   if (r.code !== 0 || !m) throw fail(`looking up guest user ${name}`, r);
-  return m[2] !== undefined
-    ? { exists: true, uid: Number(m[2]), marked: m[3] === "1", home: m[4] }
-    : { exists: false, groupExists: m[5] === "1", maxId: Number(m[6]) };
+  const [, state, k, group, uid, max, home] = m;
+  if (state === "exists") {
+    return { exists: true, uid: Number(uid), marked: k === "1", home };
+  }
+  return {
+    exists: false,
+    partial: state === "partial",
+    marked: k === "1",
+    uid: uid === "-" ? null : Number(uid),
+    group: group as "none" | "ours" | "other",
+    maxId: Number(max),
+  };
 }
 
 /**
@@ -359,16 +381,22 @@ export async function ensureUser(
   sh: Sh,
   os: "darwin" | "linux",
   name: string,
-): Promise<{ user: GuestUser; created: boolean }> {
+): Promise<{ user: GuestUser; created: boolean; marked: boolean }> {
   let look = await lookupUser(sh, os, name);
   let created = false;
   if (!look.exists) {
-    if (look.groupExists) {
+    if (look.partial && !look.marked) {
+      throw new Error(
+        `guest user ${name} exists but is incomplete and was not created by this extension; pick another user`,
+      );
+    }
+    if (!look.partial && look.group === "other") {
       throw new Error(
         `guest group ${name} exists but user ${name} does not; pick another user or remove the group`,
       );
     }
-    const id = Math.max(look.maxId + 1, FIRST_UID[os]);
+    // A marked user or group left part way is finished, keeping its uid.
+    const id = look.uid ?? Math.max(look.maxId + 1, FIRST_UID[os]);
     const r = await sh(
       os === "darwin"
         // The first write carries the mark, so a user cut off part way is
@@ -418,7 +446,11 @@ sudo -n mkdir -p "$h" && sudo -n chown "$u:$u" "$h" && sudo -n chmod 700 "$h"`,
     );
     if (r.code !== 0) throw fail(`making guest user ${name}'s home`, r);
   }
-  return { user: { home: look.home, uid: look.uid, user: name }, created };
+  return {
+    user: { home: look.home, uid: look.uid, user: name },
+    created,
+    marked: look.marked,
+  };
 }
 
 /**
@@ -432,41 +464,63 @@ export async function removeGuestUser(
   name: string,
 ): Promise<boolean> {
   const look = await lookupUser(sh, os, name);
-  if (!look.exists) return false;
+  refuseRemoval(os, name, look);
+  if (!look.exists && !look.partial) return false;
+  const r = await sh(
+    os === "darwin"
+      ? `# tart: user remove
+u="$1"; uid="$2"; m="$3"; h="$4"
+if [ -n "$uid" ]; then sudo -n pkill -KILL -u "$uid" 2>/dev/null; sleep 1; fi
+sudo -n dscl . -delete "/Users/$u" || exit 3
+if dscl . -read "/Groups/$u" Comment 2>/dev/null | grep -qF "$m"; then sudo -n dscl . -delete "/Groups/$u"; fi
+sudo -n rm -rf "$h"`
+      : `# tart: user remove
+u="$1"; uid="$2"; m="$3"; h="$4"
+if [ -n "$uid" ]; then sudo -n pkill -KILL -u "$uid" 2>/dev/null; sleep 1; fi
+sudo -n userdel "$u" || exit 3
+if getent group "$u" >/dev/null; then sudo -n groupdel "$u"; fi
+sudo -n rm -rf "$h"`,
+    [
+      name,
+      look.uid === null ? "" : String(look.uid),
+      USER_MARK,
+      createdHome(
+        os,
+        name,
+      ),
+    ],
+  );
+  if (r.code !== 0) throw fail(`removing guest user ${name}`, r);
+  return true;
+}
+
+/**
+ * Throw unless `look` is a user removeGuestUser may delete: one this extension
+ * created (marked), with the home it gives, and not a system account. A user
+ * that is not there passes. Run before anything is changed.
+ */
+export function refuseRemoval(
+  os: "darwin" | "linux",
+  name: string,
+  look: UserLookup,
+): void {
+  if (!look.exists && !look.partial) return;
   if (!look.marked) {
     throw new Error(
       `guest user ${name} was not created by this extension; it is left alone`,
     );
   }
   const home = createdHome(os, name);
-  if (look.home !== home) {
+  if (look.exists && look.home !== home) {
     throw new Error(
       `guest user ${name} has home ${look.home}; only a user with home ${home} is removed`,
     );
   }
-  if (look.uid < MIN_UID[os]) {
+  if (look.uid !== null && look.uid < MIN_UID[os]) {
     throw new Error(
       `guest user ${name} has uid ${look.uid}, a system account's; it is left alone`,
     );
   }
-  const r = await sh(
-    os === "darwin"
-      ? `# tart: user remove
-u="$1"; uid="$2"; m="$3"; h="$4"
-sudo -n pkill -KILL -u "$uid" 2>/dev/null; sleep 1
-sudo -n dscl . -delete "/Users/$u" || exit 3
-if dscl . -read "/Groups/$u" Comment 2>/dev/null | grep -qF "$m"; then sudo -n dscl . -delete "/Groups/$u"; fi
-sudo -n rm -rf "$h"`
-      : `# tart: user remove
-u="$1"; uid="$2"; m="$3"; h="$4"
-sudo -n pkill -KILL -u "$uid" 2>/dev/null; sleep 1
-sudo -n userdel "$u" || exit 3
-if getent group "$u" >/dev/null; then sudo -n groupdel "$u"; fi
-sudo -n rm -rf "$h"`,
-    [name, String(look.uid), USER_MARK, home],
-  );
-  if (r.code !== 0) throw fail(`removing guest user ${name}`, r);
-  return true;
 }
 
 /**
@@ -779,7 +833,10 @@ done; true`,
     }
     const userOk = user === agent.user ||
       GuestUserName.safeParse(user).success;
-    if (id === null || !userOk || (daemon && user === agent.user)) {
+    // This extension writes a LaunchDaemon only for an id and a project user.
+    if (
+      id === null || !userOk || (daemon && (user === agent.user || id === ""))
+    ) {
       skipped.push(path);
       continue;
     }

@@ -238,11 +238,14 @@ mode 600; tokens still travel only on standard input. On macOS the worker is a
 LaunchDaemon (`/Library/LaunchDaemons/…`, `UserName` set to the user), so it
 starts at boot with no one logged in; on Linux, a systemd unit with `User=`. An
 existing user may run a worker too, unless it is a system account (uid below 500
-on macOS, 1000 on Linux), but it is never changed or removed. `root`, `daemon`
-and `nobody` are always refused, and so is the agent's own user unless
-`allowAgentUser: true`. Connecting a project user also closes the agent's home
-to other users (`chmod go-rwx`): every local macOS account is in group `staff`,
-which owns homes, so a group of one's own is not enough.
+on macOS, 1000 on Linux), but it is never changed or removed, and
+`connectWorker` warns about it: its groups (an admin, say) and the modes of its
+home stay as they are, so it is only as isolated as they make it. For isolation,
+let `connectWorker` create the user. `root`, `daemon` and `nobody` are always
+refused, and so is the agent's own user unless `allowAgentUser: true`.
+Connecting a project user also closes the agent's home to other users
+(`chmod go-rwx`): every local macOS account is in group `staff`, which owns
+homes, so a group of one's own is not enough.
 
 **What a user isolates.** Each project's home is closed to the others, and with
 it everything kept there: its keychains (`~/Library/Keychains`), Xcode's
@@ -270,7 +273,9 @@ security list-keychains -d user -s build.keychain
 ```
 
 Whether the Simulator boots without a GUI session has not been checked on a live
-VM yet; if UI tests or `simctl boot` need one, run those on the original worker.
+VM yet. If UI tests or `simctl boot` need one, give that project a macOS VM of
+its own and run them on its original worker there; on a shared VM, no project's
+jobs belong on the original worker.
 
 **Seeing and detaching.** `listWorkers` records every worker service in the
 guest as `ehazlett.tart.workers/v1`: id, user, url, labels, whether it runs, and

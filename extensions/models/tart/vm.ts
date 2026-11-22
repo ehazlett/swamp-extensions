@@ -53,6 +53,7 @@ import {
   lockAgentHome,
   lookupUser,
   readLog,
+  refuseRemoval,
   removeGuestUser,
   removeService,
   removeWorkerFiles,
@@ -1145,7 +1146,14 @@ async function connectWorker(
   let user = g.agent;
   let created = false;
   if (a.user !== "" && a.user !== g.agent.user) {
-    ({ user, created } = await ensureUser(g.sh, os, a.user));
+    let marked: boolean;
+    ({ user, created, marked } = await ensureUser(g.sh, os, a.user));
+    if (!marked) {
+      s.log.warning(
+        "Guest user {user} in {vm} existed already and was not created by this extension: its groups (admin?) and the modes of its home are left as they are, so it is only as isolated as they make it",
+        { user: a.user, vm: s.vm },
+      );
+    }
     if (await lockAgentHome(g.sh)) {
       s.log.info("Closed {agent}'s home in {vm} to other users", {
         agent: g.agent.user,
@@ -1293,12 +1301,7 @@ async function disconnectWorker(
         }; disconnect them first`,
       );
     }
-    const l = await lookupUser(g.sh, os, userName);
-    if (l.exists && !l.marked) {
-      throw new Error(
-        `guest user ${userName} was not created by this extension; it is left alone`,
-      );
-    }
+    refuseRemoval(os, userName, await lookupUser(g.sh, os, userName));
   }
   // With no service left, the named user's leftover files still go.
   const t = await targetOf(

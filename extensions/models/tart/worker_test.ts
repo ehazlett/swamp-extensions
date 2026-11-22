@@ -44,7 +44,13 @@ const no = (code = 1, stderr = ""): CommandResult => ({
   stderr,
 });
 
-type FakeUser = { uid: number; home: string; marked: boolean };
+type FakeUser = {
+  uid: number;
+  home: string;
+  marked: boolean;
+  /** A record cut off part way: without its uid, or without its home. */
+  partial?: "no-uid" | "no-home";
+};
 type FakeFile = { text: string; owner: string; group?: string };
 type FakeService = { running: boolean; starts: number; domain: string };
 
@@ -80,6 +86,7 @@ function guest(
     removes: 0,
     killed: [] as number[],
     agentHomeOpen: true,
+    createdWith: [] as number[],
   };
 
   const ownerOf = (path: string): string | null => {
@@ -149,16 +156,27 @@ function guest(
     }
     if (script.startsWith("# tart: user lookup")) {
       assertEquals(a[1], USER_MARK);
-      const u = users.get(a[0]);
-      if (u) return ok(`exists ${u.uid} ${u.marked ? 1 : 0} ${u.home}\n`);
       const max = Math.max(
         st.uidMark,
         ...[...users.values()].map((x) => x.uid).filter((x) => x < 60000),
       );
-      return ok(`absent ${groups.has(a[0]) ? 1 : 0} ${max}\n`);
+      const u = users.get(a[0]);
+      const g = !groups.has(a[0])
+        ? "none"
+        : groups.get(a[0])
+        ? "ours"
+        : "other";
+      if (!u) return ok(`absent 0 ${g} - ${max} -\n`);
+      const state = u.partial ? "partial" : "exists";
+      const uid = u.partial === "no-uid" ? "-" : String(u.uid);
+      const home = u.partial === "no-home" || u.partial === "no-uid"
+        ? "-"
+        : u.home;
+      return ok(`${state} ${u.marked ? 1 : 0} ${g} ${uid} ${max} ${home}\n`);
     }
     if (script.startsWith("# tart: user create")) {
       const [u, id] = a;
+      st.createdWith.push(Number(id));
       users.set(u, {
         uid: Number(id),
         home: os === "darwin" ? `/Users/${u}` : `/home/${u}`,
@@ -321,7 +339,9 @@ function ctx(args: Record<string, unknown> = {}) {
   const lists: WorkersRecord[] = [];
   const instances: string[] = [];
   const info: string[] = [];
+  const warnings: string[] = [];
   return {
+    warnings,
     workers,
     lists,
     instances,
@@ -335,7 +355,7 @@ function ctx(args: Record<string, unknown> = {}) {
       definition: { name: "build-01" },
       logger: {
         info: (m: string) => void info.push(m),
-        warning() {},
+        warning: (m: string) => void warnings.push(m),
       },
       writeResource: (
         spec: string,
@@ -1001,4 +1021,112 @@ Deno.test("scanned names are parsed back the way they were written", () => {
     parseConnect(["worker", "connect", URL, "--label", "a=b", "--no-color"]),
     { url: URL, labels: { a: "b" } },
   );
+});
+
+Deno.test("a user cut off part way is finished, keeping its uid, or removed", async () => {
+  const g = guest(names);
+  // Group written, user record without its uid (the create stopped there).
+  g.users.set("vmac", {
+    uid: 0,
+    home: "/Users/vmac",
+    marked: true,
+    partial: "no-uid",
+  });
+  g.groups.set("vmac", true);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  assertEquals([g.st.creates, g.users.get("vmac")?.partial], [1, undefined]);
+  assertEquals(c.workers[0].connected, true);
+  // A user with its uid but no home keeps that uid.
+  g.users.set("swamp-ext", {
+    uid: 640,
+    home: "/Users/swamp-ext",
+    marked: true,
+    partial: "no-home",
+  });
+  await run("connectWorker", B, mac, c);
+  assertEquals(g.st.createdWith.at(-1), 640);
+  // A partial user is removable too.
+  g.users.set("half", {
+    uid: 0,
+    home: "/Users/half",
+    marked: true,
+    partial: "no-uid",
+  });
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "gone", removeUser: true, user: "half" },
+    mac,
+    c,
+  );
+  assert(!g.users.has("half"));
+});
+
+Deno.test("an incomplete user or a group this extension did not make is refused", async () => {
+  const g = guest(names);
+  g.users.set("vmac", {
+    uid: 0,
+    home: "/Users/vmac",
+    marked: false,
+    partial: "no-uid",
+  });
+  g.groups.set("swamp-ext", false);
+  const mac = await runningVm(g);
+  await assertRejects(
+    () => run("connectWorker", A, mac, ctx()),
+    Error,
+    "incomplete and was not created by this extension",
+  );
+  await assertRejects(
+    () => run("connectWorker", B, mac, ctx()),
+    Error,
+    "guest group swamp-ext exists",
+  );
+});
+
+Deno.test("removeUser refuses a moved home before changing anything", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  g.users.get("vmac")!.home = "/Users/elsewhere";
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "vmac", removeUser: true },
+        mac,
+        c,
+      ),
+    Error,
+    "only a user with home /Users/vmac is removed",
+  );
+  assertEquals(g.svc(LA).running, true);
+  assert(g.files.has(`/Library/LaunchDaemons/${LA}.plist`));
+  assertEquals(c.workers.length, 1);
+});
+
+Deno.test("a LaunchDaemon for the original worker is never this extension's, so it is skipped", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  const odd = "/Library/LaunchDaemons/com.ehazlett.tart.guest-worker.plist";
+  g.users.set("vmac", { uid: 601, home: "/Users/vmac", marked: true });
+  g.files.set(odd, {
+    text: "<key>UserName</key>\n\t<string>vmac</string>",
+    owner: "root",
+  });
+  await run("disconnectWorkers", { confirm: true }, mac, c);
+  assertEquals(c.lists[0].skipped, [odd]);
+  assert(g.files.has(odd));
+});
+
+Deno.test("an existing user this extension did not create is warned about", async () => {
+  const g = guest(names);
+  g.users.set("bob", { uid: 502, home: "/Users/bob", marked: false });
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", { ...A, user: "bob" }, mac, c);
+  assert(c.warnings.some((m) => m.includes("only as isolated")));
 });
