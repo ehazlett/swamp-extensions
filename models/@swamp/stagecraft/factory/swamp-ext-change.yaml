@@ -24,10 +24,15 @@ globalArguments:
       Every check and the merge are bound to the commit named in
       change-summary.
 
+      A plan goes back once on its own after a blocking review; after that a
+      person decides (another round, feedback, a split or abandoning it). Work
+      too big for one change is split into child tickets, which a person
+      approves; each is then worked as its own work item.
+
     stages:
       - id: plan
         initial: true
-        maxCycles: 4
+        maxCycles: 2
         tracker:
           status: open
           duplicate:
@@ -54,6 +59,14 @@ globalArguments:
             Plan the change with the person. Read the code it touches first.
             Record plan with a summary, the steps in order (each naming the files
             it touches) and the testing strategy.
+
+            Judge the size before recording the plan. When it is more than one
+            change can carry well (roughly more than six steps or fifteen
+            files, or more than one subsystem), tell the person, propose how to
+            split it into smaller tickets that each land on their own, and
+            recommend it. If they agree, take the split exit (manual, on their
+            word) instead of recording the plan. Otherwise plan it as one
+            change.
 
             On a later plan, read the injected plan (the last one), plan-review
             (its review) and plan-feedback (the person's latest feedback); the
@@ -165,6 +178,13 @@ globalArguments:
                     artifacts["duplicate-of"].payload.primary)
                   message: >-
                     this work item is on the primary ticket now; plan it here
+          - name: split
+            to: split-plan
+            manual: true
+            description: >-
+              The work is too big for one change. The planning agent proposes a
+              split and the person agrees; manual, so it is taken only on their
+              word.
 
       - id: plan-review
         tracker: { status: open }
@@ -190,6 +210,11 @@ globalArguments:
             machinery bigger than the change, and give the smallest adequate fix
             for each finding. Report findings with severities, and do not soften
             the severity of a real defect.
+            If the plan is too big to build and review well as one change
+            (roughly more than six steps or fifteen files, or more than one
+            subsystem), report one finding with category scope and severity
+            medium (size alone is not a defect) that proposes how to split it
+            into smaller tickets, each of which lands on its own, in order.
           let:
             planSummary: artifacts["plan"].payload.summary
           context:
@@ -243,6 +268,107 @@ globalArguments:
               - type: evidence-recorded
                 description: The person's feedback on this plan is recorded.
                 config: { name: plan-feedback }
+          - name: split
+            to: split-plan
+            manual: true
+            description: >-
+              A person decided the work is too big for one change, for example
+              from a scope finding or after the plan hit its cycle limit, and
+              wants it split into smaller tickets. Manual, so it never fires on
+              its own.
+
+      - id: split-plan
+        tracker: { status: open }
+        description: >-
+          Split work too big for one change into child tickets. The agent
+          proposes the children, a person approves them, then the agent files
+          them and links them to this ticket.
+        work:
+          mode: interactive
+          skills: []
+          systemPrompt: |
+            Propose how to split this work into child tickets, each small enough
+            to plan, build and review as one change, and each landing on its own
+            in order. Use the injected plan and plan-review when there are any.
+            Record split with the reason and the children in the order to do
+            them: each a title, a body (its scope, what is out of it, and how to
+            tell it is done) and blockedBy, the indexes of earlier children it
+            needs first. Do not file anything yet; wait for a person to approve
+            split-approval.
+
+            Once it is approved, file each child as a ticket on the tracker
+            (the create workflow, type feature or bug as fits). Relate this
+            ticket parent_of each child, and each child blocked_by the children
+            its blockedBy names. Then record filed with one ticket per child, in
+            the children's order (its stable id and display id), and take
+            filed. If the person wants the children changed before they are
+            filed, record split again: that needs their approval again.
+          context:
+            inject: [plan, plan-review]
+            optional: [plan, plan-review]
+        artifacts:
+          - name: split
+            schema:
+              type: object
+              required: [reason, children]
+              additionalProperties: false
+              properties:
+                reason: { type: string, minLength: 1 }
+                children:
+                  type: array
+                  minItems: 2
+                  items:
+                    type: object
+                    required: [title, body, blockedBy]
+                    additionalProperties: false
+                    properties:
+                      title: { type: string, minLength: 1 }
+                      body: { type: string, minLength: 1 }
+                      blockedBy:
+                        description: >-
+                          Indexes (from 0) of earlier children this one needs first.
+                        type: array
+                        items: { type: integer, minimum: 0 }
+        evidence:
+          - name: filed
+            description: >-
+              The child tickets filed after split-approval, one per child in
+              the order of split's children.
+            schema:
+              type: object
+              required: [tickets]
+              additionalProperties: false
+              properties:
+                tickets:
+                  type: array
+                  minItems: 2
+                  items:
+                    type: object
+                    required: [id, display]
+                    additionalProperties: false
+                    properties:
+                      id: { type: string, minLength: 1 }
+                      display: { type: string, minLength: 1 }
+        transitions:
+          - name: filed
+            to: split
+            gates:
+              - type: human-approval
+                config: { id: split-approval }
+              - type: cel
+                config:
+                  expr: >-
+                    "split" in artifacts && "filed" in evidence &&
+                    evidence["filed"].payload.tickets.size() ==
+                    artifacts["split"].payload.children.size()
+                  message: >-
+                    every child must be filed, with its ticket recorded in split
+          - name: back
+            to: plan
+            manual: true
+            description: >-
+              A person decided not to split after all; plan the work as one
+              change.
 
       - id: implement
         tracker: { status: in_progress }
@@ -501,6 +627,13 @@ globalArguments:
         terminal: true
         tracker: { status: shipped }
 
+      - id: split
+        terminal: true
+        description: >-
+          The work was split into child tickets, linked to this one as its
+          children; each is worked as its own work item.
+        tracker: { status: closed }
+
       - id: duplicate
         terminal: true
         description: >-
@@ -518,6 +651,59 @@ globalArguments:
           - type: human-approval
             config: { id: abandon-confirmation }
   scenarios:
+    - scenario: split-from-plan
+      description: >-
+        The planner judges the work too big and the person agrees to split it.
+        Nothing is filed until a person approves the children, and the work
+        item ends only once every child has its ticket.
+      steps:
+        - move: split
+          expect: { refused: manual }
+        - move: split
+          manual: true
+        - expect: { stage: split-plan }
+        - record: { artifact: split }
+          payload:
+            reason: A service and its UI
+            children:
+              - { title: Service, body: The service, blockedBy: [] }
+              - { title: UI, body: The UI, blockedBy: [0] }
+        - move: filed
+          expect: { refused: split-approval }
+        - approve: split-approval
+        - move: filed
+          expect: { refused: every child must be filed }
+        - record: { evidence: filed }
+          payload:
+            tickets:
+              - { id: c-1, display: glyph-8 }
+              - { id: c-2, display: glyph-9 }
+        - move: filed
+        - expect: { stage: split }
+    - scenario: blocked-plan-stops-for-a-person
+      description: >-
+        A plan with a blocking finding goes back once on its own. When the next
+        review blocks too, the cycle limit stops it for a person, who can split
+        it without an override.
+      steps:
+        - record: { artifact: plan }
+          payload:
+            summary: Big
+            steps: [{ description: Everything, files: [a.go] }]
+            testingStrategy: Tests
+        - move: submit
+        - record: { artifact: plan-review }
+          payload: { findings: [{ id: F1, severity: high, description: Gap }] }
+        - move: rework
+        - expect: { stage: plan }
+        - move: submit
+        - record: { artifact: plan-review }
+          payload: { findings: [{ id: F2, severity: high, description: Gap }] }
+        - move: rework
+          expect: { refused: cycle }
+        - move: split
+          manual: true
+        - expect: { stage: split-plan }
     - scenario: plan-feedback
       description: >-
         A person declines the plan without a blocking finding and sends it back with
@@ -591,7 +777,10 @@ globalArguments:
         - record: { artifact: plan-review }
           payload: { findings: [{ id: F2, severity: low, description: Naming }] }
         - move: rework
-          expect: { refused: "no unresolved finding at a blocking severity" }
+          note: >-
+            The plan is at its cycle limit; nothing-merges-until-approved checks
+            that a low finding alone does not send a plan back
+          expect: { refused: "a person must grant a cycle override" }
         - move: approve
           expect: { refused: "awaiting approval 'plan-approval'" }
         - approve: plan-approval
@@ -715,7 +904,10 @@ globalArguments:
             testingStrategy: Unit tests with deno task test:tart
         - move: submit
         - record: { artifact: plan-review }
-          payload: { findings: [] }
+          payload: { findings: [{ id: F1, severity: low, description: Naming }] }
+        - move: rework
+          note: A low finding alone does not send the plan back
+          expect: { refused: "no unresolved finding at a blocking severity" }
         - approve: plan-approval
         - move: approve
         - record: { artifact: change-summary }
