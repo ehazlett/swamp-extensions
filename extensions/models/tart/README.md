@@ -241,11 +241,12 @@ existing user may run a worker too, unless it is a system account (uid below 500
 on macOS, 1000 on Linux), but it is never changed or removed, and
 `connectWorker` warns about it: its groups (an admin, say) and the modes of its
 home stay as they are, so it is only as isolated as they make it. For isolation,
-let `connectWorker` create the user. `root`, `daemon` and `nobody` are always
-refused, and so is the agent's own user unless `allowAgentUser: true`.
-Connecting a project user also closes the agent's home to other users
-(`chmod go-rwx`): every local macOS account is in group `staff`, which owns
-homes, so a group of one's own is not enough.
+let `connectWorker` create the user. A macOS user that only a directory service
+(LDAP, Active Directory) knows is refused, never used or removed. `root`,
+`daemon` and `nobody` are always refused, and so is the agent's own user unless
+`allowAgentUser: true`. Connecting a project user also closes the agent's home
+to other users (`chmod go-rwx`): every local macOS account is in group `staff`,
+which owns homes, so a group of one's own is not enough.
 
 **What a user isolates.** Each project's home is closed to the others, and with
 it everything kept there: its keychains (`~/Library/Keychains`), Xcode's

@@ -50,6 +50,8 @@ type FakeUser = {
   marked: boolean;
   /** A record cut off part way: without its uid, or without its home. */
   partial?: "no-uid" | "no-home";
+  /** Known only to a directory service, not the local node. */
+  directory?: boolean;
 };
 type FakeFile = { text: string; owner: string; group?: string };
 type FakeService = { running: boolean; starts: number; domain: string };
@@ -87,6 +89,8 @@ function guest(
     killed: [] as number[],
     agentHomeOpen: true,
     createdWith: [] as number[],
+    createScripts: [] as string[],
+    groupsRemoved: [] as string[],
   };
 
   const ownerOf = (path: string): string | null => {
@@ -167,6 +171,7 @@ function guest(
         ? "ours"
         : "other";
       if (!u) return ok(`absent 0 ${g} - ${max} -\n`);
+      if (u.directory) return ok(`directory 0 ${g} - ${max} -\n`);
       const state = u.partial ? "partial" : "exists";
       const uid = u.partial === "no-uid" ? "-" : String(u.uid);
       const home = u.partial === "no-home" || u.partial === "no-uid"
@@ -177,6 +182,7 @@ function guest(
     if (script.startsWith("# tart: user create")) {
       const [u, id] = a;
       st.createdWith.push(Number(id));
+      st.createScripts.push(script);
       users.set(u, {
         uid: Number(id),
         home: os === "darwin" ? `/Users/${u}` : `/home/${u}`,
@@ -188,6 +194,14 @@ function guest(
       return ok();
     }
     if (script.startsWith("# tart: user home")) return ok();
+    if (
+      script === 'sudo -n dscl . -delete "/Groups/$1"' ||
+      script === 'sudo -n groupdel "$1"'
+    ) {
+      groups.delete(a[0]);
+      st.groupsRemoved.push(a[0]);
+      return ok();
+    }
     if (script.includes('chmod go-rwx "$HOME"')) {
       assertEquals(caller, "admin");
       const was = st.agentHomeOpen;
@@ -1129,4 +1143,72 @@ Deno.test("an existing user this extension did not create is warned about", asyn
   const c = ctx();
   await run("connectWorker", { ...A, user: "bob" }, mac, c);
   assert(c.warnings.some((m) => m.includes("only as isolated")));
+});
+
+Deno.test("a macOS user's uid and home are written last, so a cut-off create stays partial", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  await run("connectWorker", A, mac, ctx());
+  const script = g.st.createScripts[0];
+  const at = (k: string) => script.indexOf(`"${k}`);
+  for (const k of ["Password *", "IsHidden 1", "UserShell", "RealName"]) {
+    assert(at(k) >= 0 && at(k) < at("UniqueID $id"), `${k} before UniqueID`);
+  }
+  assert(at("UniqueID $id") < at("NFSHomeDirectory"), "the home is last");
+});
+
+Deno.test("a Linux group left by a cut-off removal is this extension's: reused, or removed", async () => {
+  const g = guest(names, "linux");
+  g.groups.set("vmac", true);
+  const mac = await runningVm(g, LINUX);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  assertStringIncludes(g.st.createScripts[0], 'g="-g $u"');
+  assertEquals(c.workers[0].guestUser, "vmac");
+  // Only the group left behind: removeUser takes it.
+  g.users.delete("vmac");
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "vmac", removeUser: true, user: "vmac" },
+    mac,
+    c,
+  );
+  assertEquals(g.st.groupsRemoved, ["vmac"]);
+});
+
+Deno.test("a directory service user is never used or removed", async () => {
+  const g = guest(names);
+  g.users.set("ldap", {
+    uid: 1200,
+    home: "/Network/Users/ldap",
+    marked: false,
+    directory: true,
+  });
+  const mac = await runningVm(g);
+  await assertRejects(
+    () => run("connectWorker", { ...A, user: "ldap" }, mac, ctx()),
+    Error,
+    "directory service",
+  );
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "x", removeUser: true, user: "ldap" },
+        mac,
+        ctx(),
+      ),
+    Error,
+    "directory service",
+  );
+});
+
+Deno.test("with only this extension's group left, the user gets the next free uid", async () => {
+  const g = guest(names);
+  g.groups.set("vmac", true);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  // No uid was kept anywhere: it is the next one after the agent's 501.
+  assertEquals([g.st.createdWith, g.users.get("vmac")?.uid], [[601], 601]);
 });

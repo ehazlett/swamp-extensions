@@ -92,6 +92,11 @@ export const UID_MARK_FILE = {
   darwin: "/var/db/swamp-tart-worker-uid",
   linux: "/var/lib/swamp-tart-worker-uid",
 } as const;
+/**
+ * Linux groups carry no comment to mark them, so the names of the groups this
+ * extension made are listed here, one per line.
+ */
+export const GROUPS_FILE = "/var/lib/swamp-tart-worker-groups";
 
 /** The launchd label and systemd unit of worker `id`. */
 export function serviceNames(id: string) {
@@ -292,6 +297,8 @@ export type UserLookup =
     uid: number | null;
     /** A group of that name: none, one this extension made, or another. */
     group: "none" | "ours" | "other";
+    /** A macOS user only a directory service (LDAP, AD) knows: never used. */
+    directory: boolean;
     maxId: number;
   };
 
@@ -322,6 +329,7 @@ else s=absent; k=0; uid=-; home=-; fi
 if dscl . -read "/Groups/$u" >/dev/null 2>&1; then
   if dscl . -read "/Groups/$u" Comment 2>/dev/null | grep -qF "$m"; then g=ours; else g=other; fi
 else g=none; fi
+if [ "$s" = absent ] && id -u "$u" >/dev/null 2>&1; then s=directory; fi
 printf '%s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home"`
       : `# tart: user lookup
 u="$1"; m="$2"; f="$3"
@@ -330,12 +338,14 @@ if e=$(getent passwd "$u"); then
   case "$(echo "$e" | cut -d: -f5)" in *"$m"*) k=1 ;; *) k=0 ;; esac
   s=exists; uid=$(echo "$e" | cut -d: -f3); home=$(echo "$e" | cut -d: -f6)
 else s=absent; k=0; uid=-; home=-; fi
-if getent group "$u" >/dev/null; then g=other; else g=none; fi
+if getent group "$u" >/dev/null; then
+  if grep -qxF "$u" "$4" 2>/dev/null; then g=ours; else g=other; fi
+else g=none; fi
 printf '%s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home"`,
-    [name, USER_MARK, UID_MARK_FILE[os]],
+    [name, USER_MARK, UID_MARK_FILE[os], GROUPS_FILE],
   );
   const m =
-    /^(exists|partial|absent) ([01]) (none|ours|other) (\d+|-) (\d+) (\/\S*|-)\s*$/
+    /^(exists|partial|absent|directory) ([01]) (none|ours|other) (\d+|-) (\d+) (\/\S*|-)\s*$/
       .exec(r.stdout);
   if (r.code !== 0 || !m) throw fail(`looking up guest user ${name}`, r);
   const [, state, k, group, uid, max, home] = m;
@@ -348,6 +358,7 @@ printf '%s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home"`,
     marked: k === "1",
     uid: uid === "-" ? null : Number(uid),
     group: group as "none" | "ours" | "other",
+    directory: state === "directory",
     maxId: Number(max),
   };
 }
@@ -385,6 +396,11 @@ export async function ensureUser(
   let look = await lookupUser(sh, os, name);
   let created = false;
   if (!look.exists) {
+    if (look.directory) {
+      throw new Error(
+        `guest user ${name} is a directory service (LDAP, AD) account, not a local one; pick another user`,
+      );
+    }
     if (look.partial && !look.marked) {
       throw new Error(
         `guest user ${name} exists but is incomplete and was not created by this extension; pick another user`,
@@ -405,15 +421,20 @@ export async function ensureUser(
 u="$1"; id="$2"; m="$3"; f="$4"
 sudo -n dscl . -create "/Users/$u" Comment "$m" || exit 3
 sudo -n dscl . -create "/Groups/$u" Comment "$m" && sudo -n dscl . -create "/Groups/$u" PrimaryGroupID "$id" && sudo -n dscl . -create "/Groups/$u" Password '*' || exit 3
-for kv in "UserShell /bin/zsh" "RealName $u" "UniqueID $id" "PrimaryGroupID $id" "NFSHomeDirectory /Users/$u" "Password *" "IsHidden 1"; do
+# UniqueID and NFSHomeDirectory go last: until both are there, lookup calls
+# the user partial, and the next connect writes every attribute again.
+for kv in "Password *" "IsHidden 1" "UserShell /bin/zsh" "RealName $u" "PrimaryGroupID $id" "UniqueID $id" "NFSHomeDirectory /Users/$u"; do
   sudo -n dscl . -create "/Users/$u" \${kv%% *} "\${kv#* }" || exit 3
 done
 echo "$id" | sudo -n tee "$f" >/dev/null`
         : `# tart: user create
-u="$1"; id="$2"; m="$3"; f="$4"
-sudo -n useradd -M -U -u "$id" -c "$m" -d "/home/$u" -s /bin/bash "$u" || exit 3
+u="$1"; id="$2"; m="$3"; f="$4"; l="$5"
+# The group is listed as this extension's before it exists.
+grep -qxF "$u" "$l" 2>/dev/null || echo "$u" | sudo -n tee -a "$l" >/dev/null || exit 3
+if getent group "$u" >/dev/null; then g="-g $u"; else g=-U; fi
+sudo -n useradd -M $g -u "$id" -c "$m" -d "/home/$u" -s /bin/bash "$u" || exit 3
 echo "$id" | sudo -n tee "$f" >/dev/null`,
-      [name, String(id), USER_MARK, UID_MARK_FILE[os]],
+      [name, String(id), USER_MARK, UID_MARK_FILE[os], GROUPS_FILE],
     );
     if (r.code !== 0) throw fail(`creating guest user ${name}`, r);
     created = true;
@@ -465,7 +486,18 @@ export async function removeGuestUser(
 ): Promise<boolean> {
   const look = await lookupUser(sh, os, name);
   refuseRemoval(os, name, look);
-  if (!look.exists && !look.partial) return false;
+  if (!look.exists && !look.partial) {
+    // A removal cut off after the user went leaves this extension's group.
+    if (look.group !== "ours") return false;
+    const g = await sh(
+      os === "darwin"
+        ? 'sudo -n dscl . -delete "/Groups/$1"'
+        : 'sudo -n groupdel "$1"',
+      [name],
+    );
+    if (g.code !== 0) throw fail(`removing guest group ${name}`, g);
+    return true;
+  }
   const r = await sh(
     os === "darwin"
       ? `# tart: user remove
@@ -504,6 +536,11 @@ export function refuseRemoval(
   name: string,
   look: UserLookup,
 ): void {
+  if (!look.exists && look.directory) {
+    throw new Error(
+      `guest user ${name} is a directory service account; it is left alone`,
+    );
+  }
   if (!look.exists && !look.partial) return;
   if (!look.marked) {
     throw new Error(
