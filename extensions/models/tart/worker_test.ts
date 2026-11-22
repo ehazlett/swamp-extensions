@@ -9,8 +9,14 @@ import { fakeMac, type FakeOptions, MACOS } from "./_lib/fake_testing.ts";
 import {
   connectArgs,
   enrollment,
+  GUEST_LABEL,
   guestPlist,
   guestUnit,
+  idOf,
+  parseConnect,
+  sdQuote,
+  sdUnquote,
+  USER_MARK,
   workerPaths,
 } from "./_lib/worker.ts";
 import {
@@ -19,6 +25,8 @@ import {
   model,
   type WorkerRecord,
   WorkerSchema,
+  type WorkersRecord,
+  WorkersSchema,
 } from "./vm.ts";
 
 const IMAGE = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
@@ -26,6 +34,8 @@ const VERSION = "20261112.171308.0-sha.1bffe9bc";
 const URL = "wss://swamp.example.com/workers/";
 const TOKEN = "build-01.s3cr3t-enrollment";
 const SERVER = "proxy.s3cr3t-server";
+const TOKEN_A = "vmac-worker.s3cr3t-a";
+const TOKEN_B = "swamp-ext-worker.s3cr3t-b";
 
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
 const no = (code = 1, stderr = ""): CommandResult => ({
@@ -34,76 +44,287 @@ const no = (code = 1, stderr = ""): CommandResult => ({
   stderr,
 });
 
+type FakeUser = { uid: number; home: string; marked: boolean };
+type FakeFile = { text: string; owner: string; group?: string };
+type FakeService = { running: boolean; starts: number; domain: string };
+
 /**
- * A guest that answers the worker's scripts: swamp absent until installed,
- * files kept by path, and a service whose log says `outcome` when started.
+ * A guest that keeps users, files (with their owners), and launchd or systemd
+ * services, and answers the worker's scripts against them. A script run as
+ * one user that touches another user's home is refused, as a 700 home would
+ * refuse it, so a path that skips the user's shell fails a test. A started
+ * service's log says `outcome(id)`.
  */
-function guest(outcome = 'Enrolled as "build-01"') {
-  const files = new Map<string, string>();
+function guest(
+  outcome: string | ((id: string) => string) = 'Enrolled as "build-01"',
+  os: "darwin" | "linux" = "darwin",
+) {
+  const say = typeof outcome === "string" ? () => outcome : outcome;
+  const agentHome = os === "darwin" ? "/Users/admin" : "/home/admin";
+  const users = new Map<string, FakeUser>([
+    ["admin", {
+      uid: os === "darwin" ? 501 : 1000,
+      home: agentHome,
+      marked: false,
+    }],
+  ]);
+  const groups = new Map<string, boolean>([["admin", false]]);
+  const files = new Map<string, FakeFile>();
+  const installed = new Set<string>();
+  const services = new Map<string, FakeService>();
   const scripts: string[] = [];
-  const st = { installed: false, running: false, starts: 0, log: "" };
+  const argvs: string[][] = [];
+  const st = {
+    uidMark: 0,
+    creates: 0,
+    removes: 0,
+    killed: [] as number[],
+    agentHomeOpen: true,
+  };
+
+  const ownerOf = (path: string): string | null => {
+    for (const [name, u] of users) {
+      if (path === u.home || path.startsWith(`${u.home}/`)) return name;
+    }
+    return null;
+  };
+  const denied = (caller: string, path: string) => {
+    const o = ownerOf(path);
+    return o !== null && o !== caller;
+  };
+  const svc = (name: string) => {
+    let s = services.get(name);
+    if (!s) {
+      s = { running: false, starts: 0, domain: "" };
+      services.set(name, s);
+    }
+    return s;
+  };
+  const logOf = (name: string): string | null => {
+    for (const [path, f] of files) {
+      if (os === "darwin" && path.endsWith(`/${name}.plist`)) {
+        return /<key>StandardOutPath<\/key>\s*<string>([^<]+)<\/string>/
+          .exec(f.text)?.[1] ?? null;
+      }
+      if (os === "linux" && path === `/etc/systemd/system/${name}`) {
+        return /^StandardOutput=append:(.*)$/m.exec(f.text)?.[1] ?? null;
+      }
+    }
+    return null;
+  };
+  const start = (name: string, domain: string) => {
+    const s = svc(name);
+    s.running = true;
+    s.starts++;
+    s.domain = domain;
+    const log = logOf(name);
+    if (log) {
+      const f = files.get(log);
+      files.set(log, {
+        text: `Connecting...\n${say(idOf(name) ?? "?")}\n`,
+        owner: f?.owner ?? "root",
+      });
+    }
+  };
+
   const handle = (argv: string[], stdin?: string): CommandResult => {
+    argvs.push(argv);
     if (argv[0] === "true") return ok();
+    let caller = "admin";
+    if (argv[0] === "sudo") {
+      assertEquals(argv.slice(0, 3), ["sudo", "-n", "-u"]);
+      caller = argv[3];
+      if (!users.has(caller)) return no(1, `sudo: unknown user ${caller}`);
+      argv = argv.slice(5);
+    }
     if (argv[0] !== "/bin/sh") return ok();
     const [, , script, , ...a] = argv;
     scripts.push(script);
+    const deny = (p: string) =>
+      denied(caller, p) ? no(1, `${p}: Permission denied`) : null;
+    const me = users.get(caller)!;
+
     if (script.startsWith('printf "%s')) {
-      return ok("/Users/admin\n501\nadmin\n");
+      return ok(`${me.home}\n${me.uid}\n${caller}\n`);
+    }
+    if (script.startsWith("# tart: user lookup")) {
+      assertEquals(a[1], USER_MARK);
+      const u = users.get(a[0]);
+      if (u) return ok(`exists ${u.uid} ${u.marked ? 1 : 0} ${u.home}\n`);
+      const max = Math.max(
+        st.uidMark,
+        ...[...users.values()].map((x) => x.uid).filter((x) => x < 60000),
+      );
+      return ok(`absent ${groups.has(a[0]) ? 1 : 0} ${max}\n`);
+    }
+    if (script.startsWith("# tart: user create")) {
+      const [u, id] = a;
+      users.set(u, {
+        uid: Number(id),
+        home: os === "darwin" ? `/Users/${u}` : `/home/${u}`,
+        marked: true,
+      });
+      groups.set(u, true);
+      st.uidMark = Number(id);
+      st.creates++;
+      return ok();
+    }
+    if (script.startsWith("# tart: user home")) return ok();
+    if (script.includes('chmod go-rwx "$HOME"')) {
+      assertEquals(caller, "admin");
+      const was = st.agentHomeOpen;
+      st.agentHomeOpen = false;
+      return ok(was ? "changed\n" : "same\n");
+    }
+    if (script.startsWith("# tart: user remove")) {
+      const [u, uid, , h] = a;
+      st.killed.push(Number(uid));
+      users.delete(u);
+      if (groups.get(u)) groups.delete(u);
+      for (const p of [...files.keys()]) {
+        if (p.startsWith(`${h}/`)) files.delete(p);
+      }
+      st.removes++;
+      return ok();
     }
     if (script.startsWith('[ -x "$1" ]')) {
-      return st.installed ? ok(`swamp ${VERSION}\n`) : no();
+      return deny(a[0]) ??
+        (installed.has(a[0]) ? ok(`swamp ${VERSION}\n`) : no());
     }
     if (script.includes("curl -fsSL")) {
-      assertEquals(a, [
-        "/Users/admin/.local/bin",
-        VERSION,
-        "https://swamp-club.com/install.sh",
-      ]);
-      st.installed = true;
+      assertEquals(a.slice(1), [VERSION, "https://swamp-club.com/install.sh"]);
+      const d = deny(a[0]);
+      if (d) return d;
+      installed.add(`${a[0]}/swamp`);
       return ok();
     }
     if (script === '"$1" --version') return ok(`swamp ${VERSION}\n`);
-    if (script.startsWith("umask 077") || script.startsWith("t=$(mktemp)")) {
-      const same = files.get(a[0]) === stdin;
-      files.set(a[0], stdin!);
+    if (script.startsWith("umask 077")) {
+      const d = deny(a[0]);
+      if (d) return d;
+      const same = files.get(a[0])?.text === stdin;
+      files.set(a[0], { text: stdin!, owner: caller });
       return ok(same ? "same\n" : "changed\n");
     }
-    if (
-      script.includes("launchctl bootstrap") ||
-      script.includes("systemctl daemon-reload")
-    ) {
-      const restart = a[script.includes("launchctl") ? 2 : 1] === "1";
-      if (restart || !st.running) {
-        st.running = true;
-        st.starts++;
-        st.log = `Connecting...\n${outcome}\n`;
+    if (script.startsWith("t=$(mktemp)")) {
+      const same = files.get(a[0])?.text === stdin;
+      files.set(a[0], { text: stdin!, owner: "root", group: a[1] });
+      return ok(same ? "same\n" : "changed\n");
+    }
+    if (script.startsWith("# tart: worker scan")) {
+      const pats = os === "darwin"
+        ? [
+          new RegExp(
+            `^${
+              a[0]
+            }/Library/LaunchAgents/com\\.ehazlett\\.tart\\.guest-worker.*\\.plist$`,
+          ),
+          /^\/Library\/LaunchDaemons\/com\.ehazlett\.tart\.guest-worker.*\.plist$/,
+        ]
+        : [/^\/etc\/systemd\/system\/swamp-worker.*\.service$/];
+      let out = "";
+      for (const [p, f] of [...files].sort(([x], [y]) => x.localeCompare(y))) {
+        if (pats.some((r) => r.test(p))) out += `\n@@file ${p}\n${f.text}`;
       }
+      return ok(out);
+    }
+    if (script.startsWith("sudo -n systemctl daemon-reload")) return ok();
+    if (
+      script.includes('launchctl print "system/$1"') ||
+      script.includes('launchctl print "$d/$1"') ||
+      script.startsWith("systemctl is-active")
+    ) {
+      return services.get(a[0])?.running ? ok() : no(113);
+    }
+    if (script.startsWith('mkdir -p "$(dirname "$1")" && : > "$1"')) {
+      const d = deny(a[0]);
+      if (d) return d;
+      files.set(a[0], { text: "", owner: caller });
       return ok();
     }
-    if (script.startsWith("tail -c")) return ok(st.log);
-    if (script.includes("bootout") && !script.includes("rm -f")) {
-      st.running = false;
+    if (script.includes("launchctl bootstrap system")) {
+      start(a[0], "system");
+      return ok();
+    }
+    if (script.includes('launchctl bootstrap "$d"')) {
+      start(a[0], "gui");
+      return ok();
+    }
+    if (script.startsWith("sudo -n systemctl restart")) {
+      start(a[0], "system");
+      return ok();
+    }
+    if (script.startsWith("tail -c")) {
+      return deny(a[0]) ?? ok(files.get(a[0])?.text ?? "");
+    }
+    if (script.startsWith('sudo -n launchctl bootout "system/$1"')) {
+      svc(a[0]).running = false;
+      return ok();
+    }
+    if (script.startsWith('for d in "gui/$2"')) {
+      svc(a[0]).running = false;
       return ok();
     }
     if (script.startsWith("sudo -n systemctl stop")) {
-      st.running = false;
+      svc(a[0]).running = false;
       return ok();
     }
+    if (script.startsWith("gone=1; for f in")) {
+      let was = false;
+      for (const p of a) {
+        const d = deny(p);
+        if (d) return d;
+        was = files.delete(p) || was;
+      }
+      return ok(was ? "0\n" : "1\n");
+    }
+    if (script.startsWith('gone=1; [ -e "$1" ]')) {
+      const d = deny(a[0]);
+      if (d) return d;
+      let was = false;
+      for (const p of [...files.keys()]) {
+        if (p.startsWith(`${a[0]}/`)) was = files.delete(p) || true;
+      }
+      return ok(was ? "0\n" : "1\n");
+    }
     if (script.startsWith("gone=1")) {
-      const was = st.running;
-      st.running = false;
+      // linux [unit, path]; daemon [label, plist]; agent [plist, uid, label]
+      const [name, path] = script.includes("for d in") ? [a[2], a[0]] : [
+        a[0],
+        a[1],
+      ];
+      const s = services.get(name);
+      const was = (s?.running ?? false) || files.has(path);
+      if (s) s.running = false;
+      files.delete(path);
       return ok(was ? "0\n" : "1\n");
     }
     return no(127, `unexpected script ${script}`);
   };
-  return { files, scripts, st, handle };
+  return {
+    files,
+    users,
+    groups,
+    services,
+    installed,
+    scripts,
+    argvs,
+    st,
+    svc,
+    handle,
+  };
 }
 
+type Ctx = ReturnType<typeof ctx>;
 function ctx(args: Record<string, unknown> = {}) {
   const workers: WorkerRecord[] = [];
+  const lists: WorkersRecord[] = [];
+  const instances: string[] = [];
   const info: string[] = [];
   return {
     workers,
+    lists,
+    instances,
     info,
     context: {
       globalArgs: model.globalArguments.parse({
@@ -121,7 +342,11 @@ function ctx(args: Record<string, unknown> = {}) {
         inst: string,
         data: Record<string, unknown>,
       ) => {
-        if (spec === "worker") workers.push(WorkerSchema.parse(data));
+        if (spec === "worker") {
+          workers.push(WorkerSchema.parse(data));
+          instances.push(inst);
+        }
+        if (spec === "workers") lists.push(WorkersSchema.parse(data));
         return Promise.resolve({ name: inst });
       },
     },
@@ -133,7 +358,7 @@ function run(
   m: Method,
   a: Record<string, unknown>,
   mac: ReturnType<typeof fakeMac>,
-  c: ReturnType<typeof ctx>,
+  c: Ctx,
 ) {
   return (model.methods[m].execute as (
     a: unknown,
@@ -153,6 +378,8 @@ async function runningVm(g: ReturnType<typeof guest>, opts: FakeOptions = {}) {
   return mac;
 }
 
+const LINUX = { images: { [IMAGE]: { ...MACOS, os: "linux" as const } } };
+
 const CONNECT = {
   url: URL,
   token: TOKEN,
@@ -161,23 +388,56 @@ const CONNECT = {
   labels: { pool: "ios" },
 };
 
+const names = (id: string) =>
+  `Enrolled as "${
+    ({
+      vmac: "vmac-worker",
+      "swamp-extensions": "swamp-ext-worker",
+    } as Record<string, string>)[id] ?? "build-01"
+  }"`;
+const A = {
+  id: "vmac",
+  user: "vmac",
+  url: URL,
+  token: TOKEN_A,
+  swampVersion: VERSION,
+};
+const B = {
+  id: "swamp-extensions",
+  user: "swamp-ext",
+  url: URL,
+  token: TOKEN_B,
+  swampVersion: VERSION,
+};
+const LA = "com.ehazlett.tart.guest-worker.vmac";
+const LB = "com.ehazlett.tart.guest-worker.swamp-extensions";
+
+// --- The default worker: today's behavior, unchanged -------------------------
+
 Deno.test("connectWorker installs swamp and runs an enrolled worker in a macOS guest", async () => {
   const g = guest();
   const mac = await runningVm(g);
   const c = ctx();
   await run("connectWorker", CONNECT, mac, c);
   const p = workerPaths("/Users/admin");
-  assertEquals(g.files.get(p.token), TOKEN);
-  assertEquals(g.files.get(p.serverToken), SERVER);
-  const plist = g.files.get(p.plist)!;
+  assertEquals(g.files.get(p.token)?.text, TOKEN);
+  assertEquals(g.files.get(p.serverToken)?.text, SERVER);
+  const plist = g.files.get(p.plist)!.text;
   assertStringIncludes(plist, "<string>--server-token-file</string>");
   assertStringIncludes(plist, "<string>tart-host=mac-mini</string>");
   assertStringIncludes(plist, "<string>pool=ios</string>");
+  assert(!plist.includes("UserName"));
   const w = c.workers[0];
   assertEquals(
     [w.connected, w.name, w.tokenName, w.os, w.service.kind, w.swampInstalled],
     [true, "build-01", "build-01", "darwin", "launchd", true],
   );
+  assertEquals([w.id, w.guestUser, w.service.name, c.instances[0]], [
+    "",
+    "admin",
+    GUEST_LABEL,
+    "worker",
+  ]);
   assertEquals(w.labels, {
     tart: "guest",
     os: "macos",
@@ -185,17 +445,50 @@ Deno.test("connectWorker installs swamp and runs an enrolled worker in a macOS g
     "tart-vm": "build-01",
     pool: "ios",
   });
+  assertEquals(g.svc(GUEST_LABEL).domain, "gui");
+});
+
+Deno.test("the default worker's plist and unit are byte for byte what they were", async () => {
+  const golden = JSON.parse(
+    await Deno.readTextFile(
+      new globalThis.URL("./testdata/default-worker.json", import.meta.url),
+    ),
+  );
+  const w = {
+    url: "wss://swamp.example.com/workers/",
+    labels: { tart: "guest", "tart-vm": "build-01" },
+    serverToken: true,
+  };
+  assertEquals(
+    guestPlist({ home: "/Users/admin", uid: 501, user: "admin" }, w),
+    golden.plist,
+  );
+  assertEquals(
+    guestUnit({ home: "/home/admin", uid: 1000, user: "admin" }, w),
+    golden.unit,
+  );
 });
 
 Deno.test("tokens reach the guest on standard input, never as arguments or in records", async () => {
-  const g = guest();
+  const g = guest(names);
   const mac = await runningVm(g);
   const c = ctx();
   await run("connectWorker", CONNECT, mac, c);
-  for (const secret of ["s3cr3t-enrollment", "s3cr3t-server"]) {
+  await run("connectWorker", { ...A, serverToken: SERVER }, mac, c);
+  await run("connectWorker", B, mac, c);
+  await run("listWorkers", {}, mac, c);
+  for (
+    const secret of [
+      "s3cr3t-enrollment",
+      "s3cr3t-server",
+      "s3cr3t-a",
+      "s3cr3t-b",
+    ]
+  ) {
     assert(!mac.calls.some((x) => x.includes(secret)), "in an argument");
-    assert(!g.scripts.some((x) => x.includes(secret)), "in a script");
+    assert(!g.argvs.some((x) => x.join(" ").includes(secret)), "in argv");
     assert(!JSON.stringify(c.workers).includes(secret), "in a record");
+    assert(!JSON.stringify(c.lists).includes(secret), "in the list");
   }
 });
 
@@ -216,22 +509,20 @@ Deno.test("connectWorker again with nothing changed leaves the worker running", 
   await run("connectWorker", CONNECT, mac, c);
   await run("connectWorker", CONNECT, mac, c);
   assertEquals(
-    [g.st.starts, c.workers[1].changed, c.workers[1].swampInstalled],
     [
-      1,
-      false,
-      false,
+      g.svc(GUEST_LABEL).starts,
+      c.workers[1].changed,
+      c.workers[1].swampInstalled,
     ],
+    [1, false, false],
   );
   await run("connectWorker", { ...CONNECT, labels: { pool: "mac" } }, mac, c);
-  assertEquals([g.st.starts, c.workers[2].changed], [2, true]);
+  assertEquals([g.svc(GUEST_LABEL).starts, c.workers[2].changed], [2, true]);
 });
 
 Deno.test("a Linux guest's worker is a systemd unit run as the agent's user", async () => {
-  const g = guest();
-  const mac = await runningVm(g, {
-    images: { [IMAGE]: { ...MACOS, os: "linux" } },
-  });
+  const g = guest(undefined, "linux");
+  const mac = await runningVm(g, LINUX);
   const c = ctx();
   await run(
     "connectWorker",
@@ -240,9 +531,10 @@ Deno.test("a Linux guest's worker is a systemd unit run as the agent's user", as
     c,
   );
   const unit = g.files.get("/etc/systemd/system/swamp-worker.service")!;
-  assertStringIncludes(unit, "User=admin\n");
-  assertStringIncludes(unit, '"--label" "os=linux"');
-  assert(!unit.includes("--server-token-file"));
+  assertStringIncludes(unit.text, "User=admin\n");
+  assertStringIncludes(unit.text, '"--label" "os=linux"');
+  assert(!unit.text.includes("--server-token-file"));
+  assertEquals(unit.group, "root");
   assertEquals([c.workers[0].service.kind, c.workers[0].labels.os], [
     "systemd",
     "linux",
@@ -261,7 +553,7 @@ Deno.test("a refused token fails at once, saying why, and stops the service", as
     "worker stopped: Enrollment token 'build-01': enrollment allowance exhausted",
   );
   assert(mac.host.now().getTime() - t0 < 10_000);
-  assertEquals(g.st.running, false);
+  assertEquals(g.svc(GUEST_LABEL).running, false);
 });
 
 Deno.test("disconnectWorker needs confirm, then removes the worker", async () => {
@@ -276,6 +568,8 @@ Deno.test("disconnectWorker needs confirm, then removes the worker", async () =>
   );
   await run("disconnectWorker", { confirm: true }, mac, c);
   assertEquals([c.workers[1].connected, c.workers[1].changed], [false, true]);
+  assertEquals(c.instances[1], "worker");
+  assert(!g.files.has(workerPaths("/Users/admin").token));
   assert(c.info.some((m) => m.includes("revoke its token")));
   await run("disconnectWorker", { confirm: true }, mac, c);
   assertEquals(c.workers[2].changed, false);
@@ -296,6 +590,12 @@ Deno.test("guestLabels puts given labels over the defaults", () => {
     tart: "guest",
     os: "ubuntu",
     "tart-vm": "vm1",
+  });
+  assertEquals(guestLabels("vm1", "darwin", undefined, {}, "vmac"), {
+    tart: "guest",
+    os: "macos",
+    "tart-vm": "vm1",
+    "tart-worker": "vmac",
   });
 });
 
@@ -324,4 +624,381 @@ Deno.test("systemd arguments are quoted; the plist is XML-escaped", () => {
     "connect",
     URL,
   ]);
+});
+
+// --- Several workers, each its own user ---------------------------------------
+
+Deno.test("two ids coexist, each its own user, daemon, files, record and label", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", B, mac, c);
+  const pa = workerPaths("/Users/vmac", "vmac", true);
+  const pb = workerPaths("/Users/swamp-ext", "swamp-extensions", true);
+  assertEquals(pa.token, "/Users/vmac/.swamp-worker/vmac/token");
+  assertEquals(pa.plist, `/Library/LaunchDaemons/${LA}.plist`);
+  assertEquals(g.files.get(pa.token), { text: TOKEN_A, owner: "vmac" });
+  assertEquals(g.files.get(pb.token), { text: TOKEN_B, owner: "swamp-ext" });
+  assertEquals(g.files.get(pa.log)?.owner, "vmac");
+  const plist = g.files.get(pa.plist)!;
+  assertEquals([plist.owner, plist.group], ["root", "wheel"]);
+  assertStringIncludes(
+    plist.text,
+    "<key>UserName</key>\n\t<string>vmac</string>",
+  );
+  assertStringIncludes(plist.text, "<string>tart-worker=vmac</string>");
+  assert(g.installed.has("/Users/vmac/.local/bin/swamp"));
+  assert(g.installed.has("/Users/swamp-ext/.local/bin/swamp"));
+  assertEquals([g.svc(LA).domain, g.svc(LB).domain], ["system", "system"]);
+  assertEquals(c.instances, ["worker-vmac", "worker-swamp-extensions"]);
+  assertEquals(
+    c.workers.map((
+      w,
+    ) => [w.id, w.guestUser, w.name, w.service.name, w.userCreated]),
+    [
+      ["vmac", "vmac", "vmac-worker", LA, true],
+      ["swamp-extensions", "swamp-ext", "swamp-ext-worker", LB, true],
+    ],
+  );
+  assertEquals(c.workers[1].labels["tart-worker"], "swamp-extensions");
+});
+
+Deno.test("re-running one id changes nothing; a new token restarts only that worker", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", B, mac, c);
+  await run("connectWorker", A, mac, c);
+  assertEquals([g.svc(LA).starts, g.svc(LB).starts, c.workers[2].changed], [
+    1,
+    1,
+    false,
+  ]);
+  await run(
+    "connectWorker",
+    { ...A, token: "vmac-worker.s3cr3t-new" },
+    mac,
+    c,
+  );
+  assertEquals([g.svc(LA).starts, g.svc(LB).starts, c.workers[3].changed], [
+    2,
+    1,
+    true,
+  ]);
+  assertEquals(
+    g.files.get("/Users/swamp-ext/.swamp-worker/swamp-extensions/token")?.text,
+    TOKEN_B,
+  );
+});
+
+Deno.test("disconnecting one id leaves the other's service, files and record alone", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", B, mac, c);
+  await run("disconnectWorker", { confirm: true, id: "vmac" }, mac, c);
+  assertEquals(c.instances[2], "worker-vmac");
+  assertEquals([c.workers[2].connected, c.workers[2].changed], [false, true]);
+  assert(!g.files.has(`/Library/LaunchDaemons/${LA}.plist`));
+  assert(!g.files.has("/Users/vmac/.swamp-worker/vmac/token"));
+  assertEquals([g.svc(LA).running, g.svc(LB).running], [false, true]);
+  assert(g.files.has(`/Library/LaunchDaemons/${LB}.plist`));
+  assert(g.users.has("vmac"), "the user stays without removeUser");
+});
+
+Deno.test("a user is created once, marked, with its own group and a fresh uid", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", A, mac, c);
+  assertEquals(g.st.creates, 1);
+  assertEquals(g.users.get("vmac"), {
+    uid: 601,
+    home: "/Users/vmac",
+    marked: true,
+  });
+  assertEquals(g.groups.get("vmac"), true);
+  assertEquals(g.st.agentHomeOpen, false, "the agent's home is closed");
+  assertEquals([c.workers[0].userCreated, c.workers[1].userCreated], [
+    true,
+    false,
+  ]);
+});
+
+Deno.test("a removed user's uid is never given out again", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "vmac", removeUser: true },
+    mac,
+    c,
+  );
+  assertEquals([g.users.has("vmac"), g.st.killed], [false, [601]]);
+  assertEquals(c.workers[1].userCreated, true);
+  assert(![...g.files.keys()].some((p) => p.startsWith("/Users/vmac/")));
+  await run("connectWorker", B, mac, c);
+  assertEquals(g.users.get("swamp-ext")?.uid, 602);
+});
+
+Deno.test("a Linux guest's project worker is a unit with its own User=", async () => {
+  const g = guest(names, "linux");
+  const mac = await runningVm(g, LINUX);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  const unit = g.files.get("/etc/systemd/system/swamp-worker-vmac.service")!;
+  assertStringIncludes(unit.text, "User=vmac\n");
+  assertStringIncludes(unit.text, "Description=swamp worker vmac in");
+  assertStringIncludes(
+    unit.text,
+    "StandardOutput=append:/home/vmac/.swamp-worker/vmac/worker.log",
+  );
+  assertEquals(g.users.get("vmac")?.uid, 1001);
+  assertEquals(
+    g.files.get("/home/vmac/.swamp-worker/vmac/token")?.owner,
+    "vmac",
+  );
+  assertEquals(c.workers[0].service.name, "swamp-worker-vmac.service");
+  await run("listWorkers", {}, mac, c);
+  assertEquals(
+    c.lists[0].workers.map((w) => [w.id, w.user, w.running, w.enrolledAs]),
+    [["vmac", "vmac", true, "vmac-worker"]],
+  );
+});
+
+Deno.test("users and ids are validated before touching the guest", () => {
+  const args = model.methods.connectWorker.arguments;
+  const base = { url: URL, token: TOKEN };
+  for (const user of ["root", "daemon", "nobody", "_www", "Bad", "a b"]) {
+    assert(!args.safeParse({ ...base, id: "x", user }).success, user);
+  }
+  for (const id of ["token", "server-token", "cache", "Bad", "-x", "a.b"]) {
+    assert(!args.safeParse({ ...base, id }).success, id);
+  }
+  assert(!args.safeParse({ ...base, user: "vmac" }).success, "user, no id");
+  assert(args.safeParse({ ...base, id: "vmac", user: "vmac" }).success);
+  assert(args.safeParse({ ...base, id: "vmac" }).success);
+});
+
+Deno.test("the agent's own user is refused unless allowed, and then runs as its LaunchAgent", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await assertRejects(
+    () => run("connectWorker", { ...A, user: "admin" }, mac, c),
+    Error,
+    "allowAgentUser",
+  );
+  await run(
+    "connectWorker",
+    { ...A, user: "admin", allowAgentUser: true },
+    mac,
+    c,
+  );
+  assert(g.files.has(`/Users/admin/Library/LaunchAgents/${LA}.plist`));
+  assertEquals([g.svc(LA).domain, c.workers[0].guestUser], ["gui", "admin"]);
+  // An id without a user runs as the agent too.
+  await run("connectWorker", { ...B, user: "" }, mac, c);
+  assertEquals(c.workers[1].guestUser, "admin");
+  assertEquals(g.st.creates, 0);
+});
+
+Deno.test("an existing system account is refused; an existing user is never removed", async () => {
+  const g = guest(names);
+  g.users.set("www", { uid: 70, home: "/Library/WebServer", marked: false });
+  g.users.set("bob", { uid: 502, home: "/Users/bob", marked: false });
+  const mac = await runningVm(g);
+  const c = ctx();
+  await assertRejects(
+    () => run("connectWorker", { ...A, user: "www" }, mac, c),
+    Error,
+    "system account",
+  );
+  await run("connectWorker", { ...A, user: "bob" }, mac, c);
+  assertEquals([g.st.creates, c.workers[0].guestUser], [0, "bob"]);
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "vmac", removeUser: true },
+        mac,
+        c,
+      ),
+    Error,
+    "not created by this extension",
+  );
+  // Refused before anything changed.
+  assertEquals(g.svc(LA).running, true);
+  assert(g.users.has("bob"));
+});
+
+Deno.test("removeUser refuses a user another worker still runs as", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", { ...B, user: "vmac" }, mac, c);
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "vmac", removeUser: true },
+        mac,
+        c,
+      ),
+    Error,
+    "also runs worker(s) swamp-extensions",
+  );
+  assertEquals(g.svc(LA).running, true);
+});
+
+Deno.test("removeUser after the service is gone needs the user named, then removes it", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run("disconnectWorker", { confirm: true, id: "vmac" }, mac, c);
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "vmac", removeUser: true },
+        mac,
+        c,
+      ),
+    Error,
+    "pass user",
+  );
+  // A leftover token of a worker whose service is gone goes too.
+  g.files.set("/Users/vmac/.swamp-worker/vmac/token", {
+    text: "x",
+    owner: "vmac",
+  });
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "vmac", removeUser: true, user: "vmac" },
+    mac,
+    c,
+  );
+  assertEquals(g.users.has("vmac"), false);
+  assert(!g.files.has("/Users/vmac/.swamp-worker/vmac/token"));
+  assertEquals([c.workers[2].changed, c.workers[2].userCreated], [true, true]);
+});
+
+Deno.test("changing an id's user moves its worker and leaves no old service", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", { ...A, user: "vmac2" }, mac, c);
+  assert(!g.files.has("/Users/vmac/.swamp-worker/vmac/token"));
+  assertEquals(
+    g.files.get("/Users/vmac2/.swamp-worker/vmac/token")?.owner,
+    "vmac2",
+  );
+  const plist = g.files.get(`/Library/LaunchDaemons/${LA}.plist`)!.text;
+  assertStringIncludes(plist, "<string>vmac2</string>");
+  assertEquals(g.svc(LA).starts, 2);
+});
+
+Deno.test("listWorkers reports every worker, its user, url, labels and enrollment", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", CONNECT, mac, c);
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", B, mac, c);
+  const before = g.scripts.length;
+  await run("listWorkers", {}, mac, c);
+  const l = c.lists[0];
+  assertEquals(
+    l.workers.map((
+      w,
+    ) => [w.id, w.user, w.service.name, w.running, w.enrolledAs]),
+    [
+      ["", "admin", GUEST_LABEL, true, "build-01"],
+      ["swamp-extensions", "swamp-ext", LB, true, "swamp-ext-worker"],
+      ["vmac", "vmac", LA, true, "vmac-worker"],
+    ],
+  );
+  assertEquals(l.workers[2].url, URL);
+  assertEquals(l.workers[2].labels["tart-worker"], "vmac");
+  assertEquals([l.removed, l.skipped], [false, []]);
+  assert(
+    !g.scripts.slice(before).some((s) =>
+      /bootstrap|bootout|rm -|dscl \. -create/.test(s)
+    ),
+    "listWorkers changes nothing",
+  );
+});
+
+Deno.test("disconnectWorkers removes every worker in one call and skips what it did not write", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", CONNECT, mac, c);
+  await run("connectWorker", A, mac, c);
+  await run("connectWorker", B, mac, c);
+  const odd = [
+    "/Library/LaunchDaemons/com.ehazlett.tart.guest-worker.Bad.plist",
+    "/Library/LaunchDaemons/com.ehazlett.tart.guest-worker.rooty.plist",
+  ];
+  g.files.set(odd[0], { text: "<plist/>", owner: "root" });
+  g.files.set(odd[1], {
+    text: "<key>UserName</key>\n\t<string>root</string>",
+    owner: "root",
+  });
+  await assertRejects(
+    () => run("disconnectWorkers", {}, mac, c),
+    Error,
+    "confirm: true",
+  );
+  await run("disconnectWorkers", { confirm: true }, mac, c);
+  assertEquals(c.instances.slice(3), [
+    "worker",
+    "worker-swamp-extensions",
+    "worker-vmac",
+  ]);
+  assert(c.workers.slice(3).every((w) => !w.connected && w.changed));
+  assertEquals(
+    [g.svc(GUEST_LABEL).running, g.svc(LA).running, g.svc(LB).running],
+    [false, false, false],
+  );
+  assertEquals([c.lists[0].removed, c.lists[0].skipped], [true, odd]);
+  for (const p of odd) assert(g.files.has(p), `left ${p} alone`);
+  assert(g.users.has("vmac") && g.users.has("swamp-ext"), "users stay");
+});
+
+Deno.test("disconnectWorkers gives up on a VM with no agent quickly", async () => {
+  const g = guest();
+  const mac = await runningVm(g, { noAgent: true });
+  const t0 = mac.host.now().getTime();
+  await assertRejects(
+    () => run("disconnectWorkers", { confirm: true }, mac, ctx()),
+    Error,
+    "did not answer within 30000ms",
+  );
+  assert(mac.host.now().getTime() - t0 < 60_000);
+});
+
+Deno.test("scanned names are parsed back the way they were written", () => {
+  assertEquals(idOf(GUEST_LABEL), "");
+  assertEquals(idOf(LA), "vmac");
+  assertEquals(idOf("swamp-worker.service"), "");
+  assertEquals(idOf("swamp-worker-vmac.service"), "vmac");
+  assertEquals(idOf("com.ehazlett.tart.guest-worker.cache"), null);
+  assertEquals(idOf("com.ehazlett.tart.guest-worker.A"), null);
+  assertEquals(idOf("other.service"), null);
+  const args = ["/b", "connect", 'w"$%\\x', "--label", "a=b=c"];
+  assertEquals(sdUnquote(args.map(sdQuote).join(" ")), args);
+  assertEquals(
+    parseConnect(["worker", "connect", URL, "--label", "a=b", "--no-color"]),
+    { url: URL, labels: { a: "b" } },
+  );
 });

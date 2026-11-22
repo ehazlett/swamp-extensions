@@ -1,11 +1,11 @@
 id: a64c0e15-bf19-45ca-ad76-2d266857c234
 name: "@ehazlett/tart/delete-vm"
 description: >-
-  Delete a Tart VM: take its swamp worker down if it has one, then shut the
-  guest down, remove its launchd job and delete the VM and its disk. The image
-  it was cloned from stays cached. Needs confirm, since the disk is gone for
-  good; safe to re-run. A worker's enrollment token stays valid on the serve:
-  revoke it there.
+  Delete a Tart VM: take every swamp worker in it down, then shut the guest
+  down, remove its launchd job and delete the VM and its disk. The image it
+  was cloned from stays cached, and so do guest users, which go with the
+  disk. Needs confirm, since the disk is gone for good; safe to re-run.
+  Workers' enrollment tokens stay valid on their serves: revoke them there.
 tags:
   domain: vm
   provider: tart
@@ -54,17 +54,17 @@ jobs:
     steps:
       - name: worker
         description: >-
-          Stop and remove the guest's swamp worker service; skipped unless the
-          VM is running with a connected worker. Its failure doesn't stop the
+          Stop and remove every swamp worker service in the guest, found in
+          the guest itself rather than from records; skipped unless the VM is
+          running. Its failure (a guest with no agent, say) doesn't stop the
           delete, which takes the guest with it.
         guard: >-
-          ${{ !data.latest(inputs.name, "worker").?attributes.?connected.orValue(false)
-          || data.latest(inputs.name, "vm").?attributes.?state.orValue("absent") != "running" }}
+          ${{ data.latest(inputs.name, "vm").?attributes.?state.orValue("absent") != "running" }}
         allowFailure: true
         task:
           type: behavior
           behavior: ${{ inputs.name }}
-          methodName: disconnectWorker
+          methodName: disconnectWorkers
           inputs:
             confirm: true
       - name: delete

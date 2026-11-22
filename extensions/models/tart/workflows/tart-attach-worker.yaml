@@ -1,0 +1,106 @@
+id: 8aa2afab-1a4a-4ee6-a5bb-ebafbd5cedbf
+name: "@ehazlett/tart/attach-worker"
+description: >-
+  Attach one project's swamp worker to an existing, running Tart VM: install
+  swamp for the worker's guest user (created if missing), write its tokens
+  from a vault, and run it as its own service, enrolled with the project's
+  serve. Each id is its own worker, so several projects share one VM, each
+  as its own user. Safe to re-run: the same inputs change nothing, and a new
+  token or label restarts only this worker.
+tags:
+  domain: vm
+  provider: tart
+inputs:
+  type: object
+  required: [name, id, workerUrl, vault, tokenKey]
+  properties:
+    name:
+      type: string
+      description: VM name (its behavior's name)
+    host:
+      type: string
+      default: ""
+      description: swamp worker name of the Mac (empty = the one the VM's record names)
+    id:
+      type: string
+      description: The worker's id in the VM, such as the project's name
+    user:
+      type: string
+      default: ""
+      description: Guest user to run the worker as, created if missing (empty = the agent's user, not isolated)
+    workerUrl:
+      type: string
+      description: Where the worker connects, the project serve's worker address
+    vault:
+      type: string
+      description: Vault holding the worker's tokens
+    tokenKey:
+      type: string
+      description: Vault key of the worker's enrollment token
+    serverTokenKey:
+      type: string
+      default: ""
+      description: Vault key of the server access token, when the serve or its proxy asks for one
+    workerLabels:
+      type: object
+      default: {}
+      description: Labels on top of tart=guest, os, tart-host, tart-vm and tart-worker
+jobs:
+  - name: check
+    description: Before anything runs on the Mac, find it (runs on the serve)
+    steps:
+      - name: has-host
+        task:
+          type: assert
+          expr: >-
+            inputs.host != "" || data.latest(inputs.name, "vm").?attributes.?worker.orValue("") != ""
+          message: >-
+            No record says which Mac ${{ inputs.name }} is on; pass host
+          severity: high
+      - name: has-id
+        task:
+          type: assert
+          expr: inputs.id != ""
+          message: >-
+            attach-worker needs an id; the VM's original worker is create-vm's
+          severity: high
+  - name: attach
+    writes: true
+    target: >-
+      ${{ inputs.host != "" ? inputs.host : data.latest(inputs.name, "vm").attributes.worker }}
+    affinity: true
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+    steps:
+      # Two steps, one per token set: a guard is the only thing that keeps a
+      # vault reference from being looked up, so a missing server token can't
+      # be left out of a single step.
+      - name: worker
+        description: Connect the worker, with an enrollment token only
+        guard: ${{ inputs.serverTokenKey != "" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: connectWorker
+          inputs:
+            id: ${{ inputs.id }}
+            user: ${{ inputs.user }}
+            url: ${{ inputs.workerUrl }}
+            token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
+            labels: ${{ inputs.workerLabels }}
+      - name: worker-with-server-token
+        description: Connect the worker, with an enrollment and a server access token
+        guard: ${{ inputs.serverTokenKey == "" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: connectWorker
+          inputs:
+            id: ${{ inputs.id }}
+            user: ${{ inputs.user }}
+            url: ${{ inputs.workerUrl }}
+            token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
+            serverToken: ${{ vault.get(inputs.vault, inputs.serverTokenKey) }}
+            labels: ${{ inputs.workerLabels }}
+version: 1

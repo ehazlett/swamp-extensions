@@ -41,25 +41,36 @@ import {
 } from "./_lib/guest.ts";
 import { setArgs, Tart, type TartSettings, type TartVm } from "./_lib/tart.ts";
 import {
+  enrollment,
   ensureSwamp,
-  GUEST_LABEL,
-  GUEST_UNIT,
-  guestPlist,
+  ensureUser,
   guestShell,
-  guestUnit,
+  type GuestUser,
   guestUser,
+  GuestUserName,
   LabelKey,
   LabelValue,
+  lockAgentHome,
+  lookupUser,
+  readLog,
+  removeGuestUser,
   removeService,
+  removeWorkerFiles,
+  type ScannedWorker,
+  scanWorkers,
+  serviceRunning,
+  type Sh,
   startService,
   stopService,
   SwampVersion,
+  targetPaths,
   Token,
   waitForEnrollment,
-  workerPaths,
+  WorkerId,
+  type WorkerTarget,
   WorkerUrl,
   writePrivate,
-  writeRoot,
+  writeService,
 } from "./_lib/worker.ts";
 
 /** Schema identifier of a VM record. */
@@ -70,6 +81,8 @@ export const EXEC_SCHEMA = "ehazlett.tart.exec/v1" as const;
 export const BOOTSTRAP_SCHEMA = "ehazlett.tart.bootstrap/v1" as const;
 /** Schema identifier of a guest worker's record. */
 export const WORKER_SCHEMA = "ehazlett.tart.worker/v1" as const;
+/** Schema identifier of the record of every worker in a guest. */
+export const WORKERS_SCHEMA = "ehazlett.tart.workers/v1" as const;
 
 const AbsPath = z.string().regex(/^\/[^\0]*$/, "an absolute path");
 
@@ -185,6 +198,9 @@ export type BootstrapRecord = z.infer<typeof BootstrapSchema>;
 /** The swamp worker inside the VM. */
 export const WorkerSchema = z.object({
   schema: z.literal(WORKER_SCHEMA),
+  id: z.string().default("").describe(
+    "The worker's id in the VM; empty for the VM's original single worker",
+  ),
   vm: z.string(),
   hostname: z.string(),
   connected: z.boolean().describe("Whether its service is set up and enrolled"),
@@ -195,12 +211,15 @@ export const WorkerSchema = z.object({
   url: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
   os: z.enum(["darwin", "linux"]),
-  guestUser: z.string(),
+  guestUser: z.string().describe("The guest user the worker runs as"),
   service: z.object({
     kind: z.enum(["launchd", "systemd"]),
     name: z.string(),
     path: z.string(),
   }),
+  userCreated: z.boolean().default(false).describe(
+    "connectWorker: whether this run created the guest user; disconnectWorker: whether it removed it",
+  ),
   swampVersion: z.string().nullable(),
   swampInstalled: z.boolean().describe("Whether this run installed swamp"),
   changed: z.boolean(),
@@ -209,6 +228,44 @@ export const WorkerSchema = z.object({
 
 /** One guest worker record. */
 export type WorkerRecord = z.infer<typeof WorkerSchema>;
+
+/** Every worker service in the guest. */
+export const WorkersSchema = z.object({
+  schema: z.literal(WORKERS_SCHEMA),
+  vm: z.string(),
+  hostname: z.string(),
+  os: z.enum(["darwin", "linux"]),
+  workers: z.array(z.object({
+    id: z.string(),
+    user: z.string(),
+    service: z.object({
+      kind: z.enum(["launchd", "systemd"]),
+      name: z.string(),
+      path: z.string(),
+    }),
+    url: z.string().nullable(),
+    labels: z.record(z.string(), z.string()),
+    running: z.boolean().describe("Whether its service is loaded or active"),
+    enrolledAs: z.string().nullable().describe(
+      "The name its log says it enrolled as since it last started",
+    ),
+    stopped: z.string().nullable().describe(
+      "Why its log says it stopped, if it did",
+    ),
+  })),
+  skipped: z.array(z.string()).describe(
+    "Service files that look like workers but name an id or user this extension would not write; left alone",
+  ),
+  removed: z.boolean().describe("Whether disconnectWorkers removed them"),
+  at: z.string().datetime(),
+});
+
+/** The record of every worker in a guest. */
+export type WorkersRecord = z.infer<typeof WorkersSchema>;
+
+/** The record instance of worker `id`. */
+export const workerInstance = (id: string) =>
+  id === "" ? "worker" : `worker-${id}`;
 
 /** The VM's specification. */
 export const GlobalArgsSchema = z.object({
@@ -912,17 +969,30 @@ export function guestLabels(
   os: "darwin" | "linux",
   macWorker: string | undefined,
   extra: Record<string, string>,
+  id = "",
 ): Record<string, string> {
   return {
     tart: "guest",
     os: os === "darwin" ? "macos" : "linux",
     ...(macWorker ? { "tart-host": macWorker } : {}),
     "tart-vm": vm,
+    ...(id ? { "tart-worker": id } : {}),
     ...extra,
   };
 }
 
+const IdArg = WorkerId.default("").describe(
+  "The worker's id in the VM, such as a project's name; empty for the VM's single original worker",
+);
+
 const ConnectWorkerArgs = z.object({
+  id: IdArg,
+  user: z.union([z.literal(""), GuestUserName]).default("").describe(
+    "Guest user to run this worker as, created if missing (needs an id); empty = the Tart Guest Agent's user",
+  ),
+  allowAgentUser: z.boolean().default(false).describe(
+    "Allow user to name the agent's own user, whose jobs are not isolated from anything",
+  ),
   url: WorkerUrl.describe(
     "Where the worker connects: the serve's worker address, or a proxy's in front of it",
   ),
@@ -933,22 +1003,131 @@ const ConnectWorkerArgs = z.object({
     "Server access token, when the serve or its proxy asks for one",
   ),
   labels: z.record(LabelKey, LabelValue).default({}).describe(
-    "Labels on top of tart=guest, os, tart-host, and tart-vm",
+    "Labels on top of tart=guest, os, tart-host, tart-vm, and tart-worker",
   ),
   swampVersion: SwampVersion.default("stable").describe(
     "swamp release to install; stable keeps whatever is installed",
   ),
   installTimeoutSeconds: z.number().int().min(30).max(3600).default(900),
   enrollTimeoutSeconds: z.number().int().min(5).max(600).default(90),
+}).superRefine((a, c) => {
+  if (a.user !== "" && a.id === "") {
+    c.addIssue({
+      code: "custom",
+      message:
+        "user needs an id, so the VM's original worker never changes users",
+      path: ["user"],
+    });
+  }
 });
 type ConnectWorkerArgsT = z.infer<typeof ConnectWorkerArgs> & Seam;
 
-/** Where the guest worker's service is defined. */
-function serviceOf(os: "darwin" | "linux", home: string) {
-  const p = workerPaths(home);
+const DisconnectWorkerArgs = z.object({
+  confirm: z.boolean().default(false).describe(
+    "Must be true: this stops the worker",
+  ),
+  id: IdArg,
+  removeUser: z.boolean().default(false).describe(
+    "Also delete the worker's guest user and its home; only a user connectWorker created",
+  ),
+  user: z.union([z.literal(""), GuestUserName]).default("").describe(
+    "The guest user to remove when the worker's service is already gone",
+  ),
+});
+type DisconnectWorkerArgsT = z.infer<typeof DisconnectWorkerArgs> & Seam;
+
+/** Where a worker's service is defined. */
+function serviceOf(os: "darwin" | "linux", t: WorkerTarget) {
+  const p = targetPaths(t);
   return os === "darwin"
-    ? { kind: "launchd" as const, name: GUEST_LABEL, path: p.plist }
-    : { kind: "systemd" as const, name: GUEST_UNIT, path: p.unit };
+    ? { kind: "launchd" as const, name: p.label, path: p.plist }
+    : { kind: "systemd" as const, name: p.unitName, path: p.unit };
+}
+
+/** A running VM's guest, reached through its agent. */
+type Guest = {
+  s: Session;
+  os: "darwin" | "linux";
+  sh: Sh;
+  agent: GuestUser;
+  /** A shell as `user`: the agent's own, or through sudo. */
+  as: (user: string) => Sh;
+};
+
+async function guestOf(
+  ctx: Context,
+  host: TartHost,
+  agentTimeoutMs?: number,
+): Promise<Guest> {
+  const s = await open(ctx, host);
+  const vm = await running(s);
+  await waitForAgent(
+    s.host,
+    s.tart,
+    s.vm,
+    agentTimeoutMs ?? s.g.agentTimeoutMs,
+  );
+  const sh = guestShell(s.tart, s.vm);
+  const agent = await guestUser(sh);
+  return {
+    s,
+    os: vm.os,
+    sh,
+    agent,
+    as: (user) => user === agent.user ? sh : guestShell(s.tart, s.vm, user),
+  };
+}
+
+/** The target of a scanned worker; its user's uid is -1 when the user is gone. */
+async function targetOf(g: Guest, w: ScannedWorker): Promise<WorkerTarget> {
+  if (w.user === g.agent.user) {
+    return { id: w.id, user: g.agent, daemon: w.daemon };
+  }
+  const l = await lookupUser(g.sh, g.os, w.user);
+  return {
+    id: w.id,
+    user: l.exists
+      ? { home: l.home, uid: l.uid, user: w.user }
+      : { home: "/nonexistent", uid: -1, user: w.user },
+    daemon: w.daemon,
+  };
+}
+
+/** Remove one scanned worker's service and files; whether anything was there. */
+async function takeDown(g: Guest, t: WorkerTarget): Promise<boolean> {
+  let changed = await removeService(g.sh, g.os, t);
+  if (t.user.uid >= 0) {
+    changed = await removeWorkerFiles(g.as(t.user.user), t) || changed;
+  }
+  return changed;
+}
+
+/** A disconnected worker's record. */
+function downRecord(
+  g: Guest,
+  t: WorkerTarget,
+  changed: boolean,
+  userRemoved: boolean,
+): WorkerRecord {
+  return WorkerSchema.parse({
+    schema: WORKER_SCHEMA,
+    id: t.id,
+    vm: g.s.vm,
+    hostname: g.s.node,
+    connected: false,
+    name: null,
+    tokenName: null,
+    url: null,
+    labels: {},
+    os: g.os,
+    guestUser: t.user.user,
+    service: serviceOf(g.os, t),
+    userCreated: userRemoved,
+    swampVersion: null,
+    swampInstalled: false,
+    changed,
+    at: g.s.host.now().toISOString(),
+  });
 }
 
 async function connectWorker(
@@ -956,56 +1135,100 @@ async function connectWorker(
   host: TartHost,
   a: ConnectWorkerArgsT,
 ) {
-  const s = await open(ctx, host);
-  const vm = await running(s);
-  await waitForAgent(s.host, s.tart, s.vm, s.g.agentTimeoutMs);
-  const sh = guestShell(s.tart, s.vm);
-  const u = await guestUser(sh);
-  const p = workerPaths(u.home);
+  const g = await guestOf(ctx, host);
+  const { s, os } = g;
+  if (a.user === g.agent.user && !a.allowAgentUser) {
+    throw new Error(
+      `user ${a.user} is the Tart Guest Agent's own user, an admin whose jobs are isolated from nothing; pick another user, leave user empty, or pass allowAgentUser: true`,
+    );
+  }
+  let user = g.agent;
+  let created = false;
+  if (a.user !== "" && a.user !== g.agent.user) {
+    ({ user, created } = await ensureUser(g.sh, os, a.user));
+    if (await lockAgentHome(g.sh)) {
+      s.log.info("Closed {agent}'s home in {vm} to other users", {
+        agent: g.agent.user,
+        vm: s.vm,
+      });
+    }
+    if (created) {
+      s.log.info("Created guest user {user} in {vm}", {
+        user: a.user,
+        vm: s.vm,
+      });
+    }
+  }
+  const t: WorkerTarget = {
+    id: a.id,
+    user,
+    daemon: os === "darwin" && user.user !== g.agent.user,
+  };
+  const ush = g.as(user.user);
+  let changed = created;
+  // The same id under another user, or run another way, moves: its old
+  // service and files go first. No other id is touched.
+  const { workers } = await scanWorkers(g.sh, os, g.agent);
+  for (
+    const w of workers.filter((w) =>
+      w.id === a.id && (w.user !== user.user || w.daemon !== t.daemon)
+    )
+  ) {
+    await takeDown(g, await targetOf(g, w));
+    changed = true;
+    s.log.info("Moved worker {id} in {vm} from user {from} to {to}", {
+      id: a.id || "(default)",
+      vm: s.vm,
+      from: w.user,
+      to: user.user,
+    });
+  }
+  const p = targetPaths(t);
   const sw = await ensureSwamp(
-    sh,
+    ush,
     p.bin,
     a.swampVersion,
     a.installTimeoutSeconds * 1000,
   );
   if (sw.installed) {
-    s.log.info("Installed swamp {version} in {vm}", {
+    s.log.info("Installed swamp {version} in {vm} for {user}", {
       version: sw.version,
       vm: s.vm,
+      user: user.user,
     });
   }
-  const labels = guestLabels(s.vm, vm.os, s.g.worker, a.labels);
+  const labels = guestLabels(s.vm, os, s.g.worker, a.labels, a.id);
   const spec = { url: a.url, labels, serverToken: a.serverToken !== undefined };
-  let changed = sw.installed;
-  changed = await writePrivate(sh, p.token, a.token) || changed;
+  changed = sw.installed || changed;
+  changed = await writePrivate(ush, p.token, a.token) || changed;
   if (a.serverToken !== undefined) {
-    changed = await writePrivate(sh, p.serverToken, a.serverToken) || changed;
+    changed = await writePrivate(ush, p.serverToken, a.serverToken) ||
+      changed;
   }
-  changed =
-    (vm.os === "darwin"
-      ? await writePrivate(sh, p.plist, guestPlist(u, spec))
-      : await writeRoot(sh, p.unit, guestUnit(u, spec))) || changed;
-  await startService(sh, vm.os, u, changed);
+  changed = await writeService(g.sh, os, t, spec) || changed;
+  await startService(g.sh, ush, os, t, changed);
   let name: string;
   try {
     name = await waitForEnrollment(
       s.host,
-      sh,
+      ush,
       p.log,
       a.enrollTimeoutSeconds * 1000,
     );
   } catch (e) {
     // A refused token stays refused: stop the service rather than leave it
     // retrying. connectWorker with a good token starts it again.
-    await stopService(sh, vm.os, u);
+    await stopService(g.sh, os, t);
     throw e;
   }
-  s.log.info("The swamp worker in {vm} is enrolled as {name}", {
+  s.log.info("The swamp worker {id} in {vm} is enrolled as {name}", {
+    id: a.id || "(default)",
     vm: s.vm,
     name,
   });
   const data = WorkerSchema.parse({
     schema: WORKER_SCHEMA,
+    id: a.id,
     vm: s.vm,
     hostname: s.node,
     connected: true,
@@ -1013,48 +1236,201 @@ async function connectWorker(
     tokenName: a.token.slice(0, a.token.indexOf(".")),
     url: a.url,
     labels,
-    os: vm.os,
-    guestUser: u.user,
-    service: serviceOf(vm.os, u.home),
+    os,
+    guestUser: user.user,
+    service: serviceOf(os, t),
+    userCreated: created,
     swampVersion: sw.version,
     swampInstalled: sw.installed,
     changed,
     at: s.host.now().toISOString(),
   });
-  return { dataHandles: [await ctx.writeResource("worker", "worker", data)] };
+  return {
+    dataHandles: [
+      await ctx.writeResource("worker", workerInstance(a.id), data),
+    ],
+  };
 }
 
-async function disconnectWorker(ctx: Context, host: TartHost) {
-  const s = await open(ctx, host);
-  const vm = await running(s);
-  await waitForAgent(s.host, s.tart, s.vm, s.g.agentTimeoutMs);
-  const sh = guestShell(s.tart, s.vm);
-  const u = await guestUser(sh);
-  const changed = await removeService(sh, vm.os, u);
+async function disconnectWorker(
+  ctx: Context,
+  host: TartHost,
+  a: DisconnectWorkerArgsT,
+) {
+  const g = await guestOf(ctx, host);
+  const { s, os } = g;
+  const { workers } = await scanWorkers(g.sh, os, g.agent);
+  const w = workers.find((x) => x.id === a.id);
+  if (w && a.user !== "" && a.user !== w.user) {
+    throw new Error(
+      `worker ${
+        a.id || "(default)"
+      } in ${s.vm} runs as ${w.user}, not ${a.user}`,
+    );
+  }
+  const userName = w?.user ?? (a.user || g.agent.user);
+  // Everything removeUser would refuse is refused before anything changes.
+  if (a.removeUser) {
+    if (!w && a.user === "") {
+      throw new Error(
+        `VM ${s.vm} has no worker ${
+          a.id || "(default)"
+        }, so its user is unknown; pass user to remove one`,
+      );
+    }
+    if (userName === g.agent.user) {
+      throw new Error(
+        `worker ${
+          a.id || "(default)"
+        } runs as the agent's own user ${userName}, which is never removed`,
+      );
+    }
+    const others = workers.filter((x) => x.id !== a.id && x.user === userName);
+    if (others.length > 0) {
+      throw new Error(
+        `guest user ${userName} also runs worker(s) ${
+          others.map((x) => x.id || "(default)").join(", ")
+        }; disconnect them first`,
+      );
+    }
+    const l = await lookupUser(g.sh, os, userName);
+    if (l.exists && !l.marked) {
+      throw new Error(
+        `guest user ${userName} was not created by this extension; it is left alone`,
+      );
+    }
+  }
+  // With no service left, the named user's leftover files still go.
+  const t = await targetOf(
+    g,
+    w ?? {
+      id: a.id,
+      user: userName,
+      daemon: os === "darwin" && userName !== g.agent.user,
+      service: { kind: "launchd", name: "", path: "" },
+      url: null,
+      labels: {},
+    },
+  );
+  let changed = await takeDown(g, t);
+  let userRemoved = false;
+  if (a.removeUser) {
+    userRemoved = await removeGuestUser(g.sh, os, userName);
+    changed = userRemoved || changed;
+  }
   s.log.info(
     changed
-      ? "Removed the swamp worker from {vm}; revoke its token on the serve so it cannot enroll again"
-      : "VM {vm} has no swamp worker; nothing to do",
-    { vm: s.vm },
+      ? "Removed the swamp worker {id} from {vm}; revoke its token on the serve so it cannot enroll again"
+      : "VM {vm} has no swamp worker {id}; nothing to do",
+    { vm: s.vm, id: a.id || "(default)" },
   );
-  const data = WorkerSchema.parse({
-    schema: WORKER_SCHEMA,
-    vm: s.vm,
-    hostname: s.node,
-    connected: false,
-    name: null,
-    tokenName: null,
-    url: null,
-    labels: {},
-    os: vm.os,
-    guestUser: u.user,
-    service: serviceOf(vm.os, u.home),
-    swampVersion: null,
-    swampInstalled: false,
-    changed,
-    at: s.host.now().toISOString(),
+  if (userRemoved) {
+    s.log.info("Removed guest user {user} and its home from {vm}", {
+      user: userName,
+      vm: s.vm,
+    });
+  }
+  return {
+    dataHandles: [
+      await ctx.writeResource(
+        "worker",
+        workerInstance(a.id),
+        downRecord(g, t, changed, userRemoved),
+      ),
+    ],
+  };
+}
+
+/** Every scanned worker, with whether it runs and what its log says. */
+async function inspect(g: Guest, workers: ScannedWorker[]) {
+  const out: WorkersRecord["workers"] = [];
+  for (const w of workers) {
+    const t = await targetOf(g, w);
+    const running = await serviceRunning(g.sh, g.os, t);
+    const e = t.user.uid < 0
+      ? { name: null, stopped: `guest user ${w.user} does not exist` }
+      : enrollment(await readLog(g.as(w.user), targetPaths(t).log));
+    out.push({
+      id: w.id,
+      user: w.user,
+      service: w.service,
+      url: w.url,
+      labels: w.labels,
+      running,
+      enrolledAs: running ? e.name : null,
+      stopped: e.stopped,
+    });
+  }
+  return out;
+}
+
+function workersRecord(
+  g: Guest,
+  workers: WorkersRecord["workers"],
+  skipped: string[],
+  removed: boolean,
+): WorkersRecord {
+  return WorkersSchema.parse({
+    schema: WORKERS_SCHEMA,
+    vm: g.s.vm,
+    hostname: g.s.node,
+    os: g.os,
+    workers,
+    skipped,
+    removed,
+    at: g.s.host.now().toISOString(),
   });
-  return { dataHandles: [await ctx.writeResource("worker", "worker", data)] };
+}
+
+async function listWorkers(ctx: Context, host: TartHost) {
+  const g = await guestOf(ctx, host);
+  const { workers, skipped } = await scanWorkers(g.sh, g.os, g.agent);
+  for (const p of skipped) {
+    g.s.log.warning("Left alone {path}: not a worker this extension writes", {
+      path: p,
+    });
+  }
+  const rec = workersRecord(g, await inspect(g, workers), skipped, false);
+  g.s.log.info("VM {vm} has {n} swamp worker(s)", {
+    vm: g.s.vm,
+    n: rec.workers.length,
+  });
+  return { dataHandles: [await ctx.writeResource("workers", "workers", rec)] };
+}
+
+/** How long disconnectWorkers waits for the agent: a VM with none is deleted anyway. */
+const QUICK_AGENT_MS = 30_000;
+
+async function disconnectWorkers(ctx: Context, host: TartHost) {
+  const g = await guestOf(ctx, host, QUICK_AGENT_MS);
+  const { workers, skipped } = await scanWorkers(g.sh, g.os, g.agent);
+  const listed = await inspect(g, workers);
+  const handles = [];
+  for (const w of workers) {
+    const t = await targetOf(g, w);
+    const changed = await takeDown(g, t);
+    handles.push(
+      await ctx.writeResource(
+        "worker",
+        workerInstance(w.id),
+        downRecord(g, t, changed, false),
+      ),
+    );
+  }
+  g.s.log.info(
+    workers.length > 0
+      ? "Removed {n} swamp worker(s) from {vm}; revoke their tokens on the serve"
+      : "VM {vm} has no swamp workers; nothing to do",
+    { vm: g.s.vm, n: workers.length },
+  );
+  handles.push(
+    await ctx.writeResource(
+      "workers",
+      "workers",
+      workersRecord(g, listed, skipped, workers.length > 0),
+    ),
+  );
+  return { dataHandles: handles };
 }
 
 async function start(ctx: Context, host: TartHost) {
@@ -1177,7 +1553,7 @@ const none = z.object({});
 /** The `@ehazlett/tart/vm` behavior. */
 export const model = {
   type: "@ehazlett/tart/vm",
-  version: "2026.11.20.1",
+  version: "2026.11.22.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {
@@ -1203,8 +1579,15 @@ export const model = {
     },
     worker: {
       description:
-        "The swamp worker in the guest: its name, labels, and service (ehazlett.tart.worker/v1)",
+        "One swamp worker in the guest, by id (instance worker, or worker-<id>): its name, user, labels, and service (ehazlett.tart.worker/v1)",
       schema: WorkerSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    workers: {
+      description:
+        "Every swamp worker service in the guest: id, user, url, labels, running, enrolled (ehazlett.tart.workers/v1)",
+      schema: WorkersSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
@@ -1279,18 +1662,34 @@ export const model = {
     },
     connectWorker: {
       description:
-        "Install swamp in the running VM and run a swamp worker there as a service, enrolled with the given token",
+        "Install swamp in the running VM and run a swamp worker there as a service, enrolled with the given token; with id and user, one of several, as its own guest user",
       arguments: ConnectWorkerArgs,
       execute: (a: ConnectWorkerArgsT, ctx: Context) =>
         connectWorker(ctx, a._host ?? liveHost(), a),
     },
     disconnectWorker: {
       description:
-        "Stop the VM's swamp worker and remove its service and tokens (requires confirm: true); revoke its token on the serve",
+        "Stop one of the VM's swamp workers, by id, and remove its service and tokens, and with removeUser its guest user (requires confirm: true); revoke its token on the serve",
+      arguments: DisconnectWorkerArgs,
+      execute: async (a: DisconnectWorkerArgsT, ctx: Context) => {
+        requireConfirm("disconnectWorker", ctx.definition.name, a.confirm);
+        return await disconnectWorker(ctx, a._host ?? liveHost(), a);
+      },
+    },
+    listWorkers: {
+      description:
+        "Record every swamp worker service in the running VM: id, user, url, labels, and whether it runs and enrolled; changes nothing",
+      arguments: none,
+      execute: (a: Seam, ctx: Context) =>
+        listWorkers(ctx, a._host ?? liveHost()),
+    },
+    disconnectWorkers: {
+      description:
+        "Stop every swamp worker in the running VM and remove their services and tokens, leaving guest users (requires confirm: true)",
       arguments: Confirm,
       execute: async (a: ConfirmT, ctx: Context) => {
-        requireConfirm("disconnectWorker", ctx.definition.name, a.confirm);
-        return await disconnectWorker(ctx, a._host ?? liveHost());
+        requireConfirm("disconnectWorkers", ctx.definition.name, a.confirm);
+        return await disconnectWorkers(ctx, a._host ?? liveHost());
       },
     },
     sync: {

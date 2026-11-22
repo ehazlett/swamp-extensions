@@ -1,0 +1,76 @@
+id: f387c879-8dbc-4605-a25b-efec7f4c09cf
+name: "@ehazlett/tart/detach-worker"
+description: >-
+  Detach one swamp worker from a running Tart VM by its id: stop it and
+  remove its service and tokens, leaving every other worker alone. With
+  removeUser, also delete the guest user connectWorker created for it, and
+  its home. Needs confirm. Its enrollment token stays valid on the serve:
+  revoke it there.
+tags:
+  domain: vm
+  provider: tart
+inputs:
+  type: object
+  required: [name, id]
+  properties:
+    name:
+      type: string
+      description: VM name (its behavior's name)
+    host:
+      type: string
+      default: ""
+      description: swamp worker name of the Mac (empty = the one the VM's record names)
+    id:
+      type: string
+      description: The worker's id in the VM
+    removeUser:
+      type: boolean
+      default: false
+      description: Also delete the worker's guest user and its home (only one connectWorker created)
+    user:
+      type: string
+      default: ""
+      description: The guest user to remove when the worker's service is already gone
+    confirm:
+      type: boolean
+      default: false
+      description: Must be true; the worker stops
+jobs:
+  - name: check
+    description: Before anything runs on the Mac, check the request (runs on the serve)
+    steps:
+      - name: confirmed
+        task:
+          type: assert
+          expr: inputs.confirm == true
+          message: >-
+            Detaching worker ${{ inputs.id }} stops it; run again with confirm=true
+          severity: high
+      - name: has-host
+        task:
+          type: assert
+          expr: >-
+            inputs.host != "" || data.latest(inputs.name, "vm").?attributes.?worker.orValue("") != ""
+          message: >-
+            No record says which Mac ${{ inputs.name }} is on; pass host
+          severity: high
+  - name: detach
+    writes: true
+    target: >-
+      ${{ inputs.host != "" ? inputs.host : data.latest(inputs.name, "vm").attributes.worker }}
+    affinity: true
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+    steps:
+      - name: worker
+        task:
+          type: behavior
+          behavior: ${{ inputs.name }}
+          methodName: disconnectWorker
+          inputs:
+            confirm: ${{ inputs.confirm }}
+            id: ${{ inputs.id }}
+            removeUser: ${{ inputs.removeUser }}
+            user: ${{ inputs.user }}
+version: 1

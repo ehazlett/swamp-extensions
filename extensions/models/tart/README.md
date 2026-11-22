@@ -173,20 +173,127 @@ swamp behavior run build-01 connectWorker \
   --input token='${{ vault.get(default, BUILD_01_WORKER_TOKEN) }}'
 ```
 
-| Argument                | Default  | Meaning                                                   |
-| ----------------------- | -------- | --------------------------------------------------------- |
-| `url`                   | required | The serve's worker address, or a proxy's in front of it   |
-| `token`                 | required | Enrollment token (sensitive)                              |
-| `serverToken`           | unset    | Server access token, when the serve or proxy asks for one |
-| `labels`                | `{}`     | More labels, or overrides of the defaults                 |
-| `swampVersion`          | `stable` | Release to install; `stable` keeps whatever is installed  |
-| `installTimeoutSeconds` | `900`    | Upper bound on installing swamp                           |
-| `enrollTimeoutSeconds`  | `90`     | How long the worker has to enroll                         |
+| Argument                | Default  | Meaning                                                         |
+| ----------------------- | -------- | --------------------------------------------------------------- |
+| `url`                   | required | The serve's worker address, or a proxy's in front of it         |
+| `token`                 | required | Enrollment token (sensitive)                                    |
+| `serverToken`           | unset    | Server access token, when the serve or proxy asks for one       |
+| `labels`                | `{}`     | More labels, or overrides of the defaults                       |
+| `id`                    | `""`     | The worker's id, one of several in the VM; empty = the original |
+| `user`                  | `""`     | Guest user to run it as, created if missing (needs `id`)        |
+| `allowAgentUser`        | `false`  | Let `user` name the agent's own user, which isolates nothing    |
+| `swampVersion`          | `stable` | Release to install; `stable` keeps whatever is installed        |
+| `installTimeoutSeconds` | `900`    | Upper bound on installing swamp                                 |
+| `enrollTimeoutSeconds`  | `90`     | How long the worker has to enroll                               |
 
 Running it again with the same arguments changes nothing; changed tokens,
 labels, or URL restart the worker. `disconnectWorker` (with `confirm: true`)
 stops it and removes its service and tokens. Neither it nor `delete` can revoke
 the token: revoke it on the serve, so it cannot enroll again.
+
+Without `id`, everything above is the VM's one original worker, exactly as it
+always was. With an `id`, a VM runs several workers, each connected to its own
+serve; see
+[A shared VM with several projects](#a-shared-vm-with-several-projects).
+
+## A shared VM with several projects
+
+macOS lets a Mac run only two macOS VMs at once, so one large macOS VM is better
+shared: each project attaches its own worker, connected to its own serve, and
+runs its jobs as its own guest user.
+
+```sh
+# In each project: mint an enrollment token on its own serve, named apart from
+# the VM (a token's name is the worker's name, and a VM behavior of the same
+# name would clash with the token's definition), and put it in a vault.
+swamp workflow run @ehazlett/tart/attach-worker \
+  --input name=macos-worker --input id=vmac --input user=vmac \
+  --input workerUrl=wss://vmac.example.com/ \
+  --input vault=default --input tokenKey=VAELIS_WORKER_TOKEN
+```
+
+Each `id` has its own of everything, and changing one never touches another:
+
+| What    | The original worker (no `id`)          | Worker `<id>`                                                 |
+| ------- | -------------------------------------- | ------------------------------------------------------------- |
+| Service | `com.ehazlett.tart.guest-worker`       | `com.ehazlett.tart.guest-worker.<id>`                         |
+|         | `swamp-worker.service`                 | `swamp-worker-<id>.service`                                   |
+| Files   | `~/.swamp-worker/{token,…,worker.log}` | `~/.swamp-worker/<id>/…`, in its user's home                  |
+| Record  | `worker`                               | `worker-<id>` (both `ehazlett.tart.worker/v1`, with `id`)     |
+| Label   | (none)                                 | `tart-worker=<id>`, beside `tart=guest`, `os`, `tart-host`, … |
+| Runs as | the Tart Guest Agent's user            | `user`, or the agent's user when `user` is empty              |
+
+An id is lower-case letters, digits and `-`; `token`, `server-token` and `cache`
+are refused, since an id's directory sits beside the original worker's files.
+
+**A project's guest user.** With `user`, `connectWorker` creates the user if it
+is missing: a standard account (not an admin, no `sudo`, no password, hidden
+from the login window) with a group of its own, a uid never given out before
+(the highest given out is kept in the guest, so a removed project's leftovers in
+`/tmp` or `/Users/Shared` never pass to a new one), and a home only it can read
+(`/Users/<user>` or `/home/<user>`, mode 700). It is marked as this extension's
+(`swamp tart worker` in its comment field). swamp is installed in that user's
+`~/.local/bin`, and the worker's tokens, cache and log are written as that user,
+mode 600; tokens still travel only on standard input. On macOS the worker is a
+LaunchDaemon (`/Library/LaunchDaemons/…`, `UserName` set to the user), so it
+starts at boot with no one logged in; on Linux, a systemd unit with `User=`. An
+existing user may run a worker too, unless it is a system account (uid below 500
+on macOS, 1000 on Linux), but it is never changed or removed. `root`, `daemon`
+and `nobody` are always refused, and so is the agent's own user unless
+`allowAgentUser: true`. Connecting a project user also closes the agent's home
+to other users (`chmod go-rwx`): every local macOS account is in group `staff`,
+which owns homes, so a group of one's own is not enough.
+
+**What a user isolates.** Each project's home is closed to the others, and with
+it everything kept there: its keychains (`~/Library/Keychains`), Xcode's
+DerivedData, signing certificates and provisioning profiles, App Store Connect
+keys, caches and checkouts. One project's jobs cannot read another's. Xcode in
+`/Applications` and a Homebrew prefix stay readable by all. What it does **not**
+isolate:
+
+- the agent's user (`admin` in Cirrus Labs images). It is an admin with
+  password-less `sudo`, so it can read every home. Its own worker, the original
+  one, is in no way isolated: a project that needs isolation must use an `id`
+  and a `user`, and no project's jobs should run on the original worker of a
+  shared VM;
+- anything a project puts outside its home on purpose (`/tmp`, `/Users/Shared`).
+
+A LaunchDaemon has no login session: the user's login keychain is not unlocked,
+and there is no GUI session. A signing job makes its own keychain in its home
+and unlocks it with a password it holds:
+
+```sh
+security create-keychain -p "$KC_PASS" build.keychain
+security unlock-keychain -p "$KC_PASS" build.keychain
+security import cert.p12 -k build.keychain -P "$P12_PASS" -T /usr/bin/codesign
+security list-keychains -d user -s build.keychain
+```
+
+Whether the Simulator boots without a GUI session has not been checked on a live
+VM yet; if UI tests or `simctl boot` need one, run those on the original worker.
+
+**Seeing and detaching.** `listWorkers` records every worker service in the
+guest as `ehazlett.tart.workers/v1`: id, user, url, labels, whether it runs, and
+what its log says it enrolled as, read from the services themselves rather than
+from records. A service file that names an id or user this extension would not
+write is listed under `skipped` and left alone. To detach one project:
+
+```sh
+swamp workflow run @ehazlett/tart/detach-worker \
+  --input name=macos-worker --input id=vmac --input confirm=true
+```
+
+`disconnectWorker` (which `detach-worker` runs) takes `id`, and with
+`removeUser: true` also deletes the worker's user, its group and its home, after
+killing its processes. It refuses a user it did not create, a user whose home is
+not `/Users/<user>` or `/home/<user>`, the agent's user, and a user another
+worker still runs as, all before changing anything. Once the service is gone,
+name the user to remove with `user`. `disconnectWorkers` (`confirm: true`) takes
+every worker down in one call and leaves the users; `delete-vm` runs it. None of
+them revokes tokens: revoke each on its serve.
+
+Linux guests' project users (`useradd`, `User=`, `userdel`) are covered by the
+unit tests only; they have not run on a live VM yet.
 
 ## The Mac: `@ehazlett/tart/host`
 
@@ -256,7 +363,8 @@ connected to.
 4. `bootstrap`: runs `bootstrap` steps in the guest, when there are any;
 5. `worker`: makes the VM a swamp worker, when `workerUrl` is set. Its tokens
    come from a vault by key name (`vault`, `tokenKey`, and `serverTokenKey` when
-   the serve asks for one), so they never pass through the run's inputs.
+   the serve asks for one), so they never pass through the run's inputs. This is
+   the VM's original worker; more attach with `attach-worker`.
 
 ```sh
 swamp vault put default BUILD_01_WORKER_TOKEN < build-01.token  # the token minted for build-01
@@ -282,9 +390,14 @@ those again with `swamp behavior edit` afterwards, or create such VMs with
 `swamp behavior run` directly.
 
 `@ehazlett/tart/vm-action` runs one of `start`, `stop`, `restart`, `suspend`,
-`sync`, or `ip` on a VM. `@ehazlett/tart/delete-vm` takes the VM's worker down,
-when it has one, and deletes the VM; it needs `confirm=true`. Both find the Mac
-from the VM's record, or take `host`.
+`sync`, or `ip` on a VM. `@ehazlett/tart/delete-vm` takes every worker in the VM
+down, found in the guest itself, and deletes the VM; it needs `confirm=true`,
+and a guest it cannot reach (no agent within 30 seconds) is deleted anyway.
+`@ehazlett/tart/attach-worker` attaches one project's worker (`id`, `user`,
+`workerUrl`, `vault`, `tokenKey`, `serverTokenKey`, `workerLabels`) to a running
+VM, and `@ehazlett/tart/detach-worker` (`id`, `removeUser`, `confirm`) detaches
+it; see [A shared VM with several projects](#a-shared-vm-with-several-projects).
+All four find the Mac from the VM's record, or take `host`.
 
 ```sh
 swamp workflow run @ehazlett/tart/vm-action --input name=build-01 --input action=restart
@@ -372,7 +485,11 @@ loads on its own.
 `mount`, `sysctl`, `sw_vers`, and `brew` (`list`, `trust`, `install`,
 `upgrade`). Nothing runs as root on the Mac. In the guest, commands run as the
 guest agent's user, and `connectWorker` uses `sudo` there for a Linux guest's
-systemd unit.
+systemd unit. For a worker with a `user`, it also uses `sudo` for `dscl`,
+`createhomedir`, `launchctl` in the system domain and LaunchDaemon files
+(macOS), or `useradd`, `userdel` and `groupdel` (Linux), and `chmod` on the
+agent's home. Everything in that user's home is done as the user, with
+`sudo -n -u <user> -H`.
 
 ## Testing
 
@@ -382,7 +499,8 @@ deno task test:tart
 ```
 
 The tests drive every method against a fake Mac (an in-memory tart and launchd),
-so they run anywhere.
+so they run anywhere. Its guest keeps users and who owns each file, and refuses
+a script that touches another user's home.
 
 ## License
 

@@ -48,16 +48,67 @@ export const SwampVersion = z.string().regex(
   "stable or a release version",
 );
 
-/** The guest user the agent runs as, and where its worker lives. */
+/** A guest user, and where its worker lives. */
 export type GuestUser = {
   home: string;
   uid: number;
   user: string;
 };
 
-/** Where the guest worker keeps its files. */
-export function workerPaths(home: string) {
-  const dir = `${home}/.swamp-worker`;
+/**
+ * A worker's id: empty for the VM's original single worker, else a short
+ * name safe in a launchd label, a unit name, a path, a record name and a
+ * label value. The names of the default worker's own files are refused, since
+ * an id's directory sits beside them.
+ */
+export const RESERVED_IDS = ["token", "server-token", "cache"];
+export const WorkerId = z.string().regex(
+  /^([a-z0-9][a-z0-9-]{0,30})?$/,
+  "lower-case letters, digits and -, starting with a letter or digit, at most 31",
+).refine((id) => !RESERVED_IDS.includes(id), {
+  message: `${RESERVED_IDS.join(", ")} are reserved`,
+});
+
+/** Users a worker may never run as, whatever else allows. */
+export const REFUSED_USERS = ["root", "daemon", "nobody"];
+
+/** A guest user name for a project's worker. */
+export const GuestUserName = z.string().regex(
+  /^[a-z][a-z0-9_-]{0,30}$/,
+  "lower-case letters, digits, _ and -, starting with a letter, at most 31",
+).refine((u) => !REFUSED_USERS.includes(u), {
+  message: `${REFUSED_USERS.join(", ")} are refused`,
+});
+
+/** The mark on a user this extension created; only marked users are removed. */
+export const USER_MARK = "swamp tart worker";
+
+/** The lowest uid an existing user may have to run a worker; below is a system account. */
+export const MIN_UID = { darwin: 500, linux: 1000 } as const;
+/** The first uid a created user may get. */
+export const FIRST_UID = { darwin: 601, linux: 1001 } as const;
+/** Where the highest uid ever given out is kept, so none is given twice. */
+export const UID_MARK_FILE = {
+  darwin: "/var/db/swamp-tart-worker-uid",
+  linux: "/var/lib/swamp-tart-worker-uid",
+} as const;
+
+/** The launchd label and systemd unit of worker `id`. */
+export function serviceNames(id: string) {
+  return id === ""
+    ? { label: GUEST_LABEL, unit: GUEST_UNIT }
+    : { label: `${GUEST_LABEL}.${id}`, unit: `swamp-worker-${id}.service` };
+}
+
+/**
+ * Where worker `id` keeps its files in `home`. A `daemon` worker (a project
+ * user's, on macOS) is a LaunchDaemon, so its plist is system-wide.
+ */
+export function workerPaths(home: string, id = "", daemon = false) {
+  const dir = id === ""
+    ? `${home}/.swamp-worker`
+    : `${home}/.swamp-worker/${id}`;
+  const { label, unit } = serviceNames(id);
   return {
     dir,
     bin: `${home}/.local/bin/swamp`,
@@ -65,10 +116,26 @@ export function workerPaths(home: string) {
     serverToken: `${dir}/server-token`,
     cache: `${dir}/cache`,
     log: `${dir}/worker.log`,
-    plist: `${home}/Library/LaunchAgents/${GUEST_LABEL}.plist`,
-    unit: `/etc/systemd/system/${GUEST_UNIT}`,
+    label,
+    unitName: unit,
+    plist: daemon
+      ? `/Library/LaunchDaemons/${label}.plist`
+      : `${home}/Library/LaunchAgents/${label}.plist`,
+    unit: `/etc/systemd/system/${unit}`,
   };
 }
+
+/** One worker in the guest: its id, the user it runs as, and how. */
+export type WorkerTarget = {
+  id: string;
+  user: GuestUser;
+  /** A LaunchDaemon run as `user` (macOS); else the agent's LaunchAgent. */
+  daemon: boolean;
+};
+
+/** The paths of a worker target. */
+export const targetPaths = (t: WorkerTarget) =>
+  workerPaths(t.user.home, t.id, t.daemon);
 
 /** What the guest worker connects with; no secrets. */
 export type WorkerSpec = {
@@ -97,16 +164,28 @@ export function connectArgs(p: ReturnType<typeof workerPaths>, w: WorkerSpec) {
 export const GUEST_PATH =
   "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
-/** The LaunchAgent that runs a macOS guest's worker. */
-export function guestPlist(u: GuestUser, w: WorkerSpec): string {
-  const p = workerPaths(u.home);
+/**
+ * The launchd job that runs a macOS guest's worker: the agent user's
+ * LaunchAgent, or for a project user a LaunchDaemon run as that user, which
+ * starts at boot with no one logged in.
+ */
+export function guestPlist(
+  u: GuestUser,
+  w: WorkerSpec,
+  id = "",
+  daemon = false,
+): string {
+  const p = workerPaths(u.home, id, daemon);
   return renderPlist({
-    label: GUEST_LABEL,
+    label: p.label,
     program: p.bin,
     args: connectArgs(p, w),
-    env: { HOME: u.home, PATH: GUEST_PATH },
+    env: daemon
+      ? { HOME: u.home, LOGNAME: u.user, PATH: GUEST_PATH, USER: u.user }
+      : { HOME: u.home, PATH: GUEST_PATH },
     log: p.log,
     runAtLoad: true,
+    ...(daemon ? { userName: u.user } : {}),
   });
 }
 
@@ -122,12 +201,21 @@ export const sdQuote = (s: string) =>
     )
   }"`;
 
+/** The arguments of an ExecStart= line that sdQuote wrote. */
+export function sdUnquote(line: string): string[] {
+  return [...line.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
+    m[1].replace(/\\(.)/g, "$1").replace(/%%/g, "%").replace(/\$\$/g, "$")
+  );
+}
+
 /** The systemd unit that runs a Linux guest's worker. */
-export function guestUnit(u: GuestUser, w: WorkerSpec): string {
-  const p = workerPaths(u.home);
+export function guestUnit(u: GuestUser, w: WorkerSpec, id = ""): string {
+  const p = workerPaths(u.home, id);
   return [
     "[Unit]",
-    "Description=swamp worker in this Tart VM",
+    id === ""
+      ? "Description=swamp worker in this Tart VM"
+      : `Description=swamp worker ${id} in this Tart VM`,
     "Wants=network-online.target",
     "After=network-online.target",
     "",
@@ -148,18 +236,24 @@ export function guestUnit(u: GuestUser, w: WorkerSpec): string {
 }
 
 /** Runs a script in the guest with `/bin/sh -c`, optionally fed `stdin`. */
-type Sh = (
+export type Sh = (
   script: string,
   args?: string[],
   opts?: { stdin?: string; timeoutMs?: number },
 ) => Promise<{ code: number; stdout: string; stderr: string }>;
 
-/** A guest shell over `tart exec`. Scripts get `args` as `$1`, `$2`, … */
-export function guestShell(tart: Tart, vm: string): Sh {
+/**
+ * A guest shell over `tart exec`. Scripts get `args` as `$1`, `$2`, … With
+ * `asUser`, they run as that user through the agent's password-less sudo,
+ * standard input included, so a project user's files are only ever touched
+ * as that user.
+ */
+export function guestShell(tart: Tart, vm: string, asUser?: string): Sh {
+  const pre = asUser === undefined ? [] : ["sudo", "-n", "-u", asUser, "-H"];
   return (script, args = [], opts = {}) =>
     tart.exec(
       vm,
-      ["/bin/sh", "-c", script, "sh", ...args],
+      [...pre, "/bin/sh", "-c", script, "sh", ...args],
       opts.timeoutMs ?? 60_000,
       opts.stdin,
     );
@@ -185,6 +279,194 @@ export async function guestUser(sh: Sh): Promise<GuestUser> {
     throw fail("reading the guest user", r);
   }
   return { home, uid: Number(uid), user };
+}
+
+/** What the guest knows of a user name. */
+export type UserLookup =
+  | { exists: true; uid: number; home: string; marked: boolean }
+  | { exists: false; groupExists: boolean; maxId: number };
+
+/**
+ * Look a user up. For one that does not exist, also the highest uid or gid in
+ * use (below 60000) and the highest ever given out, so a new user never gets
+ * a uid an earlier one had.
+ */
+export async function lookupUser(
+  sh: Sh,
+  os: "darwin" | "linux",
+  name: string,
+): Promise<UserLookup> {
+  const r = await sh(
+    os === "darwin"
+      ? `# tart: user lookup
+u="$1"; m="$2"; f="$3"
+if id -u "$u" >/dev/null 2>&1; then
+  home=$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk 'END { print $NF }')
+  if dscl . -read "/Users/$u" Comment 2>/dev/null | grep -qF "$m"; then k=1; else k=0; fi
+  printf 'exists %s %s %s\\n' "$(id -u "$u")" "$k" "$home"
+else
+  if dscl . -read "/Groups/$u" >/dev/null 2>&1; then g=1; else g=0; fi
+  max=$({ dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; echo "x $(cat "$f" 2>/dev/null || echo 0)"; } | awk '$2 ~ /^[0-9]+$/ && $2 < 60000 && $2 > m { m = $2 } END { print m + 0 }')
+  printf 'absent %s %s\\n' "$g" "$max"
+fi`
+      : `# tart: user lookup
+u="$1"; m="$2"; f="$3"
+if e=$(getent passwd "$u"); then
+  case "$(echo "$e" | cut -d: -f5)" in *"$m"*) k=1 ;; *) k=0 ;; esac
+  printf 'exists %s %s %s\\n' "$(echo "$e" | cut -d: -f3)" "$k" "$(echo "$e" | cut -d: -f6)"
+else
+  if getent group "$u" >/dev/null; then g=1; else g=0; fi
+  max=$({ getent passwd | cut -d: -f3; getent group | cut -d: -f3; cat "$f" 2>/dev/null; } | awk '/^[0-9]+$/ && $1 < 60000 && $1 > m { m = $1 } END { print m + 0 }')
+  printf 'absent %s %s\\n' "$g" "$max"
+fi`,
+    [name, USER_MARK, UID_MARK_FILE[os]],
+  );
+  const m = /^(exists (\d+) ([01]) (\/\S*)|absent ([01]) (\d+))\s*$/.exec(
+    r.stdout,
+  );
+  if (r.code !== 0 || !m) throw fail(`looking up guest user ${name}`, r);
+  return m[2] !== undefined
+    ? { exists: true, uid: Number(m[2]), marked: m[3] === "1", home: m[4] }
+    : { exists: false, groupExists: m[5] === "1", maxId: Number(m[6]) };
+}
+
+/**
+ * Close the agent's own home to every other user. Every local macOS account
+ * is in group staff, which owns a home, so a project user's own group alone
+ * would still let it read the agent's (750) home. Whether it was open.
+ */
+export async function lockAgentHome(sh: Sh): Promise<boolean> {
+  const r = await sh(
+    // Permission bits 5-10 of ls -ld, the same on macOS and Linux.
+    'm=$(ls -ld "$HOME" | cut -c5-10) || exit 3; if [ "$m" != "------" ]; then chmod go-rwx "$HOME" && echo changed; else echo same; fi',
+  );
+  if (r.code !== 0) throw fail("closing the agent's home to other users", r);
+  return r.stdout.trim() === "changed";
+}
+
+/** The home a user this extension creates gets. */
+export const createdHome = (os: "darwin" | "linux", name: string) =>
+  os === "darwin" ? `/Users/${name}` : `/home/${name}`;
+
+/**
+ * A project's guest user, created when missing: a standard account (not an
+ * admin, no sudo, no password, hidden from the login window on macOS) with
+ * its own group and a home only it can read. A user this extension created
+ * is marked, and only a marked user is ever repaired or removed. An existing
+ * user may run a worker unless it is a system account.
+ */
+export async function ensureUser(
+  sh: Sh,
+  os: "darwin" | "linux",
+  name: string,
+): Promise<{ user: GuestUser; created: boolean }> {
+  let look = await lookupUser(sh, os, name);
+  let created = false;
+  if (!look.exists) {
+    if (look.groupExists) {
+      throw new Error(
+        `guest group ${name} exists but user ${name} does not; pick another user or remove the group`,
+      );
+    }
+    const id = Math.max(look.maxId + 1, FIRST_UID[os]);
+    const r = await sh(
+      os === "darwin"
+        // The first write carries the mark, so a user cut off part way is
+        // still known as this extension's and is repaired or removed.
+        ? `# tart: user create
+u="$1"; id="$2"; m="$3"; f="$4"
+sudo -n dscl . -create "/Users/$u" Comment "$m" || exit 3
+sudo -n dscl . -create "/Groups/$u" Comment "$m" && sudo -n dscl . -create "/Groups/$u" PrimaryGroupID "$id" && sudo -n dscl . -create "/Groups/$u" Password '*' || exit 3
+for kv in "UserShell /bin/zsh" "RealName $u" "UniqueID $id" "PrimaryGroupID $id" "NFSHomeDirectory /Users/$u" "Password *" "IsHidden 1"; do
+  sudo -n dscl . -create "/Users/$u" \${kv%% *} "\${kv#* }" || exit 3
+done
+echo "$id" | sudo -n tee "$f" >/dev/null`
+        : `# tart: user create
+u="$1"; id="$2"; m="$3"; f="$4"
+sudo -n useradd -M -U -u "$id" -c "$m" -d "/home/$u" -s /bin/bash "$u" || exit 3
+echo "$id" | sudo -n tee "$f" >/dev/null`,
+      [name, String(id), USER_MARK, UID_MARK_FILE[os]],
+    );
+    if (r.code !== 0) throw fail(`creating guest user ${name}`, r);
+    created = true;
+    look = await lookupUser(sh, os, name);
+    if (!look.exists) throw new Error(`guest user ${name} was not created`);
+  }
+  if (look.uid < MIN_UID[os]) {
+    throw new Error(
+      `guest user ${name} has uid ${look.uid}, a system account; pick another user`,
+    );
+  }
+  if (look.marked) {
+    const home = createdHome(os, name);
+    if (look.home !== home) {
+      throw new Error(
+        `guest user ${name} is marked as this extension's but its home is ${look.home}, not ${home}`,
+      );
+    }
+    const r = await sh(
+      os === "darwin"
+        ? `# tart: user home
+u="$1"; h="$2"
+[ -d "$h" ] || sudo -n createhomedir -c -u "$u" >/dev/null 2>&1
+[ -d "$h" ] || sudo -n mkdir -p "$h" || exit 3
+sudo -n chown "$u:$u" "$h" && sudo -n chmod 700 "$h"`
+        : `# tart: user home
+u="$1"; h="$2"
+sudo -n mkdir -p "$h" && sudo -n chown "$u:$u" "$h" && sudo -n chmod 700 "$h"`,
+      [name, home],
+    );
+    if (r.code !== 0) throw fail(`making guest user ${name}'s home`, r);
+  }
+  return { user: { home: look.home, uid: look.uid, user: name }, created };
+}
+
+/**
+ * Remove a user this extension created, its group and its home, after
+ * killing its processes. Refuses an unmarked user or one whose home is not
+ * where a created user's goes. Returns whether there was one.
+ */
+export async function removeGuestUser(
+  sh: Sh,
+  os: "darwin" | "linux",
+  name: string,
+): Promise<boolean> {
+  const look = await lookupUser(sh, os, name);
+  if (!look.exists) return false;
+  if (!look.marked) {
+    throw new Error(
+      `guest user ${name} was not created by this extension; it is left alone`,
+    );
+  }
+  const home = createdHome(os, name);
+  if (look.home !== home) {
+    throw new Error(
+      `guest user ${name} has home ${look.home}; only a user with home ${home} is removed`,
+    );
+  }
+  if (look.uid < MIN_UID[os]) {
+    throw new Error(
+      `guest user ${name} has uid ${look.uid}, a system account's; it is left alone`,
+    );
+  }
+  const r = await sh(
+    os === "darwin"
+      ? `# tart: user remove
+u="$1"; uid="$2"; m="$3"; h="$4"
+sudo -n pkill -KILL -u "$uid" 2>/dev/null; sleep 1
+sudo -n dscl . -delete "/Users/$u" || exit 3
+if dscl . -read "/Groups/$u" Comment 2>/dev/null | grep -qF "$m"; then sudo -n dscl . -delete "/Groups/$u"; fi
+sudo -n rm -rf "$h"`
+      : `# tart: user remove
+u="$1"; uid="$2"; m="$3"; h="$4"
+sudo -n pkill -KILL -u "$uid" 2>/dev/null; sleep 1
+sudo -n userdel "$u" || exit 3
+if getent group "$u" >/dev/null; then sudo -n groupdel "$u"; fi
+sudo -n rm -rf "$h"`,
+    [name, String(look.uid), USER_MARK, home],
+  );
+  if (r.code !== 0) throw fail(`removing guest user ${name}`, r);
+  return true;
 }
 
 /**
@@ -222,7 +504,7 @@ export function parseVersion(out: string): string | null {
   return /(\d{8}\.\d{6}\.\d+-sha\.[0-9a-f]+)/.exec(out)?.[1] ?? null;
 }
 
-/** Write `text` to `path` readable by the guest user only; whether it changed. */
+/** Write `text` to `path` readable by the shell's user only; whether it changed. */
 export async function writePrivate(
   sh: Sh,
   path: string,
@@ -239,15 +521,19 @@ export async function writePrivate(
   return r.stdout.trim() === "changed";
 }
 
-/** Write a root-owned file (the systemd unit) with sudo; whether it changed. */
+/**
+ * Write a root-owned file (a systemd unit, a LaunchDaemon) with sudo; whether
+ * it changed. macOS has no group root: its gid 0 is wheel.
+ */
 export async function writeRoot(
   sh: Sh,
   path: string,
   text: string,
+  group: "root" | "wheel" = "root",
 ): Promise<boolean> {
   const r = await sh(
-    't=$(mktemp) || exit 3; cat > "$t" || exit 3; if sudo -n cmp -s "$t" "$1"; then rm -f "$t"; echo same; else sudo -n install -m 0644 -o root -g root "$t" "$1" && rm -f "$t" && echo changed; fi',
-    [path],
+    't=$(mktemp) || exit 3; cat > "$t" || exit 3; if sudo -n cmp -s "$t" "$1"; then rm -f "$t"; echo same; else sudo -n install -m 0644 -o root -g "$2" "$t" "$1" && rm -f "$t" && echo changed; fi',
+    [path, group],
     { stdin: text },
   );
   if (r.code !== 0) {
@@ -256,49 +542,259 @@ export async function writeRoot(
   return r.stdout.trim() === "changed";
 }
 
-/** The guest worker's service: whether it runs, and what it says last. */
-export type ServiceState = { running: boolean; detail: string };
-
-/** (Re)start the worker's service; `restart` when its files changed. */
-export async function startService(
+/** A worker's plist or unit, written root-owned or as the agent; whether it changed. */
+export function writeService(
   sh: Sh,
   os: "darwin" | "linux",
-  u: GuestUser,
+  t: WorkerTarget,
+  w: WorkerSpec,
+): Promise<boolean> {
+  const p = targetPaths(t);
+  if (os === "linux") return writeRoot(sh, p.unit, guestUnit(t.user, w, t.id));
+  const plist = guestPlist(t.user, w, t.id, t.daemon);
+  return t.daemon
+    ? writeRoot(sh, p.plist, plist, "wheel")
+    : writePrivate(sh, p.plist, plist);
+}
+
+/** The agent's launchd domain script fragment: its GUI session, else its background one. */
+const AGENT_DOMAIN =
+  'd="gui/$2"; launchctl print "$d" >/dev/null 2>&1 || d="user/$2";';
+
+/** Whether a worker's service is loaded (launchd) or active (systemd). */
+export async function serviceRunning(
+  sh: Sh,
+  os: "darwin" | "linux",
+  t: WorkerTarget,
+): Promise<boolean> {
+  const p = targetPaths(t);
+  const r = os === "linux"
+    ? await sh('systemctl is-active -q "$1"', [p.unitName])
+    : t.daemon
+    ? await sh('sudo -n launchctl print "system/$1" >/dev/null 2>&1', [
+      p.label,
+    ])
+    : await sh(`${AGENT_DOMAIN} launchctl print "$d/$1" >/dev/null 2>&1`, [
+      p.label,
+      String(t.user.uid),
+    ]);
+  return r.code === 0;
+}
+
+/**
+ * Start a worker's service, or restart it when its files changed. Its log is
+ * emptied first, by the worker's own user (`ush`), so the user owns it.
+ */
+export async function startService(
+  sh: Sh,
+  ush: Sh,
+  os: "darwin" | "linux",
+  t: WorkerTarget,
   restart: boolean,
 ): Promise<void> {
-  const p = workerPaths(u.home);
-  const r = os === "darwin"
+  const p = targetPaths(t);
+  if (os === "linux") {
+    const r = await sh(
+      'sudo -n systemctl daemon-reload && sudo -n systemctl enable -q "$1"',
+      [p.unitName],
+    );
+    if (r.code !== 0) throw fail("enabling the worker's service", r);
+  }
+  if (!restart && await serviceRunning(sh, os, t)) return;
+  const e = await ush('mkdir -p "$(dirname "$1")" && : > "$1"', [p.log]);
+  if (e.code !== 0) throw fail("emptying the worker's log", e);
+  const r = os === "linux"
+    ? await sh('sudo -n systemctl restart "$1"', [p.unitName])
+    : t.daemon
     ? await sh(
-      // The GUI session if the user is logged in, as Cirrus Labs images are;
-      // else the background domain.
-      'd="gui/$2"; launchctl print "$d" >/dev/null 2>&1 || d="user/$2"; if [ "$3" = 1 ] || ! launchctl print "$d/$4" >/dev/null 2>&1; then launchctl bootout "$d/$4" 2>/dev/null; : > "$5"; launchctl bootstrap "$d" "$1"; fi',
-      [p.plist, String(u.uid), restart ? "1" : "0", GUEST_LABEL, p.log],
+      'sudo -n launchctl bootout "system/$1" 2>/dev/null; sudo -n launchctl bootstrap system "$2"',
+      [p.label, p.plist],
     )
     : await sh(
-      'sudo -n systemctl daemon-reload && sudo -n systemctl enable -q "$1" && if [ "$2" = 1 ] || ! systemctl is-active -q "$1"; then : > "$3"; sudo -n systemctl restart "$1"; fi',
-      [GUEST_UNIT, restart ? "1" : "0", p.log],
+      `${AGENT_DOMAIN} launchctl bootout "$d/$1" 2>/dev/null; launchctl bootstrap "$d" "$3"`,
+      [p.label, String(t.user.uid), p.plist],
     );
   if (r.code !== 0) throw fail("starting the worker's service", r);
 }
 
-/** Stop the worker's service and remove it and its tokens; whether it was there. */
+/** Stop a worker's service, leaving it installed, so it stops retrying. */
+export async function stopService(
+  sh: Sh,
+  os: "darwin" | "linux",
+  t: WorkerTarget,
+): Promise<void> {
+  const p = targetPaths(t);
+  if (os === "linux") {
+    await sh('sudo -n systemctl stop "$1"', [p.unitName]);
+  } else if (t.daemon) {
+    await sh('sudo -n launchctl bootout "system/$1" 2>/dev/null; true', [
+      p.label,
+    ]);
+  } else {
+    await sh(
+      'for d in "gui/$2" "user/$2"; do launchctl bootout "$d/$1" 2>/dev/null; done; true',
+      [p.label, String(t.user.uid)],
+    );
+  }
+}
+
+/**
+ * Stop a worker's service and remove it; whether it was there. Only this
+ * worker's: another id's service and files are never touched.
+ */
 export async function removeService(
   sh: Sh,
   os: "darwin" | "linux",
-  u: GuestUser,
+  t: WorkerTarget,
 ): Promise<boolean> {
-  const p = workerPaths(u.home);
-  const r = os === "darwin"
+  const p = targetPaths(t);
+  const r = os === "linux"
     ? await sh(
-      'gone=1; for d in "gui/$2" "user/$2"; do launchctl bootout "$d/$3" 2>/dev/null && gone=0; done; [ -f "$1" ] && gone=0; rm -f "$1" "$4" "$5"; echo $gone',
-      [p.plist, String(u.uid), GUEST_LABEL, p.token, p.serverToken],
+      'gone=1; [ -f "$2" ] && gone=0; sudo -n systemctl disable -q --now "$1" 2>/dev/null; sudo -n rm -f "$2" && sudo -n systemctl daemon-reload; echo $gone',
+      [p.unitName, p.unit],
+    )
+    : t.daemon
+    ? await sh(
+      'gone=1; sudo -n launchctl bootout "system/$1" 2>/dev/null && gone=0; [ -f "$2" ] && gone=0; sudo -n rm -f "$2"; echo $gone',
+      [p.label, p.plist],
     )
     : await sh(
-      'gone=1; [ -f "$2" ] && gone=0; sudo -n systemctl disable -q --now "$1" 2>/dev/null; sudo -n rm -f "$2" && sudo -n systemctl daemon-reload; rm -f "$3" "$4"; echo $gone',
-      [GUEST_UNIT, p.unit, p.token, p.serverToken],
+      'gone=1; for d in "gui/$2" "user/$2"; do launchctl bootout "$d/$3" 2>/dev/null && gone=0; done; [ -f "$1" ] && gone=0; rm -f "$1"; echo $gone',
+      [p.plist, String(t.user.uid), p.label],
     );
   if (r.code !== 0) throw fail("removing the worker's service", r);
   return r.stdout.trim() === "0";
+}
+
+/**
+ * Remove a worker's tokens, as its own user (`ush`): the default worker's two
+ * token files, or an id's whole directory. Whether any were there.
+ */
+export async function removeWorkerFiles(
+  ush: Sh,
+  t: WorkerTarget,
+): Promise<boolean> {
+  const p = targetPaths(t);
+  const r = t.id === ""
+    ? await ush(
+      'gone=1; for f in "$1" "$2"; do [ -e "$f" ] && gone=0; rm -f "$f"; done; echo $gone',
+      [p.token, p.serverToken],
+    )
+    : await ush('gone=1; [ -e "$1" ] && gone=0; rm -rf "$1"; echo $gone', [
+      p.dir,
+    ]);
+  if (r.code !== 0) throw fail("removing the worker's files", r);
+  return r.stdout.trim() === "0";
+}
+
+/** One worker service found in the guest. */
+export type ScannedWorker = {
+  id: string;
+  user: string;
+  daemon: boolean;
+  service: { kind: "launchd" | "systemd"; name: string; path: string };
+  url: string | null;
+  labels: Record<string, string>;
+};
+
+const unxml = (s: string) =>
+  s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+
+/** The url and labels in `swamp worker connect`'s arguments. */
+export function parseConnect(
+  args: string[],
+): { url: string | null; labels: Record<string, string> } {
+  const at = args.indexOf("connect");
+  const url = at >= 0 && args[at + 1] !== undefined ? args[at + 1] : null;
+  const labels: Record<string, string> = {};
+  for (let i = 0; i < args.length - 1; i++) {
+    if (args[i] !== "--label") continue;
+    const kv = args[i + 1];
+    const eq = kv.indexOf("=");
+    if (eq > 0) labels[kv.slice(0, eq)] = kv.slice(eq + 1);
+  }
+  return { url: WorkerUrl.safeParse(url).success ? url : null, labels };
+}
+
+/** The id in a worker's launchd label or unit name; null for anything else. */
+export function idOf(name: string): string | null {
+  const m = /^com\.ehazlett\.tart\.guest-worker(?:\.(.+))?$/.exec(name) ??
+    /^swamp-worker(?:-(.+))?\.service$/.exec(name);
+  if (!m) return null;
+  const id = m[1] ?? "";
+  return id !== "" && !WorkerId.safeParse(id).success ? null : id;
+}
+
+/**
+ * Every worker service in the guest, read from the plists and units
+ * themselves (no secrets are in them). One whose id or user is not one this
+ * extension would write is skipped and named in `skipped`, never acted on.
+ */
+export async function scanWorkers(
+  sh: Sh,
+  os: "darwin" | "linux",
+  agent: GuestUser,
+): Promise<{ workers: ScannedWorker[]; skipped: string[] }> {
+  const r = await sh(
+    os === "darwin"
+      ? `# tart: worker scan
+for f in "$1"/Library/LaunchAgents/com.ehazlett.tart.guest-worker*.plist /Library/LaunchDaemons/com.ehazlett.tart.guest-worker*.plist; do
+  [ -f "$f" ] || continue; printf '\\n@@file %s\\n' "$f"; cat "$f"
+done; true`
+      : `# tart: worker scan
+for f in /etc/systemd/system/swamp-worker*.service; do
+  [ -f "$f" ] || continue; printf '\\n@@file %s\\n' "$f"; cat "$f"
+done; true`,
+    [agent.home],
+  );
+  if (r.code !== 0) throw fail("listing the guest's worker services", r);
+  const workers: ScannedWorker[] = [];
+  const skipped: string[] = [];
+  for (const chunk of r.stdout.split("\n@@file ").slice(1)) {
+    const nl = chunk.indexOf("\n");
+    const path = chunk.slice(0, nl);
+    const text = chunk.slice(nl + 1);
+    const file = path.slice(path.lastIndexOf("/") + 1);
+    const name = os === "darwin" ? file.replace(/\.plist$/, "") : file;
+    const id = idOf(name);
+    let user: string;
+    let args: string[];
+    const daemon = path.startsWith("/Library/LaunchDaemons/");
+    if (os === "darwin") {
+      const arr =
+        /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(
+          text,
+        )?.[1] ?? "";
+      args = [...arr.matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) =>
+        unxml(m[1])
+      );
+      const un = /<key>UserName<\/key>\s*<string>([^<]*)<\/string>/.exec(
+        text,
+      )?.[1];
+      user = daemon ? unxml(un ?? "") : agent.user;
+    } else {
+      args = sdUnquote(/^ExecStart=(.*)$/m.exec(text)?.[1] ?? "");
+      user = /^User=(.*)$/m.exec(text)?.[1]?.trim() ?? "";
+    }
+    const userOk = user === agent.user ||
+      GuestUserName.safeParse(user).success;
+    if (id === null || !userOk || (daemon && user === agent.user)) {
+      skipped.push(path);
+      continue;
+    }
+    workers.push({
+      id,
+      user,
+      daemon,
+      service: os === "darwin"
+        ? { kind: "launchd", name, path }
+        : { kind: "systemd", name, path },
+      ...parseConnect(args),
+    });
+  }
+  workers.sort((a, b) => a.id.localeCompare(b.id));
+  return { workers, skipped };
 }
 
 /**
@@ -319,6 +815,11 @@ export function enrollment(
   return { name, stopped };
 }
 
+/** The end of a worker's log, read as its own user (`ush`). */
+export async function readLog(ush: Sh, log: string): Promise<string> {
+  return (await ush('tail -c 4000 "$1" 2>/dev/null', [log])).stdout;
+}
+
 /**
  * Wait for the worker's log to say it enrolled. Throws, naming why, as soon
  * as it says the worker stopped, or with the log's end if neither comes in
@@ -326,15 +827,14 @@ export function enrollment(
  */
 export async function waitForEnrollment(
   host: TartHost,
-  sh: Sh,
+  ush: Sh,
   log: string,
   timeoutMs: number,
 ): Promise<string> {
   const deadline = host.now().getTime() + timeoutMs;
   let text = "";
   for (;;) {
-    const r = await sh('tail -c 4000 "$1" 2>/dev/null', [log]);
-    text = r.stdout;
+    text = await readLog(ush, log);
     const e = enrollment(text);
     if (e.name !== null) return e.name;
     if (e.stopped !== null) {
@@ -348,20 +848,4 @@ export async function waitForEnrollment(
       text.trim().slice(-1500) || "(empty)"
     }`,
   );
-}
-
-/** Stop the worker's service, leaving it installed, so it stops retrying. */
-export async function stopService(
-  sh: Sh,
-  os: "darwin" | "linux",
-  u: GuestUser,
-): Promise<void> {
-  if (os === "darwin") {
-    await sh(
-      'for d in "gui/$1" "user/$1"; do launchctl bootout "$d/$2" 2>/dev/null; done; true',
-      [String(u.uid), GUEST_LABEL],
-    );
-  } else {
-    await sh('sudo -n systemctl stop "$1"', [GUEST_UNIT]);
-  }
 }

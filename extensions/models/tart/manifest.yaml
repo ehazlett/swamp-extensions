@@ -1,12 +1,13 @@
 manifestVersion: 1
 name: "@ehazlett/tart"
-version: "2026.11.20.1"
+version: "2026.11.22.1"
 license: AGPL-3.0-only
 description: >-
   Tart VMs on an Apple silicon Mac run as a swamp worker: clone macOS or Linux
   VMs from OCI images, start, stop, and delete them, each kept running by its
   own launchd job, run commands and bootstrap steps in them, and make them
-  swamp workers of their own. Also checks the Mac's Tart installation and
+  swamp workers of their own: one, or one per project, each as its own guest
+  user. Also checks the Mac's Tart installation and
   manages its image cache. Workflows create, delete and act on VMs
   end to end. Disruptive methods need an explicit confirm and
   every method is safe to re-run.
@@ -21,6 +22,8 @@ workflows:
   - workflows/tart-create-vm.yaml
   - workflows/tart-delete-vm.yaml
   - workflows/tart-vm-action.yaml
+  - workflows/tart-attach-worker.yaml
+  - workflows/tart-detach-worker.yaml
 additionalFiles:
   - README.md
   - LICENSE.md

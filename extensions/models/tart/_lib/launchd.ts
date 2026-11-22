@@ -54,6 +54,8 @@ export type JobSpec = {
   log: string;
   /** Start the job when it is loaded (at login, for an autostart VM). */
   runAtLoad: boolean;
+  /** For a LaunchDaemon: the user the job runs as. */
+  userName?: string;
 };
 
 /**
@@ -72,6 +74,9 @@ export function renderPlist(j: JobSpec): string {
     `<dict>`,
     `\t<key>Label</key>`,
     `\t${str(j.label)}`,
+    ...(j.userName === undefined
+      ? []
+      : [`\t<key>UserName</key>`, `\t${str(j.userName)}`]),
     `\t<key>ProgramArguments</key>`,
     `\t<array>`,
     ...[j.program, ...j.args].map((a) => `\t\t${str(a)}`),
