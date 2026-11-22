@@ -116,6 +116,14 @@ globalArguments:
             Record plan with a summary, the steps in order (each naming the files
             it touches) and the testing strategy.
 
+            Write the plan for a person to read, in Markdown, never as one long
+            paragraph. The summary opens with two or three sentences on what changes
+            and why, then `###` sections as the work needs them (such as Approach,
+            Decisions, Risks, Out of scope), each short paragraphs or bullet lists.
+            Each step's description opens with one sentence on what the step does,
+            with any detail as bullets after it. The testing strategy is a bullet
+            list. Put file paths, commands, flags and identifiers in `code`.
+
             Judge the size before recording the plan. When it is more than one
             change can carry well (roughly more than six steps or fifteen
             files, or more than one subsystem), tell the person, propose how to
@@ -142,7 +150,11 @@ globalArguments:
               type: object
               required: [summary, steps, testingStrategy]
               properties:
-                summary: { type: string, minLength: 1 }
+                summary:
+                  description: >-
+                    Markdown: a short lead, then ### sections and lists.
+                  type: string
+                  minLength: 1
                 steps:
                   type: array
                   minItems: 1
