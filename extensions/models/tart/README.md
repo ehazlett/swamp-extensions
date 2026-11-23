@@ -495,7 +495,11 @@ systemd unit. For a worker with a `user`, it also uses `sudo` for `dscl`,
 `createhomedir`, `launchctl` in the system domain and LaunchDaemon files
 (macOS), or `useradd`, `userdel` and `groupdel` (Linux), and `chmod` on the
 agent's home. Everything in that user's home is done as the user, with
-`sudo -n -u <user> -H`.
+`sudo -n -u <user> -H`, and each such script starts with a `cd` into the user's
+home (the one the guest's user lookup gave): `tart exec` starts in the agent's
+home, which is closed to other users. When that home cannot be entered, the
+script does not run and the error says so; removing a worker then finds no files
+to remove.
 
 ## Testing
 

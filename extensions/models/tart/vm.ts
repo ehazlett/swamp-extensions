@@ -1051,8 +1051,8 @@ type Guest = {
   os: "darwin" | "linux";
   sh: Sh;
   agent: GuestUser;
-  /** A shell as `user`: the agent's own, or through sudo. */
-  as: (user: string) => Sh;
+  /** A shell as `user`, in its home: the agent's own, or through sudo. */
+  as: (user: GuestUser) => Sh;
 };
 
 async function guestOf(
@@ -1075,7 +1075,8 @@ async function guestOf(
     os: vm.os,
     sh,
     agent,
-    as: (user) => user === agent.user ? sh : guestShell(s.tart, s.vm, user),
+    as: (user) =>
+      user.user === agent.user ? sh : guestShell(s.tart, s.vm, user),
   };
 }
 
@@ -1098,7 +1099,7 @@ async function targetOf(g: Guest, w: ScannedWorker): Promise<WorkerTarget> {
 async function takeDown(g: Guest, t: WorkerTarget): Promise<boolean> {
   let changed = await removeService(g.sh, g.os, t);
   if (t.user.uid >= 0) {
-    changed = await removeWorkerFiles(g.as(t.user.user), t) || changed;
+    changed = await removeWorkerFiles(g.as(t.user), t) || changed;
   }
   return changed;
 }
@@ -1172,7 +1173,7 @@ async function connectWorker(
     user,
     daemon: os === "darwin" && user.user !== g.agent.user,
   };
-  const ush = g.as(user.user);
+  const ush = g.as(user);
   let changed = created;
   // The same id under another user, or run another way, moves: its old
   // service and files go first. No other id is touched.
@@ -1352,7 +1353,7 @@ async function inspect(g: Guest, workers: ScannedWorker[]) {
     const running = await serviceRunning(g.sh, g.os, t);
     const e = t.user.uid < 0
       ? { name: null, stopped: `guest user ${w.user} does not exist` }
-      : enrollment(await readLog(g.as(w.user), targetPaths(t).log));
+      : enrollment(await readLog(g.as(t.user), targetPaths(t).log));
     out.push({
       id: w.id,
       user: w.user,

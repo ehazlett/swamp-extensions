@@ -248,17 +248,39 @@ export type Sh = (
 ) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 /**
+ * The exit code of an `asUser` script whose user's home cannot be entered.
+ * curl, whose codes `ensureSwamp` passes on, stops at 99.
+ */
+export const NO_HOME = 111;
+
+/** `s` quoted for `/bin/sh`. */
+const shQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/**
  * A guest shell over `tart exec`. Scripts get `args` as `$1`, `$2`, … With
  * `asUser`, they run as that user through the agent's password-less sudo,
  * standard input included, so a project user's files are only ever touched
- * as that user.
+ * as that user. Such a script starts in the user's own home: `tart exec`
+ * starts in the agent's, which `lockAgentHome` closes to other users, and a
+ * program that reads its working directory (the swamp installer) fails there.
+ * The home is the one the guest's user lookup gave, not sudo's `HOME`. When
+ * it cannot be entered, the script does not run and exits `NO_HOME`.
  */
-export function guestShell(tart: Tart, vm: string, asUser?: string): Sh {
-  const pre = asUser === undefined ? [] : ["sudo", "-n", "-u", asUser, "-H"];
+export function guestShell(
+  tart: Tart,
+  vm: string,
+  asUser?: { user: string; home: string },
+): Sh {
+  const pre = asUser === undefined
+    ? []
+    : ["sudo", "-n", "-u", asUser.user, "-H"];
+  const cd = asUser === undefined
+    ? ""
+    : `cd ${shQuote(asUser.home)} || exit ${NO_HOME}\n`;
   return (script, args = [], opts = {}) =>
     tart.exec(
       vm,
-      [...pre, "/bin/sh", "-c", script, "sh", ...args],
+      [...pre, "/bin/sh", "-c", cd + script, "sh", ...args],
       opts.timeoutMs ?? 60_000,
       opts.stdin,
     );
@@ -269,9 +291,13 @@ const fail = (
   r: { code: number; stdout: string; stderr: string },
 ) =>
   new Error(
-    `${what} exited ${r.code} in the guest: ${
-      (r.stderr.trim() || r.stdout.trim()).slice(-1500)
-    }`,
+    r.code === NO_HOME
+      ? `${what} failed in the guest: the user's home cannot be entered: ${
+        r.stderr.trim().slice(-1500)
+      }`
+      : `${what} exited ${r.code} in the guest: ${
+        (r.stderr.trim() || r.stdout.trim()).slice(-1500)
+      }`,
   );
 
 /** The agent's user in the guest. */
@@ -774,6 +800,9 @@ export async function removeWorkerFiles(
     : await ush('gone=1; [ -e "$1" ] && gone=0; rm -rf "$1"; echo $gone', [
       p.dir,
     ]);
+  // A user whose home is gone or closed has no files of the worker's left
+  // to remove: say so, as for files that are not there.
+  if (r.code === NO_HOME) return false;
   if (r.code !== 0) throw fail("removing the worker's files", r);
   return r.stdout.trim() === "0";
 }

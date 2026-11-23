@@ -5,14 +5,17 @@ import {
   assertStringIncludes,
 } from "jsr:@std/assert@1.0.19";
 import type { CommandResult } from "../_lib/command.ts";
+import type { Tart } from "./_lib/tart.ts";
 import { fakeMac, type FakeOptions, MACOS } from "./_lib/fake_testing.ts";
 import {
   connectArgs,
   enrollment,
   GUEST_LABEL,
   guestPlist,
+  guestShell,
   guestUnit,
   idOf,
+  NO_HOME,
   parseConnect,
   sdQuote,
   sdUnquote,
@@ -52,6 +55,8 @@ type FakeUser = {
   partial?: "no-uid" | "no-home";
   /** Known only to a directory service, not the local node. */
   directory?: boolean;
+  /** Its home is gone (or cannot be entered). */
+  homeGone?: boolean;
 };
 type FakeFile = { text: string; owner: string; group?: string };
 type FakeService = { running: boolean; starts: number; domain: string };
@@ -149,7 +154,25 @@ function guest(
       argv = argv.slice(5);
     }
     if (argv[0] !== "/bin/sh") return ok();
-    const [, , script, , ...a] = argv;
+    let [, , script, , ...a] = argv;
+    if (caller !== "admin") {
+      // tart exec starts in the agent's home: a user's script must leave it
+      // for the user's own, or a closed agent home fails it as the guest did.
+      const cd = `cd '${users.get(caller)!.home}' || exit 111\n`;
+      if (!script.startsWith(cd)) {
+        if (!st.agentHomeOpen) {
+          return no(
+            1,
+            "shell-init: error retrieving current directory: getcwd: cannot access parent directories: Permission denied",
+          );
+        }
+      } else {
+        if (users.get(caller)!.homeGone) {
+          return no(111, `sh: cd: ${users.get(caller)!.home}: No such file`);
+        }
+        script = script.slice(cd.length);
+      }
+    }
     scripts.push(script);
     const deny = (p: string) =>
       denied(caller, p) ? no(1, `${p}: Permission denied`) : null;
@@ -1211,4 +1234,93 @@ Deno.test("with only this extension's group left, the user gets the next free ui
   await run("connectWorker", A, mac, c);
   // No uid was kept anywhere: it is the next one after the agent's 501.
   assertEquals([g.st.createdWith, g.users.get("vmac")?.uid], [[601], 601]);
+});
+
+/** The argv `guestShell` hands `tart exec` for a script. */
+async function shellArgv(
+  asUser: { user: string; home: string } | undefined,
+  script: string,
+  args: string[] = [],
+): Promise<string[]> {
+  let got: string[] = [];
+  const tart = {
+    exec: (_vm: string, argv: string[]) => {
+      got = argv;
+      return Promise.resolve(ok());
+    },
+  } as unknown as Tart;
+  await guestShell(tart, "vm", asUser)(script, args);
+  return got;
+}
+
+Deno.test("a user's guestShell script runs in the user's home, not the caller's directory", async () => {
+  const home = await Deno.makeTempDir({ prefix: "tart home 'q' " });
+  const elsewhere = await Deno.makeTempDir();
+  try {
+    const argv = await shellArgv(
+      { user: "vmac", home },
+      'printf "%s|%s" "$(pwd -P)" "$1"',
+      ["a b"],
+    );
+    assertEquals(argv.slice(0, 5), ["sudo", "-n", "-u", "vmac", "-H"]);
+    // Run what sudo would, from another directory, with HOME left pointing
+    // elsewhere: the script starts in the home it was given.
+    const exec = (a: string[]) =>
+      new Deno.Command(a[0], {
+        args: a.slice(1),
+        cwd: elsewhere,
+        env: { HOME: elsewhere },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+    const r = await exec(argv.slice(5));
+    assertEquals(r.code, 0, new TextDecoder().decode(r.stderr));
+    assertEquals(
+      new TextDecoder().decode(r.stdout),
+      `${await Deno.realPath(home)}|a b`,
+    );
+    // A home that cannot be entered stops the script before it runs.
+    const gone = await shellArgv(
+      { user: "vmac", home: `${home}/missing` },
+      "echo ran",
+    );
+    const g = await exec(gone.slice(5));
+    assertEquals(g.code, NO_HOME);
+    assertEquals(new TextDecoder().decode(g.stdout), "");
+  } finally {
+    await Deno.remove(home, { recursive: true });
+    await Deno.remove(elsewhere, { recursive: true });
+  }
+});
+
+Deno.test("the agent's own guestShell script is passed as it is, without sudo", async () => {
+  assertEquals(await shellArgv(undefined, "echo hi", ["x"]), [
+    "/bin/sh",
+    "-c",
+    "echo hi",
+    "sh",
+    "x",
+  ]);
+});
+
+Deno.test("a new user installs swamp after the agent's home is closed", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  assertEquals(g.st.agentHomeOpen, false, "the agent's home is closed");
+  assert(g.installed.size > 0, "swamp was installed for the user");
+  assertEquals(g.svc(LA).running, true);
+});
+
+Deno.test("a worker whose user's home is gone still disconnects", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  g.users.get("vmac")!.homeGone = true;
+  await run("disconnectWorker", { confirm: true, id: "vmac" }, mac, c);
+  assertEquals(g.svc(LA).running, false);
+  assert(!g.files.has(`/Library/LaunchDaemons/${LA}.plist`));
+  assertEquals(c.workers[1].changed, true);
 });
