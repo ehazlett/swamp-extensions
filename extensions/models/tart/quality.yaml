@@ -12,4 +12,4 @@ accept:
     line: 317
   - rule: secret-unsafe-docs
     file: README.md
-    line: 464
+    line: 468
