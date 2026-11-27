@@ -576,17 +576,18 @@ async function connectWorker(
     ...(a.concurrency === undefined ? {} : { concurrency: a.concurrency }),
     ...(a.path === undefined ? {} : { path: a.path }),
   };
+  // The plist from a run in the other domain goes before anything is
+  // written, so neither domain loads a second copy, and a failed removal
+  // leaves no new token or plist behind for an old plist to load.
+  changed = await removeStalePlists(
+    sh,
+    p.plists.filter((x) => x !== p.plist),
+  ) || changed;
   changed = await writePrivate(sh, p.token, a.token) || changed;
   if (a.serverToken !== undefined) {
     changed = await writePrivate(sh, p.serverToken, a.serverToken) ||
       changed;
   }
-  // The plist from a run in the other domain goes first, so neither domain
-  // loads a second copy, and a failed removal leaves no new plist behind.
-  changed = await removeStalePlists(
-    sh,
-    p.plists.filter((x) => x !== p.plist),
-  ) || changed;
   changed = await writePrivate(sh, p.plist, hostPlist(user, spec, t, bin)) ||
     changed;
   const started = await startService(sh, sh, "darwin", t, changed);
@@ -604,7 +605,9 @@ async function connectWorker(
     // starts it again; its directory and tokens stay. connectWorker that
     // enrolls writes the plist again. One that was running already is only
     // stopped: its log may simply have scrolled past its enrollment.
-    let also = "";
+    let also = started
+      ? `\nIts LaunchAgent was removed, so it does not start again at login; run connectWorker again once it can enroll.`
+      : "";
     try {
       if (started) await removeService(sh, "darwin", t);
       else await stopService(sh, "darwin", t);

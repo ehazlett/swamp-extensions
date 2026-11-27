@@ -628,14 +628,15 @@ Deno.test("host connectWorker stops before writing when a stale plist cannot be 
   );
   assert(e.message.includes("on the Mac"), e.message);
   assert(!mac.files.has(inLa), "a login would load the new token");
+  // Nothing was written: the old plist still names the old token.
+  assertEquals(mac.files.get(`${wdir("sylo")}/token`), WTOKEN);
   assertEquals(mac.starts.get(label("sylo")), before);
   assertEquals(c.records.length, 0);
 });
 
 Deno.test("host connectWorker stops a worker that does not enroll, naming why", async () => {
-  const mac = fakeMac({
-    hostWorkerLog: () => "Worker stopped: enrollment token revoked",
-  });
+  let log = "Worker stopped: enrollment token revoked";
+  const mac = fakeMac({ hostWorkerLog: () => log });
   const e = await assertRejects(
     () => wrun("connectWorker", connect(), mac, wctx()),
     Error,
@@ -643,20 +644,48 @@ Deno.test("host connectWorker stops a worker that does not enroll, naming why", 
   );
   assert(!e.message.includes("guest"));
   assert(e.message.includes(SWAMP_VERSION));
+  assert(
+    e.message.includes(
+      "LaunchAgent was removed, so it does not start again at login; run connectWorker again",
+    ),
+    e.message,
+  );
   // Stopped in both domains, and no plist left for a login to load.
   assert(![...mac.agents.keys()].some((k) => k.endsWith(label("sylo"))));
   assert(!mac.files.has(`${LA}/${label("sylo")}.plist`));
   assert(!mac.files.has(`${wdir("sylo")}/${label("sylo")}.plist`));
-  // The directory stays; a good token enrolls it again.
+  // The directory stays; on the same Mac, a good token enrolls it again.
   assert(mac.files.has(`${wdir("sylo")}/.tart-host-worker`));
-  const good = fakeMac();
-  for (const [k, v] of mac.files) good.files.set(k, v);
-  for (const d of mac.dirs) good.dirs.add(d);
+  log = 'Enrolled as "sylo-worker"';
   const c = wctx();
-  await wrun("connectWorker", connect({ token: WTOKEN2 }), good, c);
+  await wrun("connectWorker", connect({ token: WTOKEN2 }), mac, c);
   assertEquals(c.last().connected, true);
-  assert(good.files.has(`${LA}/${label("sylo")}.plist`));
-  assert(good.agents.has(`gui/${UID}/${label("sylo")}`));
+  assertEquals(c.last().name, "sylo-worker");
+  assert(mac.files.has(`${LA}/${label("sylo")}.plist`));
+  assert(mac.agents.has(`gui/${UID}/${label("sylo")}`));
+  assertEquals(mac.starts.get(label("sylo")), 2);
+});
+
+Deno.test("host connectWorker removes a restarted worker that then cannot enroll, saying so", async () => {
+  let log = 'Enrolled as "sylo-worker"';
+  const mac = fakeMac({ hostWorkerLog: () => log });
+  await wrun("connectWorker", connect(), mac, wctx());
+  // A label change restarts it while the serve cannot be reached.
+  log = "Connecting...";
+  const e = await assertRejects(
+    () =>
+      wrun(
+        "connectWorker",
+        connect({ labels: { ci: "1" }, enrollTimeoutSeconds: 5 }),
+        mac,
+        wctx(),
+      ),
+    Error,
+    "did not enroll",
+  );
+  assert(e.message.includes("run connectWorker again"), e.message);
+  assert(!mac.files.has(`${LA}/${label("sylo")}.plist`));
+  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("sylo"))));
 });
 
 Deno.test("host connectWorker keeps the LaunchAgent of a worker it did not restart", async () => {
@@ -664,12 +693,13 @@ Deno.test("host connectWorker keeps the LaunchAgent of a worker it did not resta
   await wrun("connectWorker", connect(), mac, wctx());
   // Running and unchanged, its enrollment long scrolled out of the log.
   mac.files.set(`${wdir("sylo")}/worker.log`, "Polling...\n".repeat(500));
-  await assertRejects(
+  const e = await assertRejects(
     () =>
       wrun("connectWorker", connect({ enrollTimeoutSeconds: 5 }), mac, wctx()),
     Error,
     "did not enroll",
   );
+  assert(!e.message.includes("LaunchAgent was removed"), e.message);
   assertEquals(mac.starts.get(label("sylo")), 1);
   assert(mac.files.has(`${LA}/${label("sylo")}.plist`));
 });
@@ -797,6 +827,17 @@ Deno.test("host worker directory scripts work in a real shell", async () => {
       version: SWAMP_VERSION,
       failed: null,
     });
+    // Only standard output names the release, not a notice on stderr.
+    assertEquals(
+      await probeSwamp(
+        sh,
+        bin(
+          "noisy",
+          `echo "notice: swamp 20990101.000000.0-sha.deadbeef is out" >&2; echo "swamp ${SWAMP_VERSION}"`,
+        ),
+      ),
+      { version: SWAMP_VERSION, failed: null },
+    );
     assertEquals(await probeSwamp(sh, `${home}/nothing`), "missing");
     assertEquals(await probeSwamp(sh, `${home}/Library`), "missing");
     const notExec = `${home}/plain`;

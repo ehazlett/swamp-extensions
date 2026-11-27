@@ -330,10 +330,11 @@ export async function removeStalePlists(
 
 /**
  * Exit 3 when `$1` is not an executable file; exit 4 when its `--version`
- * fails; else print what `--version` printed.
+ * fails; else print what `--version` printed. Only its standard output is
+ * read for the release.
  */
 export const PROBE_SWAMP_SCRIPT =
-  '[ -f "$1" ] && [ -x "$1" ] || exit 3; "$1" --version 2>&1 || exit 4';
+  '[ -f "$1" ] && [ -x "$1" ] || exit 3; "$1" --version || exit 4';
 
 /** What `probeSwamp` found at a swamp's path. */
 export type SwampProbe =
