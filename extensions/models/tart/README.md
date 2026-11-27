@@ -241,12 +241,16 @@ existing user may run a worker too, unless it is a system account (uid below 500
 on macOS, 1000 on Linux), but it is never changed or removed, and
 `connectWorker` warns about it: its groups (an admin, say) and the modes of its
 home stay as they are, so it is only as isolated as they make it. For isolation,
-let `connectWorker` create the user. A macOS user that only a directory service
-(LDAP, Active Directory) knows is refused, never used or removed. `root`,
-`daemon` and `nobody` are always refused, and so is the agent's own user unless
-`allowAgentUser: true`. Connecting a project user also closes the agent's home
-to other users (`chmod go-rwx`): every local macOS account is in group `staff`,
-which owns homes, so a group of one's own is not enough.
+let `connectWorker` create the user. A user that only a directory service knows
+(LDAP or Active Directory on macOS; LDAP or sssd on Linux, a user
+`getent passwd` finds but `/etc/passwd` does not list) is refused, never used or
+removed. A worker an earlier version attached as such a Linux user can no longer
+be attached again, but `disconnectWorker` without `removeUser` still removes its
+service and files. `root`, `daemon` and `nobody` are always refused, and so is
+the agent's own user unless `allowAgentUser: true`. Connecting a project user
+also closes the agent's home to other users (`chmod go-rwx`): every local macOS
+account is in group `staff`, which owns homes, so a group of one's own is not
+enough.
 
 **What a user isolates.** Each project's home is closed to the others, and with
 it everything kept there: its keychains (`~/Library/Keychains`), Xcode's
@@ -628,6 +632,25 @@ home (the one the guest's user lookup gave): `tart exec` starts in the agent's
 home, which is closed to other users. When that home cannot be entered, the
 script does not run and the error says so; removing a worker then finds no files
 to remove.
+
+**Guest state files.** Three files in the guest, all written with `sudo` and
+read by every user lookup:
+
+- `/var/db/swamp-tart-worker-uid` (macOS) and `/var/lib/swamp-tart-worker-uid`
+  (Linux) hold the highest uid ever given to a created user, so none is given
+  twice. `connectWorker` writes it after creating a user; nothing removes it.
+- `/var/lib/swamp-tart-worker-groups` (Linux) lists, one per line, the groups
+  this extension made, since a Linux group has no comment to mark it. A group
+  counts as this extension's only while its name is listed. `connectWorker`
+  lists the name before `useradd` creates the group. The list is rewritten, to
+  the names whose group still exists, at the start of each create, after a
+  failed `useradd`, and after each removal (`disconnectWorker` with
+  `removeUser`), so a group someone makes later under a removed name is never
+  used or removed. A name goes only when `getent group` says the group is not
+  there, never on a lookup error. Known limit: a run cut off between a
+  `groupdel` and the rewrite, or a name an earlier version left listed, stays
+  listed with no group until the guest's next create or removal; a group made
+  under that name in between would count as this extension's.
 
 ## Testing
 

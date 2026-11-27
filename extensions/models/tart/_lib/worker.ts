@@ -118,6 +118,18 @@ export const UID_MARK_FILE = {
  */
 export const GROUPS_FILE = "/var/lib/swamp-tart-worker-groups";
 
+/**
+ * Rewrite the Linux group list (`$l`) to the listed names whose group still
+ * exists, so a group someone makes later under a name whose group is gone is
+ * never taken for this extension's. No name is singled out: a group of ours
+ * left by a failed `useradd` or `groupdel` stays listed. A name goes only when
+ * `getent group` says it is not there (exit 2), never on a lookup error (a
+ * directory service that is down). A missing list is an empty one, and a
+ * failed rewrite fails the script.
+ */
+const REWRITE_GROUPS =
+  `{ while read -r n; do [ -n "$n" ] || continue; getent group "$n" >/dev/null; [ $? -eq 2 ] || echo "$n"; done 2>/dev/null < "$l"; true; } | sudo -n tee "$l.new" >/dev/null && sudo -n mv "$l.new" "$l" || exit 3`;
+
 /** Whether a worker runs in a Tart guest or on the Mac itself. */
 export type WorkerKind = "guest" | "host";
 
@@ -570,7 +582,14 @@ export async function guestUser(sh: Sh): Promise<GuestUser> {
 
 /** What the guest knows of a user name. */
 export type UserLookup =
-  | { exists: true; uid: number; home: string; marked: boolean }
+  | {
+    exists: true;
+    uid: number;
+    home: string;
+    marked: boolean;
+    /** A Linux user only a directory service (LDAP, sssd) knows: never used. */
+    directory: boolean;
+  }
   | {
     exists: false;
     /** A user record cut off part way: no uid or no home yet. */
@@ -612,27 +631,35 @@ if dscl . -read "/Groups/$u" >/dev/null 2>&1; then
   if dscl . -read "/Groups/$u" Comment 2>/dev/null | grep -qF "$m"; then g=ours; else g=other; fi
 else g=none; fi
 if [ "$s" = absent ] && id -u "$u" >/dev/null 2>&1; then s=directory; fi
-printf '%s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home"`
+printf '%s %s %s %s %s %s 0\n' "$s" "$k" "$g" "$uid" "$max" "$home"`
       : `# tart: user lookup
 u="$1"; m="$2"; f="$3"
 max=$({ getent passwd | cut -d: -f3; getent group | cut -d: -f3; cat "$f" 2>/dev/null; } | awk '/^[0-9]+$/ && $1 < 60000 && $1 > m { m = $1 } END { print m + 0 }')
 if e=$(getent passwd "$u"); then
   case "$(echo "$e" | cut -d: -f5)" in *"$m"*) k=1 ;; *) k=0 ;; esac
   s=exists; uid=$(echo "$e" | cut -d: -f3); home=$(echo "$e" | cut -d: -f6)
-else s=absent; k=0; uid=-; home=-; fi
+  # Known to getent but not in /etc/passwd (the whole name field): LDAP, sssd.
+  if awk -F: -v u="$u" '$1 == u { f = 1 } END { exit !f }' /etc/passwd; then d=0; else d=1; fi
+else s=absent; k=0; uid=-; home=-; d=0; fi
 if getent group "$u" >/dev/null; then
   if grep -qxF "$u" "$4" 2>/dev/null; then g=ours; else g=other; fi
 else g=none; fi
-printf '%s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home"`,
+printf '%s %s %s %s %s %s %s\n' "$s" "$k" "$g" "$uid" "$max" "$home" "$d"`,
     [name, USER_MARK, UID_MARK_FILE[os], GROUPS_FILE],
   );
   const m =
-    /^(exists|partial|absent|directory) ([01]) (none|ours|other) (\d+|-) (\d+) (\/\S*|-)\s*$/
+    /^(exists|partial|absent|directory) ([01]) (none|ours|other) (\d+|-) (\d+) (\/\S*|-) ([01])\s*$/
       .exec(r.stdout);
   if (r.code !== 0 || !m) throw fail(`looking up guest user ${name}`, r);
-  const [, state, k, group, uid, max, home] = m;
+  const [, state, k, group, uid, max, home, d] = m;
   if (state === "exists") {
-    return { exists: true, uid: Number(uid), marked: k === "1", home };
+    return {
+      exists: true,
+      uid: Number(uid),
+      marked: k === "1",
+      home,
+      directory: d === "1",
+    };
   }
   return {
     exists: false,
@@ -711,10 +738,16 @@ done
 echo "$id" | sudo -n tee "$f" >/dev/null`
         : `# tart: user create
 u="$1"; id="$2"; m="$3"; f="$4"; l="$5"
+# Names whose group is gone leave the list first.
+${REWRITE_GROUPS}
 # The group is listed as this extension's before it exists.
 grep -qxF "$u" "$l" 2>/dev/null || echo "$u" | sudo -n tee -a "$l" >/dev/null || exit 3
 if getent group "$u" >/dev/null; then g="-g $u"; else g=-U; fi
-sudo -n useradd -M $g -u "$id" -c "$m" -d "/home/$u" -s /bin/bash "$u" || exit 3
+if ! sudo -n useradd -M $g -u "$id" -c "$m" -d "/home/$u" -s /bin/bash "$u"; then
+  # The name stays listed only if its group is still there.
+  ${REWRITE_GROUPS}
+  exit 3
+fi
 echo "$id" | sudo -n tee "$f" >/dev/null`,
       [name, String(id), USER_MARK, UID_MARK_FILE[os], GROUPS_FILE],
     );
@@ -722,6 +755,11 @@ echo "$id" | sudo -n tee "$f" >/dev/null`,
     created = true;
     look = await lookupUser(sh, os, name);
     if (!look.exists) throw new Error(`guest user ${name} was not created`);
+  }
+  if (look.directory) {
+    throw new Error(
+      `guest user ${name} is a directory service (LDAP, sssd) account, not a local one; pick another user`,
+    );
   }
   if (look.uid < MIN_UID[os]) {
     throw new Error(
@@ -759,26 +797,30 @@ sudo -n mkdir -p "$h" && sudo -n chown "$u:$u" "$h" && sudo -n chmod 700 "$h"`,
 /**
  * Remove a user this extension created, its group and its home, after
  * killing its processes. Refuses an unmarked user or one whose home is not
- * where a created user's goes. Returns whether there was one.
+ * where a created user's goes. Returns what was removed: the user (with its
+ * group and home), only a group of this extension's left behind, or nothing.
  */
 export async function removeGuestUser(
   sh: Sh,
   os: "darwin" | "linux",
   name: string,
-): Promise<boolean> {
+): Promise<"user" | "group" | null> {
   const look = await lookupUser(sh, os, name);
   refuseRemoval(os, name, look);
   if (!look.exists && !look.partial) {
     // A removal cut off after the user went leaves this extension's group.
-    if (look.group !== "ours") return false;
+    if (look.group !== "ours") return null;
     const g = await sh(
       os === "darwin"
         ? 'sudo -n dscl . -delete "/Groups/$1"'
-        : 'sudo -n groupdel "$1"',
-      [name],
+        : `# tart: group remove
+u="$1"; l="$2"
+sudo -n groupdel "$u" || exit 3
+${REWRITE_GROUPS}`,
+      os === "darwin" ? [name] : [name, GROUPS_FILE],
     );
     if (g.code !== 0) throw fail(`removing guest group ${name}`, g);
-    return true;
+    return "group";
   }
   const r = await sh(
     os === "darwin"
@@ -789,11 +831,15 @@ sudo -n dscl . -delete "/Users/$u" || exit 3
 if dscl . -read "/Groups/$u" Comment 2>/dev/null | grep -qF "$m"; then sudo -n dscl . -delete "/Groups/$u"; fi
 sudo -n rm -rf "$h"`
       : `# tart: user remove
-u="$1"; uid="$2"; m="$3"; h="$4"
+u="$1"; uid="$2"; m="$3"; h="$4"; l="$5"
 if [ -n "$uid" ]; then sudo -n pkill -KILL -u "$uid" 2>/dev/null; sleep 1; fi
 sudo -n userdel "$u" || exit 3
-if getent group "$u" >/dev/null; then sudo -n groupdel "$u"; fi
-sudo -n rm -rf "$h"`,
+sudo -n rm -rf "$h"
+# userdel usually takes the user's group itself; only a listed one is removed.
+if getent group "$u" >/dev/null && grep -qxF "$u" "$l" 2>/dev/null; then
+  sudo -n groupdel "$u" || exit 4
+fi
+${REWRITE_GROUPS}`,
     [
       name,
       look.uid === null ? "" : String(look.uid),
@@ -802,10 +848,11 @@ sudo -n rm -rf "$h"`,
         os,
         name,
       ),
+      GROUPS_FILE,
     ],
   );
   if (r.code !== 0) throw fail(`removing guest user ${name}`, r);
-  return true;
+  return "user";
 }
 
 /**
@@ -818,7 +865,7 @@ export function refuseRemoval(
   name: string,
   look: UserLookup,
 ): void {
-  if (!look.exists && look.directory) {
+  if (look.directory) {
     throw new Error(
       `guest user ${name} is a directory service account; it is left alone`,
     );

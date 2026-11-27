@@ -1408,8 +1408,10 @@ async function disconnectWorker(
   changed = await takeDown(g, t) || changed;
   let userRemoved = false;
   if (a.removeUser) {
-    userRemoved = await removeGuestUser(g.sh, os, userName);
-    changed = userRemoved || changed;
+    const removed = await removeGuestUser(g.sh, os, userName);
+    // Only a leftover group is a change, but no user was removed.
+    userRemoved = removed === "user";
+    changed = removed !== null || changed;
   }
   s.log.info(
     changed

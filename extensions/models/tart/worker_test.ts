@@ -10,12 +10,14 @@ import { fakeMac, type FakeOptions, MACOS } from "./_lib/fake_testing.ts";
 import {
   connectArgs,
   enrollment,
+  GROUPS_FILE,
   GUEST_LABEL,
   guestPlist,
   guestShell,
   guestUnit,
   idOf,
   LEGACY_GUEST_LABEL,
+  lookupUser,
   NO_HOME,
   parseConnect,
   sdQuote,
@@ -82,7 +84,13 @@ function guest(
       marked: false,
     }],
   ]);
+  /**
+   * Groups by name. On macOS the value is whether the group carries this
+   * extension's mark; on Linux it is unused, and `listed` decides.
+   */
   const groups = new Map<string, boolean>([["admin", false]]);
+  /** The Linux group list, as the scripts keep it. */
+  const listed = new Set<string>();
   const files = new Map<string, FakeFile>();
   const installed = new Set<string>();
   const services = new Map<string, FakeService>();
@@ -97,7 +105,22 @@ function guest(
     createdWith: [] as number[],
     createScripts: [] as string[],
     groupsRemoved: [] as string[],
+    /** The next useradd fails (after its own rollback). */
+    failUseradd: false,
+    /** The next groupdel fails. */
+    failGroupdel: false,
+    /** Linux userdel takes the user's group itself (USERGROUPS_ENAB). */
+    userdelTakesGroup: false,
   };
+  // The list rewrite as the scripts write it: every listed name whose group
+  // is still there stays, and nothing else.
+  const REWRITE = '[ $? -eq 2 ] || echo "$n"; done 2>/dev/null < "$l"';
+  const rewrites = (script: string) => script.split(REWRITE).length - 1;
+  const rewrite = () => {
+    for (const n of [...listed]) if (!groups.has(n)) listed.delete(n);
+  };
+  const ours = (name: string) =>
+    os === "linux" ? listed.has(name) : groups.get(name) === true;
 
   const ownerOf = (path: string): string | null => {
     for (const [name, u] of users) {
@@ -189,24 +212,38 @@ function guest(
         ...[...users.values()].map((x) => x.uid).filter((x) => x < 60000),
       );
       const u = users.get(a[0]);
-      const g = !groups.has(a[0])
-        ? "none"
-        : groups.get(a[0])
-        ? "ours"
-        : "other";
-      if (!u) return ok(`absent 0 ${g} - ${max} -\n`);
-      if (u.directory) return ok(`directory 0 ${g} - ${max} -\n`);
+      if (os === "linux") assertEquals(a[3], GROUPS_FILE);
+      const g = !groups.has(a[0]) ? "none" : ours(a[0]) ? "ours" : "other";
+      if (!u) return ok(`absent 0 ${g} - ${max} - 0\n`);
+      if (u.directory && os === "darwin") {
+        return ok(`directory 0 ${g} - ${max} - 0\n`);
+      }
       const state = u.partial ? "partial" : "exists";
       const uid = u.partial === "no-uid" ? "-" : String(u.uid);
       const home = u.partial === "no-home" || u.partial === "no-uid"
         ? "-"
         : u.home;
-      return ok(`${state} ${u.marked ? 1 : 0} ${g} ${uid} ${max} ${home}\n`);
+      return ok(
+        `${state} ${u.marked ? 1 : 0} ${g} ${uid} ${max} ${home} ${
+          u.directory ? 1 : 0
+        }\n`,
+      );
     }
     if (script.startsWith("# tart: user create")) {
       const [u, id] = a;
       st.createdWith.push(Number(id));
       st.createScripts.push(script);
+      if (os === "linux") {
+        assertEquals(a[4], GROUPS_FILE);
+        if (rewrites(script) >= 1) rewrite();
+        if (script.includes('echo "$u" | sudo -n tee -a "$l"')) listed.add(u);
+        if (st.failUseradd) {
+          // useradd rolls back: a group it made is gone, one it was given stays.
+          st.failUseradd = false;
+          if (rewrites(script) >= 2) rewrite();
+          return no(3, "useradd: cannot lock /etc/passwd");
+        }
+      }
       users.set(u, {
         uid: Number(id),
         home: os === "darwin" ? `/Users/${u}` : `/home/${u}`,
@@ -220,10 +257,16 @@ function guest(
     if (script.startsWith("# tart: user home")) return ok();
     if (
       script === 'sudo -n dscl . -delete "/Groups/$1"' ||
-      script === 'sudo -n groupdel "$1"'
+      script.startsWith("# tart: group remove")
     ) {
+      if (os === "linux") assertEquals(a[1], GROUPS_FILE);
+      if (st.failGroupdel) {
+        st.failGroupdel = false;
+        return no(3, "groupdel: cannot lock /etc/group");
+      }
       groups.delete(a[0]);
       st.groupsRemoved.push(a[0]);
+      if (rewrites(script) >= 1) rewrite();
       return ok();
     }
     if (script.includes('chmod go-rwx "$HOME"')) {
@@ -236,11 +279,27 @@ function guest(
       const [u, uid, , h] = a;
       st.killed.push(Number(uid));
       users.delete(u);
-      if (groups.get(u)) groups.delete(u);
       for (const p of [...files.keys()]) {
         if (p.startsWith(`${h}/`)) files.delete(p);
       }
       st.removes++;
+      if (os === "darwin") {
+        if (groups.get(u)) groups.delete(u);
+        return ok();
+      }
+      assertEquals(a[4], GROUPS_FILE);
+      if (st.userdelTakesGroup) groups.delete(u);
+      const listedGroupdel =
+        'if getent group "$u" >/dev/null && grep -qxF "$u" "$l" 2>/dev/null; then';
+      if (groups.has(u) && script.includes(listedGroupdel) && listed.has(u)) {
+        if (st.failGroupdel) {
+          st.failGroupdel = false;
+          return no(4, "groupdel: cannot lock /etc/group");
+        }
+        groups.delete(u);
+        st.groupsRemoved.push(u);
+      }
+      if (rewrites(script) >= 1) rewrite();
       return ok();
     }
     if (script.startsWith('[ -x "$1" ]')) {
@@ -362,6 +421,7 @@ function guest(
     files,
     users,
     groups,
+    listed,
     services,
     installed,
     scripts,
@@ -1189,13 +1249,16 @@ Deno.test("a macOS user's uid and home are written last, so a cut-off create sta
 
 Deno.test("a Linux group left by a cut-off removal is this extension's: reused, or removed", async () => {
   const g = guest(names, "linux");
+  // The group and its line in the list, which is what makes it ours.
   g.groups.set("vmac", true);
+  g.listed.add("vmac");
   const mac = await runningVm(g, LINUX);
   const c = ctx();
   await run("connectWorker", A, mac, c);
   assertStringIncludes(g.st.createScripts[0], 'g="-g $u"');
   assertEquals(c.workers[0].guestUser, "vmac");
-  // Only the group left behind: removeUser takes it.
+  // Only the group left behind: removeUser takes it and unlists it, and
+  // reports no user removed.
   g.users.delete("vmac");
   await run(
     "disconnectWorker",
@@ -1204,6 +1267,198 @@ Deno.test("a Linux group left by a cut-off removal is this extension's: reused, 
     c,
   );
   assertEquals(g.st.groupsRemoved, ["vmac"]);
+  assertEquals([...g.listed], []);
+  const down = c.workers.at(-1)!;
+  assertEquals([down.changed, down.userCreated], [true, false]);
+  assert(
+    !c.info.some((l) => l.startsWith("Removed guest user")),
+    "no user was removed",
+  );
+});
+
+Deno.test("a Linux group's name leaves the list with its group, so a later group of that name is not ours", async () => {
+  const g = guest(names, "linux");
+  const mac = await runningVm(g, LINUX);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  assertEquals([...g.listed], ["vmac"]);
+  // userdel takes the group itself, as Ubuntu's does.
+  g.st.userdelTakesGroup = true;
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "vmac", removeUser: true, user: "vmac" },
+    mac,
+    c,
+  );
+  assertEquals([...g.listed], []);
+  // Someone else makes a group of that name: it is never used or removed.
+  g.groups.set("vmac", false);
+  await assertRejects(
+    () => run("connectWorker", A, mac, c),
+    Error,
+    "guest group vmac exists",
+  );
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "vmac", removeUser: true, user: "vmac" },
+    mac,
+    c,
+  );
+  assert(g.groups.has("vmac"));
+  assertEquals(g.st.groupsRemoved, []);
+});
+
+Deno.test("a full Linux removal removes only a listed group userdel left, and unlists it", async () => {
+  const g = guest(names, "linux");
+  const mac = await runningVm(g, LINUX);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "vmac", removeUser: true, user: "vmac" },
+    mac,
+    c,
+  );
+  assertEquals(g.st.groupsRemoved, ["vmac"]);
+  assertEquals([...g.listed], []);
+  assertEquals(c.workers.at(-1)!.userCreated, true);
+});
+
+Deno.test("a failed Linux groupdel keeps the name listed and fails the removal", async () => {
+  const g = guest(names, "linux");
+  const mac = await runningVm(g, LINUX);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  g.st.failGroupdel = true;
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "vmac", removeUser: true, user: "vmac" },
+        mac,
+        c,
+      ),
+    Error,
+    "removing guest user vmac",
+  );
+  // The user went, the group stayed, and it is still ours: the next
+  // removal takes it.
+  assert(!g.users.has("vmac"));
+  assertEquals([g.groups.has("vmac"), [...g.listed]], [true, ["vmac"]]);
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "vmac", removeUser: true, user: "vmac" },
+    mac,
+    c,
+  );
+  assertEquals([g.groups.has("vmac"), [...g.listed]], [false, []]);
+  // The leftover group's own groupdel failing keeps it listed too.
+  g.groups.set("swamp-ext", true);
+  g.listed.add("swamp-ext");
+  g.st.failGroupdel = true;
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "x", removeUser: true, user: "swamp-ext" },
+        mac,
+        c,
+      ),
+    Error,
+    "removing guest group swamp-ext",
+  );
+  assertEquals([...g.listed], ["swamp-ext"]);
+});
+
+Deno.test("a failed Linux useradd unlists the name only when no group is left", async () => {
+  const g = guest(names, "linux");
+  const mac = await runningVm(g, LINUX);
+  g.st.failUseradd = true;
+  await assertRejects(
+    () => run("connectWorker", A, mac, ctx()),
+    Error,
+    "creating guest user vmac",
+  );
+  assertEquals([...g.listed], []);
+  // A listed group of ours that useradd was given stays listed, and ours.
+  g.groups.set("vmac", true);
+  g.listed.add("vmac");
+  g.st.failUseradd = true;
+  await assertRejects(
+    () => run("connectWorker", A, mac, ctx()),
+    Error,
+    "creating guest user vmac",
+  );
+  assertEquals([...g.listed], ["vmac"]);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  assertEquals(c.workers[0].connected, true);
+});
+
+Deno.test("a Linux create first drops listed names whose group is gone", async () => {
+  const g = guest(names, "linux");
+  g.listed.add("stale");
+  const mac = await runningVm(g, LINUX);
+  await run("connectWorker", A, mac, ctx());
+  assertEquals([...g.listed], ["vmac"]);
+});
+
+Deno.test("a Linux directory service user is never used or removed, but its worker is detached", async () => {
+  const g = guest(names, "linux");
+  g.users.set("ldap", {
+    uid: 5001,
+    home: "/home/ldap",
+    marked: false,
+    directory: true,
+  });
+  const mac = await runningVm(g, LINUX);
+  const c = ctx();
+  await assertRejects(
+    () => run("connectWorker", { ...A, id: "ldap", user: "ldap" }, mac, c),
+    Error,
+    "directory service",
+  );
+  await assertRejects(
+    () =>
+      run(
+        "disconnectWorker",
+        { confirm: true, id: "ldap", removeUser: true, user: "ldap" },
+        mac,
+        c,
+      ),
+    Error,
+    "directory service",
+  );
+  // A worker an earlier version attached as that user: detaching it still
+  // removes its files from the user's home.
+  g.users.set("ldap", { ...g.users.get("ldap")!, directory: false });
+  await run("connectWorker", { ...A, id: "ldap", user: "ldap" }, mac, c);
+  g.users.set("ldap", { ...g.users.get("ldap")!, directory: true });
+  assert(g.files.has("/home/ldap/.swamp-worker/ldap/token"));
+  await run(
+    "disconnectWorker",
+    { confirm: true, id: "ldap", user: "ldap" },
+    mac,
+    c,
+  );
+  assert(!g.files.has("/home/ldap/.swamp-worker/ldap/token"));
+  assert(g.users.has("ldap"));
+});
+
+Deno.test("the Linux lookup matches /etc/passwd on the whole name field, by exit status", async () => {
+  let script = "";
+  await lookupUser(
+    (s) => {
+      script = s;
+      return Promise.resolve(ok("absent 0 none - 1000 - 0\n"));
+    },
+    "linux",
+    "vmac",
+  );
+  assertStringIncludes(
+    script,
+    `if awk -F: -v u="$u" '$1 == u { f = 1 } END { exit !f }' /etc/passwd; then d=0; else d=1; fi`,
+  );
 });
 
 Deno.test("a directory service user is never used or removed", async () => {
