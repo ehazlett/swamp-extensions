@@ -1505,3 +1505,21 @@ Deno.test("an id with both an old and a new service is removed whole, and record
   );
   assert(!g.files.has(a.plist) && !g.files.has(DAEMON_A));
 });
+
+Deno.test("connectWorker moves the default worker's old LaunchAgent, keeping its token", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", CONNECT, mac, c);
+  const d = toOld(g, GUEST_LABEL, AGENT_PLIST);
+  await run("connectWorker", CONNECT, mac, c);
+  assert(!g.files.has(d.plist));
+  assertEquals(g.services.get(d.old)!.running, false);
+  assertStringIncludes(
+    g.files.get(AGENT_PLIST)!.text,
+    `<string>${GUEST_LABEL}</string>`,
+  );
+  assertEquals(g.svc(GUEST_LABEL).running, true);
+  assertEquals(g.files.get("/Users/admin/.swamp-worker/token")?.text, TOKEN);
+  assertEquals(c.workers.at(-1)!.service.name, GUEST_LABEL);
+});

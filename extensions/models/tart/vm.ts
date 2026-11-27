@@ -4,7 +4,7 @@
  * specification.
  *
  * `tart run` blocks for as long as a VM runs, so each VM runs as its own
- * launchd job (`com.ehazlett.tart.<vm>`) in the worker user's domain, and
+ * launchd job (`dev.ehazlett.tart.<vm>`) in the worker user's domain, and
  * outlives the method that started it.
  *
  * `stop`, `restart`, `suspend`, and `delete` interrupt or destroy a VM, so they
@@ -450,8 +450,8 @@ async function open(ctx: Context, host: TartHost): Promise<Session> {
   // loaded before a login or after a logout is in the other domain; it is
   // followed there rather than left running unseen. A job an earlier version
   // loaded under the old label is followed the same way. The job that runs
-  // the VM (it has a pid) wins, then any loaded one, then the new label in
-  // the resolved domain.
+  // the VM (it has a pid) wins, then a loaded one under the new label, then
+  // any loaded one, then the new label in the resolved domain.
   const domains: Domain[] = g.launchdDomain === "auto" &&
       domain === `gui/${uid}`
     ? [domain, `user/${uid}`]
@@ -466,8 +466,8 @@ async function open(ctx: Context, host: TartHost): Promise<Session> {
     pairs.map((p) => p.launchd.print(p.label)),
   );
   const loaded = pairs.filter((_, i) => states[i].loaded);
-  const pick = pairs.find((_, i) => states[i].pid !== null) ?? loaded[0] ??
-    pairs[0];
+  const pick = pairs.find((_, i) => states[i].pid !== null) ??
+    loaded.find((p) => p.label === jobLabel(vm)) ?? loaded[0] ?? pairs[0];
   return {
     vm,
     g,

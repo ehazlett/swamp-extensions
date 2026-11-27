@@ -937,6 +937,22 @@ Deno.test("with jobs under both labels, the one running the VM is acted on", asy
   assert(mac.calls.includes(`/bin/launchctl kill SIGUSR2 user/501/${OLD}`));
   assert(!mac.calls.some((x) => / stop dev /.test(x)));
   assertEquals(mac.jobs.size, 0);
+  // Both loaded, neither running: the new label is acted on and reported.
+  // The old one first in domain order (gui/), the new one in user/.
+  await oldJob(mac);
+  await oldJob(mac, { label: LABEL, domain: "user/501" });
+  for (const j of mac.jobs.values()) {
+    Object.assign(j, { state: "not running", pid: null, lastExit: "0" });
+  }
+  mac.vms.get("dev")!.state = "stopped";
+  const both = ctx();
+  await exec("sync", {}, mac, both);
+  assertEquals(
+    [both.last().supervisor.label, both.last().supervisor.domain],
+    [LABEL, "user/501"],
+  );
+  await exec("stop", { confirm: true }, mac, ctx());
+  assertEquals(mac.jobs.size, 0);
   // With neither loaded, the new label is reported.
   const after = ctx();
   await exec("sync", {}, mac, after);

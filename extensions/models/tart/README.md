@@ -597,8 +597,10 @@ The old `~/Library/Application Support/com.ehazlett.tart` directory is left in
 place. An old autostart LaunchAgent that a login loads still logs there, so
 remove the directory only once nothing uses the old names: no
 `com.ehazlett.tart.*` plist is left in `~/Library/LaunchAgents` or in its
-`launchd/` directory, and `launchctl list | grep com.ehazlett.tart` prints
-nothing. A `restart` (or `start`) of each such VM gets it there.
+`launchd/` directory, and neither of the worker user's launchd domains has such
+a job: `launchctl print gui/$(id -u) | grep com.ehazlett.tart` and
+`launchctl print user/$(id -u) | grep com.ehazlett.tart` print nothing. A
+`restart` (or `start`) of each such VM gets it there.
 
 ## Commands run
 
