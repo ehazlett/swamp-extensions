@@ -121,7 +121,7 @@ Deno.test("setArgs changes only what differs", () => {
 
 Deno.test("parsePrint reads the job's own fields, not nested ones", () => {
   const text = [
-    "gui/501/com.ehazlett.tart.dev = {",
+    "gui/501/dev.ehazlett.tart.dev = {",
     "\tactive count = 1",
     "\tstate = running",
     "\tenvironment = {",

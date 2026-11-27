@@ -15,6 +15,7 @@ import {
   guestShell,
   guestUnit,
   idOf,
+  LEGACY_GUEST_LABEL,
   NO_HOME,
   parseConnect,
   sdQuote,
@@ -267,16 +268,17 @@ function guest(
       return ok(same ? "same\n" : "changed\n");
     }
     if (script.startsWith("# tart: worker scan")) {
-      const pats = os === "darwin"
-        ? [
-          new RegExp(
-            `^${
-              a[0]
-            }/Library/LaunchAgents/com\\.ehazlett\\.tart\\.guest-worker.*\\.plist$`,
-          ),
-          /^\/Library\/LaunchDaemons\/com\.ehazlett\.tart\.guest-worker.*\.plist$/,
-        ]
-        : [/^\/etc\/systemd\/system\/swamp-worker.*\.service$/];
+      // The patterns are the script's own `for f in` list, so the tests see
+      // exactly the files a real guest's shell would.
+      const list = /^for f in (.+); do$/m.exec(script)![1].split(" ");
+      const pats = list.map((g) =>
+        new RegExp(
+          `^${
+            g.replace('"$1"', a[0]).replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+              .replace(/\*/g, ".*")
+          }$`,
+        )
+      );
       let out = "";
       for (const [p, f] of [...files].sort(([x], [y]) => x.localeCompare(y))) {
         if (pats.some((r) => r.test(p))) out += `\n@@file ${p}\n${f.text}`;
@@ -466,8 +468,8 @@ const B = {
   token: TOKEN_B,
   swampVersion: VERSION,
 };
-const LA = "com.ehazlett.tart.guest-worker.vmac";
-const LB = "com.ehazlett.tart.guest-worker.swamp-extensions";
+const LA = "dev.ehazlett.tart.guest-worker.vmac";
+const LB = "dev.ehazlett.tart.guest-worker.swamp-extensions";
 
 // --- The default worker: today's behavior, unchanged -------------------------
 
@@ -1003,8 +1005,8 @@ Deno.test("disconnectWorkers removes every worker in one call and skips what it 
   await run("connectWorker", A, mac, c);
   await run("connectWorker", B, mac, c);
   const odd = [
-    "/Library/LaunchDaemons/com.ehazlett.tart.guest-worker.Bad.plist",
-    "/Library/LaunchDaemons/com.ehazlett.tart.guest-worker.rooty.plist",
+    "/Library/LaunchDaemons/dev.ehazlett.tart.guest-worker.Bad.plist",
+    "/Library/LaunchDaemons/dev.ehazlett.tart.guest-worker.rooty.plist",
   ];
   g.files.set(odd[0], { text: "<plist/>", owner: "root" });
   g.files.set(odd[1], {
@@ -1049,8 +1051,13 @@ Deno.test("scanned names are parsed back the way they were written", () => {
   assertEquals(idOf(LA), "vmac");
   assertEquals(idOf("swamp-worker.service"), "");
   assertEquals(idOf("swamp-worker-vmac.service"), "vmac");
+  assertEquals(idOf(LEGACY_GUEST_LABEL), "");
+  assertEquals(idOf(`${LEGACY_GUEST_LABEL}.vmac`), "vmac");
+  assertEquals(idOf("dev.ehazlett.tart.guest-worker.cache"), null);
+  assertEquals(idOf("dev.ehazlett.tart.guest-worker.A"), null);
   assertEquals(idOf("com.ehazlett.tart.guest-worker.cache"), null);
   assertEquals(idOf("com.ehazlett.tart.guest-worker.A"), null);
+  assertEquals(idOf("org.ehazlett.tart.guest-worker.a"), null);
   assertEquals(idOf("other.service"), null);
   const args = ["/b", "connect", 'w"$%\\x', "--label", "a=b=c"];
   assertEquals(sdUnquote(args.map(sdQuote).join(" ")), args);
@@ -1148,7 +1155,7 @@ Deno.test("a LaunchDaemon for the original worker is never this extension's, so 
   const g = guest(names);
   const mac = await runningVm(g);
   const c = ctx();
-  const odd = "/Library/LaunchDaemons/com.ehazlett.tart.guest-worker.plist";
+  const odd = "/Library/LaunchDaemons/dev.ehazlett.tart.guest-worker.plist";
   g.users.set("vmac", { uid: 601, home: "/Users/vmac", marked: true });
   g.files.set(odd, {
     text: "<key>UserName</key>\n\t<string>vmac</string>",
@@ -1323,4 +1330,178 @@ Deno.test("a worker whose user's home is gone still disconnects", async () => {
   assertEquals(g.svc(LA).running, false);
   assert(!g.files.has(`/Library/LaunchDaemons/${LA}.plist`));
   assertEquals(c.workers[1].changed, true);
+});
+
+// --- Workers an earlier version installed, under com.ehazlett.tart ----------
+
+const OLD_LA = `${LEGACY_GUEST_LABEL}.vmac`;
+
+/**
+ * Make a connected worker look as an earlier version left it: its plist under
+ * the old label (the new one kept too when `keepNew`), and its service
+ * running under the old label.
+ */
+function toOld(
+  g: ReturnType<typeof guest>,
+  label: string,
+  plist: string,
+  keepNew = false,
+) {
+  const old = label.replace(GUEST_LABEL, LEGACY_GUEST_LABEL);
+  const f = g.files.get(plist)!;
+  g.files.set(plist.replace(label, old), {
+    ...f,
+    text: f.text.replace(
+      `<string>${label}</string>`,
+      `<string>${old}</string>`,
+    ),
+  });
+  g.services.set(old, { ...g.svc(label) });
+  if (!keepNew) {
+    g.files.delete(plist);
+    g.services.delete(label);
+  }
+  return { old, plist: plist.replace(label, old) };
+}
+
+const AGENT_PLIST = `/Users/admin/Library/LaunchAgents/${GUEST_LABEL}.plist`;
+const DAEMON_A = `/Library/LaunchDaemons/${LA}.plist`;
+
+Deno.test("the macOS scan names both labels' plists in both directories", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  await run("listWorkers", {}, mac, ctx());
+  const scan = g.scripts.find((x) => x.startsWith("# tart: worker scan"))!;
+  const list = /^for f in (.+); do$/m.exec(scan)![1].split(" ");
+  for (const p of ["dev", "com"]) {
+    assert(
+      list.includes(
+        `"$1"/Library/LaunchAgents/${p}.ehazlett.tart.guest-worker*.plist`,
+      ),
+      p,
+    );
+    assert(
+      list.includes(
+        `/Library/LaunchDaemons/${p}.ehazlett.tart.guest-worker*.plist`,
+      ),
+      p,
+    );
+  }
+});
+
+Deno.test("old-label workers are listed as they are", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", CONNECT, mac, c);
+  await run("connectWorker", A, mac, c);
+  const d = toOld(g, GUEST_LABEL, AGENT_PLIST);
+  const a = toOld(g, LA, DAEMON_A);
+  await run("listWorkers", {}, mac, c);
+  const l = c.lists[0];
+  assertEquals(
+    l.workers.map((
+      w,
+    ) => [
+      w.id,
+      w.user,
+      w.service.name,
+      w.service.path,
+      w.running,
+      w.enrolledAs,
+    ]),
+    [
+      ["", "admin", d.old, d.plist, true, "build-01"],
+      ["vmac", "vmac", a.old, a.plist, true, "vmac-worker"],
+    ],
+  );
+  assertEquals(l.skipped, []);
+});
+
+Deno.test("disconnectWorker and disconnectWorkers remove old-label workers", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", CONNECT, mac, c);
+  await run("connectWorker", A, mac, c);
+  const d = toOld(g, GUEST_LABEL, AGENT_PLIST);
+  const a = toOld(g, LA, DAEMON_A);
+  await run("disconnectWorker", { confirm: true, id: "vmac" }, mac, c);
+  assert(!g.files.has(a.plist));
+  assertEquals(g.services.get(a.old)!.running, false);
+  assert(!g.files.has("/Users/vmac/.swamp-worker/vmac/token"));
+  assertEquals(c.workers.at(-1)!.changed, true);
+  await run("disconnectWorkers", { confirm: true }, mac, c);
+  assert(!g.files.has(d.plist));
+  assertEquals(g.services.get(d.old)!.running, false);
+  assert(!g.files.has("/Users/admin/.swamp-worker/token"));
+  assertEquals(c.lists.at(-1)!.removed, true);
+});
+
+Deno.test("connectWorker moves an old-label worker, keeping its token and cache", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  const p = workerPaths("/Users/vmac", "vmac", true);
+  g.files.set(`${p.cache}/blob`, { text: "cached", owner: "vmac" });
+  const a = toOld(g, LA, DAEMON_A);
+  await run("connectWorker", A, mac, c);
+  assert(!g.files.has(a.plist));
+  assertEquals(g.services.get(a.old)!.running, false);
+  assertStringIncludes(g.files.get(DAEMON_A)!.text, `<string>${LA}</string>`);
+  assertEquals(g.svc(LA).running, true);
+  assertEquals(g.files.get(p.token)?.text, TOKEN_A);
+  assertEquals(g.files.get(`${p.cache}/blob`)?.text, "cached");
+  const w = c.workers.at(-1)!;
+  assertEquals([w.service.name, w.changed, w.connected], [LA, true, true]);
+  // Done once: again, nothing changes.
+  await run("connectWorker", A, mac, c);
+  assertEquals(c.workers.at(-1)!.changed, false);
+});
+
+Deno.test("an old-label worker whose user changes is taken down in full", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  const a = toOld(g, LA, DAEMON_A);
+  await run("connectWorker", { ...A, user: "vmac2" }, mac, c);
+  assert(!g.files.has(a.plist));
+  assertEquals(g.services.get(a.old)!.running, false);
+  assert(!g.files.has("/Users/vmac/.swamp-worker/vmac/token"));
+  assertStringIncludes(g.files.get(DAEMON_A)!.text, "<string>vmac2</string>");
+  assertEquals(g.svc(LA).running, true);
+});
+
+Deno.test("an id with both an old and a new service is removed whole, and recorded as the new", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  await run("connectWorker", A, mac, c);
+  const a = toOld(g, LA, DAEMON_A, true);
+  await run("listWorkers", {}, mac, c);
+  assertEquals(
+    c.lists[0].workers.map((w) => w.service.name),
+    [OLD_LA, LA],
+  );
+  await run("disconnectWorker", { confirm: true, id: "vmac" }, mac, c);
+  assert(!g.files.has(a.plist) && !g.files.has(DAEMON_A));
+  assertEquals([g.services.get(a.old)!.running, g.svc(LA).running], [
+    false,
+    false,
+  ]);
+  assertEquals(c.workers.at(-1)!.service.name, LA);
+  // disconnectWorkers records the new one last too.
+  await run("connectWorker", A, mac, c);
+  toOld(g, LA, DAEMON_A, true);
+  const n = c.workers.length;
+  await run("disconnectWorkers", { confirm: true }, mac, c);
+  assertEquals(
+    c.workers.slice(n).map((
+      w,
+    ) => [c.instances[c.workers.indexOf(w)], w.service.name]),
+    [["worker-vmac", OLD_LA], ["worker-vmac", LA]],
+  );
+  assert(!g.files.has(a.plist) && !g.files.has(DAEMON_A));
 });

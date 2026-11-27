@@ -159,14 +159,13 @@ export function fakeMac(opts: FakeOptions = {}) {
   };
   let clock = Date.parse("2026-11-19T12:00:00Z");
 
+  /** The VM of a job's label, under this version's prefix or an earlier one's. */
   const labelVm = (label: string) =>
-    label.replace(/^com\.ehazlett\.tart\./, "");
-  const logOf = (vm: string) =>
-    `${HOME}/Library/Application Support/com.ehazlett.tart/logs/${vm}.log`;
+    label.replace(/^(?:dev|com)\.ehazlett\.tart\./, "");
 
   /** launchd starting a job: `tart run` brings its VM up, or fails. */
   const spawn = (label: string, job: Job) => {
-    if (label === "com.ehazlett.tart._probe") {
+    if (labelVm(label) === "_probe") {
       // tart list under launchd: done at once, unless macOS refuses it.
       if (opts.volumeDenied === "hangs") {
         Object.assign(job, { state: "running", pid: ++pid });
@@ -184,7 +183,9 @@ export function fakeMac(opts: FakeOptions = {}) {
       job.state = "spawn scheduled";
       job.pid = null;
       job.lastExit = "1";
-      files.set(logOf(labelVm(label)), `${opts.runFails ?? "no such VM"}\n`);
+      // Where the loaded plist sends the job's output.
+      const log = logIn(job.plist);
+      if (log) files.set(log, `${opts.runFails ?? "no such VM"}\n`);
       return;
     }
     job.state = "running";
@@ -192,11 +193,12 @@ export function fakeMac(opts: FakeOptions = {}) {
     if (!opts.runHangs) vm.state = "running";
   };
 
-  /** `tart run` ending cleanly: its job stays loaded, not running. */
+  /** `tart run` ending cleanly: its job, under whichever label, stays loaded, not running. */
   const exited = (vm: string) => {
-    const job = jobs.get(`com.ehazlett.tart.${vm}`);
-    if (job) {
-      Object.assign(job, { state: "not running", pid: null, lastExit: "0" });
+    for (const [l, job] of jobs) {
+      if (labelVm(l) === vm && job.pid !== null) {
+        Object.assign(job, { state: "not running", pid: null, lastExit: "0" });
+      }
     }
   };
 

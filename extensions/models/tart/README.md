@@ -9,7 +9,7 @@ arguments are the VM's specification.
   and applies cpu, memory, disk, and display. It does not start the VM.
 - `update` applies changed cpu, memory, disk, and display to a stopped VM.
 - `start` runs `tart run` under a launchd job of its own,
-  `com.ehazlett.tart.<vm>`, so the VM keeps running after the method returns,
+  `dev.ehazlett.tart.<vm>`, so the VM keeps running after the method returns,
   and waits for Tart to report it running.
 - `ip` waits for the running guest's address and records it.
 - `exec` runs one command or script in the guest; `bootstrap` runs a list of
@@ -153,7 +153,7 @@ offer both macOS and Linux workers. In the running guest it:
    `tart exec`'s standard input, never as arguments, and records keep only the
    token's name;
 3. runs `swamp worker connect` as a service: a LaunchAgent
-   (`com.ehazlett.tart.guest-worker`) in a macOS guest, a systemd unit
+   (`dev.ehazlett.tart.guest-worker`) in a macOS guest, a systemd unit
    (`swamp-worker.service`, as the agent's user, with `sudo`) in a Linux one. It
    starts again when the VM boots;
 4. waits for the worker to enroll, and records its name, labels, and service as
@@ -216,7 +216,7 @@ Each `id` has its own of everything, and changing one never touches another:
 
 | What    | The original worker (no `id`)          | Worker `<id>`                                                 |
 | ------- | -------------------------------------- | ------------------------------------------------------------- |
-| Service | `com.ehazlett.tart.guest-worker`       | `com.ehazlett.tart.guest-worker.<id>`                         |
+| Service | `dev.ehazlett.tart.guest-worker`       | `dev.ehazlett.tart.guest-worker.<id>`                         |
 |         | `swamp-worker.service`                 | `swamp-worker-<id>.service`                                   |
 | Files   | `~/.swamp-worker/{token,…,worker.log}` | `~/.swamp-worker/<id>/…`, in its user's home                  |
 | Record  | `worker`                               | `worker-<id>` (both `ehazlett.tart.worker/v1`, with `id`)     |
@@ -554,7 +554,7 @@ access.
 
 Each VM's job runs `tart run <vm> --no-graphics` (plus `--suspendable` when set)
 with its output in
-`~/Library/Application Support/com.ehazlett.tart/logs/<vm>.log`. launchd
+`~/Library/Application Support/dev.ehazlett.tart/logs/<vm>.log`. launchd
 restarts `tart run` if it fails, but not after it exits cleanly: a guest that
 shuts itself down, a `stop`, and a `suspend` all leave the VM down.
 
@@ -570,8 +570,35 @@ forced off with `tart stop`, which stops the VM at once, like pulling its plug.
 The job's property list is written by `start` and removed by `stop`, except for
 an `autostart` VM, whose job stays in `~/Library/LaunchAgents` so it starts
 again at the next login. Others live in
-`~/Library/Application Support/com.ehazlett.tart/launchd/`, which launchd never
+`~/Library/Application Support/dev.ehazlett.tart/launchd/`, which launchd never
 loads on its own.
+
+### Upgrading from `com.ehazlett.tart`
+
+Earlier versions named everything `com.ehazlett.tart`: each VM's job
+(`com.ehazlett.tart.<vm>`, with its plist in `~/Library/LaunchAgents` or in
+`~/Library/Application Support/com.ehazlett.tart/launchd/`), its log in
+`~/Library/Application Support/com.ehazlett.tart/logs/`, and the guest workers'
+services (`com.ehazlett.tart.guest-worker[.<id>]`) in macOS guests. Nothing
+needs doing by hand:
+
+- Every VM method finds a job under either label, in either launchd domain, and
+  acts on the one that runs the VM. `stop` and `suspend` stop it and keep an
+  autostart VM's LaunchAgent under whichever name it has; `delete` removes its
+  job, plists and log under both names.
+- A VM moves to the new names when a method next launches it: `restart` for a
+  running VM, `start` for a stopped or suspended one. `start` leaves a VM that
+  is already running as it is.
+- `listWorkers`, `disconnectWorker` and `disconnectWorkers` see and remove a
+  guest worker under either label. `connectWorker` for that `id` moves it to the
+  new label, keeping its tokens and cache.
+
+The old `~/Library/Application Support/com.ehazlett.tart` directory is left in
+place. An old autostart LaunchAgent that a login loads still logs there, so
+remove the directory only once nothing uses the old names: no
+`com.ehazlett.tart.*` plist is left in `~/Library/LaunchAgents` or in its
+`launchd/` directory, and `launchctl list | grep com.ehazlett.tart` prints
+nothing. A `restart` (or `start`) of each such VM gets it there.
 
 ## Commands run
 
