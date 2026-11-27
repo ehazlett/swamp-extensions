@@ -9,7 +9,7 @@ accept:
     line: 209
   - rule: secret-unsafe-docs
     file: README.md
-    line: 317
+    line: 321
   - rule: secret-unsafe-docs
     file: README.md
-    line: 468
+    line: 472

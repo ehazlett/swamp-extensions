@@ -650,7 +650,10 @@ read by every user lookup:
   there, never on a lookup error. Known limit: a run cut off between a
   `groupdel` and the rewrite, or a name an earlier version left listed, stays
   listed with no group until the guest's next create or removal; a group made
-  under that name in between would count as this extension's.
+  under that name in between would count as this extension's. A user created by
+  a version from before the list (before 2026-11-22) has its group unlisted, so
+  a full removal leaves that group if `userdel` keeps it, and the name is then
+  refused until a person removes the group.
 
 ## Testing
 

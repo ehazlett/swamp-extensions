@@ -124,11 +124,12 @@ export const GROUPS_FILE = "/var/lib/swamp-tart-worker-groups";
  * never taken for this extension's. No name is singled out: a group of ours
  * left by a failed `useradd` or `groupdel` stays listed. A name goes only when
  * `getent group` says it is not there (exit 2), never on a lookup error (a
- * directory service that is down). A missing list is an empty one, and a
- * failed rewrite fails the script.
+ * directory service that is down). A missing list is an empty one, a last
+ * line without its newline is still read, and a failed rewrite fails the
+ * script.
  */
 const REWRITE_GROUPS =
-  `{ while read -r n; do [ -n "$n" ] || continue; getent group "$n" >/dev/null; [ $? -eq 2 ] || echo "$n"; done 2>/dev/null < "$l"; true; } | sudo -n tee "$l.new" >/dev/null && sudo -n mv "$l.new" "$l" || exit 3`;
+  `{ while read -r n || [ -n "$n" ]; do [ -n "$n" ] || continue; getent group "$n" >/dev/null; [ $? -eq 2 ] || echo "$n"; done 2>/dev/null < "$l"; true; } | sudo -n tee "$l.new" >/dev/null && sudo -n mv "$l.new" "$l" || exit 3`;
 
 /** Whether a worker runs in a Tart guest or on the Mac itself. */
 export type WorkerKind = "guest" | "host";

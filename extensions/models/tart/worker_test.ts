@@ -114,7 +114,8 @@ function guest(
   };
   // The list rewrite as the scripts write it: every listed name whose group
   // is still there stays, and nothing else.
-  const REWRITE = '[ $? -eq 2 ] || echo "$n"; done 2>/dev/null < "$l"';
+  const REWRITE =
+    'while read -r n || [ -n "$n" ]; do [ -n "$n" ] || continue; getent group "$n" >/dev/null; [ $? -eq 2 ] || echo "$n"; done 2>/dev/null < "$l"';
   const rewrites = (script: string) => script.split(REWRITE).length - 1;
   const rewrite = () => {
     for (const n of [...listed]) if (!groups.has(n)) listed.delete(n);
@@ -240,7 +241,10 @@ function guest(
         if (st.failUseradd) {
           // useradd rolls back: a group it made is gone, one it was given stays.
           st.failUseradd = false;
-          if (rewrites(script) >= 2) rewrite();
+          // The rewrite in the failure branch, before its exit.
+          const branch =
+            /then\n\s*#[^\n]*\n\s*\{ while read[^\n]*\n\s*exit 3\nfi/;
+          if (branch.test(script)) rewrite();
           return no(3, "useradd: cannot lock /etc/passwd");
         }
       }
