@@ -306,6 +306,57 @@ if [ -f "$1/$2" ]; then echo ours; elif [ -e "$1" ] || [ -L "$1" ]; then echo un
   return v as HostDir;
 }
 
+/**
+ * Remove plists, exiting 3 at the first one `rm` cannot remove; prints 0
+ * when any was there, else 1.
+ */
+export const REMOVE_PLISTS_SCRIPT =
+  'gone=1; for f in "$@"; do [ -e "$f" ] && gone=0; rm -f "$f" || exit 3; done; echo $gone';
+
+/**
+ * Remove a host worker's plists from other domains' places; whether any was
+ * there. Throws when one cannot be removed, so no second copy is left for a
+ * login to load.
+ */
+export async function removeStalePlists(
+  sh: Sh,
+  paths: string[],
+): Promise<boolean> {
+  if (paths.length === 0) return false;
+  const r = await sh(REMOVE_PLISTS_SCRIPT, paths);
+  if (r.code !== 0) throw fail(`removing ${paths.join(", ")}`, r, sh.where);
+  return r.stdout.trim() === "0";
+}
+
+/**
+ * Exit 3 when `$1` is not an executable file; exit 4 when its `--version`
+ * fails; else print what `--version` printed.
+ */
+export const PROBE_SWAMP_SCRIPT =
+  '[ -f "$1" ] && [ -x "$1" ] || exit 3; "$1" --version 2>&1 || exit 4';
+
+/** What `probeSwamp` found at a swamp's path. */
+export type SwampProbe =
+  | "missing"
+  | { version: string | null; failed: string | null };
+
+/**
+ * Whether a swamp is at `bin`, and its release. A swamp whose `--version`
+ * fails is there, of unknown release: `failed` holds what it printed.
+ */
+export async function probeSwamp(sh: Sh, bin: string): Promise<SwampProbe> {
+  const r = await sh(PROBE_SWAMP_SCRIPT, [bin]);
+  if (r.code === 3) return "missing";
+  if (r.code === 4) {
+    return {
+      version: null,
+      failed: (r.stdout.trim() || r.stderr.trim()).slice(-500) || "(no output)",
+    };
+  }
+  if (r.code !== 0) throw fail(`looking at ${bin}`, r, sh.where);
+  return { version: parseVersion(r.stdout), failed: null };
+}
+
 /** The text of a host worker's marker file. */
 export const hostMark = (id: string) => `@ehazlett/tart host worker ${id}\n`;
 
@@ -918,6 +969,8 @@ export async function serviceRunning(
 /**
  * Start a worker's service, or restart it when its files changed. Its log is
  * emptied first, by the worker's own user (`ush`), so the user owns it.
+ * Whether it started the service: false when it was running already and
+ * nothing changed.
  */
 export async function startService(
   sh: Sh,
@@ -925,7 +978,7 @@ export async function startService(
   os: "darwin" | "linux",
   t: WorkerTarget,
   restart: boolean,
-): Promise<void> {
+): Promise<boolean> {
   const p = targetPaths(t);
   if (os === "linux") {
     const r = await sh(
@@ -934,7 +987,7 @@ export async function startService(
     );
     if (r.code !== 0) throw fail("enabling the worker's service", r);
   }
-  if (!restart && await serviceRunning(sh, os, t)) return;
+  if (!restart && await serviceRunning(sh, os, t)) return false;
   const e = await ush('mkdir -p "$(dirname "$1")" && : > "$1"', [p.log]);
   if (e.code !== 0) throw fail("emptying the worker's log", e, ush.where);
   if (t.domain !== undefined) {
@@ -947,7 +1000,7 @@ i=0; until launchctl bootstrap "$3" "$4"; do i=$((i + 1)); [ "$i" -ge 5 ] && exi
       [p.label, String(t.user.uid), t.domain, p.plist],
     );
     if (b.code !== 0) throw fail("starting the worker's service", b, sh.where);
-    return;
+    return true;
   }
   const r = os === "linux"
     ? await sh('sudo -n systemctl restart "$1"', [p.unitName])
@@ -961,6 +1014,7 @@ i=0; until launchctl bootstrap "$3" "$4"; do i=$((i + 1)); [ "$i" -ge 5 ] && exi
       [p.label, String(t.user.uid), p.plist],
     );
   if (r.code !== 0) throw fail("starting the worker's service", r);
+  return true;
 }
 
 /** Stop a worker's service, leaving it installed, so it stops retrying. */

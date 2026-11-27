@@ -6,6 +6,7 @@
  */
 import { type CommandResult, CommandTimeout } from "../../_lib/command.ts";
 import type { TartHost } from "./host.ts";
+import { PROBE_SWAMP_SCRIPT, REMOVE_PLISTS_SCRIPT } from "./worker.ts";
 
 const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
 const fail = (code: number, stderr: string): CommandResult => ({
@@ -76,8 +77,13 @@ export type FakeOptions = {
    * enrolls as `<id>-worker`.
    */
   hostWorkerLog?: (id: string) => string;
-  /** `swamp --version` on the Mac; null when no swamp is installed. */
-  swampVersion?: string | null;
+  /**
+   * `swamp --version` on the Mac; null when no swamp is installed, `fails`
+   * when it is there but `--version` exits non-zero.
+   */
+  swampVersion?: string | null | "fails";
+  /** Paths on the Mac that `rm -f` cannot remove. */
+  rmFails?: string[];
 };
 
 /** The swamp release the fake Mac has. */
@@ -416,11 +422,14 @@ export function fakeMac(opts: FakeOptions = {}) {
     if (script.startsWith('printf "%s')) {
       return ok(`${HOME}\n${UID}\n${USER}\n`);
     }
-    if (script.startsWith('[ -x "$1" ] && "$1" --version')) {
+    if (script === PROBE_SWAMP_SCRIPT) {
       const v = opts.swampVersion === undefined
         ? `swamp ${SWAMP_VERSION}`
         : opts.swampVersion;
-      return a[0] === SWAMP_BIN && v !== null ? ok(`${v}\n`) : fail(1, "");
+      if (a[0] !== SWAMP_BIN || v === null) return fail(3, "");
+      return v === "fails"
+        ? { code: 4, stdout: "dyld: Library not loaded\n", stderr: "" }
+        : ok(`${v}\n`);
     }
     if (script.startsWith("# tart: host worker probe")) {
       const [d, m] = a;
@@ -465,9 +474,15 @@ export function fakeMac(opts: FakeOptions = {}) {
       modes.set(a[0], 0o600);
       return ok(same ? "same\n" : "changed\n");
     }
-    if (script.startsWith('gone=1; for f in "$@"')) {
+    if (script === REMOVE_PLISTS_SCRIPT) {
       let was = false;
-      for (const p of a) was = files.delete(p) || was;
+      for (const p of a) {
+        if (files.has(p)) was = true;
+        if (opts.rmFails?.includes(p)) {
+          return fail(3, `rm: ${p}: Operation not permitted`);
+        }
+        files.delete(p);
+      }
       return ok(was ? "0\n" : "1\n");
     }
     if (script.startsWith('launchctl print "$2/$1"')) {
@@ -513,7 +528,13 @@ export function fakeMac(opts: FakeOptions = {}) {
       for (const x of [`gui/${uid}`, `user/${uid}`]) {
         was = agents.delete(`${x}/${label}`) || was;
       }
-      for (const p of plists) was = files.delete(p) || was;
+      for (const p of plists) {
+        if (files.has(p)) was = true;
+        if (opts.rmFails?.includes(p)) {
+          return fail(3, `rm: ${p}: Operation not permitted`);
+        }
+        files.delete(p);
+      }
       return ok(was ? "0\n" : "1\n");
     }
     if (

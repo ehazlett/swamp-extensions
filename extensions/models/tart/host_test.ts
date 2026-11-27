@@ -15,7 +15,9 @@ import {
   HOST_SCRIPT_PATH,
   hostShell,
   probeHostDir,
+  probeSwamp,
   removeHostDir,
+  removeStalePlists,
 } from "./_lib/worker.ts";
 import {
   type GlobalArgs,
@@ -252,10 +254,12 @@ function wctx(args: Record<string, unknown> = {}) {
   const records: HostWorkerRecord[] = [];
   const instances: string[] = [];
   const info: string[] = [];
+  const warnings: string[] = [];
   return {
     records,
     instances,
     info,
+    warnings,
     last: () => records.at(-1)!,
     context: {
       globalArgs: model.globalArguments.parse({
@@ -265,7 +269,10 @@ function wctx(args: Record<string, unknown> = {}) {
       definition: { name: "mac-mini" },
       logger: {
         info: (m: string) => void info.push(m),
-        warning() {},
+        warning: (m: string, p: Record<string, unknown> = {}) =>
+          void warnings.push(
+            m.replace(/\{(\w+)\}/g, (_, k) => String(p[k] ?? "")),
+          ),
       },
       writeResource: (s: string, n: string, d: Record<string, unknown>) => {
         assertEquals(s, "worker");
@@ -277,19 +284,36 @@ function wctx(args: Record<string, unknown> = {}) {
   };
 }
 
-function wrun(
+/**
+ * Run a worker method on the fake Mac, then check that no token reached a
+ * command line, whether the method succeeded or not. The method's own error
+ * wins over the check's.
+ */
+async function wrun(
   m: "connectWorker" | "disconnectWorker",
   a: Record<string, unknown>,
   mac: ReturnType<typeof fakeMac>,
   c: ReturnType<typeof wctx>,
 ) {
-  return (model.methods[m].execute as (
-    a: unknown,
-    c: unknown,
-  ) => Promise<unknown>)(
-    { ...model.methods[m].arguments.parse(a), _host: mac.host },
-    c.context,
-  );
+  let result: unknown;
+  try {
+    result = await (model.methods[m].execute as (
+      a: unknown,
+      c: unknown,
+    ) => Promise<unknown>)(
+      { ...model.methods[m].arguments.parse(a), _host: mac.host },
+      c.context,
+    );
+  } catch (e) {
+    try {
+      noSecretsInArgv(mac);
+    } catch (leak) {
+      throw new AggregateError([e, leak], `${(e as Error).message}`);
+    }
+    throw e;
+  }
+  noSecretsInArgv(mac);
+  return result;
 }
 
 const connect = (extra: Record<string, unknown> = {}) => ({
@@ -375,7 +399,6 @@ Deno.test("host connectWorker from nothing: files, plist, labels, enrollment", a
   assertEquals(r.service.name, label("sylo"));
   assertEquals(r.changed, true);
   assert(!JSON.stringify(r).includes("s3cr3t"));
-  noSecretsInArgv(mac);
   fixedPath(mac);
 });
 
@@ -390,7 +413,6 @@ Deno.test("host connectWorker re-run with the same inputs changes nothing", asyn
     !mac.files.get(`${LA}/${label("sylo")}.plist`)!.includes("--concurrency"),
   );
   assertEquals(c.last().path, GUEST_PATH);
-  noSecretsInArgv(mac);
 });
 
 Deno.test("host connectWorker: a new token restarts only this id", async () => {
@@ -430,7 +452,6 @@ Deno.test("host connectWorker: a new token restarts only this id", async () => {
   );
   assertEquals(mac.starts.get(label("sylo")), 5);
   assertEquals(mac.starts.get(label("other")), 1);
-  noSecretsInArgv(mac);
 });
 
 Deno.test("host connectWorker with and without a server token", async () => {
@@ -445,7 +466,6 @@ Deno.test("host connectWorker with and without a server token", async () => {
   await wrun("connectWorker", connect(), mac, c);
   assert(!plist().includes("--server-token-file"));
   assertEquals(mac.starts.get(label("sylo")), 2);
-  noSecretsInArgv(mac);
 });
 
 Deno.test("host connectWorker honours launchdDomain user/<uid> and moves between domains", async () => {
@@ -570,6 +590,46 @@ Deno.test("host connectWorker refuses a missing swamp, and records an unreadable
   const c = wctx();
   await wrun("connectWorker", connect(), dev, c);
   assertEquals(c.last().swampVersion, null);
+  assertEquals(c.warnings, []);
+  // There, but its --version fails: connected, of unknown release.
+  const broken = fakeMac({ swampVersion: "fails" });
+  const b = wctx();
+  await wrun("connectWorker", connect(), broken, b);
+  assertEquals(b.last().connected, true);
+  assertEquals(b.last().swampVersion, null);
+  assertEquals(b.last().swampPath, SWAMP_BIN);
+  assert(
+    b.warnings.some((w) =>
+      w.includes(`${SWAMP_BIN} --version failed`) &&
+      w.includes("Library not loaded")
+    ),
+    b.warnings.join("\n"),
+  );
+});
+
+Deno.test("host connectWorker stops before writing when a stale plist cannot be removed", async () => {
+  // Last run in user/; now auto takes gui/, and the old plist will not go.
+  const inDir = `${wdir("sylo")}/${label("sylo")}.plist`;
+  const inLa = `${LA}/${label("sylo")}.plist`;
+  const mac = fakeMac({ rmFails: [inDir] });
+  await wrun(
+    "connectWorker",
+    connect(),
+    mac,
+    wctx({ launchdDomain: `user/${UID}` }),
+  );
+  assert(mac.files.has(inDir));
+  const before = mac.starts.get(label("sylo"));
+  const c = wctx();
+  const e = await assertRejects(
+    () => wrun("connectWorker", connect({ token: WTOKEN2 }), mac, c),
+    Error,
+    `removing ${inDir}`,
+  );
+  assert(e.message.includes("on the Mac"), e.message);
+  assert(!mac.files.has(inLa), "a login would load the new token");
+  assertEquals(mac.starts.get(label("sylo")), before);
+  assertEquals(c.records.length, 0);
 });
 
 Deno.test("host connectWorker stops a worker that does not enroll, naming why", async () => {
@@ -583,8 +643,35 @@ Deno.test("host connectWorker stops a worker that does not enroll, naming why", 
   );
   assert(!e.message.includes("guest"));
   assert(e.message.includes(SWAMP_VERSION));
-  assert(!mac.agents.has(`gui/${UID}/${label("sylo")}`));
-  noSecretsInArgv(mac);
+  // Stopped in both domains, and no plist left for a login to load.
+  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("sylo"))));
+  assert(!mac.files.has(`${LA}/${label("sylo")}.plist`));
+  assert(!mac.files.has(`${wdir("sylo")}/${label("sylo")}.plist`));
+  // The directory stays; a good token enrolls it again.
+  assert(mac.files.has(`${wdir("sylo")}/.tart-host-worker`));
+  const good = fakeMac();
+  for (const [k, v] of mac.files) good.files.set(k, v);
+  for (const d of mac.dirs) good.dirs.add(d);
+  const c = wctx();
+  await wrun("connectWorker", connect({ token: WTOKEN2 }), good, c);
+  assertEquals(c.last().connected, true);
+  assert(good.files.has(`${LA}/${label("sylo")}.plist`));
+  assert(good.agents.has(`gui/${UID}/${label("sylo")}`));
+});
+
+Deno.test("host connectWorker keeps the LaunchAgent of a worker it did not restart", async () => {
+  const mac = fakeMac();
+  await wrun("connectWorker", connect(), mac, wctx());
+  // Running and unchanged, its enrollment long scrolled out of the log.
+  mac.files.set(`${wdir("sylo")}/worker.log`, "Polling...\n".repeat(500));
+  await assertRejects(
+    () =>
+      wrun("connectWorker", connect({ enrollTimeoutSeconds: 5 }), mac, wctx()),
+    Error,
+    "did not enroll",
+  );
+  assertEquals(mac.starts.get(label("sylo")), 1);
+  assert(mac.files.has(`${LA}/${label("sylo")}.plist`));
 });
 
 Deno.test("host connectWorker refuses another Mac", async () => {
@@ -626,7 +713,6 @@ Deno.test("host disconnectWorker needs confirm, and removes only its id", async 
   // Again: nothing to do.
   await wrun("disconnectWorker", { id: "sylo", confirm: true }, mac, d);
   assertEquals(d.last().changed, false);
-  noSecretsInArgv(mac);
 });
 
 Deno.test("the host label is outside every VM job label", () => {
@@ -678,6 +764,52 @@ Deno.test("host worker directory scripts work in a real shell", async () => {
     );
     await assertRejects(() => removeHostDir(sh, other), Error, "left alone");
     assertEquals(await Deno.readTextFile(`${other}/token`), "keep");
+
+    // Stale plists: removed, then gone; one rm cannot remove stops it.
+    const plist = `${home}/Library/LaunchAgents/x.plist`;
+    await Deno.mkdir(`${home}/Library/LaunchAgents`, { recursive: true });
+    await Deno.writeTextFile(plist, "<plist/>");
+    const absent = `${home}/none.plist`;
+    assertEquals(await removeStalePlists(sh, [absent, plist]), true);
+    await assertRejects(() => Deno.stat(plist));
+    assertEquals(await removeStalePlists(sh, [absent, plist]), false);
+    const stuck = `${home}/stuck.plist`;
+    await Deno.mkdir(stuck);
+    await Deno.writeTextFile(`${stuck}/x`, "x");
+    await Deno.writeTextFile(plist, "<plist/>");
+    await assertRejects(
+      () => removeStalePlists(sh, [stuck, plist]),
+      Error,
+      `removing ${stuck}`,
+    );
+    assert((await Deno.stat(plist)).isFile, "stops at the first failure");
+
+    // A swamp: present, missing, a directory, or a --version that fails.
+    const bin = (name: string, body: string) => {
+      const f = `${home}/${name}`;
+      Deno.writeTextFileSync(f, `#!/bin/sh\n${body}\n`);
+      Deno.chmodSync(f, 0o755);
+      return f;
+    };
+    const good = bin("swamp", `echo "swamp ${SWAMP_VERSION}"`);
+    // The good one first, so a home that cannot run scripts fails here.
+    assertEquals(await probeSwamp(sh, good), {
+      version: SWAMP_VERSION,
+      failed: null,
+    });
+    assertEquals(await probeSwamp(sh, `${home}/nothing`), "missing");
+    assertEquals(await probeSwamp(sh, `${home}/Library`), "missing");
+    const notExec = `${home}/plain`;
+    await Deno.writeTextFile(notExec, "x");
+    assertEquals(await probeSwamp(sh, notExec), "missing");
+    assertEquals(
+      await probeSwamp(sh, bin("broken", "echo 'dyld: nope' >&2; exit 1")),
+      { version: null, failed: "dyld: nope" },
+    );
+    assertEquals(
+      await probeSwamp(sh, bin("three", "echo three; exit 3")),
+      { version: null, failed: "three" },
+    );
   } finally {
     await Deno.remove(home, { recursive: true });
   }

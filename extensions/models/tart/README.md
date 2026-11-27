@@ -370,9 +370,13 @@ directory away before deleting it, so a run cut off part way never leaves the id
 unusable.
 
 Re-running with the same inputs changes nothing; a new token, label, concurrency
-or path rewrites the files and plist and restarts only this worker. Tokens are
-written from standard input and never appear in a command line or a log. To
-detach it:
+or path rewrites the files and plist and restarts only this worker. A worker the
+run started that does not enroll (a refused token, or no enrollment within
+`enrollTimeoutSeconds`) is stopped and its LaunchAgent removed, so no login
+starts it again with that token; its directory stays, and `attach-host-worker`
+with a good token brings it back. A swamp at `swampPath` whose `--version` fails
+is still used, its release recorded as `null` with a warning. Tokens are written
+from standard input and never appear in a command line or a log. To detach it:
 
 ```sh
 swamp workflow run @ehazlett/tart/detach-host-worker \

@@ -35,10 +35,11 @@ import {
   hostShell,
   LabelKey,
   LabelValue,
-  parseVersion,
   probeHostDir,
+  probeSwamp,
   removeHostDir,
   removeService,
+  removeStalePlists,
   type Sh,
   startService,
   stopService,
@@ -552,13 +553,19 @@ async function connectWorker(
   const g = ctx.globalArgs;
   const { sh, user, domain, t, p } = await hostTarget(ctx, host, a.id);
   const bin = a.swampPath ?? p.bin;
-  const have = await sh('[ -x "$1" ] && "$1" --version', [bin]);
-  if (have.code !== 0) {
+  const have = await probeSwamp(sh, bin);
+  if (have === "missing") {
     throw new Error(
       `swamp is not at ${bin} on the Mac; install it there, or set swampPath to the swamp the Mac's worker runs`,
     );
   }
-  const version = parseVersion(have.stdout);
+  if (have.failed !== null) {
+    ctx.logger.warning(
+      "{bin} --version failed on the Mac; its release is recorded as unknown: {output}",
+      { bin, output: have.failed },
+    );
+  }
+  const version = have.version;
   await refuseForeign(sh, p.dir);
   let changed = await claimHostDir(sh, p.dir, a.id);
   const labels = hostWorkerLabels(g.worker, a.id, a.labels);
@@ -574,24 +581,15 @@ async function connectWorker(
     changed = await writePrivate(sh, p.serverToken, a.serverToken) ||
       changed;
   }
+  // The plist from a run in the other domain goes first, so neither domain
+  // loads a second copy, and a failed removal leaves no new plist behind.
+  changed = await removeStalePlists(
+    sh,
+    p.plists.filter((x) => x !== p.plist),
+  ) || changed;
   changed = await writePrivate(sh, p.plist, hostPlist(user, spec, t, bin)) ||
     changed;
-  // The plist from a run in the other domain goes, so neither domain loads
-  // a second copy.
-  const stale = p.plists.filter((x) => x !== p.plist);
-  const old = await sh(
-    'gone=1; for f in "$@"; do [ -e "$f" ] && gone=0; rm -f "$f"; done; echo $gone',
-    stale,
-  );
-  if (old.code !== 0) {
-    throw new Error(
-      `removing ${
-        stale.join(", ")
-      } on the Mac exited ${old.code}: ${old.stderr.trim()}`,
-    );
-  }
-  changed = old.stdout.trim() === "0" || changed;
-  await startService(sh, sh, "darwin", t, changed);
+  const started = await startService(sh, sh, "darwin", t, changed);
   let name: string;
   try {
     name = await waitForEnrollment(
@@ -601,13 +599,24 @@ async function connectWorker(
       a.enrollTimeoutSeconds * 1000,
     );
   } catch (e) {
-    // A refused token stays refused: stop the job rather than leave it
-    // retrying. connectWorker with a good token starts it again.
-    await stopService(sh, "darwin", t);
+    // A worker this run started that did not enroll (a refused token, or no
+    // enrollment in time) is stopped, and its plist removed, so no login
+    // starts it again; its directory and tokens stay. connectWorker that
+    // enrolls writes the plist again. One that was running already is only
+    // stopped: its log may simply have scrolled past its enrollment.
+    let also = "";
+    try {
+      if (started) await removeService(sh, "darwin", t);
+      else await stopService(sh, "darwin", t);
+    } catch (r) {
+      also = `\n(and ${started ? "removing" : "stopping"} it failed: ${
+        (r as Error).message
+      })`;
+    }
     throw new Error(
       `${(e as Error).message}\n(swamp ${
         version ?? "of unknown version"
-      } at ${bin})`,
+      } at ${bin})${also}`,
     );
   }
   ctx.logger.info(
@@ -690,7 +699,7 @@ async function disconnectWorker(
 /** The `@ehazlett/tart/host` behavior. */
 export const model = {
   type: "@ehazlett/tart/host",
-  version: "2026.11.27.2",
+  version: "2026.11.27.3",
   globalArguments: GlobalArgsSchema,
   resources: {
     host: {

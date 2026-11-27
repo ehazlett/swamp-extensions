@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/tart"
-version: "2026.11.27.2"
+version: "2026.11.27.3"
 license: AGPL-3.0-only
 description: >-
   Tart VMs on an Apple silicon Mac run as a swamp worker: clone macOS or Linux
