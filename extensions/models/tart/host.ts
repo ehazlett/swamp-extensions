@@ -2,6 +2,8 @@
  * `@ehazlett/tart/host` — the Mac a swamp worker runs Tart VMs on: whether
  * Tart is installed and can reach its data directory, how much room is left,
  * and what its VMs take. `install` installs or upgrades Tart with Homebrew.
+ * `connectWorker` runs a project's own swamp worker on the Mac itself, beside
+ * the Mac's worker, as the same user.
  *
  * @module
  */
@@ -19,9 +21,34 @@ import { macFacts, volumeOf } from "./_lib/mac.ts";
 import { readImages } from "./_lib/oci.ts";
 import { logPath, stateDir } from "./_lib/paths.ts";
 import { Tart } from "./_lib/tart.ts";
+import {
+  claimHostDir,
+  GUEST_PATH,
+  guestUser,
+  hostPlist,
+  hostShell,
+  LabelKey,
+  LabelValue,
+  parseVersion,
+  probeHostDir,
+  removeHostDir,
+  removeService,
+  type Sh,
+  startService,
+  stopService,
+  targetPaths,
+  Token,
+  waitForEnrollment,
+  WorkerId,
+  type WorkerTarget,
+  WorkerUrl,
+  writePrivate,
+} from "./_lib/worker.ts";
 
 /** Schema identifier of a host record. */
 export const HOST_SCHEMA = "ehazlett.tart.host/v1" as const;
+/** Schema identifier of a project's worker on the Mac. */
+export const HOST_WORKER_SCHEMA = "ehazlett.tart.host-worker/v1" as const;
 
 /** The Homebrew formula Tart comes from. */
 export const FORMULA = "openai/tools/tart";
@@ -101,6 +128,43 @@ export const HostSchema = z.object({
 
 /** One host record. */
 export type HostRecord = z.infer<typeof HostSchema>;
+
+/** A project's swamp worker on the Mac itself. */
+export const HostWorkerSchema = z.object({
+  schema: z.literal(HOST_WORKER_SCHEMA),
+  id: z.string(),
+  hostname: z.string(),
+  worker: z.string().nullable().describe("The Mac's own worker name"),
+  connected: z.boolean().describe("Whether its job is set up and enrolled"),
+  name: z.string().nullable().describe("The worker name it enrolled as"),
+  tokenName: z.string().nullable().describe(
+    "The enrollment token's name; never its secret",
+  ),
+  url: z.string().nullable(),
+  labels: z.record(z.string(), z.string()),
+  concurrency: z.string().nullable().describe("null: swamp's default of 1"),
+  path: z.string().nullable().describe("The PATH its jobs get"),
+  user: z.string().describe("The Mac user it runs as: the Mac worker's"),
+  domain: z.string().nullable().describe("The launchd domain it runs in"),
+  swampPath: z.string().nullable(),
+  swampVersion: z.string().nullable().describe(
+    "The swamp release it runs, when its --version could be read",
+  ),
+  service: z.object({
+    kind: z.literal("launchd"),
+    name: z.string(),
+    path: z.string(),
+  }),
+  dir: z.string().describe("Its tokens, cache and log"),
+  changed: z.boolean(),
+  at: z.string().datetime(),
+});
+
+/** One host worker record. */
+export type HostWorkerRecord = z.infer<typeof HostWorkerSchema>;
+
+/** The record instance of host worker `id`. */
+export const hostWorkerInstance = (id: string) => `worker-${id}`;
 
 type Logger = {
   info(msg: string, props?: Record<string, unknown>): void;
@@ -379,16 +443,256 @@ async function install(ctx: Context, host: TartHost, a: InstallArgsT) {
   return await inspect(ctx, host, "install", changed, false);
 }
 
+/** A host worker's id: required, since the Mac's own worker has none. */
+const HostWorkerId = WorkerId.refine((id) => id !== "", {
+  message: "an id is required: each project's worker on the Mac has its own",
+}).describe("The worker's id on the Mac, such as the project's name");
+
+const ConnectWorkerArgs = z.object({
+  id: HostWorkerId,
+  url: WorkerUrl.describe(
+    "Where the worker connects: the project serve's worker address, or a proxy's in front of it",
+  ),
+  token: Token.meta({ sensitive: true }).describe(
+    "Enrollment token; the worker is named after it",
+  ),
+  serverToken: Token.optional().meta({ sensitive: true }).describe(
+    "Server access token, when the serve or its proxy asks for one",
+  ),
+  labels: z.record(LabelKey, LabelValue).default({}).describe(
+    "Labels on top of tart=host-worker, os, tart-host, and tart-host-worker",
+  ),
+  concurrency: unset(
+    z.string().regex(/^([1-9][0-9]{0,3}|auto)$/, "a positive integer or auto"),
+  ).describe("Dispatch slots (swamp worker connect --concurrency); unset, 1"),
+  path: unset(
+    z.string().regex(
+      /^\/[^:\0\s]*(:\/[^:\0\s]*)*$/,
+      "absolute directories separated by :",
+    ),
+  ).describe(`The PATH the worker's jobs get; unset, ${GUEST_PATH}`),
+  swampPath: unset(AbsPath).describe(
+    "The swamp the worker runs; unset, ~/.local/bin/swamp",
+  ),
+  enrollTimeoutSeconds: z.number().int().min(5).max(600).default(90),
+});
+type ConnectWorkerArgsT = z.infer<typeof ConnectWorkerArgs> & Seam;
+
+const DisconnectWorkerArgs = z.object({
+  confirm: z.boolean().default(false).describe(
+    "Must be true: this stops the worker",
+  ),
+  id: HostWorkerId,
+});
+type DisconnectWorkerArgsT = z.infer<typeof DisconnectWorkerArgs> & Seam;
+
+/** The labels a host worker always carries, under any given ones. */
+export function hostWorkerLabels(
+  macWorker: string | undefined,
+  id: string,
+  extra: Record<string, string>,
+): Record<string, string> {
+  return {
+    tart: "host-worker",
+    os: "macos",
+    ...(macWorker ? { "tart-host": macWorker } : {}),
+    "tart-host-worker": id,
+    ...extra,
+  };
+}
+
+function requireMac(host: TartHost): void {
+  if (host.os !== "darwin" || host.arch !== "aarch64") {
+    throw new Error(
+      `a host worker runs on an Apple silicon Mac; this worker is ${host.os}/${host.arch}`,
+    );
+  }
+}
+
+/** The Mac worker's user, a shell as it, and the target for worker `id`. */
+async function hostTarget(ctx: Context, host: TartHost, id: string) {
+  const sh = hostShell(host);
+  const user = await guestUser(sh);
+  const domain = await resolveDomain(
+    host.run,
+    user.uid,
+    ctx.globalArgs.launchdDomain,
+    ctx.globalArgs.commandTimeoutMs,
+  );
+  const t: WorkerTarget = { id, user, daemon: false, kind: "host", domain };
+  return { sh, user, domain, t, p: targetPaths(t) };
+}
+
+/** Throw unless the id's directory is absent or this extension's. */
+async function refuseForeign(sh: Sh, dir: string): Promise<void> {
+  if ((await probeHostDir(sh, dir)) === "unmarked") {
+    throw new Error(
+      `${dir} exists and was not made by this extension (it has no ${dir}/.tart-host-worker): another worker's, such as the Mac's own; it is left alone, so pick another id`,
+    );
+  }
+}
+
+async function connectWorker(
+  ctx: Context,
+  host: TartHost,
+  a: ConnectWorkerArgsT,
+) {
+  requireMac(host);
+  const g = ctx.globalArgs;
+  const { sh, user, domain, t, p } = await hostTarget(ctx, host, a.id);
+  const bin = a.swampPath ?? p.bin;
+  const have = await sh('[ -x "$1" ] && "$1" --version', [bin]);
+  if (have.code !== 0) {
+    throw new Error(
+      `swamp is not at ${bin} on the Mac; install it there, or set swampPath to the swamp the Mac's worker runs`,
+    );
+  }
+  const version = parseVersion(have.stdout);
+  await refuseForeign(sh, p.dir);
+  let changed = await claimHostDir(sh, p.dir, a.id);
+  const labels = hostWorkerLabels(g.worker, a.id, a.labels);
+  const spec = {
+    url: a.url,
+    labels,
+    serverToken: a.serverToken !== undefined,
+    ...(a.concurrency === undefined ? {} : { concurrency: a.concurrency }),
+    ...(a.path === undefined ? {} : { path: a.path }),
+  };
+  changed = await writePrivate(sh, p.token, a.token) || changed;
+  if (a.serverToken !== undefined) {
+    changed = await writePrivate(sh, p.serverToken, a.serverToken) ||
+      changed;
+  }
+  changed = await writePrivate(sh, p.plist, hostPlist(user, spec, t, bin)) ||
+    changed;
+  // The plist from a run in the other domain goes, so neither domain loads
+  // a second copy.
+  const stale = p.plists.filter((x) => x !== p.plist);
+  const old = await sh(
+    'gone=1; for f in "$@"; do [ -e "$f" ] && gone=0; rm -f "$f"; done; echo $gone',
+    stale,
+  );
+  if (old.code !== 0) {
+    throw new Error(
+      `removing ${
+        stale.join(", ")
+      } on the Mac exited ${old.code}: ${old.stderr.trim()}`,
+    );
+  }
+  changed = old.stdout.trim() === "0" || changed;
+  await startService(sh, sh, "darwin", t, changed);
+  let name: string;
+  try {
+    name = await waitForEnrollment(
+      host,
+      sh,
+      p.log,
+      a.enrollTimeoutSeconds * 1000,
+    );
+  } catch (e) {
+    // A refused token stays refused: stop the job rather than leave it
+    // retrying. connectWorker with a good token starts it again.
+    await stopService(sh, "darwin", t);
+    throw new Error(
+      `${(e as Error).message}\n(swamp ${
+        version ?? "of unknown version"
+      } at ${bin})`,
+    );
+  }
+  ctx.logger.info(
+    "The swamp worker {id} on the Mac is enrolled as {name}, in {domain}",
+    { id: a.id, name, domain },
+  );
+  const data = HostWorkerSchema.parse({
+    schema: HOST_WORKER_SCHEMA,
+    id: a.id,
+    hostname: host.hostname(),
+    worker: g.worker ?? null,
+    connected: true,
+    name,
+    tokenName: a.token.slice(0, a.token.indexOf(".")),
+    url: a.url,
+    labels,
+    concurrency: a.concurrency ?? null,
+    path: a.path ?? GUEST_PATH,
+    user: user.user,
+    domain,
+    swampPath: bin,
+    swampVersion: version,
+    service: { kind: "launchd", name: p.label, path: p.plist },
+    dir: p.dir,
+    changed,
+    at: host.now().toISOString(),
+  });
+  return {
+    dataHandles: [
+      await ctx.writeResource("worker", hostWorkerInstance(a.id), data),
+    ],
+  };
+}
+
+async function disconnectWorker(
+  ctx: Context,
+  host: TartHost,
+  a: DisconnectWorkerArgsT,
+) {
+  requireMac(host);
+  const { sh, user, domain, t, p } = await hostTarget(ctx, host, a.id);
+  // Everything is checked before anything changes.
+  await refuseForeign(sh, p.dir);
+  let changed = await removeService(sh, "darwin", t);
+  changed = await removeHostDir(sh, p.dir) || changed;
+  ctx.logger.info(
+    changed
+      ? "Removed the swamp worker {id} from the Mac; its enrollment token is still valid: revoke it on the project's serve so it cannot enroll again"
+      : "The Mac has no swamp worker {id}; nothing to do",
+    { id: a.id },
+  );
+  const data = HostWorkerSchema.parse({
+    schema: HOST_WORKER_SCHEMA,
+    id: a.id,
+    hostname: host.hostname(),
+    worker: ctx.globalArgs.worker ?? null,
+    connected: false,
+    name: null,
+    tokenName: null,
+    url: null,
+    labels: {},
+    concurrency: null,
+    path: null,
+    user: user.user,
+    domain,
+    swampPath: null,
+    swampVersion: null,
+    service: { kind: "launchd", name: p.label, path: p.plist },
+    dir: p.dir,
+    changed,
+    at: host.now().toISOString(),
+  });
+  return {
+    dataHandles: [
+      await ctx.writeResource("worker", hostWorkerInstance(a.id), data),
+    ],
+  };
+}
+
 /** The `@ehazlett/tart/host` behavior. */
 export const model = {
   type: "@ehazlett/tart/host",
-  version: "2026.11.20.1",
+  version: "2026.11.27.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     host: {
       description:
         "The Mac's Tart installation, data directory, and VMs (ehazlett.tart.host/v1)",
       schema: HostSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    worker: {
+      description:
+        "A project's swamp worker on the Mac itself, one per id (ehazlett.tart.host-worker/v1)",
+      schema: HostWorkerSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
@@ -410,6 +714,26 @@ export const model = {
       arguments: InstallArgs,
       execute: (a: InstallArgsT, ctx: Context) =>
         install(ctx, a._host ?? liveHost(), a),
+    },
+    connectWorker: {
+      description:
+        "Run a project's own swamp worker on the Mac itself, beside the Mac's worker and as its user, enrolled with the project's serve: its tokens and cache in ~/.swamp-worker/<id>, its LaunchAgent in the user's launchd domain (the GUI session when logged in). It runs with the Mac user's full rights and can read every other worker's tokens on the Mac, so connect only trusted projects; one that needs isolation belongs in a VM (vm connectWorker with a user). Safe to re-run: a new token, label, concurrency or path restarts only this worker",
+      arguments: ConnectWorkerArgs,
+      execute: (a: ConnectWorkerArgsT, ctx: Context) =>
+        connectWorker(ctx, a._host ?? liveHost(), a),
+    },
+    disconnectWorker: {
+      description:
+        "Stop a project's worker on the Mac and remove its LaunchAgent and ~/.swamp-worker/<id>; never another id's or the Mac's own. Its enrollment token stays valid: revoke it on the project's serve",
+      arguments: DisconnectWorkerArgs,
+      execute: async (a: DisconnectWorkerArgsT, ctx: Context) => {
+        if (!a.confirm) {
+          throw new Error(
+            `disconnectWorker stops the Mac's swamp worker ${a.id}; pass confirm: true to disconnect it`,
+          );
+        }
+        return await disconnectWorker(ctx, a._host ?? liveHost(), a);
+      },
     },
   },
 };

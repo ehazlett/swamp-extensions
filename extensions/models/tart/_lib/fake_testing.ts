@@ -71,6 +71,28 @@ export type FakeOptions = {
   brew?: string[];
   /** The Tart version `brew upgrade` installs. */
   upgradeTo?: string;
+  /**
+   * What a host worker's log says once its job starts, by id; unset, it
+   * enrolls as `<id>-worker`.
+   */
+  hostWorkerLog?: (id: string) => string;
+  /** `swamp --version` on the Mac; null when no swamp is installed. */
+  swampVersion?: string | null;
+};
+
+/** The swamp release the fake Mac has. */
+export const SWAMP_VERSION = "20261112.171308.0-sha.1bffe9bc";
+/** Where the fake Mac's swamp is. */
+export const SWAMP_BIN = "/Users/runner/.local/bin/swamp";
+/** The Mac worker's user name. */
+export const USER = "runner";
+
+/** One `/bin/sh` script the fake Mac ran: its text, `$1…`, and stdin. */
+export type ShCall = {
+  script: string;
+  args: string[];
+  stdin?: string;
+  env: Record<string, string>;
 };
 
 export const UID = 501;
@@ -94,6 +116,13 @@ export function fakeMac(opts: FakeOptions = {}) {
   const dirs = new Set<string>([HOME]);
   /** Symbolic links, to where they point. */
   const links = new Map<string, string>();
+  /** File modes the host scripts set, by path. */
+  const modes = new Map<string, number>();
+  /** Host worker jobs loaded in launchd, keyed `<domain>/<label>`. */
+  const agents = new Map<string, { plist: string }>();
+  /** How many times each host worker label was started. */
+  const starts = new Map<string, number>();
+  const shCalls: ShCall[] = [];
   const calls: string[] = [];
   /** Commands run in guests, as argv, with the VM's name first. */
   const guestCalls: string[][] = [];
@@ -359,6 +388,144 @@ export function fakeMac(opts: FakeOptions = {}) {
     return fail(64, `unknown launchctl command ${verb}`);
   };
 
+  const under = (d: string) =>
+    dirs.has(d) || files.has(d) ||
+    [...files.keys(), ...dirs].some((p) => p.startsWith(`${d}/`));
+  const removeTree = (d: string) => {
+    dirs.delete(d);
+    files.delete(d);
+    for (const p of [...files.keys()]) {
+      if (p.startsWith(`${d}/`)) files.delete(p);
+    }
+    for (const p of [...dirs]) if (p.startsWith(`${d}/`)) dirs.delete(p);
+  };
+  const logIn = (plist: string) =>
+    /<key>StandardOutPath<\/key>\s*<string>([^<]+)<\/string>/.exec(
+      files.get(plist) ?? "",
+    )?.[1];
+  /** The worker's own scripts on the Mac, answered against its files. */
+  const sh = (
+    args: string[],
+    stdin?: string,
+    env: Record<string, string> = {},
+  ): CommandResult => {
+    const [, script, , ...a] = args;
+    shCalls.push({ script, args: a, stdin, env });
+    if (script.startsWith('printf "%s')) {
+      return ok(`${HOME}\n${UID}\n${USER}\n`);
+    }
+    if (script.startsWith('[ -x "$1" ] && "$1" --version')) {
+      const v = opts.swampVersion === undefined
+        ? `swamp ${SWAMP_VERSION}`
+        : opts.swampVersion;
+      return a[0] === SWAMP_BIN && v !== null ? ok(`${v}\n`) : fail(1, "");
+    }
+    if (script.startsWith("# tart: host worker probe")) {
+      const [d, m] = a;
+      return ok(
+        files.has(`${d}/${m}`)
+          ? "ours\n"
+          : under(d)
+          ? "unmarked\n"
+          : "absent\n",
+      );
+    }
+    if (script.startsWith("# tart: host worker claim")) {
+      const [d, m] = a;
+      for (const o of [...dirs]) {
+        if (
+          (o.startsWith(`${d}.tmp.`) || o.startsWith(`${d}.rm.`)) &&
+          files.has(`${o}/${m}`)
+        ) {
+          removeTree(o);
+        }
+      }
+      if (files.has(`${d}/${m}`)) return ok("same\n");
+      if (under(d)) return { code: 4, stdout: "unmarked\n", stderr: "" };
+      dirs.add(d);
+      modes.set(d, 0o700);
+      files.set(`${d}/${m}`, stdin ?? "");
+      modes.set(`${d}/${m}`, 0o600);
+      return ok("changed\n");
+    }
+    if (script.startsWith("# tart: host worker remove")) {
+      const [d, m] = a;
+      if (!under(d)) return ok("absent\n");
+      if (!files.has(`${d}/${m}`)) {
+        return { code: 4, stdout: "unmarked\n", stderr: "" };
+      }
+      removeTree(d);
+      return ok("removed\n");
+    }
+    if (script.startsWith("umask 077")) {
+      const same = files.get(a[0]) === stdin;
+      files.set(a[0], stdin ?? "");
+      modes.set(a[0], 0o600);
+      return ok(same ? "same\n" : "changed\n");
+    }
+    if (script.startsWith('gone=1; for f in "$@"')) {
+      let was = false;
+      for (const p of a) was = files.delete(p) || was;
+      return ok(was ? "0\n" : "1\n");
+    }
+    if (script.startsWith('launchctl print "$2/$1"')) {
+      const [label, d, other] = a;
+      if (!agents.has(`${d}/${label}`)) return fail(1, "");
+      return agents.has(`${other}/${label}`) ? fail(2, "") : ok();
+    }
+    if (script.startsWith('mkdir -p "$(dirname "$1")" && : > "$1"')) {
+      files.set(a[0], "");
+      return ok();
+    }
+    if (script.includes('launchctl bootstrap "$3" "$4"')) {
+      const [label, uid, d, plist] = a;
+      for (const x of [`gui/${uid}`, `user/${uid}`]) {
+        agents.delete(`${x}/${label}`);
+      }
+      if (!files.has(plist)) {
+        return fail(1, "Bootstrap failed: 5: Input/output error");
+      }
+      if (d.startsWith("gui/") && opts.noGui) {
+        return fail(
+          1,
+          "Bootstrap failed: 125: Domain does not support specified action",
+        );
+      }
+      agents.set(`${d}/${label}`, { plist });
+      starts.set(label, (starts.get(label) ?? 0) + 1);
+      const id = label.slice(label.lastIndexOf(".") + 1);
+      const log = logIn(plist);
+      if (log) {
+        files.set(
+          log,
+          `Connecting...\n${
+            opts.hostWorkerLog?.(id) ?? `Enrolled as "${id}-worker"`
+          }\n`,
+        );
+      }
+      return ok();
+    }
+    if (script.startsWith('gone=1; for d in "gui/$2" "user/$2"')) {
+      const [label, uid, ...plists] = a;
+      let was = false;
+      for (const x of [`gui/${uid}`, `user/${uid}`]) {
+        was = agents.delete(`${x}/${label}`) || was;
+      }
+      for (const p of plists) was = files.delete(p) || was;
+      return ok(was ? "0\n" : "1\n");
+    }
+    if (
+      script.startsWith('for d in "gui/$2" "user/$2"; do launchctl bootout')
+    ) {
+      for (const x of [`gui/${a[1]}`, `user/${a[1]}`]) {
+        agents.delete(`${x}/${a[0]}`);
+      }
+      return ok();
+    }
+    if (script.startsWith("tail -c")) return ok(files.get(a[0]) ?? "");
+    return fail(127, `unexpected script ${script}`);
+  };
+
   const host: TartHost = {
     os: opts.os ?? "darwin",
     arch: "aarch64",
@@ -404,6 +571,7 @@ export function fakeMac(opts: FakeOptions = {}) {
         return Promise.resolve(tart(args));
       }
       if (cmd === "/bin/launchctl") return Promise.resolve(launchctl(args));
+      if (cmd === "/bin/sh") return Promise.resolve(sh(args, o?.stdin, o?.env));
       if (cmd === "/bin/df") {
         return Promise.resolve(ok(
           [
@@ -483,5 +651,9 @@ export function fakeMac(opts: FakeOptions = {}) {
     guestCalls,
     cache,
     brewCalls,
+    modes,
+    agents,
+    starts,
+    shCalls,
   };
 }

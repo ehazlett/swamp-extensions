@@ -1,0 +1,67 @@
+id: 3ddb27dc-c791-4e9c-9c74-18978db48ccd
+name: "@ehazlett/tart/detach-host-worker"
+description: >-
+  Detach one project's swamp worker from the Mac itself by its id: stop it
+  and remove its LaunchAgent, tokens, cache and log, leaving every other id
+  and the Mac's own worker alone. Needs confirm. Its enrollment token stays
+  valid on the project's serve: revoke it there.
+tags:
+  domain: host
+  provider: tart
+inputs:
+  type: object
+  required: [host, id]
+  properties:
+    host:
+      type: string
+      description: The Mac's host behavior name (its record names the Mac's worker)
+    id:
+      type: string
+      description: The worker's id on the Mac
+    confirm:
+      type: boolean
+      default: false
+      description: Must be true; the worker stops
+jobs:
+  - name: check
+    description: Before anything runs on the Mac, check the request (runs on the serve)
+    steps:
+      - name: confirmed
+        task:
+          type: assert
+          expr: inputs.confirm == true
+          message: >-
+            Detaching worker ${{ inputs.id }} stops it; run again with confirm=true
+          severity: high
+      - name: has-worker
+        task:
+          type: assert
+          expr: >-
+            data.latest(inputs.host, "host").?attributes.?worker.orValue("") != ""
+          message: >-
+            No host record of ${{ inputs.host }} names the Mac's worker; set its worker argument and run sync
+          severity: high
+      - name: has-id
+        task:
+          type: assert
+          expr: inputs.id != ""
+          message: >-
+            detach-host-worker needs the id of the worker to detach
+          severity: high
+  - name: detach
+    writes: true
+    target: ${{ data.latest(inputs.host, "host").attributes.worker }}
+    affinity: true
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+    steps:
+      - name: worker
+        task:
+          type: behavior
+          behavior: ${{ inputs.host }}
+          methodName: disconnectWorker
+          inputs:
+            confirm: ${{ inputs.confirm }}
+            id: ${{ inputs.id }}
+version: 1

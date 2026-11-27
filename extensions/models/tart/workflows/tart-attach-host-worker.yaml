@@ -1,0 +1,109 @@
+id: 247d5e38-7999-4b87-8e5d-0f925cb002bf
+name: "@ehazlett/tart/attach-host-worker"
+description: >-
+  Run one project's swamp worker on the Mac itself, beside the Mac's own
+  worker and as its user: write its tokens from a vault, and run it as its
+  own LaunchAgent in that user's launchd domain (the GUI session when one is
+  logged in), enrolled with the project's serve. For work a Tart guest cannot
+  do, such as booting VMs with Virtualization.framework. It runs with the Mac
+  user's full rights, so attach only trusted projects. Safe to re-run: the
+  same inputs change nothing, and a new token, label, concurrency or path
+  restarts only this worker.
+tags:
+  domain: host
+  provider: tart
+inputs:
+  type: object
+  required: [host, id, workerUrl, vault, tokenKey]
+  properties:
+    host:
+      type: string
+      description: The Mac's host behavior name (its record names the Mac's worker)
+    id:
+      type: string
+      description: The worker's id on the Mac, such as the project's name
+    workerUrl:
+      type: string
+      description: Where the worker connects, the project serve's worker address
+    vault:
+      type: string
+      description: Vault holding the worker's tokens
+    tokenKey:
+      type: string
+      description: Vault key of the worker's enrollment token
+    serverTokenKey:
+      type: string
+      default: ""
+      description: Vault key of the server access token, when the serve or its proxy asks for one
+    workerLabels:
+      type: object
+      default: {}
+      description: Labels on top of tart=host-worker, os, tart-host and tart-host-worker
+    concurrency:
+      type: string
+      default: ""
+      description: Dispatch slots, a positive integer or auto (empty = swamp's default of 1)
+    path:
+      type: string
+      default: ""
+      description: PATH for the worker's jobs, e.g. with ~/.cargo/bin (empty = the default)
+jobs:
+  - name: check
+    description: Before anything runs on the Mac, find it (runs on the serve)
+    steps:
+      - name: has-worker
+        task:
+          type: assert
+          expr: >-
+            data.latest(inputs.host, "host").?attributes.?worker.orValue("") != ""
+          message: >-
+            No host record of ${{ inputs.host }} names the Mac's worker; set its worker argument and run sync
+          severity: high
+      - name: has-id
+        task:
+          type: assert
+          expr: inputs.id != ""
+          message: >-
+            attach-host-worker needs an id; each project's worker on the Mac has its own
+          severity: high
+  - name: attach
+    writes: true
+    target: ${{ data.latest(inputs.host, "host").attributes.worker }}
+    affinity: true
+    dependsOn:
+      - job: check
+        condition: { type: succeeded }
+    steps:
+      # Two steps, one per token set: a guard is the only thing that keeps a
+      # vault reference from being looked up, so a missing server token can't
+      # be left out of a single step.
+      - name: worker
+        description: Connect the worker, with an enrollment token only
+        guard: ${{ inputs.serverTokenKey != "" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.host }}
+          methodName: connectWorker
+          inputs:
+            id: ${{ inputs.id }}
+            url: ${{ inputs.workerUrl }}
+            token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
+            labels: ${{ inputs.workerLabels }}
+            concurrency: '${{ inputs.concurrency == "" ? null : inputs.concurrency }}'
+            path: '${{ inputs.path == "" ? null : inputs.path }}'
+      - name: worker-with-server-token
+        description: Connect the worker, with an enrollment and a server access token
+        guard: ${{ inputs.serverTokenKey == "" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.host }}
+          methodName: connectWorker
+          inputs:
+            id: ${{ inputs.id }}
+            url: ${{ inputs.workerUrl }}
+            token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
+            serverToken: ${{ vault.get(inputs.vault, inputs.serverTokenKey) }}
+            labels: ${{ inputs.workerLabels }}
+            concurrency: '${{ inputs.concurrency == "" ? null : inputs.concurrency }}'
+            path: '${{ inputs.path == "" ? null : inputs.path }}'
+version: 1

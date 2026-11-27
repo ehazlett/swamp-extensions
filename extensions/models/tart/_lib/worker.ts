@@ -9,7 +9,7 @@
  */
 import { z } from "npm:zod@4";
 import type { TartHost } from "./host.ts";
-import { renderPlist } from "./launchd.ts";
+import { type Domain, renderPlist } from "./launchd.ts";
 import type { Tart } from "./tart.ts";
 
 /** The swamp installer, which picks the guest's platform itself. */
@@ -18,6 +18,19 @@ export const INSTALLER = "https://swamp-club.com/install.sh";
 /** The guest worker's launchd label and systemd unit name. */
 export const GUEST_LABEL = "com.ehazlett.tart.guest-worker";
 export const GUEST_UNIT = "swamp-worker.service";
+
+/**
+ * The launchd label prefix of a project's worker on the Mac itself. A VM
+ * name cannot start with `_`, so no VM's job (`com.ehazlett.tart.<vm>`)
+ * ever shares it.
+ */
+export const HOST_LABEL = "dev.ehazlett.tart._host-worker";
+
+/**
+ * The file that marks a host worker's directory as this extension's. A
+ * directory without it is never written to or removed.
+ */
+export const HOST_MARKER = ".tart-host-worker";
 
 /** Worker label keys and values, as `swamp worker connect --label` takes. */
 export const LabelKey = z.string().regex(
@@ -98,8 +111,14 @@ export const UID_MARK_FILE = {
  */
 export const GROUPS_FILE = "/var/lib/swamp-tart-worker-groups";
 
+/** Whether a worker runs in a Tart guest or on the Mac itself. */
+export type WorkerKind = "guest" | "host";
+
 /** The launchd label and systemd unit of worker `id`. */
-export function serviceNames(id: string) {
+export function serviceNames(id: string, kind: WorkerKind = "guest") {
+  if (kind === "host") {
+    return { label: `${HOST_LABEL}.${id}`, unit: "" };
+  }
   return id === ""
     ? { label: GUEST_LABEL, unit: GUEST_UNIT }
     : { label: `${GUEST_LABEL}.${id}`, unit: `swamp-worker-${id}.service` };
@@ -107,13 +126,29 @@ export function serviceNames(id: string) {
 
 /**
  * Where worker `id` keeps its files in `home`. A `daemon` worker (a project
- * user's, on macOS) is a LaunchDaemon, so its plist is system-wide.
+ * user's, on macOS) is a LaunchDaemon, so its plist is system-wide. A host
+ * worker's plist is a LaunchAgent in the GUI domain, which launchd loads
+ * again at login; in the background `user/` domain it sits in the id's own
+ * directory, so a login never loads a second copy. `plists` is every place
+ * the worker's plist may be.
  */
-export function workerPaths(home: string, id = "", daemon = false) {
+export function workerPaths(
+  home: string,
+  id = "",
+  daemon = false,
+  kind: WorkerKind = "guest",
+  domain?: Domain,
+) {
   const dir = id === ""
     ? `${home}/.swamp-worker`
     : `${home}/.swamp-worker/${id}`;
-  const { label, unit } = serviceNames(id);
+  const { label, unit } = serviceNames(id, kind);
+  const agent = `${home}/Library/LaunchAgents/${label}.plist`;
+  const plist = daemon
+    ? `/Library/LaunchDaemons/${label}.plist`
+    : kind === "host" && domain?.startsWith("user/")
+    ? `${dir}/${label}.plist`
+    : agent;
   return {
     dir,
     bin: `${home}/.local/bin/swamp`,
@@ -123,9 +158,9 @@ export function workerPaths(home: string, id = "", daemon = false) {
     log: `${dir}/worker.log`,
     label,
     unitName: unit,
-    plist: daemon
-      ? `/Library/LaunchDaemons/${label}.plist`
-      : `${home}/Library/LaunchAgents/${label}.plist`,
+    plist,
+    plists: kind === "host" ? [agent, `${dir}/${label}.plist`] : [plist],
+    marker: `${dir}/${HOST_MARKER}`,
     unit: `/etc/systemd/system/${unit}`,
   };
 }
@@ -136,17 +171,28 @@ export type WorkerTarget = {
   user: GuestUser;
   /** A LaunchDaemon run as `user` (macOS); else the agent's LaunchAgent. */
   daemon: boolean;
+  /** A guest's worker (the default), or one on the Mac itself. */
+  kind?: WorkerKind;
+  /**
+   * The launchd domain a host worker runs in. Unset (a guest's), the GUI
+   * session is used when there is one, else the background domain.
+   */
+  domain?: Domain;
 };
 
 /** The paths of a worker target. */
 export const targetPaths = (t: WorkerTarget) =>
-  workerPaths(t.user.home, t.id, t.daemon);
+  workerPaths(t.user.home, t.id, t.daemon, t.kind, t.domain);
 
 /** What the guest worker connects with; no secrets. */
 export type WorkerSpec = {
   url: string;
   labels: Record<string, string>;
   serverToken: boolean;
+  /** Dispatch slots, a positive integer or `auto`; unset keeps swamp's 1. */
+  concurrency?: string;
+  /** The PATH the worker's jobs get; unset, `GUEST_PATH`. */
+  path?: string;
 };
 
 /** `swamp worker connect`'s arguments, after the program. */
@@ -154,6 +200,7 @@ export function connectArgs(p: ReturnType<typeof workerPaths>, w: WorkerSpec) {
   const a = ["worker", "connect", w.url, "--token-file", p.token];
   if (w.serverToken) a.push("--server-token-file", p.serverToken);
   a.push("--cache-dir", p.cache);
+  if (w.concurrency !== undefined) a.push("--concurrency", w.concurrency);
   for (
     const [k, v] of Object.entries(w.labels).sort(([a], [b]) =>
       a.localeCompare(b)
@@ -192,6 +239,113 @@ export function guestPlist(
     runAtLoad: true,
     ...(daemon ? { userName: u.user } : {}),
   });
+}
+
+/**
+ * The LaunchAgent that runs a project's worker on the Mac itself, as the
+ * Mac worker's own user, with swamp at `bin`.
+ */
+export function hostPlist(
+  u: GuestUser,
+  w: WorkerSpec,
+  t: WorkerTarget,
+  bin: string,
+): string {
+  const p = targetPaths(t);
+  return renderPlist({
+    label: p.label,
+    program: bin,
+    args: connectArgs(p, w),
+    env: {
+      HOME: u.home,
+      LOGNAME: u.user,
+      PATH: w.path ?? GUEST_PATH,
+      USER: u.user,
+    },
+    log: p.log,
+    runAtLoad: true,
+  });
+}
+
+/** What the Mac holds at a host worker's directory. */
+export type HostDir = "absent" | "ours" | "unmarked";
+
+/**
+ * Whether a host worker's directory is there, and whether this extension
+ * made it. Only an unmarked directory is refused: a plist or a job under
+ * this extension's own label is this extension's, whatever is left of it.
+ */
+export async function probeHostDir(sh: Sh, dir: string): Promise<HostDir> {
+  const r = await sh(
+    `# tart: host worker probe
+if [ -f "$1/$2" ]; then echo ours; elif [ -e "$1" ] || [ -L "$1" ]; then echo unmarked; else echo absent; fi`,
+    [dir, HOST_MARKER],
+  );
+  const v = r.stdout.trim();
+  if (r.code !== 0 || !["absent", "ours", "unmarked"].includes(v)) {
+    throw fail(`looking at ${dir}`, r, sh.where);
+  }
+  return v as HostDir;
+}
+
+/** The text of a host worker's marker file. */
+export const hostMark = (id: string) => `@ehazlett/tart host worker ${id}\n`;
+
+/**
+ * Make a host worker's directory (700) with its marker (600) in it, in one
+ * step: both are made under a temporary name and renamed into place, so the
+ * directory is never there without its mark. Earlier temporary directories
+ * of this extension's (they hold the mark) are cleared first. Refuses a
+ * directory that appears unmarked meanwhile. Whether it made one.
+ */
+export async function claimHostDir(
+  sh: Sh,
+  dir: string,
+  id: string,
+): Promise<boolean> {
+  const r = await sh(
+    `# tart: host worker claim
+d="$1"; m="$2"
+for o in "$d".tmp.* "$d".rm.*; do [ -f "$o/$m" ] && rm -rf "$o"; done
+[ -f "$d/$m" ] && { echo same; exit 0; }
+{ [ -e "$d" ] || [ -L "$d" ]; } && { echo unmarked; exit 4; }
+umask 077
+t="$d.tmp.$$"
+mkdir -p "$(dirname "$d")" && mkdir "$t" && chmod 700 "$t" && cat > "$t/$m" && chmod 600 "$t/$m" || exit 3
+{ [ -e "$d" ] || [ -L "$d" ]; } && { rm -rf "$t"; echo unmarked; exit 4; }
+mv "$t" "$d" && echo changed`,
+    [dir, HOST_MARKER],
+    { stdin: hostMark(id) },
+  );
+  if (r.code === 4) {
+    throw new Error(
+      `${dir} appeared, not made by this extension; it is left alone`,
+    );
+  }
+  if (r.code !== 0) throw fail(`making ${dir}`, r, sh.where);
+  return r.stdout.trim() === "changed";
+}
+
+/**
+ * Remove a host worker's directory, only when it holds the mark. It is
+ * renamed away first and removed after, so a removal cut off part way
+ * leaves the id's path either marked or gone. Whether it was there.
+ */
+export async function removeHostDir(sh: Sh, dir: string): Promise<boolean> {
+  const r = await sh(
+    `# tart: host worker remove
+d="$1"; m="$2"
+{ [ -e "$d" ] || [ -L "$d" ]; } || { echo absent; exit 0; }
+[ -f "$d/$m" ] || { echo unmarked; exit 4; }
+g="$d.rm.$$"
+mv "$d" "$g" && rm -rf "$g" && echo removed`,
+    [dir, HOST_MARKER],
+  );
+  if (r.code === 4) {
+    throw new Error(`${dir} was not made by this extension; it is left alone`);
+  }
+  if (r.code !== 0) throw fail(`removing ${dir}`, r, sh.where);
+  return r.stdout.trim() === "removed";
 }
 
 /**
@@ -240,12 +394,39 @@ export function guestUnit(u: GuestUser, w: WorkerSpec, id = ""): string {
   ].join("\n");
 }
 
-/** Runs a script in the guest with `/bin/sh -c`, optionally fed `stdin`. */
-export type Sh = (
-  script: string,
-  args?: string[],
-  opts?: { stdin?: string; timeoutMs?: number },
-) => Promise<{ code: number; stdout: string; stderr: string }>;
+/**
+ * Runs a script with `/bin/sh -c`, optionally fed `stdin`: in a guest, or on
+ * the Mac itself. `where` names the place in errors; unset, the guest.
+ */
+export type Sh =
+  & ((
+    script: string,
+    args?: string[],
+    opts?: { stdin?: string; timeoutMs?: number },
+  ) => Promise<{ code: number; stdout: string; stderr: string }>)
+  & {
+    where?: string;
+  };
+
+/** The PATH host scripts run with: the worker running them may have none. */
+export const HOST_SCRIPT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/**
+ * A shell on the Mac itself, as the worker's own user, with the same
+ * contract as a guest shell: scripts get `args` as `$1`, `$2`, … and secrets
+ * only on standard input.
+ */
+export function hostShell(host: TartHost): Sh {
+  const sh: Sh = (script, args = [], opts = {}) =>
+    host.run(
+      "/bin/sh",
+      ["-c", script, "sh", ...args],
+      opts.timeoutMs ?? 60_000,
+      { stdin: opts.stdin, env: { PATH: HOST_SCRIPT_PATH } },
+    );
+  sh.where = "on the Mac";
+  return sh;
+}
 
 /**
  * The exit code of an `asUser` script whose user's home cannot be entered.
@@ -289,13 +470,14 @@ export function guestShell(
 const fail = (
   what: string,
   r: { code: number; stdout: string; stderr: string },
+  where = "in the guest",
 ) =>
   new Error(
     r.code === NO_HOME
-      ? `${what} failed in the guest: the user's home cannot be entered: ${
+      ? `${what} failed ${where}: the user's home cannot be entered: ${
         r.stderr.trim().slice(-1500)
       }`
-      : `${what} exited ${r.code} in the guest: ${
+      : `${what} exited ${r.code} ${where}: ${
         (r.stderr.trim() || r.stdout.trim()).slice(-1500)
       }`,
   );
@@ -307,7 +489,11 @@ export async function guestUser(sh: Sh): Promise<GuestUser> {
   if (
     r.code !== 0 || !home?.startsWith("/") || !/^\d+$/.test(uid ?? "") || !user
   ) {
-    throw fail("reading the guest user", r);
+    throw fail(
+      sh.where ? "reading the user" : "reading the guest user",
+      r,
+      sh.where,
+    );
   }
   return { home, uid: Number(uid), user };
 }
@@ -634,7 +820,7 @@ export async function writePrivate(
     [path],
     { stdin: text },
   );
-  if (r.code !== 0) throw fail(`writing ${path}`, r);
+  if (r.code !== 0) throw fail(`writing ${path}`, r, sh.where);
   return r.stdout.trim() === "changed";
 }
 
@@ -674,6 +860,10 @@ export function writeService(
     : writePrivate(sh, p.plist, plist);
 }
 
+/** The other of a user's two launchd domains. */
+const otherDomain = (d: Domain) =>
+  d.startsWith("gui/") ? `user/${d.slice(4)}` : `gui/${d.slice(5)}`;
+
 /** The agent's launchd domain script fragment: its GUI session, else its background one. */
 const AGENT_DOMAIN =
   'd="gui/$2"; launchctl print "$d" >/dev/null 2>&1 || d="user/$2";';
@@ -685,6 +875,15 @@ export async function serviceRunning(
   t: WorkerTarget,
 ): Promise<boolean> {
   const p = targetPaths(t);
+  if (t.domain !== undefined) {
+    // Running means loaded where it belongs, and not also in the other
+    // domain, where a second copy would share its token and cache.
+    const r = await sh(
+      'launchctl print "$2/$1" >/dev/null 2>&1 || exit 1; if launchctl print "$3/$1" >/dev/null 2>&1; then exit 2; fi',
+      [p.label, t.domain, otherDomain(t.domain)],
+    );
+    return r.code === 0;
+  }
   const r = os === "linux"
     ? await sh('systemctl is-active -q "$1"', [p.unitName])
     : t.daemon
@@ -719,7 +918,19 @@ export async function startService(
   }
   if (!restart && await serviceRunning(sh, os, t)) return;
   const e = await ush('mkdir -p "$(dirname "$1")" && : > "$1"', [p.log]);
-  if (e.code !== 0) throw fail("emptying the worker's log", e);
+  if (e.code !== 0) throw fail("emptying the worker's log", e, ush.where);
+  if (t.domain !== undefined) {
+    // Out of both domains first, so a domain change never leaves a second
+    // copy. launchd can refuse a bootstrap while the old job is still
+    // going away, so it is tried a few times.
+    const b = await sh(
+      `for d in "gui/$2" "user/$2"; do launchctl bootout "$d/$1" 2>/dev/null; done
+i=0; until launchctl bootstrap "$3" "$4"; do i=$((i + 1)); [ "$i" -ge 5 ] && exit 1; sleep 1; done`,
+      [p.label, String(t.user.uid), t.domain, p.plist],
+    );
+    if (b.code !== 0) throw fail("starting the worker's service", b, sh.where);
+    return;
+  }
   const r = os === "linux"
     ? await sh('sudo -n systemctl restart "$1"', [p.unitName])
     : t.daemon
@@ -765,6 +976,17 @@ export async function removeService(
   t: WorkerTarget,
 ): Promise<boolean> {
   const p = targetPaths(t);
+  if (t.kind === "host") {
+    // Every place its plist may be, whichever domain it ran in last.
+    const h = await sh(
+      'gone=1; for d in "gui/$2" "user/$2"; do launchctl bootout "$d/$1" 2>/dev/null && gone=0; done; shift 2; for f in "$@"; do [ -e "$f" ] && gone=0; rm -f "$f" || exit 3; done; echo $gone',
+      [p.label, String(t.user.uid), ...p.plists],
+    );
+    if (h.code !== 0) {
+      throw fail("removing the worker's service", h, sh.where);
+    }
+    return h.stdout.trim() === "0";
+  }
   const r = os === "linux"
     ? await sh(
       'gone=1; [ -f "$2" ] && gone=0; sudo -n systemctl disable -q --now "$1" 2>/dev/null; sudo -n rm -f "$2" && sudo -n systemctl daemon-reload; echo $gone',
@@ -954,6 +1176,9 @@ export async function waitForEnrollment(
   log: string,
   timeoutMs: number,
 ): Promise<string> {
+  const who = ush.where === undefined
+    ? "the guest's swamp worker"
+    : `the swamp worker ${ush.where}`;
   const deadline = host.now().getTime() + timeoutMs;
   let text = "";
   for (;;) {
@@ -961,13 +1186,13 @@ export async function waitForEnrollment(
     const e = enrollment(text);
     if (e.name !== null) return e.name;
     if (e.stopped !== null) {
-      throw new Error(`the guest's swamp worker stopped: ${e.stopped}`);
+      throw new Error(`${who} stopped: ${e.stopped}`);
     }
     if (host.now().getTime() >= deadline) break;
     await host.sleep(2000);
   }
   throw new Error(
-    `the guest's swamp worker did not enroll within ${timeoutMs}ms; its log ends:\n${
+    `${who} did not enroll within ${timeoutMs}ms; its log ends:\n${
       text.trim().slice(-1500) || "(empty)"
     }`,
   );

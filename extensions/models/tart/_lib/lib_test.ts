@@ -1,7 +1,16 @@
-import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
 import { jobLabel, parsePrint, renderPlist } from "./launchd.ts";
 import { parseGet, parseList, setArgs, stateOf } from "./tart.ts";
-import { sdQuote } from "./worker.ts";
+import {
+  connectArgs,
+  GUEST_LABEL,
+  GUEST_PATH,
+  guestPlist,
+  hostPlist,
+  sdQuote,
+  serviceNames,
+  workerPaths,
+} from "./worker.ts";
 import { kept, OUTPUT_BYTES } from "./guest.ts";
 
 // Captured from tart 2.42.0 (openai/tools) on macOS 26.6.2. Tart escapes `/`
@@ -157,4 +166,78 @@ Deno.test("kept flags a stream it cut, and only that one", () => {
   assertEquals(k.stdout, `…${"x".repeat(OUTPUT_BYTES)}`);
   assertEquals([k.stdoutTruncated, k.stderrTruncated], [true, false]);
   assertEquals(k.stderr, "short");
+});
+
+const SPEC = {
+  url: "wss://swamp.example.com/",
+  labels: { b: "2", a: "1" },
+  serverToken: false,
+};
+
+Deno.test("connectArgs adds --concurrency only when it is set", () => {
+  const p = workerPaths("/Users/u", "sylo");
+  assertEquals(connectArgs(p, SPEC), [
+    "worker",
+    "connect",
+    "wss://swamp.example.com/",
+    "--token-file",
+    "/Users/u/.swamp-worker/sylo/token",
+    "--cache-dir",
+    "/Users/u/.swamp-worker/sylo/cache",
+    "--label",
+    "a=1",
+    "--label",
+    "b=2",
+    "--no-color",
+  ]);
+  const c = connectArgs(p, { ...SPEC, concurrency: "auto" });
+  assertEquals(c.slice(7, 9), ["--concurrency", "auto"]);
+});
+
+Deno.test("host worker names and paths sit beside the guest ones", () => {
+  // The guest's are as they were.
+  assertEquals(serviceNames("sylo").label, `${GUEST_LABEL}.sylo`);
+  const g = workerPaths("/Users/u", "sylo");
+  assertEquals(
+    g.plist,
+    `/Users/u/Library/LaunchAgents/${GUEST_LABEL}.sylo.plist`,
+  );
+  assertEquals(g.plists, [g.plist]);
+  const label = "dev.ehazlett.tart._host-worker.sylo";
+  assertEquals(serviceNames("sylo", "host").label, label);
+  const gui = workerPaths("/Users/u", "sylo", false, "host", "gui/501");
+  const user = workerPaths("/Users/u", "sylo", false, "host", "user/501");
+  assertEquals(gui.plist, `/Users/u/Library/LaunchAgents/${label}.plist`);
+  assertEquals(user.plist, `/Users/u/.swamp-worker/sylo/${label}.plist`);
+  assertEquals(gui.plists, user.plists);
+  assertEquals(gui.plists, [gui.plist, user.plist]);
+  assertEquals(gui.dir, g.dir);
+  assertEquals(gui.marker, "/Users/u/.swamp-worker/sylo/.tart-host-worker");
+});
+
+Deno.test("hostPlist sets the jobs' PATH, by default the guest's", () => {
+  const u = { home: "/Users/u", uid: 501, user: "u" };
+  const t = {
+    id: "sylo",
+    user: u,
+    daemon: false,
+    kind: "host" as const,
+    domain: "gui/501" as const,
+  };
+  const bin = "/Users/u/.local/bin/swamp";
+  const plain = hostPlist(u, SPEC, t, bin);
+  assert(plain.includes(`<key>PATH</key>\n\t\t<string>${GUEST_PATH}</string>`));
+  assert(
+    plain.includes("<string>dev.ehazlett.tart._host-worker.sylo</string>"),
+  );
+  assert(!plain.includes("<key>UserName</key>"));
+  const cargo = hostPlist(
+    u,
+    { ...SPEC, path: "/Users/u/.cargo/bin:/usr/bin" },
+    t,
+    bin,
+  );
+  assert(cargo.includes("<string>/Users/u/.cargo/bin:/usr/bin</string>"));
+  // A guest plist keeps its PATH whatever the spec says.
+  assert(guestPlist(u, { ...SPEC, path: "/x" }).includes(GUEST_PATH));
 });

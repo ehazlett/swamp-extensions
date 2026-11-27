@@ -301,6 +301,89 @@ them revokes tokens: revoke each on its serve.
 Linux guests' project users (`useradd`, `User=`, `userdel`) are covered by the
 unit tests only; they have not run on a live VM yet.
 
+## A project's worker on the Mac itself
+
+Some work cannot run in a Tart guest at all: a macOS guest cannot run VMs of its
+own, so a project that boots Linux VMs through Virtualization.framework (a
+microVM runner's macOS tests, say) needs a worker on the bare-metal Mac. Such a
+project gets a worker of its own on the Mac, enrolled with its own serve and
+kept apart from the Mac's existing worker. For anything a guest can do, use
+`attach-worker` instead: a guest user isolates a project, and this does not.
+
+```sh
+# In the project: mint an enrollment token on its own serve and put it in a
+# vault the Mac's serve can read. Run through the serve the Mac's worker is
+# connected to, naming the Mac's host behavior.
+swamp workflow run @ehazlett/tart/attach-host-worker \
+  --input host=mac-mini --input id=microvm \
+  --input workerUrl=wss://swamp.example.com/ \
+  --input vault=default --input tokenKey=MICROVM_WORKER_TOKEN \
+  --input concurrency=2 \
+  --input path=/Users/runner/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+```
+
+The workflow's `check` job asserts that the host record names the Mac's worker
+(`worker` in the host behavior's arguments, recorded by `sync`) and that `id` is
+set, then `connectWorker` runs on the Mac (`affinity: true`). Its inputs are
+`host`, `id`, `workerUrl`, `vault`, `tokenKey`, `serverTokenKey` (when the serve
+or its proxy asks for a server access token), `workerLabels`, `concurrency` (a
+positive integer or `auto`; empty keeps swamp's 1) and `path` (the jobs' `PATH`,
+for toolchains in the user's home such as `~/.cargo/bin`; empty keeps
+`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`).
+
+| What    | Worker `<id>` on the Mac                                                                            |
+| ------- | --------------------------------------------------------------------------------------------------- |
+| Service | LaunchAgent `dev.ehazlett.tart._host-worker.<id>`, in the Mac worker user's launchd domain          |
+| Files   | `~/.swamp-worker/<id>/` (700): `token`, `server-token`, `cache`, `worker.log` (600), and its marker |
+| Record  | `worker-<id>` on the host behavior (`ehazlett.tart.host-worker/v1`)                                 |
+| Labels  | `tart=host-worker`, `os=macos`, `tart-host=<Mac worker>`, `tart-host-worker=<id>`, then yours       |
+| Runs    | `~/.local/bin/swamp` (or `swampPath`), the swamp the Mac's worker has; it is not installed for you  |
+
+**Runs as the Mac worker's user, in its GUI session.** No macOS user is created:
+the worker is a LaunchAgent of the user the Mac's own worker runs as, in the
+domain the host behavior's `launchdDomain` gives (`auto` takes `gui/<uid>` when
+that user is logged in). That is on purpose: the GUI session is where
+Virtualization.framework guests run most reliably, and where a person can answer
+macOS permission prompts (Local Network, Full Disk Access) the first time a job
+needs them. In `gui/<uid>` its plist is in `~/Library/LaunchAgents`, so it
+starts again at login. In the background `user/<uid>` domain (no one logged in)
+the plist sits in the id's own directory, so a later login never loads a second
+copy, and the worker does not come back after a reboot by itself: run
+`attach-host-worker` again. A run in either domain first stops the worker in
+both.
+
+**What it can reach.** The worker runs with the Mac user's full rights, the same
+as the Mac's own worker: its home, its keychains, every Tart VM, and the other
+workers on the Mac. Several projects' host workers are not isolated from each
+other: a job from one can read another's tokens in `~/.swamp-worker/`, and the
+Mac's own worker's token, and enroll with them. Give a host worker only to
+projects you trust as much as the Mac's own serve; a project that needs
+isolation belongs in a VM, with `attach-worker` and its own guest user.
+
+**Never another worker's.** The Mac's own worker was installed by hand, perhaps
+in `~/.swamp-worker/global`. `connectWorker` writes into an id's directory only
+when it made it, which it marks with a `.tart-host-worker` file: a directory
+without the mark is refused, and left as it is, by both methods. The id is
+required; `token`, `server-token` and `cache` are refused, as for guest workers.
+The directory and its mark are made in one step, and a disconnect renames the
+directory away before deleting it, so a run cut off part way never leaves the id
+unusable.
+
+Re-running with the same inputs changes nothing; a new token, label, concurrency
+or path rewrites the files and plist and restarts only this worker. Tokens are
+written from standard input and never appear in a command line or a log. To
+detach it:
+
+```sh
+swamp workflow run @ehazlett/tart/detach-host-worker \
+  --input host=mac-mini --input id=microvm --input confirm=true
+```
+
+`disconnectWorker` stops the job in both domains and removes its plist and
+`~/.swamp-worker/<id>/`, never another id's or the Mac's own worker. **The
+enrollment token stays valid**: revoke it on the project's serve, or anyone
+holding it can enroll a worker there again.
+
 ## The Mac: `@ehazlett/tart/host`
 
 One behavior per Mac, on its worker.
@@ -316,6 +399,9 @@ One behavior per Mac, on its worker.
 - `install` installs Tart from `openai/tools/tart` (trusting the tap first), or
   with `upgrade: true` upgrades it. It refuses when Tart is installed from
   another tap; uninstall that first.
+- `connectWorker` and `disconnectWorker` (`confirm: true`) run a project's own
+  swamp worker on the Mac itself; see
+  [A project's worker on the Mac itself](#a-projects-worker-on-the-mac-itself).
 
 ```yaml
 type: "@ehazlett/tart/host"
@@ -404,6 +490,10 @@ and a guest it cannot reach (no agent within 30 seconds) is deleted anyway.
 VM, and `@ehazlett/tart/detach-worker` (`id`, `removeUser`, `confirm`) detaches
 it; see [A shared VM with several projects](#a-shared-vm-with-several-projects).
 All four find the Mac from the VM's record, or take `host`.
+`@ehazlett/tart/attach-host-worker` and `@ehazlett/tart/detach-host-worker` do
+the same for a project's worker on the Mac itself, taking the host behavior's
+name as `host`; see
+[A project's worker on the Mac itself](#a-projects-worker-on-the-mac-itself).
 
 ```sh
 swamp workflow run @ehazlett/tart/vm-action --input name=build-01 --input action=restart
@@ -489,7 +579,12 @@ loads on its own.
 `stop`, `suspend`, `delete`), `/bin/launchctl` (`print`, `bootstrap`, `kill`,
 `bootout`) in the worker user's own domain, and `id -u`; for `host`, also `df`,
 `mount`, `sysctl`, `sw_vers`, and `brew` (`list`, `trust`, `install`,
-`upgrade`). Nothing runs as root on the Mac. In the guest, commands run as the
+`upgrade`). For a host worker, `connectWorker` and `disconnectWorker` run
+`/bin/sh -c` scripts with a fixed `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) as
+the Mac worker's user: `printf`/`id` to read the user, `<swampPath> --version`,
+`mkdir`, `chmod`, `cat`, `cmp`, `mv`, `rm` and `tail` on that worker's own
+files, and `launchctl` (`print`, `bootout` in both of the user's domains,
+`bootstrap`). Nothing runs as root on the Mac. In the guest, commands run as the
 guest agent's user, and `connectWorker` uses `sudo` there for a Linux guest's
 systemd unit. For a worker with a `user`, it also uses `sudo` for `dscl`,
 `createhomedir`, `launchctl` in the system domain and LaunchDaemon files
