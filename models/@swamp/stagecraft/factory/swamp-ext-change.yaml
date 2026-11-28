@@ -474,10 +474,23 @@ globalArguments:
                glyph's start_ticket tool: one call per child, its reason naming
                this work item and the blockers that shipped. glyph asks the
                person for each, then starts an agent on it that drives it and
-               tells you with tell_item whenever it stops for a person or ends.
+               sends you each question it has for the
+               person, and tells you with tell_item when it ends.
                If the person denies one, do not start it: ask them whether to
                start it later, drive it here, or hand off.
             5. Then end your turn and wait to be told. Do not poll.
+
+            When glyph forwards you a question from a child's agent (it reaches
+            you marked as from glyph, naming the child), the person answers it
+            here, not in the child's tab. Read that child's status, then ask the
+            person with ask_person, naming the child, the stage it is at, what
+            it waits on and the options, with your recommendation labelled as
+            yours; with several children waiting, ask about each, naming it.
+            Then do exactly what they said: a decision on a gate or an exit
+            (approve, decline, take an exit, an override) with glyph's decide
+            tool on the child's work item, quoting their words; any other answer
+            with relay_answer to that child, in their words. Never answer a
+            child yourself, and never pass the person's answer with tell_item.
 
             When start_ticket is not there (outside glyph), drive the children
             here instead, one at a time in split's order: claim the first
