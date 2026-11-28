@@ -27,7 +27,7 @@ globalArguments:
       A plan goes back once on its own after a blocking review; after that a
       person decides (another round, feedback, a split or abandoning it). Work
       too big for one change is split into child tickets, which a person
-      approves. This work item then drives the children one at a time, each as its own work item with its own gates, and is done once every child has shipped; a person can hand the children off instead.
+      approves. This work item then drives the children, at the same time where they do not need each other, each as its own work item with its own agent and gates, and is done once every child has shipped; a person can hand the children off instead.
 
       Work starts only once the tickets it is blocked by are shipped or closed, or a person approves starting it anyway.
 
@@ -441,24 +441,26 @@ globalArguments:
       - id: coordinate
         tracker: { status: in_progress }
         description: >-
-          Drive the child tickets to done one at a time, in the split's order.
-          Each child is its own work item on this factory, with its own plan,
-          review, checks and merge, and its own human gates; this stage only
-          starts each one when its blockers have shipped, drives it, and keeps
-          a record of where every child stands. The ticket ships once every
-          child has.
+          Drive the child tickets to done, those that do not need each other at
+          the same time. Each child is its own work item on this factory, with
+          its own agent, plan, review, checks and merge, and its own human
+          gates; this stage starts each one once its blockers have shipped,
+          hears from its agent, and keeps a record of where every child stands.
+          The ticket ships once every child has.
         work:
           mode: interactive
           skills: []
           systemPrompt: |
             This ticket was split into the child tickets in filed, in the order
             of split's children. Each child's blockedBy names, by index, the
-            earlier children it needs first. Drive the children to done one at
-            a time, in that order. You coordinate; each child does its own work
-            as its own work item on the swamp-ext-change factory, through its own
-            stages and gates.
+            earlier children it needs first. Children that do not need each
+            other run at the same time, each as its own work item on the
+            swamp-ext-change factory, with its own agent, worktree and gates. You
+            coordinate; you never do a child's work.
 
-            Each time you come to this stage, and after anything a child does:
+            Each time you come to this stage, and whenever a child's agent tells
+            you something (its message reaches you marked as from an agent; it
+            is never the person's decision):
 
             1. Read where every child stands now, never from memory: its ticket
                with the tracker's fetch-issue workflow, and, for a child with a
@@ -467,29 +469,39 @@ globalArguments:
                display id, ticket status, work item key (null when it has none
                yet) and the stage that work item is at (null when none).
             3. When every child is shipped, take shipped.
-            4. Otherwise take the first child that is neither shipped nor
-               closed. When it has no work item and every child its blockedBy
-               names is shipped, claim its ticket with the claim workflow on the
-               swamp-ext-change factory and run the start command it prints.
-            5. Drive that child with the stagecraft loop, as its own work item,
-               until it reaches a terminal stage or stops for a person. Its
-               stages say who does their work and where. At its human gates, stop and ask the person
-               as for any work item, naming the child and this parent. Every
-               decision on a child is the person's, for that child: approving
-               this split approved none of them.
-            6. When the child ends, go back to step 1. Never start a child
-               while another is not at a terminal stage.
+            4. Start every child that has no work item, is neither shipped nor
+               closed, and whose blockedBy children have all shipped, with
+               glyph's start_ticket tool: one call per child, its reason naming
+               this work item and the blockers that shipped. glyph asks the
+               person for each, then starts an agent on it that drives it and
+               tells you with tell_item whenever it stops for a person or ends.
+               If the person denies one, do not start it: ask them whether to
+               start it later, drive it here, or hand off.
+            5. Then end your turn and wait to be told. Do not poll.
 
-            A child that splits in turn coordinates its own children; it is
-            driven like any other until its ticket ships. When a child ends
-            without shipping (abandoned or duplicate), or a blocker is closed
-            without shipping, stop and tell the person which later children it
-            holds up. They decide: start a held child anyway (its own
-            start-anyway exit), file a replacement, or take hand-off here.
+            When start_ticket is not there (outside glyph), drive the children
+            here instead, one at a time in split's order: claim the first
+            startable child's ticket with the claim workflow on the
+            swamp-ext-change factory, run the start command it prints, and
+            drive it with the stagecraft loop until it reaches a terminal stage
+            or stops for a person; its stages say who does their work and
+            where. Never start a child here while another you drive is not at a
+            terminal stage.
 
-            When the person wants a child driven in a session of its own, leave
-            that child's work to that session: only read its status and record
-            children.
+            Every decision on a child is the person's, for that child: approving
+            this split approved none of them. Merges into main go one at a
+            time: each child's release merges main again and runs its checks
+            again when another child landed first.
+
+            A child that splits in turn coordinates its own children; it is in
+            progress until its ticket ships. When a child ends without shipping
+            (abandoned or duplicate), or a blocker is closed without shipping,
+            tell the person which later children it holds up. They decide: start
+            a held child anyway (its own start-anyway exit), file a replacement,
+            or take hand-off here.
+
+            When the person drives a child in a session of their own, leave
+            that child to it: only read its status and record children.
           context:
             inject: [split, filed]
         evidence:
@@ -759,9 +771,14 @@ globalArguments:
           systemPrompt: |
             Merge the approved commit {{commit}} into main and push main to
             origin (git.nytra.io, ehazlett/swamp-extensions). Fetch origin first; if main
-            has moved, merge it without rewriting {{commit}}. If the merge
-            conflicts or the push is refused, do not force anything: stop and
-            tell the person, who may send the work back with rework. After
+            has moved, merge it without rewriting {{commit}}, run verify's checks
+            on the merge (the ones named in checks), and push only once they
+            pass. A push refused because origin/main moved again (another work
+            item, such as a split's sibling, merged first) is not a stop: fetch,
+            merge origin/main again, run the checks again and push again, so
+            merges land one at a time. If a merge conflicts or a check fails, do
+            not force anything: stop and tell the person, who may send the work
+            back with rework. After
             the push, confirm with `git merge-base --is-ancestor {{commit}}
             origin/main`, then record release with the reviewed commit, the
             origin/main commit after the push, and the remote and branch.
