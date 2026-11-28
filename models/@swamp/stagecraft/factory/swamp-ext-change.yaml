@@ -27,7 +27,7 @@ globalArguments:
       A plan goes back once on its own after a blocking review; after that a
       person decides (another round, feedback, a split or abandoning it). Work
       too big for one change is split into child tickets, which a person
-      approves; each is then worked as its own work item.
+      approves. This work item then drives the children one at a time, each as its own work item with its own gates, and is done once every child has shipped; a person can hand the children off instead.
 
       Work starts only once the tickets it is blocked by are shipped or closed, or a person approves starting it anyway.
 
@@ -419,7 +419,7 @@ globalArguments:
                       display: { type: string, minLength: 1 }
         transitions:
           - name: filed
-            to: split
+            to: coordinate
             gates:
               - type: human-approval
                 config: { id: split-approval }
@@ -437,6 +437,116 @@ globalArguments:
             description: >-
               A person decided not to split after all; plan the work as one
               change.
+
+      - id: coordinate
+        tracker: { status: in_progress }
+        description: >-
+          Drive the child tickets to done one at a time, in the split's order.
+          Each child is its own work item on this factory, with its own plan,
+          review, checks and merge, and its own human gates; this stage only
+          starts each one when its blockers have shipped, drives it, and keeps
+          a record of where every child stands. The ticket ships once every
+          child has.
+        work:
+          mode: interactive
+          skills: []
+          systemPrompt: |
+            This ticket was split into the child tickets in filed, in the order
+            of split's children. Each child's blockedBy names, by index, the
+            earlier children it needs first. Drive the children to done one at
+            a time, in that order. You coordinate; each child does its own work
+            as its own work item on the swamp-ext-change factory, through its own
+            stages and gates.
+
+            Each time you come to this stage, and after anything a child does:
+
+            1. Read where every child stands now, never from memory: its ticket
+               with the tracker's fetch-issue workflow, and, for a child with a
+               work item, that work item's status.
+            2. Record children: for each child, in split's order, its stable id,
+               display id, ticket status, work item key (null when it has none
+               yet) and the stage that work item is at (null when none).
+            3. When every child is shipped, take shipped.
+            4. Otherwise take the first child that is neither shipped nor
+               closed. When it has no work item and every child its blockedBy
+               names is shipped, claim its ticket with the claim workflow on the
+               swamp-ext-change factory and run the start command it prints.
+            5. Drive that child with the stagecraft loop, as its own work item,
+               until it reaches a terminal stage or stops for a person. Its
+               stages say who does their work and where. At its human gates, stop and ask the person
+               as for any work item, naming the child and this parent. Every
+               decision on a child is the person's, for that child: approving
+               this split approved none of them.
+            6. When the child ends, go back to step 1. Never start a child
+               while another is not at a terminal stage.
+
+            A child that splits in turn coordinates its own children; it is
+            driven like any other until its ticket ships. When a child ends
+            without shipping (abandoned or duplicate), or a blocker is closed
+            without shipping, stop and tell the person which later children it
+            holds up. They decide: start a held child anyway (its own
+            start-anyway exit), file a replacement, or take hand-off here.
+
+            When the person wants a child driven in a session of its own, leave
+            that child's work to that session: only read its status and record
+            children.
+          context:
+            inject: [split, filed]
+        evidence:
+          - name: children
+            description: >-
+              Where each child stands, read fresh from the tracker and its work
+              item, in the order of split's children.
+            schema:
+              type: object
+              required: [checkedAt, children]
+              additionalProperties: false
+              properties:
+                checkedAt: { type: string, minLength: 1 }
+                children:
+                  type: array
+                  minItems: 2
+                  items:
+                    type: object
+                    required: [id, display, status, workItem, stage]
+                    additionalProperties: false
+                    properties:
+                      id:
+                        description: The child ticket's stable id, as in filed.
+                        type: string
+                        minLength: 1
+                      display: { type: string, minLength: 1 }
+                      status:
+                        description: The child ticket's status on the tracker.
+                        type: string
+                        minLength: 1
+                      workItem:
+                        description: The child's work item key; null before it starts.
+                        type: [string, "null"]
+                      stage:
+                        description: The stage the child's work item is at; null before it starts.
+                        type: [string, "null"]
+        transitions:
+          - name: shipped
+            to: done
+            description: Every child has shipped, so the work this ticket asked for is done.
+            gates:
+              - type: cel
+                config:
+                  expr: >-
+                    "children" in evidence && "filed" in evidence &&
+                    evidence["filed"].payload.tickets.all(t,
+                    evidence["children"].payload.children.exists(c,
+                    c.id == t.id && c.status == "shipped"))
+                  message: every filed child must be recorded as shipped
+          - name: hand-off
+            to: split
+            manual: true
+            description: >-
+              A person stops coordinating here: a child ended without shipping
+              and they accept the rest as it stands, or they will drive the
+              remaining children by hand. The ticket closes; each child keeps
+              its own ticket and work item.
 
       - id: implement
         tracker: { status: in_progress }
@@ -698,8 +808,7 @@ globalArguments:
       - id: split
         terminal: true
         description: >-
-          The work was split into child tickets, linked to this one as its
-          children; each is worked as its own work item.
+          The work was split into child tickets, linked to this one as its children, and a person stopped coordinating them before all shipped; each child goes on as its own work item.
         tracker: { status: closed }
 
       - id: duplicate
@@ -751,8 +860,7 @@ globalArguments:
     - scenario: split-from-plan
       description: >-
         The planner judges the work too big and the person agrees to split it.
-        Nothing is filed until a person approves the children, and the work
-        item ends only once every child has its ticket.
+        Nothing is filed until a person approves the children, and coordinating starts only once every child has its ticket. The parent ships only when every filed child is recorded as shipped.
       steps:
         - record: { evidence: dependencies }
           payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
@@ -780,6 +888,58 @@ globalArguments:
               - { id: c-1, display: glyph-8 }
               - { id: c-2, display: glyph-9 }
         - move: filed
+        - expect: { stage: coordinate }
+        - record: { evidence: children }
+          payload:
+            checkedAt: "2026-01-02T00:00:00Z"
+            children:
+              - { id: c-1, display: t-8, status: in_progress, workItem: t-8, stage: implement }
+              - { id: c-2, display: t-9, status: open, workItem: null, stage: null }
+        - move: shipped
+          expect: { refused: every filed child must be recorded as shipped }
+        - record: { evidence: children }
+          payload:
+            checkedAt: "2026-01-03T00:00:00Z"
+            children:
+              - { id: c-1, display: t-8, status: shipped, workItem: t-8, stage: done }
+              - { id: c-2, display: t-9, status: shipped, workItem: t-9, stage: done }
+        - move: shipped
+        - expect: { stage: done }
+    - scenario: split-hand-off
+      description: >-
+        A child is abandoned, so not every child ships. The parent does not
+        ship; the person hands the children off and the parent closes at split.
+      steps:
+        - record: { evidence: dependencies }
+          payload: { clear: true, checkedAt: "2026-01-01T00:00:00Z", blockers: [] }
+        - move: start
+        - move: split
+          manual: true
+        - record: { artifact: split }
+          payload:
+            reason: A service and its UI
+            children:
+              - { title: Service, body: The service, blockedBy: [] }
+              - { title: UI, body: The UI, blockedBy: [0] }
+        - approve: split-approval
+        - record: { evidence: filed }
+          payload:
+            tickets:
+              - { id: c-1, display: t-8 }
+              - { id: c-2, display: t-9 }
+        - move: filed
+        - record: { evidence: children }
+          payload:
+            checkedAt: "2026-01-02T00:00:00Z"
+            children:
+              - { id: c-1, display: t-8, status: closed, workItem: t-8, stage: abandoned }
+              - { id: c-2, display: t-9, status: open, workItem: null, stage: null }
+        - move: shipped
+          expect: { refused: every filed child must be recorded as shipped }
+        - move: hand-off
+          expect: { refused: manual }
+        - move: hand-off
+          manual: true
         - expect: { stage: split }
     - scenario: blocked-plan-stops-for-a-person
       description: >-
