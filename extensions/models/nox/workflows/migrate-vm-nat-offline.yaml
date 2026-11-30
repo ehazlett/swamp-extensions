@@ -83,7 +83,7 @@ jobs:
             export: ${{ steps.export.outputs.export }}
             worker: ${{ inputs.to }}
             endpoint: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
-            nics:
+            targetNics:
               - ${{ steps.lease.outputs }}
       - name: precopy
         description: On the source, copy the disks to the target while the VM still runs

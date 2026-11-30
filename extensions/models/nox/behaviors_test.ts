@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.19";
 import { behavior as network, renderNatJson, renderNft, resolveConfig } from "./network.ts";
-import { buildPlan, deriveState, renamedSpec, resizedSpec } from "./cloud-hypervisor.ts";
+import { behavior as ch, buildPlan, deriveState, incomingSpec, renamedSpec, resizedSpec } from "./cloud-hypervisor.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { checkVms, healthIssues, inUse, isDrift } from "./host.ts";
 import { renderDropIn, renderLaunch, SystemdSupervisor } from "./_lib/supervisor/systemd.ts";
@@ -773,5 +773,52 @@ Deno.test("host check: a VM part way through a migration isn't an orphan", async
     assertEquals(orphans, [{ name: "stray", kind: "unit" }, { name: "stray", kind: "dir" }]);
   } finally {
     await Deno.remove(dir, { recursive: true });
+  }
+});
+
+// ---- migrateIn: the target's spec (nox-3) ----------------------------------
+
+const ROMM_NIC = { bridge: "rz-apps", mac: "02:31:03:a1:5c:17", ip: "10.250.0.11", prefix: 20, gateway: "10.250.0.1", mtu: 1420, isolated: true };
+const rommExport = (guestCaps: string[] = []) => ({
+  spec: { worker: "metal-host-01", disks: [{ path: "/mnt/vmetal/nox/volumes/romm-root.raw", serial: "romm-0" }], nics: [ROMM_NIC] },
+  disks: [{ path: "/mnt/vmetal/nox/volumes/romm-root.raw", sizeBytes: 1, allocatedBytes: 1 }],
+  guestCaps,
+});
+const TARGET = { worker: "metal-host-00", dataDir: "/var/lib/nox", volDir: "/mnt/compute/nox/volumes" };
+
+Deno.test("incomingSpec: with no targetNics a VM keeps the source's NICs (an overlay move)", () => {
+  const { spec, moves } = incomingSpec("romm", rommExport(), TARGET);
+  assertEquals(spec.nics, [ROMM_NIC]);
+  assertEquals(spec.worker, "metal-host-00");
+  assertEquals(spec.disks.map((d) => d.path), ["/mnt/compute/nox/volumes/romm-root.raw"]);
+  assertEquals(moves, []);
+});
+
+Deno.test("incomingSpec: targetNics with another MAC is refused", () => {
+  assertThrows(
+    () => incomingSpec("romm", rommExport(["setip"]), { ...TARGET, targetNics: [{ ...ROMM_NIC, mac: "02:43:ce:11:3e:19" }] }),
+    Error,
+    "NIC 0's MAC would change (02:31:03:a1:5c:17 -> 02:43:ce:11:3e:19)",
+  );
+});
+
+Deno.test("incomingSpec: targetNics with the same MAC and a new address moves it in the guest", () => {
+  const lease = { bridge: "nat0", mac: ROMM_NIC.mac, ip: "192.168.50.7", prefix: 24, gateway: "192.168.50.1" };
+  const { spec, moves } = incomingSpec("romm", rommExport(["setip"]), { ...TARGET, targetNics: [lease] });
+  assertEquals(spec.nics[0].bridge, "nat0");
+  assertEquals(moves, [{ old: "10.250.0.11", new: "192.168.50.7", prefix: 24, gateway: "192.168.50.1" }]);
+  assertThrows(() => incomingSpec("romm", rommExport(), { ...TARGET, targetNics: [lease] }), Error, "can't change it yet");
+});
+
+Deno.test("migrate methods' arguments share no names with the global arguments (swamp fills one from the other)", () => {
+  const globals = new Set(Object.keys((ch.globalArguments as unknown as { shape: Record<string, unknown> }).shape));
+  // Passed explicitly by every workflow that calls the method.
+  const allowed: Record<string, string[]> = { migrateIn: ["worker"] };
+  const methods = ch.methods as unknown as Record<string, { arguments: { shape?: Record<string, unknown> } }>;
+  const migrate = Object.keys(methods).filter((m) => m.startsWith("migrate"));
+  assert(migrate.includes("migrateIn"));
+  for (const m of migrate) {
+    const shared = Object.keys(methods[m].arguments.shape ?? {}).filter((k) => globals.has(k) && !(allowed[m] ?? []).includes(k));
+    assertEquals(shared, [], `${m} shares ${shared.join(", ")} with the global arguments`);
   }
 });

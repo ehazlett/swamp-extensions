@@ -78,7 +78,7 @@ jobs:
             # The address hosts already reach this one on (a overlay member endpoint) when it has one;
             # otherwise migrateIn uses its address on its route to the source.
             endpoint: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
-            nics:
+            targetNics:
               - ${{ steps.lease.outputs }}
       - name: send
         dependsOn:

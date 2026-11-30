@@ -913,8 +913,10 @@ const MigrateInArgs = z.object({
   endpoint: z.string().nullish().describe(
     "An address of this host the source can reach (a overlay member endpoint; any port is dropped). Without it, this host's address on its route to the source.",
   ),
-  nics: z.array(NicSchema).nullish().describe(
-    "The VM's NICs here (a lease on this host's local network), replacing the source's; an address that changes is moved in the guest after the move (migrateSetIp)",
+  // Not `nics`: swamp fills a method argument from the global argument of the same name, so a
+  // definition's (possibly stale) `nics` would arrive here as the target's NICs (nox-3).
+  targetNics: z.array(NicSchema).nullish().describe(
+    "The VM's NICs here (a lease on this host's local network), replacing the source's; an address that changes is moved in the guest after the move (migrateSetIp). Omit to keep the source's (overlay networks).",
   ),
   volumeSignal: z.object({
     url: z.string().url().describe("nox's endpoint the receiver asks, at the pause, to move the VM's volumes here"),
@@ -1067,6 +1069,36 @@ async function migrateExport(ctx: Ctx, offline = false): Promise<Migration> {
 }
 
 /**
+ * The VM's spec on the migration target, from the source's export: this host's worker, data dir
+ * and disk paths, and the target's NICs when a workflow passes them (a lease on this host's local
+ * network), else the source's. Returns the addresses the guest's nox-agent moves after; refuses a
+ * MAC change, and an address change the guest's agent can't make. Exported for tests.
+ */
+export function incomingSpec(
+  name: string,
+  exp: Pick<Export, "spec" | "disks" | "guestCaps">,
+  opts: { worker: string; dataDir: string; volDir: string; targetNics?: z.infer<typeof NicSchema>[] | null },
+): { spec: GlobalArgs; moves: { old: string; new: string; prefix: number; gateway: string }[] } {
+  const diskTo = new Map(exp.disks.map((d) => [d.path, targetDiskPath(d.path, opts.volDir)]));
+  const moved = (p: string) => diskTo.get(p) ?? p;
+  const spec0 = GlobalArgsSchema.parse({ ...exp.spec, worker: opts.worker, dataDir: opts.dataDir, ...(opts.targetNics?.length ? { nics: opts.targetNics } : {}) });
+  const spec = { ...spec0, disks: spec0.disks.map((d) => ({ ...d, path: moved(d.path) })) };
+  // Addresses that change on the way (a lease on this host's local network): the guest's nox-agent moves them after.
+  const before = GlobalArgsSchema.parse(exp.spec).nics;
+  const moves = spec.nics.flatMap((n, i) => {
+    const old = before[i]?.ip;
+    if (before[i] && before[i].mac !== n.mac) throw new Error(`NIC ${i}'s MAC would change (${before[i].mac} -> ${n.mac}); a running VM can't change it`);
+    return old && n.ip && old !== n.ip ? [{ old, new: n.ip, prefix: n.prefix ?? 24, gateway: n.gateway ?? "" }] : [];
+  });
+  if (moves.length && !exp.guestCaps.includes("setip")) {
+    throw new Error(
+      `${name} would get a new address here (${moves.map((m) => `${m.old} -> ${m.new}`).join(", ")}), but its nox-agent can't change it yet (the update applies at the guest's next reboot). Reboot it first, or move it to a host where its address is free.`,
+    );
+  }
+  return { spec, moves };
+}
+
+/**
  * Target: build the VM here from the source's export, start its
  * cloud-hypervisor empty (waiting for the migration) and nox-migrate receive.
  */
@@ -1098,20 +1130,7 @@ async function migrateIn(ctx: Ctx, args: z.infer<typeof MigrateInArgs>): Promise
   const volDir = layout(host.storageDir).volumes;
   const diskTo = new Map(exp.disks.map((d) => [d.path, targetDiskPath(d.path, volDir)]));
   const moved = (p: string) => diskTo.get(p) ?? p;
-  const spec0 = GlobalArgsSchema.parse({ ...exp.spec, worker: args.worker, dataDir: g0.dataDir, ...(args.nics?.length ? { nics: args.nics } : {}) });
-  const spec = { ...spec0, disks: spec0.disks.map((d) => ({ ...d, path: moved(d.path) })) };
-  // Addresses that change on the way (a lease on this host's local network): the guest's nox-agent moves them after.
-  const before = GlobalArgsSchema.parse(exp.spec).nics;
-  const moves = spec.nics.flatMap((n, i) => {
-    const old = before[i]?.ip;
-    if (before[i] && before[i].mac !== n.mac) throw new Error(`NIC ${i}'s MAC would change (${before[i].mac} -> ${n.mac}); a running VM can't change it`);
-    return old && n.ip && old !== n.ip ? [{ old, new: n.ip, prefix: n.prefix ?? 24, gateway: n.gateway ?? "" }] : [];
-  });
-  if (moves.length && !exp.guestCaps.includes("setip")) {
-    throw new Error(
-      `${name} would get a new address here (${moves.map((m) => `${m.old} -> ${m.new}`).join(", ")}), but its nox-agent can't change it yet (the update applies at the guest's next reboot). Reboot it first, or move it to a host where its address is free.`,
-    );
-  }
+  const { spec, moves } = incomingSpec(name, exp, { worker: args.worker, dataDir: g0.dataDir, volDir, targetNics: args.targetNics });
   for (const n of spec.nics) {
     if ((await runner.run("ip", ["link", "show", "dev", n.bridge], { allowFailure: true })).code !== 0) {
       throw new Error(`bridge ${n.bridge} doesn't exist here; join this host to the VM's network first`);
@@ -1756,7 +1775,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.11.18.1",
+  version: "2026.11.30.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1903,6 +1922,11 @@ export const behavior = {
     {
       toVersion: "2026.11.18.1",
       description: "A VM on its host's local network can move while stopped (migrate-vm-nat-offline): a new address there is set by nox-agent once it boots; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.30.1",
+      description: "migrateIn takes the target's NICs as targetNics (was nics), so a definition's own nics no longer reach it; definition arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
