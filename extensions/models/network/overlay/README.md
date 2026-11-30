@@ -75,8 +75,9 @@ records on every member.
 Rules are allow-only, stateful and unordered: `{from, to, ports, note?}`, set
 with `setRules` (`network-rules`), which replaces them all.
 
-- `from`, `to`: a tag (`web` or `tag:web`), `vm:<name>`, or `any` (any
-  attachment). `from` may also be `edge`: the members' edge addresses.
+- `from`, `to`: a tag (`web` or `tag:web`), `vm:<name>`, or `any` (any address
+  in the subnet, the members' edge addresses included). `from` may also be
+  `edge`: only the members' edge addresses.
 - `ports`: `all`, `icmp`, or `tcp` or `udp` with ports and ranges (`tcp 5432`,
   `tcp 80,443`, `udp 53`, `tcp 8000-8100`).
 
@@ -86,15 +87,15 @@ internet access is on.
 
 ## On each member host
 
-| What                     | Name                                                                                     |
-| ------------------------ | ---------------------------------------------------------------------------------------- |
-| Bridge, WireGuard link   | `ov-<id>`, `ovw-<id>`                                                                    |
-| Boot unit                | `overlay-<net>.service`: runs `boot.sh` at boot, before VMs start; no stop action        |
-| Resolver unit (DNS on)   | `overlay-<net>-dns.service` (dnsmasq)                                                    |
-| Firewall                 | nftables table `inet overlay_<id>` (dashes in `<id>` as underscores)                     |
-| Network files, root-only | `/var/lib/overlay/<net>/`: `network.json`, `fw.nft`, `boot.sh` (the member's `stateDir`) |
-| Resolver files           | `/etc/overlay/dns/<net>/`: `hosts`, `dnsmasq.conf`                                       |
-| WireGuard private key    | `/etc/overlay/wg/<net>.key`, root-only                                                   |
+| What                     | Name                                                                                                                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Bridge, WireGuard link   | `ov-<id>`, `ovw-<id>`                                                                                                      |
+| Boot unit                | `overlay-<net>.service`: runs `boot.sh` at boot, before VMs start; no stop action                                          |
+| Resolver unit (DNS on)   | `overlay-<net>-dns.service` (dnsmasq)                                                                                      |
+| Firewall                 | nftables table `inet overlay_<id>` (dashes in `<id>` as underscores)                                                       |
+| Network files, root-only | `<stateDir>/<net>/` (`stateDir` is the member's argument, default `/var/lib/overlay`): `network.json`, `fw.nft`, `boot.sh` |
+| Resolver files           | `/etc/overlay/dns/<net>/`: `hosts`, `dnsmasq.conf`                                                                         |
+| WireGuard private key    | `/etc/overlay/wg/<net>.key`, root-only                                                                                     |
 
 ## Host requirements
 
