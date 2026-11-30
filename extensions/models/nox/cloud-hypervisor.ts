@@ -833,6 +833,53 @@ async function waitFor(
  * Write config + seed + supervisor launch files. Shared by create, update and
  * resize; `create` also makes the console key (returned as `newKey`).
  */
+/**
+ * The plan `g` makes on this host now: its console key, attached volumes and
+ * the host's selected cloud-hypervisor and firmware. Reads, writes nothing.
+ */
+async function planOf(
+  name: string,
+  g: GlobalArgs,
+  dir: string,
+  instanceId: string,
+): Promise<{ plan: Plan; volumes: AttachedVolume[] }> {
+  const consolePub = await readText(`${dir}/${CONSOLE_PUB}`);
+  const withKey: GlobalArgs =
+    consolePub && !g.cloudInit.sshAuthorizedKeys.includes(consolePub)
+      ? {
+        ...g,
+        cloudInit: {
+          ...g.cloudInit,
+          sshAuthorizedKeys: [...g.cloudInit.sshAuthorizedKeys, consolePub],
+        },
+      }
+      : g;
+  const host = await readHostConfig(g.dataDir);
+  const volumes = await readVolumes(dir);
+  const plan = await buildPlan(name, withKey, instanceId, hostArch(), {
+    ch: host.cloudHypervisorVersion,
+    fw: host.firmwareTag,
+  }, volumes);
+  return { plan, volumes };
+}
+
+/**
+ * The config hash `g` would have if applied now (null for a VM never
+ * created here). A method that changes one thing in place (setPrefix,
+ * setBridge) compares it, for the spec before its change, with launched.hash:
+ * equal, the running VM differs from its new config by that change alone.
+ * config.hash can't answer that: after host.upgrade it still names the old
+ * cloud-hypervisor and firmware until reapply.
+ */
+async function hashNow(
+  name: string,
+  g: GlobalArgs,
+  dir: string,
+): Promise<string | null> {
+  const instanceId = await readText(`${dir}/instance-id`);
+  return instanceId ? (await planOf(name, g, dir, instanceId)).plan.hash : null;
+}
+
 /** `quiet`: the caller brings the running VM in line itself (setPrefix), so no "restart" warning. */
 async function applyConfig(
   ctx: Ctx,
@@ -866,19 +913,7 @@ async function applyConfig(
     await Deno.writeTextFile(`${dir}/instance-id`, instanceId + "\n");
   }
   const newKey = mintKey ? await ensureConsoleKey(ctx, dir) : null;
-  const consolePub = await readText(`${dir}/${CONSOLE_PUB}`);
-  const withKey: GlobalArgs =
-    consolePub && !g.cloudInit.sshAuthorizedKeys.includes(consolePub)
-      ? {
-        ...g,
-        cloudInit: {
-          ...g.cloudInit,
-          sshAuthorizedKeys: [...g.cloudInit.sshAuthorizedKeys, consolePub],
-        },
-      }
-      : g;
-  const host = await readHostConfig(g.dataDir);
-  const volumes = await readVolumes(dir);
+  const { plan, volumes } = await planOf(name, g, dir, instanceId);
   await writeIfChanged(`${dir}/volumes-up.sh`, renderVolumesUp(volumes), 0o700);
   for (const v of volumes) {
     if (
@@ -892,10 +927,6 @@ async function applyConfig(
       );
     }
   }
-  const plan = await buildPlan(name, withKey, instanceId, hostArch(), {
-    ch: host.cloudHypervisorVersion,
-    fw: host.firmwareTag,
-  }, volumes);
   for (
     const [what, path] of [["firmware", plan.firmware], [
       "cloud-hypervisor",
@@ -1050,7 +1081,13 @@ async function setPrefix(
     ),
   };
   const launchedBefore = await readText(`${dir}/launched.hash`);
-  const hashBefore = await readText(`${dir}/config.hash`);
+  // The running VM ran the spec before this change as it would be applied now (not merely the
+  // config.hash on disk, which a host.upgrade leaves stale until reapply).
+  const hashBefore = await hashNow(
+    vmName(ctx),
+    { ...next, nics: spec.nics },
+    dir,
+  );
   const { data } = await applyConfig(
     { ...ctx, globalArgs: next },
     false,
@@ -1197,7 +1234,9 @@ async function setBridge(
     ),
   };
   const launchedBefore = await readText(`${dir}/launched.hash`);
-  const hashBefore = await readText(`${dir}/config.hash`);
+  // As setPrefix: the unmoved spec as it would be applied now, so a host.upgrade not yet
+  // reapplied (a new VMM or firmware in the new config) keeps the VM at "restart required".
+  const hashBefore = await hashNow(name, { ...next, nics: spec.nics }, dir);
   const { data } = await applyConfig(
     { ...ctx, globalArgs: next },
     false,
@@ -1287,6 +1326,14 @@ async function settleBridgePending(
     return;
   }
   if (!running) return;
+  // The config the move wrote must still be what the spec makes now (no host.upgrade since).
+  const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
+  const now = await hashNow(
+    vmName(ctx),
+    { ...spec, dataDir: ctx.globalArgs.dataDir },
+    dir,
+  );
+  if (now !== config) return;
   const taps = await masters(indexesOn(p.data.to));
   if (
     !bridgeCarries({

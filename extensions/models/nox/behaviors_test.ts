@@ -1682,6 +1682,8 @@ async function fakeVm(o: { running: boolean; overlay?: string }) {
   }
   const name = "web01";
   const bridges = new Set(["nox0", "rz-apps"]);
+  // Links that aren't bridges (a WireGuard link): in /sys/class/net, without a bridge dir.
+  const links = new Set<string>();
   const taps = new Map<string, string>();
   const calls: string[][] = [];
   const runner: Runner = {
@@ -1695,8 +1697,10 @@ async function fakeVm(o: { running: boolean; overlay?: string }) {
           .then(() => ok());
       }
       if (cmd === "test" && args[0] === "-d") {
-        const m = /^\/sys\/class\/net\/(.+)\/bridge$/.exec(args[1]);
-        return m && bridges.has(m[1]) ? ok() : no();
+        const b = /^\/sys\/class\/net\/([^/]+)\/bridge$/.exec(args[1]);
+        if (b) return bridges.has(b[1]) ? ok() : no();
+        const l = /^\/sys\/class\/net\/([^/]+)$/.exec(args[1]);
+        return l && (bridges.has(l[1]) || links.has(l[1])) ? ok() : no();
       }
       if (cmd === "ip" && args[0] === "-o") {
         const tap = args[args.length - 1];
@@ -1799,6 +1803,7 @@ async function fakeVm(o: { running: boolean; overlay?: string }) {
   return {
     dir,
     vmDir,
+    links,
     bridges,
     taps,
     calls,
@@ -1899,11 +1904,16 @@ Deno.test({
   fn: async () => {
     await using v = await fakeVm({ running: true });
     const hash = await v.read("config.hash");
-    v.bridges.add("ovw-apps-not-a-bridge");
     await assertRejects(
       () => v.run("setBridge", { from: "rz-apps", to: "ov-apps" }),
       Error,
       "ov-apps is not a bridge on this host",
+    );
+    v.links.add("ovw-apps"); // a link, but not a bridge
+    await assertRejects(
+      () => v.run("setBridge", { from: "rz-apps", to: "ovw-apps" }),
+      Error,
+      "ovw-apps is not a bridge on this host",
     );
     assertEquals((await v.spec()).nics[1].bridge, "rz-apps", "nothing written");
     assertEquals(await v.read("config.hash"), hash);
@@ -1936,6 +1946,47 @@ Deno.test({
         Error,
         "has no NIC on ov-lab",
       );
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "vm setBridge: a new VMM or firmware not yet reapplied keeps restart required, after the move and its clearing run",
+  ignore: !kvm,
+  fn: async () => {
+    // As after host.upgrade: what the VM would be applied with now differs from what it runs,
+    // though config.hash on disk (written before) still matches launched.hash. A firmware path
+    // in the saved spec stands in for the host's new selection.
+    const upgrade = async (v: Awaited<ReturnType<typeof fakeVm>>) => {
+      await Deno.writeTextFile(`${v.dir}/fw2`, "");
+      const spec = JSON.parse(await v.read("spec.json"));
+      await Deno.writeTextFile(
+        `${v.vmDir}/spec.json`,
+        JSON.stringify({ ...spec, firmware: `${v.dir}/fw2` }),
+      );
+    };
+    {
+      await using v = await fakeVm({ running: true });
+      const launched = await v.read("launched.hash");
+      await upgrade(v);
+      v.bridges.add("ov-apps");
+      v.taps.set(v.overlayTap, "ov-apps");
+      await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+      assertEquals((await v.spec()).nics[1].bridge, "ov-apps");
+      assertEquals(await v.read("launched.hash"), launched);
+      assertEquals((await v.vm()).restartRequired, true);
+    }
+    {
+      // Moved before the rename (pending), then the host upgraded: the clearing run leaves it.
+      await using v = await fakeVm({ running: true });
+      v.bridges.add("ov-apps");
+      await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+      assertEquals((await v.vm()).restartRequired, true);
+      await upgrade(v);
+      v.taps.set(v.overlayTap, "ov-apps");
+      await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+      assertEquals((await v.vm()).restartRequired, true);
     }
   },
 });
