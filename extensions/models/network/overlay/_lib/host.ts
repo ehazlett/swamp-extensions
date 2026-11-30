@@ -5,40 +5,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { commandExists, pathExists, type Runner } from "./exec.ts";
-
-/** nox-host: it applies a network from network.json (`nox-host net up|down|check`). */
-export const HOST_BIN = "/opt/nox/nox-host/nox-host";
-
-/** Does this host's nox-host offer `net up|down|check` (`nox-host caps`)? */
-export async function hostRunsNets(
-  runner: Runner,
-  bin = HOST_BIN,
-): Promise<boolean> {
-  if (!(await pathExists(bin))) return false;
-  const r = await runner.run(bin, ["caps"], { allowFailure: true });
-  if (r.code !== 0) return false;
-  try {
-    const net =
-      (JSON.parse(r.stdout) as { areas?: Record<string, string[]> }).areas
-        ?.net ?? [];
-    return ["up", "down", "check"].every((c) => net.includes(c));
-  } catch {
-    return false;
-  }
-}
-
-/** Refuse to go on without a nox-host that can apply networks. */
-export async function requireHostNets(
-  runner: Runner,
-  bin = HOST_BIN,
-): Promise<void> {
-  if (!(await hostRunsNets(runner, bin))) {
-    throw new Error(
-      `${bin} is missing here or too old to apply networks; update this host's nox components first (Rolling Update)`,
-    );
-  }
-}
+import { commandExists, type Runner } from "./exec.ts";
 
 /** Absolute host path. */
 export const AbsPath = z.string().regex(/^\//, "must be an absolute path");
@@ -69,6 +36,7 @@ export const DEBIAN_PACKAGES: Record<string, string> = {
   bridge: "iproute2",
   nft: "nftables",
   wg: "wireguard-tools",
+  sysctl: "procps",
   // dnsmasq-base: the binary only (the dnsmasq package also starts a system-wide resolver on :53).
   dnsmasq: "dnsmasq-base",
 };

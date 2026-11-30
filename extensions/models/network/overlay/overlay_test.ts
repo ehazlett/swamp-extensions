@@ -480,7 +480,7 @@ Deno.test("network names: DNS labels; interfaces named by the name when short, e
   assert(ifaceId("prism-workers") !== ifaceId("prism-worker"));
 });
 
-Deno.test("network.json describes the network; the unit runs nox-host with it", async () => {
+Deno.test("network.json describes the network; the unit runs boot.sh beside it", async () => {
   const { renderUnit, gatewayMac } = await import("./_lib/net.ts");
   const cfg = {
     name: "prism-workers",
@@ -532,10 +532,11 @@ Deno.test("network.json describes the network; the unit runs nox-host with it", 
       keepalive: 25,
     }],
   });
+  const unit = renderUnit(cfg.name, "/d");
+  assert(unit.includes("ExecStart=/bin/sh /d/boot.sh"));
   assert(
-    renderUnit(cfg.name, "/d", "/opt/nox/nox-host/nox-host").includes(
-      "ExecStart=/opt/nox/nox-host/nox-host net up /d/network.json",
-    ),
+    !unit.includes("ExecStop") && !unit.includes("nox-host"),
+    "no stop action; no nox components",
   );
 });
 
@@ -722,4 +723,307 @@ Deno.test("the legacy names are the ones hosts had before the rename (apply reti
     "nox_overlay_apps",
     "nox-overlay-apps.service",
   ]);
+});
+
+// ---- member methods on a host with no nox components (a fake host; see _lib/fakehost_testing.ts) ----
+
+import { FakeHost, fakeKey, fakePub } from "./_lib/fakehost_testing.ts";
+
+/** A member's ctx against a fake host under a temp root: the network's data, this member's record, the other members'. */
+function memberCtx(
+  root: string,
+  h: FakeHost,
+  data: { cfg: NetConfig; leases: unknown[]; others: unknown[] },
+) {
+  const store = new Map<string, Record<string, unknown>>();
+  const logs: string[] = [];
+  const ctx = {
+    globalArgs: {
+      network: data.cfg.name,
+      worker: "hv1",
+      stateDir: `${root}/var/lib/nox-overlay`,
+    },
+    definition: { name: `overlay-${data.cfg.name}-hv1` },
+    logger: {
+      info: (m: string, p: Record<string, unknown> = {}) =>
+        void logs.push(m.replace(/\{(\w+)\}/g, (_, k) => String(p[k]))),
+      warning: (m: string, p: Record<string, unknown> = {}) =>
+        void logs.push(m.replace(/\{(\w+)\}/g, (_, k) => String(p[k]))),
+    },
+    writeResource: (_spec: string, name: string, d: Record<string, unknown>) =>
+      Promise.resolve(void store.set(name, structuredClone(d))).then(() => ({
+        name,
+      })),
+    readResource: (name: string) => Promise.resolve(store.get(name) ?? null),
+    deleteResource: (name: string) => Promise.resolve(void store.delete(name)),
+    readModelData: (_m: string, spec?: string) =>
+      Promise.resolve(
+        spec === "network"
+          ? [{ name: "network", attributes: data.cfg }]
+          : spec === "lease"
+          ? data.leases.map((attributes) => ({ name: "lease", attributes }))
+          : [],
+      ),
+    queryData: () =>
+      Promise.resolve(
+        [...data.others, ...(store.has("member") ? [store.get("member")] : [])]
+          .map((attributes) => ({ attributes })),
+      ),
+    _runner: h,
+    _root: root,
+    _asRoot: true,
+  };
+  return { ctx, store, logs };
+}
+
+const LAB: NetConfig = { ...NET, mtu: 1380, dns: false };
+const OTHER = {
+  network: "lab",
+  worker: "hv2",
+  hostname: "hv2",
+  publicKey: fakeKey("peer-2"),
+  endpoint: "192.168.1.20:51820",
+  vms: [],
+  peers: [],
+  up: true,
+  dns: false,
+  appliedAt: "",
+};
+const LEASES = [
+  {
+    name: "web1",
+    ip: "10.250.0.11",
+    host: "hv1",
+    kind: "attachment",
+    tags: [],
+  },
+  { name: "db1", ip: "10.250.0.20", host: "hv2", kind: "attachment", tags: [] },
+];
+// deno-lint-ignore no-explicit-any
+type AnyCtx = any;
+const run = (m: string, ctx: AnyCtx, args: Record<string, unknown> = {}) =>
+  (member.methods as Record<string, AnyCtx>)[m].execute(args, ctx);
+
+Deno.test("member join, apply, check, sync and leave work on a host with no /opt/nox (and never run nox-host)", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const h = new FakeHost();
+    const { ctx, store, logs } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: LEASES,
+      others: [OTHER],
+    });
+    await run("join", ctx, { address: "192.168.1.10" });
+    const me = store.get("member") as Record<string, unknown>;
+    assertEquals([me.appliedBy, me.endpoint, me.up, me.vms], [
+      "overlay",
+      "192.168.1.10:51820",
+      true,
+      ["10.250.0.11"],
+    ]);
+    const key = await Deno.readTextFile(`${root}/etc/nox/overlay/wg/lab.key`);
+    assertEquals(me.publicKey, fakePub(key));
+    // The host has the network.
+    assertEquals([h.links.get("rz-lab")?.up, h.links.get("rzw-lab")?.mtu], [
+      true,
+      1380,
+    ]);
+    assertEquals([...h.wg.get("rzw-lab")!.peers.keys()], [OTHER.publicKey]);
+    assert(
+      h.routes.some((r) =>
+        r.dst === "10.250.0.11/32" && r.dev === "rz-lab" && r.proto === "static"
+      ),
+    );
+    // The boot unit runs the script apply wrote, which brings the same network up.
+    const dir = `${root}/var/lib/nox-overlay/lab`;
+    assert(
+      (await Deno.readTextFile(
+        `${root}/etc/systemd/system/nox-overlay-lab.service`,
+      )).includes(`ExecStart=/bin/sh ${dir}/boot.sh`),
+    );
+    const boot = await Deno.readTextFile(`${dir}/boot.sh`);
+    assert(
+      boot.includes("ip link add rz-lab type bridge") &&
+        boot.includes(
+          "wg set rzw-lab listen-port 51820 private-key /etc/nox/overlay/wg/lab.key",
+        ),
+    );
+    assertEquals(
+      (await new Deno.Command("sh", { args: ["-n", `${dir}/boot.sh`] })
+        .output()).code,
+      0,
+      "boot.sh parses",
+    );
+    assert(h.log.includes("systemctl enable nox-overlay-lab.service"));
+
+    // apply again: nothing but the firewall load changes; check reports nothing.
+    h.log = [];
+    await run("apply", ctx);
+    assertEquals(h.mutations().filter((l) => !l.startsWith("systemctl")), [
+      `nft -f ${dir}/fw.nft`,
+    ]);
+    logs.length = 0;
+    await run("check", ctx);
+    assert(logs.some((l) => l.includes("already as wanted")), logs.join("\n"));
+    assert(!logs.some((l) => l.includes("would")), logs.join("\n"));
+
+    // sync reads the host and writes nothing new while nothing changed.
+    await run("sync", ctx);
+    assertEquals((store.get("member") as Record<string, unknown>).up, true);
+
+    // leave: the VM must go first; then the links, table, unit and key go.
+    await assertRejects(() => run("leave", ctx), Error, "web1 still run");
+    const { ctx: ctx2 } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: [LEASES[1]],
+      others: [OTHER],
+    });
+    // deno-lint-ignore no-explicit-any
+    (ctx2 as any).readResource = ctx.readResource;
+    // deno-lint-ignore no-explicit-any
+    (ctx2 as any).deleteResource = ctx.deleteResource;
+    await run("leave", ctx2);
+    assert(
+      !h.links.has("rz-lab") && !h.links.has("rzw-lab") &&
+        !h.tables.has("nox_overlay_lab"),
+    );
+    assert(
+      !(await Deno.stat(`${root}/etc/systemd/system/nox-overlay-lab.service`)
+        .then(() => true, () => false)),
+    );
+    assert(
+      !(await Deno.stat(`${root}/etc/nox/overlay/wg/lab.key`).then(
+        () => true,
+        () => false,
+      )),
+    );
+    assertEquals(store.has("member"), false);
+    assert(!h.log.some((l) => l.includes("nox-host")), "never runs nox-host");
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member apply on a host nox-host set up: its bridge, peers, routes and firewall stay; the unit moves to boot.sh", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const h = new FakeHost();
+    const dir = `${root}/var/lib/nox-overlay/lab`;
+    await Deno.mkdir(dir, { recursive: true });
+    await Deno.mkdir(`${root}/etc/nox/overlay/wg`, { recursive: true });
+    await Deno.mkdir(`${root}/etc/systemd/system`, { recursive: true });
+    const priv = fakeKey("hv1");
+    await Deno.writeTextFile(`${root}/etc/nox/overlay/wg/lab.key`, priv + "\n");
+    // What nox-host's era left: its unit, network.json, and the host as `nox-host net up` set it.
+    await Deno.writeTextFile(
+      `${root}/etc/systemd/system/nox-overlay-lab.service`,
+      `[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/opt/nox/nox-host/nox-host net up ${dir}/network.json\n`,
+    );
+    const json = renderNetJson(
+      LAB,
+      dir,
+      await (await import("./_lib/net.ts")).gatewayMac("lab"),
+      ["10.250.0.11"],
+      null,
+      [
+        {
+          worker: "hv2",
+          publicKey: OTHER.publicKey,
+          endpoint: OTHER.endpoint,
+          ips: ["10.250.0.20"],
+        },
+      ],
+    );
+    await Deno.writeTextFile(`${dir}/network.json`, json);
+    h.setUpLikeNoxHost(JSON.parse(json), priv);
+    const { ctx, store } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: LEASES,
+      others: [OTHER],
+    });
+    store.set("member", {
+      ...OTHER,
+      worker: "hv1",
+      hostname: Deno.hostname(),
+      publicKey: fakePub(priv),
+      endpoint: "192.168.1.10:51820",
+      appliedBy: "nox-host",
+    });
+    const before = JSON.stringify({
+      links: [...h.links],
+      routes: h.routes,
+      peers: [...h.wg.get("rzw-lab")!.peers],
+      tables: [...h.tables],
+    });
+    h.log = [];
+    await run("apply", ctx);
+    assertEquals(h.mutations().filter((l) => !l.startsWith("systemctl")), [
+      `nft -f ${dir}/fw.nft`,
+    ], "only the firewall load (an atomic replace)");
+    assertEquals(
+      JSON.stringify({
+        links: [...h.links],
+        routes: h.routes,
+        peers: [...h.wg.get("rzw-lab")!.peers],
+        tables: [...h.tables],
+      }),
+      before,
+    );
+    assert(
+      !h.log.some((l) =>
+        /^systemctl (restart|stop|start) nox-overlay-lab\.service/.test(l)
+      ),
+      "the unit isn't restarted",
+    );
+    assert(
+      (await Deno.readTextFile(
+        `${root}/etc/systemd/system/nox-overlay-lab.service`,
+      )).includes(`ExecStart=/bin/sh ${dir}/boot.sh`),
+    );
+    assertEquals(
+      (store.get("member") as Record<string, unknown>).appliedBy,
+      "overlay",
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member records from before keep reading: appliedBy nox-host and scripts", () => {
+  const schema = member.resources.member.schema;
+  const base = {
+    network: "lab",
+    worker: "hv1",
+    hostname: "hv1",
+    publicKey: "k",
+    endpoint: "e",
+    vms: [],
+    peers: [],
+    up: true,
+    dns: true,
+    appliedAt: "",
+  };
+  for (const by of ["overlay", "nox-host", "scripts", undefined]) {
+    assert(schema.safeParse({ ...base, appliedBy: by }).success, String(by));
+  }
+  assert(!schema.safeParse({ ...base, appliedBy: "other" }).success);
+});
+
+Deno.test("nothing in the overlay extension calls or requires nox-host", async () => {
+  for (
+    const f of [
+      "member.ts",
+      "network.ts",
+      "_lib/host.ts",
+      "_lib/net.ts",
+      "_lib/hostnet.ts",
+    ]
+  ) {
+    const src = await Deno.readTextFile(new URL(f, import.meta.url));
+    assert(!src.includes("/opt/nox"), `${f} names /opt/nox`);
+    assert(
+      !/requireHostNets|hostRunsNets|HOST_BIN/.test(src),
+      `${f} still checks for nox-host`,
+    );
+  }
 });

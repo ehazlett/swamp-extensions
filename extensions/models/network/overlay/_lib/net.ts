@@ -200,8 +200,8 @@ ${
 }
 
 /**
- * network.json: what `nox-host net up|down|check` applies (the private key
- * stays in its file).
+ * network.json: what the member applies (`_lib/hostnet.ts`; nox-host's
+ * `net up|down|check` read the same file). The private key stays in its file.
  */
 export function renderNetJson(
   cfg: NetConfig,
@@ -242,8 +242,15 @@ export function renderNetJson(
   ) + "\n";
 }
 
-/** systemd unit that brings the network up at boot (before VMs start) with nox-host. */
-export function renderUnit(net: string, dir: string, hostBin: string): string {
+/** The script the network's unit runs at boot, beside network.json (see `renderBootScript`). */
+export const BOOT_SCRIPT = "boot.sh";
+
+/**
+ * systemd unit that brings the network up at boot (before VMs start) with the
+ * script apply writes. It has no stop action: changing or stopping it never
+ * takes the network down (leave does).
+ */
+export function renderUnit(net: string, dir: string): string {
   return `# Managed by @ehazlett/network/overlay — do not edit.
 [Unit]
 Description=nox overlay network ${net}
@@ -254,7 +261,7 @@ Before=multi-user.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=${hostBin} net up ${dir}/network.json
+ExecStart=/bin/sh ${dir}/${BOOT_SCRIPT}
 
 [Install]
 WantedBy=multi-user.target

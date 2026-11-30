@@ -65,7 +65,7 @@ const GatewaySchema = z.object({
   active: z.boolean(),
   listen: ListenSchema.nullable(),
   version: z.string().nullable(),
-  /** nox-host's version here (null: not installed); an edge needs it for its overlay networks. */
+  /** nox-host's version here (null: not installed). Overlay networks don't need it (the overlay member applies them itself). */
   noxHost: z.string().nullable().optional(),
   config: z.string().nullable().describe("Hash of the config being served"),
   appliedAt: z.string().nullable(),

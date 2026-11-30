@@ -25,10 +25,10 @@ NICs) and keep their address wherever they run.
 
 ## Behaviors
 
-| Type                               | One per                                   | Runs on                                           |
-| ---------------------------------- | ----------------------------------------- | ------------------------------------------------- |
-| `@ehazlett/network/overlay`        | network (`rhizome-<net>`)                 | anywhere (data only): config, leases, tags, rules |
-| `@ehazlett/network/overlay/member` | network × host (`rhizome-<net>-<worker>`) | that host: `join`, `apply`, `leave`, `sync`       |
+| Type                               | One per                                   | Runs on                                              |
+| ---------------------------------- | ----------------------------------------- | ---------------------------------------------------- |
+| `@ehazlett/network/overlay`        | network (`rhizome-<net>`)                 | anywhere (data only): config, leases, tags, rules    |
+| `@ehazlett/network/overlay/member` | network × host (`rhizome-<net>-<worker>`) | that host: `join`, `apply`, `check`, `leave`, `sync` |
 
 ## Workflows
 
@@ -50,12 +50,22 @@ the bridge, MAC, address, gateway, nameservers and MTU to configure it with
 
 ## Host requirements
 
-Debian/Ubuntu with root (the swamp worker). Missing tools are installed on join
-and apply: `wireguard-tools`, `nftables`, `iproute2`, `dnsmasq-base`. Members
-must reach each other on the network's UDP port, and it must be free on every
-member: each network needs its own, and none may be one something else uses
-(e.g. another WireGuard tunnel). Hosts check before using it and refuse with a
-message naming the port and host.
+Debian/Ubuntu with root (the swamp worker); no nox components. Missing tools are
+installed on join and apply: `iproute2`, `wireguard-tools`, `nftables`,
+`procps`, `dnsmasq-base`.
+
+A member applies its network itself with `ip`, `wg`, `nft` and `sysctl`, from
+the `network.json` it writes: it reads what the host has and changes only what
+differs (adding addresses and routes before removing stale ones), so WireGuard
+sessions and attached VMs' ports stay. The firewall is reloaded on every apply;
+the ruleset replaces the network's table atomically. At boot the network's unit
+(`nox-overlay-<net>.service`, no stop action) runs `boot.sh`, the same steps
+from nothing. A host that nox-host set up switches over on its next `apply` with
+only the firewall reloaded; `check` reports what an apply would change, changing
+nothing. Members must reach each other on the network's UDP port, and it must be
+free on every member: each network needs its own, and none may be one something
+else uses (e.g. another WireGuard tunnel). Hosts check before using it and
+refuse with a message naming the port and host.
 
 ## Development
 
