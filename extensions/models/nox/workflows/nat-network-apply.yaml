@@ -1,5 +1,5 @@
 id: d362d72e-77a2-42cc-9eda-f85f2bb590f8
-name: nat-network-apply
+name: "@ehazlett/nox/nat-network-apply"
 description: >-
   Re-apply a host's local NAT network (bridge, gateway, NAT, boot unit) with its
   recorded settings, e.g. after nox changes how networks are set up (such as the

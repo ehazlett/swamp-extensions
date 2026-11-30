@@ -1,5 +1,5 @@
 id: d97c96ea-6e95-4fc2-88d8-88a574948339
-name: lb-create
+name: "@ehazlett/nox/lb-create"
 description: >-
   Create a load balancer: record its spec, create its VM (lb-<name>, Alpine,
   1 vCPU, 256 MiB) on the network, add its rules (edge → LB, LB → pools), send
@@ -64,7 +64,7 @@ jobs:
       - name: create
         task:
           type: workflow
-          workflowIdOrName: create-vm
+          workflowIdOrName: "@ehazlett/nox/create-vm"
           inputs:
             name: ${{ "lb-" + inputs.name }}
             host: ${{ inputs.host }}
@@ -88,7 +88,7 @@ jobs:
           in: ${{ inputs.networkRules }}
         task:
           type: workflow
-          workflowIdOrName: network-rules
+          workflowIdOrName: "@ehazlett/network/overlay/network-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}
@@ -102,7 +102,7 @@ jobs:
         description: Send nox-gateway and the config to the LB VM (on its host)
         task:
           type: workflow
-          workflowIdOrName: lb-apply
+          workflowIdOrName: "@ehazlett/nox/lb-apply"
           inputs:
             name: ${{ inputs.name }}
             bootSeconds: 240
@@ -130,7 +130,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
@@ -144,7 +144,7 @@ jobs:
         guard: ${{ size(inputs.hostnames) == 0 || inputs.skipRoute == true }}
         task:
           type: workflow
-          workflowIdOrName: gateway-route
+          workflowIdOrName: "@ehazlett/nox/gateway-route"
           inputs:
             name: ${{ "lb-" + inputs.name }}
             hosts: ${{ inputs.hostnames }}

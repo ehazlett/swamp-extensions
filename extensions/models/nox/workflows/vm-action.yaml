@@ -1,5 +1,5 @@
 id: 10d873c2-2551-4b7e-8b9d-033bcec13569
-name: vm-action
+name: "@ehazlett/nox/vm-action"
 description: >-
   Run one lifecycle action on an existing VM: start, stop, restart, reboot,
   pause, resume or sync. Only the step matching `action` runs; the rest are

@@ -1,5 +1,5 @@
 id: 98f06932-e5c5-40bb-aba9-7b8673a516c6
-name: host-update
+name: "@ehazlett/nox/host-update"
 description: >-
   Refresh a host's nox components (console agent, nox-migrate, nox-agent,
   nox-host, nox-bootstrap) from the nox UI it joined through, and record it in

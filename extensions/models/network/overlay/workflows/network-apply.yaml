@@ -1,5 +1,5 @@
 id: d26a2d5f-d29e-43c5-8ae2-f469a58f4915
-name: network-apply
+name: "@ehazlett/network/overlay/network-apply"
 description: >-
   Bring every member host of an overlay network in line with its leases and
   members: WireGuard peers, VM routes and the firewall. Idempotent; run after

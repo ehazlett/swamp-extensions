@@ -1,5 +1,5 @@
 id: 983d9cca-35b8-4b7c-8303-74e0aa2a9db7
-name: migrate-vm-offline
+name: "@ehazlett/nox/migrate-vm-offline"
 description: >-
   Move a VM to another host while it's stopped, for hosts a running VM can't
   move between (their CPUs differ: a running guest can't lose CPU features).

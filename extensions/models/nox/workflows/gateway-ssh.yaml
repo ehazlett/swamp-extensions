@@ -1,5 +1,5 @@
 id: 9e69c188-c2a3-454b-a1dc-42aafd478084
-name: gateway-ssh
+name: "@ehazlett/nox/gateway-ssh"
 description: >-
   Set the edges' SSH jump host (on or off, its port, the users who may use it
   with their keys, and the VMs it reaches; its host key is made the first
@@ -62,7 +62,7 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}

@@ -1,5 +1,5 @@
 id: e1132433-dbd4-466d-a01a-ecb42ed00178
-name: create-vm
+name: "@ehazlett/nox/create-vm"
 description: >-
   Create and boot a cloud-hypervisor VM on one host: prepare the host, get the
   base image (copied from another host with image-distribute when imageSource
@@ -105,7 +105,7 @@ jobs:
         guard: '${{ inputs.imageSource == "" || inputs.imageSource == inputs.host || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/")) }}'
         task:
           type: workflow
-          workflowIdOrName: image-distribute
+          workflowIdOrName: "@ehazlett/nox/image-distribute"
           inputs:
             image: ${{ inputs.image }}
             from: ${{ inputs.imageSource }}

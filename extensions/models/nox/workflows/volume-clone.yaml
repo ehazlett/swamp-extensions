@@ -1,5 +1,5 @@
 id: 251b1c88-1038-4d81-a28d-b8c5258e726c
-name: volume-clone
+name: "@ehazlett/nox/volume-clone"
 description: >-
   Make a new durable volume from a snapshot of another (no data is copied; the
   new one doesn't depend on the snapshot afterwards). It isn't on any host

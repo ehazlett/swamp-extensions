@@ -374,7 +374,7 @@ export const behavior = {
           `modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "${net}"`,
         )) as { attributes?: { worker?: string } }[];
         if (members.length) {
-          throw new Error(`${members.map((m) => m.attributes?.worker ?? "?").join(", ")} still joined to ${net}; take them off first (network-leave)`);
+          throw new Error(`${members.map((m) => m.attributes?.worker ?? "?").join(", ")} still joined to ${net}; take them off first (@ehazlett/network/overlay/network-leave)`);
         }
         await ctx.deleteResource("rules");
         await ctx.deleteResource("network");

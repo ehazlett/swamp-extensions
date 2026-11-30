@@ -99,7 +99,7 @@ type Ctx = {
 
 async function spec(ctx: Ctx): Promise<LbSpec> {
   const r = LbSpecSchema.safeParse(await ctx.readResource("spec"));
-  if (!r.success) throw new Error(`${ctx.definition.name} has no spec; create it with lb-create`);
+  if (!r.success) throw new Error(`${ctx.definition.name} has no spec; create it with @ehazlett/nox/lb-create`);
   return r.data;
 }
 

@@ -1,5 +1,5 @@
 id: 1f36cb60-8121-437d-b6c0-8548def170dd
-name: network-delete
+name: "@ehazlett/network/overlay/network-delete"
 description: >-
   Delete an overlay network: refused while anything is attached to it; takes
   every member host off it (bridge, WireGuard, firewall, resolver and key),

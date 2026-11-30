@@ -1,5 +1,5 @@
 id: 1c3817f1-0ba7-4ccb-8a88-3adc3ebb46f6
-name: migrate-vm
+name: "@ehazlett/nox/migrate-vm"
 description: >-
   Live-migrate a running VM on an overlay network to another host: copy its
   disks while it runs, then cloud-hypervisor moves its memory; at the pause

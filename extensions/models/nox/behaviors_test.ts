@@ -709,7 +709,7 @@ Deno.test("lb metrics: a failed command writes nothing and says why", async () =
     exec: { chunks: [frame(FRAME.stderr, "usage: nox-gateway run|check|status|version [flags]\n"), frame(FRAME.exit, JSON.stringify({ code: 2 }))] },
   });
   try {
-    await assertRejects(() => lb.methods.metrics.execute(args, ctx), Error, "too old for metrics; run lb-apply with refresh");
+    await assertRejects(() => lb.methods.metrics.execute(args, ctx), Error, "too old for metrics; run @ehazlett/nox/lb-apply with refresh");
     assert(!store.has("metrics"));
   } finally {
     await fa.close();

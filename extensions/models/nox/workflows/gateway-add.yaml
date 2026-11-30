@@ -1,5 +1,5 @@
 id: f2a66ce2-7fe8-4f5d-bda5-68866e8e8abb
-name: gateway-add
+name: "@ehazlett/nox/gateway-add"
 description: >-
   Make a host an edge: install nox-gateway (its own unprivileged user, allowed
   to bind low ports) with these listen addresses, then serve the current route
@@ -57,7 +57,7 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             host: ${{ inputs.host }}

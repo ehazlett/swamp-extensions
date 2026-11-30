@@ -1,5 +1,5 @@
 id: 7e81f7d5-48f5-474e-834a-0a636acbf601
-name: gateway-apply
+name: "@ehazlett/nox/gateway-apply"
 description: >-
   Push the gateway route table and the certificates its routes use (the nox CA's and managed domains' ACME wildcards) to every
   edge (or one), each of which checks the config and reloads in place. An
@@ -37,7 +37,7 @@ jobs:
           in: ${{ inputs.edgeNetworks }}
         task:
           type: workflow
-          workflowIdOrName: network-edge
+          workflowIdOrName: "@ehazlett/network/overlay/network-edge"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.e.network }}
@@ -54,7 +54,7 @@ jobs:
           in: ${{ inputs.networkRules }}
         task:
           type: workflow
-          workflowIdOrName: network-rules
+          workflowIdOrName: "@ehazlett/network/overlay/network-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}

@@ -1,5 +1,5 @@
 id: 004a382b-4bfb-44df-9815-f3d9373b868e
-name: volume-snapshot
+name: "@ehazlett/nox/volume-snapshot"
 description: >-
   Take a snapshot of a durable volume (crash-consistent; copies no data), or
   delete one.

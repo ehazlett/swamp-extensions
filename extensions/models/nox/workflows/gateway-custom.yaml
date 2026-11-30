@@ -1,5 +1,5 @@
 id: 93bf6de5-b178-4138-9f6b-78df6b9948d2
-name: gateway-custom
+name: "@ehazlett/nox/gateway-custom"
 description: >-
   Set up custom hostnames' certificates (Settings → Domains): the ACME
   contact and server, and where edges forward HTTP-01 challenges (lego on
@@ -32,5 +32,5 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
 version: 1

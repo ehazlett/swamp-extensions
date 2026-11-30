@@ -1,5 +1,5 @@
 id: d7cdcbea-03c5-4370-a031-1690ec2bce1e
-name: image-import
+name: "@ehazlett/nox/image-import"
 description: >-
   Set up a base image across the fleet: one seed host per architecture pulls
   it from its URL (download, checksum, convert to sparse raw, digest), then
@@ -85,7 +85,7 @@ jobs:
           ${{ data.latest(inputs.image + "-" + self.s.host, "image").?attributes.?present.orValue(false) != true || !(data.latest(inputs.image + "-" + self.s.host, "image").attributes.arch in inputs.urls) || inputs.urls[data.latest(inputs.image + "-" + self.s.host, "image").attributes.arch] != data.latest(inputs.image + "-" + self.s.host, "image").attributes.sourceUrl }}
         task:
           type: workflow
-          workflowIdOrName: image-distribute
+          workflowIdOrName: "@ehazlett/nox/image-distribute"
           inputs:
             image: ${{ inputs.image }}
             from: ${{ self.s.host }}

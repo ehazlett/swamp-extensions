@@ -1,5 +1,5 @@
 id: f3f9210d-fd2e-4d94-b6cf-e40687a5edd6
-name: network-leave
+name: "@ehazlett/network/overlay/network-leave"
 description: >-
   Take a host off an overlay network (refused while anything on the network runs
   there), release its edge address if it had one, then apply on the remaining

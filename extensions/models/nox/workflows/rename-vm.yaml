@@ -1,5 +1,5 @@
 id: 0bb45563-75c1-4b85-b74c-31a8438c323d
-name: rename-vm
+name: "@ehazlett/nox/rename-vm"
 description: >-
   Rename a stopped VM on its host: its unit, dir and root disk take the new
   name, its network lease moves to it (same address and MAC) with the rules

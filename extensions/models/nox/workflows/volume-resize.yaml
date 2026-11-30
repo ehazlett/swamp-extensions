@@ -1,5 +1,5 @@
 id: 5caf3c26-7cf0-445d-b70a-dfb7b93c2710
-name: volume-resize
+name: "@ehazlett/nox/volume-resize"
 description: >-
   Grow a durable volume (never shrinks). An attached one grows live where its host's kernel can; the guest grows its filesystem.
 tags:

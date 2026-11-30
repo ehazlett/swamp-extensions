@@ -1,5 +1,5 @@
 id: a062bf4b-e159-483b-b3f4-00e223a3e5ad
-name: lb-delete
+name: "@ehazlett/nox/lb-delete"
 description: >-
   Delete a load balancer: remove its edge route and published ports, delete
   its VM, set the network's rules without its own, and forget it.
@@ -35,7 +35,7 @@ jobs:
         guard: '${{ data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == "lb-" + inputs.name)) == 0 }}'
         task:
           type: workflow
-          workflowIdOrName: gateway-route-remove
+          workflowIdOrName: "@ehazlett/nox/gateway-route-remove"
           inputs:
             name: ${{ "lb-" + inputs.name }}
   - name: unhost
@@ -46,7 +46,7 @@ jobs:
           in: ${{ inputs.hostRoutes }}
         task:
           type: workflow
-          workflowIdOrName: gateway-route-remove
+          workflowIdOrName: "@ehazlett/nox/gateway-route-remove"
           inputs:
             name: ${{ self.r }}
   - name: unport
@@ -69,7 +69,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
   - name: vm
     dependsOn:
       - job: unhost
@@ -83,7 +83,7 @@ jobs:
         guard: ${{ data.latest("lb-" + inputs.name, "vm") == null }}
         task:
           type: workflow
-          workflowIdOrName: delete-vm
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
           inputs:
             name: ${{ "lb-" + inputs.name }}
             host: ${{ data.latest("lb-" + inputs.name, "vm").attributes.worker }}
@@ -100,7 +100,7 @@ jobs:
           in: ${{ inputs.networkRules }}
         task:
           type: workflow
-          workflowIdOrName: network-rules
+          workflowIdOrName: "@ehazlett/network/overlay/network-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}

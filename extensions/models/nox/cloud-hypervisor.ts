@@ -759,7 +759,7 @@ async function loadSpec(ctx: Ctx): Promise<unknown> {
     ctx.logger.warning("{path} is unreadable; falling back to the definition's arguments", { path });
   }
   if (ctx.globalArgs.disks.length) return ctx.globalArgs;
-  throw new Error(`${path} is missing or unreadable and the definition has no disks; re-run create-vm for this VM`);
+  throw new Error(`${path} is missing or unreadable and the definition has no disks; re-run @ehazlett/nox/create-vm for this VM`);
 }
 
 const StartArgs = z.object({

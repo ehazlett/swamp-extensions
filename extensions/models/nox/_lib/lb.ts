@@ -339,7 +339,7 @@ export function metricsError(exit: { code: number; signal?: string | null; timed
   const lines = stderr.split("\n").map((l) => l.trim()).filter(Boolean);
   if (exit.timedOut) return "nox-gateway metrics timed out in the LB VM";
   const usage = lines.find((l) => l.startsWith("usage:"));
-  if (exit.code === 2 && usage && !usage.includes("metrics")) return "nox-gateway in the LB is too old for metrics; run lb-apply with refresh";
+  if (exit.code === 2 && usage && !usage.includes("metrics")) return "nox-gateway in the LB is too old for metrics; run @ehazlett/nox/lb-apply with refresh";
   const said = lines.filter((l) => l.startsWith("nox-gateway: ")).at(-1);
   if (said) return `nox-gateway metrics failed: ${said.slice("nox-gateway: ".length)}`;
   if (exit.error) return `nox-gateway metrics failed in the LB VM: ${exit.error}`;

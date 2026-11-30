@@ -1,5 +1,5 @@
 id: 86452094-59f2-4a60-8000-4a3ea83dd371
-name: network-create
+name: "@ehazlett/network/overlay/network-create"
 description: >-
   Create (or update) an overlay network: a named network with a DNS domain and
   a subnet that spans hosts over WireGuard. What's attached to it (e.g. VMs)

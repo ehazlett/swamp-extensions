@@ -1,5 +1,5 @@
 id: 68b9d64c-2c2c-46a1-b731-1a0c5527a4d6
-name: lb-metrics
+name: "@ehazlett/nox/lb-metrics"
 description: >-
   Read one load balancer's last 24 h of traffic history from nox-gateway in
   its VM (requests, status codes, latency and top clients per bucket) and

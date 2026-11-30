@@ -1,5 +1,5 @@
 id: 023c303a-838c-4f93-9f95-4ffa932a0f2b
-name: gateway-domain
+name: "@ehazlett/nox/gateway-domain"
 description: >-
   Add or change a managed domain (Settings → Domains), issue or renew its
   wildcard certificate (gateway-domain-cert), then push it to every edge.
@@ -32,7 +32,7 @@ jobs:
       - name: issue
         task:
           type: workflow
-          workflowIdOrName: gateway-domain-cert
+          workflowIdOrName: "@ehazlett/nox/gateway-domain-cert"
           inputs:
             domain: ${{ data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == inputs.domain.name)[0] }}
             force: ${{ inputs.force }}
@@ -45,5 +45,5 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
 version: 1

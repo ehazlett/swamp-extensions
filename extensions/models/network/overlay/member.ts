@@ -117,7 +117,7 @@ async function networkConfig(ctx: Ctx): Promise<NetConfig> {
   const net = ctx.globalArgs.network;
   const recs = await ctx.readModelData(networkBehavior(net), "network");
   const a = recs[0]?.attributes as NetConfig | undefined;
-  if (!a?.subnet) throw new Error(`network ${net} doesn't exist; create it first (network-create)`);
+  if (!a?.subnet) throw new Error(`network ${net} doesn't exist; create it first (@ehazlett/network/overlay/network-create)`);
   return a;
 }
 
@@ -254,7 +254,7 @@ export function parseWgDump(out: string, now = Date.now()): Map<string, number |
 async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promise<Member> {
   const g = ctx.globalArgs;
   const me = (await ctx.readResource("member")) as Member | null;
-  if (!me && !endpointOverride) throw new Error(`${g.worker} hasn't joined ${g.network}; run network-join`);
+  if (!me && !endpointOverride) throw new Error(`${g.worker} hasn't joined ${g.network}; run @ehazlett/network/overlay/network-join`);
   if (!endpointOverride) requireOwnHost(me, g.worker);
   const cfg = await networkConfig(ctx);
   const leases = await leasesOf(ctx);

@@ -1,5 +1,5 @@
 id: 4cd2dfcb-39f0-44e0-8cf3-7798a6e3ba24
-name: volume-detach
+name: "@ehazlett/nox/volume-detach"
 description: >-
   Detach a durable volume from its VM: the VM lets go of it (unplugged while it
   runs; unmount it in the guest first) and the volume records no VM. Its device

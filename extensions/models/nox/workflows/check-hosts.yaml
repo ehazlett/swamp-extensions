@@ -1,5 +1,5 @@
 id: d2ee02f6-2e56-405b-9e81-a34076928de4
-name: check-hosts
+name: "@ehazlett/nox/check-hosts"
 description: >-
   Health check for every hypervisor host, every minute. Each host checks all
   its VMs in one step (state, config, nox-agent; recorded in the host's data

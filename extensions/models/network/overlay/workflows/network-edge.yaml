@@ -1,5 +1,5 @@
 id: 366c3f6a-4db0-4045-9582-40e802322116
-name: network-edge
+name: "@ehazlett/network/overlay/network-edge"
 description: >-
   Give a host an edge address on an overlay network and join it (an edge-only
   host joins with nothing attached), then apply on every member. The address

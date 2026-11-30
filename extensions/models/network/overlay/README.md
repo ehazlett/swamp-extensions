@@ -21,7 +21,7 @@ VM NICs) and keep their address wherever they run.
   the attachment's host).
 - **DNS.** Each member answers `<name>.<domain>` (and `<name>`) on the gateway
   and forwards everything else. Change the domain by re-running
-  `network-create`.
+  `@ehazlett/network/overlay/network-create`.
 
 ## Behaviors
 
@@ -34,18 +34,18 @@ VM NICs) and keep their address wherever they run.
 
 | Workflow | Does |
 |---|---|
-| `network-create` | Create or update a network, then apply on every member |
-| `network-join` | Join a host, then apply on every member |
-| `network-apply` | Bring every member in line (after any change) |
-| `network-leave` | Take a host off a network, then apply on the rest |
-| `network-tag` | Set an attachment's tags, then apply |
-| `network-rules` | Replace the allow rules, then apply |
-| `network-delete` | Delete a network (refused while anything is attached): every host leaves, then its config and rules go |
+| `@ehazlett/network/overlay/network-create` | Create or update a network, then apply on every member |
+| `@ehazlett/network/overlay/network-join` | Join a host, then apply on every member |
+| `@ehazlett/network/overlay/network-apply` | Bring every member in line (after any change) |
+| `@ehazlett/network/overlay/network-leave` | Take a host off a network, then apply on the rest |
+| `@ehazlett/network/overlay/network-tag` | Set an attachment's tags, then apply |
+| `@ehazlett/network/overlay/network-rules` | Replace the allow rules, then apply |
+| `@ehazlett/network/overlay/network-delete` | Delete a network (refused while anything is attached): every host leaves, then its config and rules go |
 
 To attach something: `network.allocate {name, host, tags}` returns a lease with
 the bridge, MAC, address, gateway, nameservers and MTU to configure it with
-(`isolated: true`: isolate its bridge port). Then run `network-apply`.
-`network.release {name}` and `network-apply` detach it.
+(`isolated: true`: isolate its bridge port). Then run `@ehazlett/network/overlay/network-apply`.
+`network.release {name}` and `@ehazlett/network/overlay/network-apply` detach it.
 
 ## Host requirements
 

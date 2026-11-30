@@ -1,5 +1,5 @@
 id: 08fa5d43-2832-408b-b40a-89c19a18f4eb
-name: volume-move
+name: "@ehazlett/nox/volume-move"
 description: >-
   Move a VM's durable volumes to another host, keeping them attached to the
   VM: nox runs it inside a live migration's pause, once the source has let go

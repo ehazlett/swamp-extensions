@@ -1,5 +1,5 @@
 id: ddc3dc93-f0f4-4d89-936d-ab4002da85d0
-name: host-upgrade
+name: "@ehazlett/nox/host-upgrade"
 description: >-
   Upgrade one hypervisor host to the newest cloud-hypervisor and firmware nox
   has pinned (installed next to the current ones, checksums verified) and any

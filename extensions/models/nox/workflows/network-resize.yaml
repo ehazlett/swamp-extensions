@@ -1,5 +1,5 @@
 id: 7d1c2f8e-5b0a-4c3e-9e61-2a8f4b6d9c10
-name: network-resize
+name: "@ehazlett/nox/network-resize"
 description: >-
   Resize an overlay network in place (e.g. 10.250.0.0/16 to 10.250.0.0/20):
   the network takes the new subnet and every member host applies it (routes,
@@ -30,7 +30,7 @@ jobs:
         description: The network's new subnet, applied on every member host
         task:
           type: workflow
-          workflowIdOrName: network-create
+          workflowIdOrName: "@ehazlett/network/overlay/network-create"
           inputs:
             name: ${{ inputs.network }}
             subnet: ${{ inputs.subnet }}

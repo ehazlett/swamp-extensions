@@ -1,5 +1,5 @@
 id: b688db5c-bb28-4955-92ae-58d24dee0982
-name: volume-attach
+name: "@ehazlett/nox/volume-attach"
 description: >-
   Attach a durable volume to a VM: its provider makes it a block device on the
   VM's host, the VM gets it (hot-plugged while it runs; no restart), and the

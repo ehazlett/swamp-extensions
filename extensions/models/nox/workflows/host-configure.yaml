@@ -1,5 +1,5 @@
 id: 824025a6-eb7f-4be8-9ae1-4511a5910876
-name: host-configure
+name: "@ehazlett/nox/host-configure"
 description: >-
   Change one hypervisor host's settings: where new VM disks and base images go
   (the directory is created and checked first; existing VMs keep their disks
