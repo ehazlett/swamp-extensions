@@ -24,8 +24,8 @@ import {
  * Network names are DNS labels: 1-63 lowercase letters, digits and dashes,
  * starting with a letter and not ending with a dash. A name can't be another
  * network's followed by a dash (prism and prism-web), because a member's
- * behavior is rhizome-<network>-<worker> and those would collide; nox checks
- * that when a network is created.
+ * behavior is overlay-<network>-<worker> and those would collide; whatever
+ * creates networks checks that.
  */
 export const NetName = z.string().regex(
   /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/,
@@ -94,9 +94,9 @@ export function checkSubnet(subnet: string) {
 export const bridgeOf = (net: string) => `rz-${ifaceId(net)}`;
 export const wgOf = (net: string) => `rzw-${ifaceId(net)}`;
 export const tableOf = (net: string) =>
-  `nox_overlay_${ifaceId(net).replace(/-/g, "_")}`;
-export const unitOf = (net: string) => `nox-overlay-${net}.service`;
-export const dnsUnitOf = (net: string) => `nox-overlay-${net}-dns.service`;
+  `overlay_${ifaceId(net).replace(/-/g, "_")}`;
+export const unitOf = (net: string) => `overlay-${net}.service`;
+export const dnsUnitOf = (net: string) => `overlay-${net}-dns.service`;
 /** The network's behavior name (one per network). */
 export const networkBehavior = (net: string) => `overlay-${net}`;
 /** A member's behavior name (one per network × host). */
@@ -104,24 +104,66 @@ export const memberBehavior = (net: string, worker: string) =>
   `overlay-${net}-${worker}`;
 
 /** Where a host keeps its networks' files (network.json, firewall), by default; root-only. */
-export const STATE_DIR = "/var/lib/nox-overlay";
+export const STATE_DIR = "/var/lib/overlay";
 /** Config readable by the resolver (dns/) and the WireGuard keys (wg/, root-only). */
-export const ETC_DIR = "/etc/nox/overlay";
+export const ETC_DIR = "/etc/overlay";
+
+/** A set of names and paths hosts used before: apply moves a host off it in place, leave removes it. */
+export interface RetiredNames {
+  /** Which names these were, for logs. */
+  label: string;
+  table: (net: string) => string;
+  unit: (net: string) => string;
+  dnsUnit: (net: string) => string;
+  /** The default state dir then (a member's stateDir set to it means today's default). */
+  stateDir: string;
+  dnsDir: (net: string) => string;
+  keyPath: (net: string) => string;
+  /** Directories removed once nothing is left in them, deepest first. */
+  roots: string[];
+}
+
+const oldTable = (prefix: string) => (net: string) =>
+  `${prefix}_${ifaceId(net).replace(/-/g, "_")}`;
 
 /**
- * The names and paths a host used before 2026.11.15 (when overlay networks were
- * rhizome networks). apply moves a host off them in place (retireLegacy); leave
- * removes either. The bridge and WireGuard interface names didn't change.
+ * The names and paths hosts used before, newest first: `nox-overlay` (from
+ * 2026.11.15.1 until 2026.11.30.4) and `rhizome` (before 2026.11.15). The
+ * bridge and WireGuard interface names didn't change with either. `/etc/nox`
+ * is nox's: only the overlay's directories under it go.
  */
-export const LEGACY = {
-  table: (net: string) => `rhizome_${ifaceId(net).replace(/-/g, "_")}`,
-  unit: (net: string) => `rhizome-${net}.service`,
-  dnsUnit: (net: string) => `rhizome-${net}-dns.service`,
-  stateDir: "/var/lib/rhizome",
-  etcDir: "/etc/rhizome",
-  dnsDir: (net: string) => `/etc/rhizome/dns/${net}`,
-  keyPath: (net: string) => `/etc/rhizome/wg/${net}.key`,
-};
+export const RETIRED: readonly RetiredNames[] = [
+  {
+    label: "nox-overlay",
+    table: oldTable("nox_overlay"),
+    unit: (net) => `nox-overlay-${net}.service`,
+    dnsUnit: (net) => `nox-overlay-${net}-dns.service`,
+    stateDir: "/var/lib/nox-overlay",
+    dnsDir: (net) => `/etc/nox/overlay/dns/${net}`,
+    keyPath: (net) => `/etc/nox/overlay/wg/${net}.key`,
+    roots: [
+      "/etc/nox/overlay/wg",
+      "/etc/nox/overlay/dns",
+      "/etc/nox/overlay",
+      "/var/lib/nox-overlay",
+    ],
+  },
+  {
+    label: "rhizome",
+    table: oldTable("rhizome"),
+    unit: (net) => `rhizome-${net}.service`,
+    dnsUnit: (net) => `rhizome-${net}-dns.service`,
+    stateDir: "/var/lib/rhizome",
+    dnsDir: (net) => `/etc/rhizome/dns/${net}`,
+    keyPath: (net) => `/etc/rhizome/wg/${net}.key`,
+    roots: [
+      "/etc/rhizome/wg",
+      "/etc/rhizome/dns",
+      "/etc/rhizome",
+      "/var/lib/rhizome",
+    ],
+  },
+];
 
 /** Where a member host keeps the network's files (network.json, firewall, DNS); root-only. */
 export function netDir(stateDir: string, net: string): string {
@@ -141,9 +183,20 @@ export function gatewayOf(subnet: string): string {
   return defaultGateway(parseCidr(subnet));
 }
 
+/**
+ * The namespace every MAC's hash seed starts with. An opaque value: changing it
+ * changes every gateway's and lease's MAC, so it never changes (a test pins it).
+ */
+export const MAC_SEED = "rhizome";
+
 /** The gateway's MAC, the same on every host so a migrated guest's ARP entry stays valid. */
 export async function gatewayMac(net: string): Promise<string> {
-  return await macFor(`rhizome/${net}/gateway`);
+  return await macFor(`${MAC_SEED}/${net}/gateway`);
+}
+
+/** An attachment's MAC, fixed by its network and name. */
+export async function leaseMac(net: string, name: string): Promise<string> {
+  return await macFor(`${MAC_SEED}/${net}/${name}`);
 }
 
 export function inNetwork(subnet: string, ip: string): boolean {
@@ -253,7 +306,7 @@ export const BOOT_SCRIPT = "boot.sh";
 export function renderUnit(net: string, dir: string): string {
   return `# Managed by @ehazlett/network/overlay — do not edit.
 [Unit]
-Description=nox overlay network ${net}
+Description=overlay network ${net}
 After=network-online.target
 Wants=network-online.target
 Before=multi-user.target
@@ -317,7 +370,7 @@ log-facility=-
 export function renderDnsUnit(net: string, dir: string): string {
   return `# Managed by @ehazlett/network/overlay — do not edit.
 [Unit]
-Description=nox overlay network ${net} DNS
+Description=overlay network ${net} DNS
 After=${unitOf(net)}
 Requires=${unitOf(net)}
 PartOf=${unitOf(net)}

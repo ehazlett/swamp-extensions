@@ -10,11 +10,12 @@
  */
 import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
-import { allocateIp, inSubnet, macFor, parseCidr } from "./_lib/ipam.ts";
+import { allocateIp, inSubnet, parseCidr } from "./_lib/ipam.ts";
 import {
   bridgeOf,
   checkSubnet,
   gatewayOf,
+  leaseMac,
   NetConfigSchema,
   NetName,
   networkBehavior,
@@ -224,7 +225,7 @@ const RenameArgs = z.object({
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/network/overlay",
-  version: "2026.11.15.1",
+  version: "2026.11.30.4",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -271,6 +272,12 @@ export const behavior = {
       toVersion: "2026.11.15.1",
       description:
         "Overlay names: the network's behavior is overlay-<net> (was rhizome-<net>); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.30.4",
+      description:
+        "Lease MACs come from a named seed (MAC_SEED); every MAC is unchanged. Released with the member's host names without nox; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -383,7 +390,7 @@ export const behavior = {
           name: args.name,
           host: args.host,
           bridge: bridgeOf(g.name),
-          mac: await macFor(`rhizome/${g.name}/${args.name}`),
+          mac: await leaseMac(g.name, args.name),
           ip,
           prefix: parseCidr(g.subnet).prefix,
           gateway,

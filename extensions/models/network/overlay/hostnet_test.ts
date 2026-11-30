@@ -27,7 +27,7 @@ async function setup(over: Partial<NetSpec> = {}) {
   await Deno.writeTextFile(`${dir}/lab.key`, priv + "\n");
   await Deno.writeTextFile(
     `${dir}/fw.nft`,
-    "table inet nox_overlay_lab\ndelete table inet nox_overlay_lab\ntable inet nox_overlay_lab {\n}\n",
+    "table inet overlay_lab\ndelete table inet overlay_lab\ntable inet overlay_lab {\n}\n",
   );
   const spec: NetSpec = parseNetSpec(JSON.stringify({
     version: 1,
@@ -40,7 +40,7 @@ async function setup(over: Partial<NetSpec> = {}) {
     mtu: 1380,
     local: ["10.250.0.12", "10.250.0.11"],
     fwFile: `${dir}/fw.nft`,
-    fwTable: "nox_overlay_lab",
+    fwTable: "overlay_lab",
     keyFile: `${dir}/lab.key`,
     listenPort: 51820,
     peers: [
@@ -198,7 +198,7 @@ Deno.test("hostnet: from nothing, up builds the whole network (MTU and up includ
         { dst: "10.250.0.12/32", dev: "rz-lab", src: "", proto: "static" },
       ],
     );
-    assert(h.tables.has("nox_overlay_lab"));
+    assert(h.tables.has("overlay_lab"));
     assert(!h.log.some((l) => l.includes("nox-host")), "never runs nox-host");
     h.log = [];
     const again = await netUp(h, spec);
@@ -441,13 +441,13 @@ Deno.test("hostnet: down removes the table and both links; what's gone already i
     const h = new FakeHost();
     await netUp(h, spec);
     assertEquals(await netDown(h, spec), [
-      "table inet nox_overlay_lab",
+      "table inet overlay_lab",
       "rzw-lab",
       "rz-lab",
     ]);
     assert(
       !h.links.has("rz-lab") && !h.links.has("rzw-lab") &&
-        !h.tables.has("nox_overlay_lab"),
+        !h.tables.has("overlay_lab"),
     );
     assertEquals(h.routes.filter((r) => r.dev.startsWith("rz")), []);
     assertEquals(await netDown(h, spec), []);
