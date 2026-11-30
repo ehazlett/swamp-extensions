@@ -62,10 +62,15 @@ the ruleset replaces the network's table atomically. At boot the network's unit
 (`nox-overlay-<net>.service`, no stop action) runs `boot.sh`, the same steps
 from nothing. A host that nox-host set up switches over on its next `apply` with
 only the firewall reloaded; `check` reports what an apply would change, changing
-nothing. Members must reach each other on the network's UDP port, and it must be
-free on every member: each network needs its own, and none may be one something
-else uses (e.g. another WireGuard tunnel). Hosts check before using it and
-refuse with a message naming the port and host.
+nothing. After applying, it reads the host again and fails if anything still
+differs, except a peer's endpoint: WireGuard follows a peer that roams (e.g.
+behind NAT), so that is logged as a warning. `leave` takes down the links and
+table `network.json` names, or the network's own names when that file is missing
+or won't parse, so it always finishes and can run again. Members must reach each
+other on the network's UDP port, and it must be free on every member: each
+network needs its own, and none may be one something else uses (e.g. another
+WireGuard tunnel). Hosts check before using it and refuse with a message naming
+the port and host.
 
 ## Development
 

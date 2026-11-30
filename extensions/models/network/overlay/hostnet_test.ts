@@ -160,7 +160,8 @@ Deno.test("hostnet: from nothing, up builds the whole network (MTU and up includ
   const { spec, priv, done } = await setup();
   try {
     const h = new FakeHost();
-    const cs = await netUp(h, spec);
+    const { changed: cs, roamed } = await netUp(h, spec);
+    assertEquals(roamed, []);
     assertEquals(cs[0].cmd, "nft", "the firewall first");
     assertEquals(h.sysctls.get("net.ipv4.ip_forward"), "1");
     const br = h.links.get("rz-lab")!, wg = h.links.get("rzw-lab")!;
@@ -201,7 +202,7 @@ Deno.test("hostnet: from nothing, up builds the whole network (MTU and up includ
     assert(!h.log.some((l) => l.includes("nox-host")), "never runs nox-host");
     h.log = [];
     const again = await netUp(h, spec);
-    assertEquals(again.map((c) => c.cmd + " " + c.args.join(" ")), [
+    assertEquals(again.changed.map((c) => c.cmd + " " + c.args.join(" ")), [
       `nft -f ${spec.fwFile}`,
     ]);
     assertEquals(await netCheck(h, spec), []);
@@ -390,6 +391,44 @@ Deno.test("hostnet: refuses a link of the wrong kind, and fails when the host wo
       () => netUp(h, spec),
       Error,
       "still differs after apply: turn on proxy_arp_pvlan",
+    );
+  } finally {
+    await done();
+  }
+});
+
+Deno.test("hostnet: a peer that roams during up is reported, not an error; any other difference still is", async () => {
+  const { spec, done } = await setup();
+  try {
+    const h = new FakeHost();
+    await netUp(h, spec);
+    const run = h.run.bind(h);
+    // A peer's packet arrives from a new address while up runs: WireGuard moves its endpoint.
+    h.run = async (cmd, args, opts) => {
+      const r = await run(cmd, args, opts);
+      if (cmd === "nft" && args[0] === "-f") {
+        h.wg.get("rzw-lab")!.peers.get(K2)!.endpoint = "203.0.113.7:40000";
+      }
+      return r;
+    };
+    const { changed, roamed } = await netUp(h, spec);
+    assertEquals(changed.map((c) => c.cmd), ["nft"]);
+    assertEquals(roamed.map((c) => [c.roam, c.what]), [[
+      true,
+      "set peer hv2 endpoint on rzw-lab (203.0.113.7:40000 → 192.168.1.20:51820)",
+    ]]);
+    // A peer whose allowed-ips don't stay as set is still an error.
+    h.run = async (cmd, args, opts) => {
+      const r = await run(cmd, args, opts);
+      if (cmd === "wg" && args[2] === "peer" && args[3] === K2) {
+        h.wg.get("rzw-lab")!.peers.get(K2)!.allowedIps = [];
+      }
+      return r;
+    };
+    await assertRejects(
+      () => netUp(h, spec),
+      Error,
+      "still differs after apply: update peer hv2",
     );
   } finally {
     await done();

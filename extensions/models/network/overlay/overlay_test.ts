@@ -904,6 +904,58 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
   }
 });
 
+Deno.test("member apply finishes when a peer roams during it; leave finishes, and runs again, when network.json won't parse", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const h = new FakeHost();
+    const { ctx, store, logs } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: [LEASES[1]],
+      others: [OTHER],
+    });
+    await run("join", ctx, { address: "192.168.1.10" });
+    // Marks the record so the test sees apply write it again.
+    (store.get("member") as Record<string, unknown>).appliedBy = "nox-host";
+    const run0 = h.run.bind(h);
+    h.run = async (cmd, args, opts) => {
+      const r = await run0(cmd, args, opts);
+      if (cmd === "nft" && args[0] === "-f") {
+        h.wg.get("rzw-lab")!.peers.get(OTHER.publicKey)!.endpoint =
+          "203.0.113.7:40000";
+      }
+      return r;
+    };
+    logs.length = 0;
+    await run("apply", ctx);
+    h.run = run0;
+    assertEquals(
+      (store.get("member") as Record<string, unknown>)?.appliedBy,
+      "overlay",
+      "the member record is still written",
+    );
+    assert(
+      logs.some((l) => l.includes("a peer roamed during apply")),
+      logs.join("\n"),
+    );
+
+    // A network.json that won't parse: leave takes down the network's own links and table by name.
+    const dir = `${root}/var/lib/nox-overlay/lab`;
+    await Deno.writeTextFile(`${dir}/network.json`, "{not json");
+    logs.length = 0;
+    await run("leave", ctx);
+    assert(
+      !h.links.has("rz-lab") && !h.links.has("rzw-lab") &&
+        !h.tables.has("nox_overlay_lab"),
+    );
+    assert(logs.some((l) => l.includes("can't read")), logs.join("\n"));
+    assertEquals(store.has("member"), false);
+    // And again, with nothing left: it still finishes.
+    await run("leave", ctx);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
 Deno.test("member apply on a host nox-host set up: its bridge, peers, routes and firewall stay; the unit moves to boot.sh", async () => {
   const root = await Deno.makeTempDir();
   try {

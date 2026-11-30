@@ -42,6 +42,7 @@ import {
   renderNetJson,
   renderUnit,
   STATE_DIR,
+  tableOf,
   unitOf,
   wgOf,
 } from "./_lib/net.ts";
@@ -627,11 +628,17 @@ async function bringUp(
   await writeIfChanged(`${dir}/${BOOT_SCRIPT}`, renderBootScript(spec), 0o700);
   if (await sd.writeUnit(unit, renderUnit(net, dir))) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
-  const changed = await netUp(
+  const { changed, roamed } = await netUp(
     runner,
     hostSpec(ctx, netJson, `${dir}/network.json`),
   );
   logChanges(ctx, changed.filter((c) => !c.firewall), "changed");
+  for (const c of roamed) {
+    ctx.logger.warning(
+      "{net} on {host}: a peer roamed during apply, WireGuard follows it: {what}",
+      { net: net, host: ctx.globalArgs.worker, what: c.what },
+    );
+  }
   for (const f of SCRIPT_FILES) {
     await Deno.remove(`${dir}/${f}`).catch(() => {});
   }
@@ -1007,27 +1014,29 @@ export const behavior = {
           () => {},
         );
         if (await sd.removeUnitPath(unitOf(g.network))) await sd.daemonReload();
-        // network.json names what to remove; one that's missing (or a network whose config is gone)
-        // is rendered from the names alone.
-        if (!(await pathExists(`${dir}/network.json`))) {
-          const cfg = await networkConfig(ctx).catch(() => null);
-          if (cfg) {
-            await writeFileAtomic(
-              `${dir}/network.json`,
-              renderNetJson(
-                cfg,
-                dir,
-                await gatewayMac(g.network),
-                [],
-                null,
-                [],
-              ),
-              0o600,
+        // Takes down the links and table network.json names; when it is missing or won't parse, the
+        // names this network's links and table always have, so leave finishes (and can run again).
+        const down = async (path: string, fwTable: string) => {
+          let spec: Pick<NetSpec, "bridge" | "wg" | "fwTable"> = {
+            bridge: bridgeOf(g.network),
+            wg: wgOf(g.network),
+            fwTable,
+          };
+          try {
+            spec = parseNetSpec(await Deno.readTextFile(path), path);
+          } catch (e) {
+            ctx.logger.warning(
+              "{net}: can't read {path} ({err}); taking down {bridge}, {wg} and table {table}",
+              {
+                net: g.network,
+                path,
+                err: e instanceof Error ? e.message : String(e),
+                bridge: spec.bridge,
+                wg: spec.wg,
+                table: spec.fwTable,
+              },
             );
           }
-        }
-        const down = async (path: string) => {
-          const spec = parseNetSpec(await Deno.readTextFile(path), path);
           const gone = await netDown(runner, spec);
           if (gone.length) {
             ctx.logger.info("{net}: removed {what}", {
@@ -1036,19 +1045,14 @@ export const behavior = {
             });
           }
         };
-        if (await pathExists(`${dir}/network.json`)) {
-          await down(`${dir}/network.json`);
-        } else {ctx.logger.warning(
-            "{net}: no network.json or network config here; its links and firewall table may remain",
-            { net: g.network },
-          );}
+        await down(`${dir}/network.json`, tableOf(g.network));
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await Deno.remove(at(ctx, keyPath(g.network))).catch(() => {});
         // A host that never moved off the old names: take those down too.
         await stopLegacyDns(sd, g.network);
         const old = netDir(at(ctx, LEGACY.stateDir), g.network);
         if (await pathExists(`${old}/network.json`)) {
-          await down(`${old}/network.json`).catch(() => {});
+          await down(`${old}/network.json`, LEGACY.table(g.network));
         }
         await retireLegacy(ctx, runner, sd, g.network);
         await ctx.deleteResource("member");

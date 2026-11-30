@@ -5,7 +5,9 @@
  * network.json (rendered by `renderNetJson`) says what the host should have.
  * {@link readHost} reads what it has, {@link planNet} lists the changes in
  * order, and {@link netUp} runs them, then reads the host again and fails if
- * anything but the firewall load still differs. Nothing that already matches
+ * anything but the firewall load still differs (a peer's endpoint aside:
+ * WireGuard moves it to wherever the peer's packets come from, so a peer
+ * behind NAT may roam in between; that is reported, not an error). Nothing that already matches
  * is touched: on a host nox-host set up, the only change is the firewall load
  * (an atomic replace of the network's table), so the bridge, its VM ports,
  * the routes and the WireGuard sessions stay.
@@ -190,6 +192,8 @@ export interface Change {
   remove?: boolean;
   /** The firewall load, which runs on every apply. */
   firewall?: boolean;
+  /** A known peer whose endpoint alone differs (WireGuard follows a roaming peer). */
+  roam?: boolean;
   /** In the boot script, run only when this shell test fails (e.g. the link isn't there yet). */
   unless?: string;
 }
@@ -467,8 +471,15 @@ export function planNet(
       h && h.endpoint === p.endpoint && sameList(h.allowedIps, p.allowedIps) &&
       h.keepalive === p.keepalive
     ) continue;
+    const roam = !!h && sameList(h.allowedIps, p.allowedIps) &&
+      h.keepalive === p.keepalive;
     add({
-      what: `${h ? "update" : "add"} peer ${peerName(p)} on ${wg}`,
+      what: roam
+        ? `set peer ${peerName(p)} endpoint on ${wg} (${
+          h?.endpoint || "none"
+        } → ${p.endpoint})`
+        : `${h ? "update" : "add"} peer ${peerName(p)} on ${wg}`,
+      ...(roam ? { roam } : {}),
       cmd: "wg",
       args: [
         "set",
@@ -583,26 +594,37 @@ export async function runPlan(runner: Runner, cs: Change[]): Promise<void> {
   }
 }
 
+/** What {@link netUp} did: the changes it ran, and peers whose endpoint differed again when read after. */
+export interface NetUpResult {
+  changed: Change[];
+  /** Endpoint-only peer differences after the run: the peer roamed (WireGuard follows its packets). Not an error. */
+  roamed: Change[];
+}
+
 /**
  * Bring the host in line with `spec`, then read it again: anything still
- * different (the firewall load aside, which always runs) is an error.
- * Returns what was changed.
+ * different (the firewall load aside, which always runs, and a peer's
+ * endpoint alone, which WireGuard updates as the peer roams) is an error.
  */
-export async function netUp(runner: Runner, spec: NetSpec): Promise<Change[]> {
+export async function netUp(
+  runner: Runner,
+  spec: NetSpec,
+): Promise<NetUpResult> {
   const pub = await publicKeyOf(runner, spec.keyFile);
-  const cs = planNet(spec, await readHost(runner, spec), pub);
-  await runPlan(runner, cs);
+  const changed = planNet(spec, await readHost(runner, spec), pub);
+  await runPlan(runner, changed);
   const left = planNet(spec, await readHost(runner, spec), pub).filter((c) =>
     !c.firewall
   );
-  if (left.length) {
+  const still = left.filter((c) => !c.roam);
+  if (still.length) {
     throw new Error(
       `${spec.name}: still differs after apply: ${
-        left.map((c) => c.what).join("; ")
+        still.map((c) => c.what).join("; ")
       }`,
     );
   }
-  return cs;
+  return { changed, roamed: left.filter((c) => c.roam) };
 }
 
 /** What {@link netUp} would change, changing nothing (the firewall load is left out: it always runs). */
