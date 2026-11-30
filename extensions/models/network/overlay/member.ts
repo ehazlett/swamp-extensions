@@ -1,6 +1,6 @@
 /**
  * `@ehazlett/network/overlay/member` — one host's part in an overlay network (one
- * instance per network × host, named `rhizome-<net>-<worker>`). `join` makes
+ * instance per network × host, named `overlay-<net>-<worker>`). `join` makes
  * the host's WireGuard key (the private key never leaves the host) and
  * publishes its public key and endpoint; `apply` renders the bridge,
  * WireGuard peers, this host's VM routes and the firewall from the network's
@@ -33,6 +33,7 @@ import {
   netDir,
   NetName,
   networkBehavior,
+  oldIfacesOf,
   type Peer,
   renderDnsmasq,
   renderDnsUnit,
@@ -50,15 +51,20 @@ import {
 import { AbsPath, ensurePackages, requireLinuxRoot } from "./_lib/host.ts";
 import {
   type Change,
+  deleteLinks,
+  ensureAltnames,
   HANDSHAKE_FRESH_S,
   handshakeAge,
   isFresh,
+  linkName,
   netCheck,
   netDown,
   type NetSpec,
-  netUp,
+  netUpMoving,
   parseNetSpec,
+  pendingMoves,
   renderBootScript,
+  specBefore,
 } from "./_lib/hostnet.ts";
 import { Systemd, SYSTEMD_UNIT_DIR } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
@@ -312,19 +318,16 @@ export async function requireFreePort(
       `UDP port ${port} is already in use on ${g.worker} by network ${other}. Pick another port for ${g.network}.`,
     );
   }
-  // Our own interface, up on this port, is the listener we'd see: that's fine.
-  const link = await runner.run("ip", [
-    "-o",
-    "link",
-    "show",
-    "dev",
-    wgOf(g.network),
-  ], { allowFailure: true });
-  if (link.code === 0 && /[<,]UP[,>]/.test(link.stdout)) {
-    const ours =
-      (await runner.run("wg", ["show", wgOf(g.network), "listen-port"], {
-        allowFailure: true,
-      })).stdout.trim();
+  // Our own interface, up on this port, is the listener we'd see: that's fine. A host
+  // not moved yet has it under its old name.
+  for (const wg of [wgOf(g.network), oldIfacesOf(g.network).wg]) {
+    const link = await runner.run("ip", ["-o", "link", "show", "dev", wg], {
+      allowFailure: true,
+    });
+    if (link.code !== 0 || !/[<,]UP[,>]/.test(link.stdout)) continue;
+    const ours = (await runner.run("wg", ["show", wg, "listen-port"], {
+      allowFailure: true,
+    })).stdout.trim();
     if (ours === String(port)) return;
   }
   const ss = await runner.run("ss", ["-Hlunp", `sport = :${port}`], {
@@ -344,10 +347,21 @@ export async function requireFreePort(
 
 export { HANDSHAKE_FRESH_S };
 
-/** The member record's `ifaces`: what the host's check reads to tell whether this record is current. */
-export const ifacesOf = (net: string, dnsUnit = dnsUnitOf(net)) => ({
-  bridge: bridgeOf(net),
-  wg: wgOf(net),
+/**
+ * The member record's `ifaces`: what the host's check reads to tell whether
+ * this record is current. `links` are the names sync found (a host not moved
+ * yet has the old ones).
+ */
+export const ifacesOf = (
+  net: string,
+  dnsUnit = dnsUnitOf(net),
+  links: { bridge: string; wg: string } = {
+    bridge: bridgeOf(net),
+    wg: wgOf(net),
+  },
+) => ({
+  bridge: links.bridge,
+  wg: links.wg,
   dnsUnit,
   freshSeconds: HANDSHAKE_FRESH_S,
 });
@@ -669,7 +683,9 @@ async function retireSet(
  * scripts before it) set up switches here in place: its unit has no stop
  * action, so rewriting it touches nothing, and the applier finds the links,
  * addresses, routes and peers already right; only the firewall is reloaded
- * (an atomic replace).
+ * (an atomic replace). A host whose links still have their old names has
+ * them renamed in place first (`netUpMoving`), and every member's links get
+ * the old names as altnames, here and at boot.
  */
 async function bringUp(
   ctx: Ctx,
@@ -679,14 +695,45 @@ async function bringUp(
   netJson: string,
 ): Promise<void> {
   const net = ctx.globalArgs.network, unit = unitOf(net);
+  const host = ctx.globalArgs.worker;
   const spec = parseNetSpec(netJson, `${dir}/network.json`);
-  await writeIfChanged(`${dir}/${BOOT_SCRIPT}`, renderBootScript(spec), 0o700);
+  const old = oldIfacesOf(net);
+  await writeIfChanged(
+    `${dir}/${BOOT_SCRIPT}`,
+    renderBootScript(spec, old),
+    0o700,
+  );
   if (await sd.writeUnit(unit, renderUnit(net, dir))) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
-  const { changed, roamed } = await netUp(
+  const live = hostSpec(ctx, netJson, `${dir}/network.json`);
+  const { changed, roamed, moved, leftover } = await netUpMoving(
     runner,
-    hostSpec(ctx, netJson, `${dir}/network.json`),
+    live,
+    old,
   );
+  for (const m of moved) {
+    ctx.logger.info("{net} on {host}: renamed {what} in place", {
+      net,
+      host,
+      what: m,
+    });
+  }
+  for (const l of leftover) {
+    ctx.logger.warning(
+      "{net} on {host}: {link} is still here beside its new name; leave removes it",
+      { net, host, link: l },
+    );
+  }
+  const alt = await ensureAltnames(runner, live, old);
+  for (const a of alt.added) {
+    ctx.logger.info("{net} on {host}: altname {what}", { net, host, what: a });
+  }
+  for (const r of alt.refused) {
+    ctx.logger.warning(
+      "{net} on {host}: the host refused altname {what}; a VM that names the old link needs setBridge (network-relink)",
+      { net, host, what: r },
+    );
+  }
   logChanges(ctx, changed.filter((c) => !c.firewall), "changed");
   for (const c of roamed) {
     ctx.logger.warning(
@@ -786,7 +833,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.30.5",
+  version: "2026.11.30.7",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -887,6 +934,12 @@ export const behavior = {
       toVersion: "2026.11.30.5",
       description:
         "sync checks its resolver units in one systemctl call; the port check always reads the old state dirs; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.30.7",
+      description:
+        "Links are named ov-<id> (bridge) and ovw-<id> (WireGuard): apply renames a host's rz-<id>/rzw-<id> in place (VMs stay attached; a failed rename is undone) and keeps the old names as altnames on every member, at boot too; check says when it would rename; sync reads the old names on a host not moved yet and records them in ifaces; leave removes links still under the old names. Run network-relink (nox) to move every member, lease and VM; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -998,10 +1051,20 @@ export const behavior = {
         const runner = ctx._runner ?? denoRunner;
         const g = hostArgs(ctx);
         const { dir, firewall, netJson } = await desired(ctx);
-        const changes = await netCheck(
+        const spec = hostSpec(ctx, netJson, `${dir}/network.json`);
+        // A host not moved yet: apply renames its links first; the rest is planned on them.
+        const { moves } = await pendingMoves(
           runner,
-          hostSpec(ctx, netJson, `${dir}/network.json`),
+          spec,
+          oldIfacesOf(g.network),
         );
+        for (const [from, to] of moves) {
+          ctx.logger.info(
+            "{net} on {host}: would rename {from} to {to} in place (links briefly down)",
+            { net: g.network, host: g.worker, from, to },
+          );
+        }
+        const changes = await netCheck(runner, specBefore(spec, moves));
         logChanges(ctx, changes, "would change:");
         const same = async (p: string, want: string) =>
           (await Deno.readTextFile(p).catch(() => null)) === want;
@@ -1121,6 +1184,15 @@ export const behavior = {
           }
         };
         await down(`${dir}/network.json`, tableOf(g.network));
+        // Links still under their old names (a host not moved, or one left beside a new link).
+        const old = oldIfacesOf(g.network);
+        const oldGone = await deleteLinks(runner, [old.wg, old.bridge]);
+        if (oldGone.length) {
+          ctx.logger.info("{net}: removed {what}", {
+            net: g.network,
+            what: oldGone.join(", "),
+          });
+        }
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await Deno.remove(at(ctx, keyPath(g.network))).catch(() => {});
         // A host that never moved off old names: take those down too.
@@ -1179,13 +1251,19 @@ export const behavior = {
         const me = (await ctx.readResource("member")) as Member | null;
         if (!me) throw new Error(`${g.worker} hasn't joined ${g.network}`);
         requireOwnHost(me, g.worker);
-        const up = (await runner.run(
-          "ip",
-          ["link", "show", "dev", bridgeOf(g.network)],
-          { allowFailure: true },
-        )).code === 0;
+        // A host not moved yet has its links under the old names: read those.
+        const old = oldIfacesOf(g.network);
+        const found = async (now: string, before: string) =>
+          (await linkName(runner, now)) === now
+            ? now
+            : (await linkName(runner, before)) === before
+            ? before
+            : null;
+        const bridge = await found(bridgeOf(g.network), old.bridge);
+        const wg = await found(wgOf(g.network), old.wg) ?? wgOf(g.network);
+        const up = bridge !== null;
         const ages = parseWgDump(
-          (await runner.run("wg", ["show", wgOf(g.network), "dump"], {
+          (await runner.run("wg", ["show", wg, "dump"], {
             allowFailure: true,
           })).stdout,
         );
@@ -1206,7 +1284,10 @@ export const behavior = {
           dns: dnsUnit !== null,
           peers,
           checkedAt: new Date().toISOString(),
-          ifaces: ifacesOf(g.network, dnsUnit ?? undefined),
+          ifaces: ifacesOf(g.network, dnsUnit ?? undefined, {
+            bridge: bridge ?? bridgeOf(g.network),
+            wg,
+          }),
         };
         // Handshake ages change every check; what matters is whether each peer is fresh (and up, dns).
         if (!syncWorthWriting(me, next)) return { dataHandles: [] };

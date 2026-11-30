@@ -3,10 +3,10 @@
  * WireGuard, routes, firewall, DNS) shared by `@ehazlett/network/overlay` and
  * `@ehazlett/network/overlay/member`. Pure apart from `gatewayMac`'s hashing.
  *
- * Shape: every member host has a bridge `rz-<net>` carrying the network's gateway address (/32)
+ * Shape: every member host has a bridge `ov-<net>` carrying the network's gateway address (/32)
  * and the same MAC, answers ARP for the whole subnet (proxy ARP, pvlan) while
  * VM ports are isolated, routes its own VMs as /32s on the bridge and the rest
- * of the subnet into `rzw-<net>`, whose peers' allowed-ips are the VMs each
+ * of the subnet into `ovw-<net>`, whose peers' allowed-ips are the VMs each
  * peer hosts. Traffic to an attachment (e.g. a VM) is dropped unless a rule allows it.
  *
  * @module
@@ -32,7 +32,7 @@ export const NetName = z.string().regex(
   "network names are 1-63 lowercase letters, digits and dashes, starting with a letter and not ending with a dash",
 );
 
-/** Names that fit Linux's 15-character interface names as they are (`rzw-` + 11). */
+/** Names that fit Linux's 15-character interface names as they are (`ovw-` + 11). */
 const SHORT_NAME = /^[a-z][a-z0-9]{0,10}$/;
 
 /**
@@ -91,8 +91,8 @@ export function checkSubnet(subnet: string) {
   return c;
 }
 
-export const bridgeOf = (net: string) => `rz-${ifaceId(net)}`;
-export const wgOf = (net: string) => `rzw-${ifaceId(net)}`;
+export const bridgeOf = (net: string) => `ov-${ifaceId(net)}`;
+export const wgOf = (net: string) => `ovw-${ifaceId(net)}`;
 export const tableOf = (net: string) =>
   `overlay_${ifaceId(net).replace(/-/g, "_")}`;
 export const unitOf = (net: string) => `overlay-${net}.service`;
@@ -127,10 +127,27 @@ const oldTable = (prefix: string) => (net: string) =>
   `${prefix}_${ifaceId(net).replace(/-/g, "_")}`;
 
 /**
+ * The links' names before 2026.11.30.7 (the same ids): apply renames a host's
+ * links off them in place and keeps them as altnames, for VM specs and routes
+ * that still name them; leave deletes links still named so.
+ */
+export const OLD_IFACES = {
+  bridge: (net: string) => `rz-${ifaceId(net)}`,
+  wg: (net: string) => `rzw-${ifaceId(net)}`,
+};
+
+/** A network's old link names (see {@link OLD_IFACES}). */
+export const oldIfacesOf = (net: string) => ({
+  bridge: OLD_IFACES.bridge(net),
+  wg: OLD_IFACES.wg(net),
+});
+
+/**
  * The names and paths hosts used before, newest first: `nox-overlay` (from
- * 2026.11.15.1 until 2026.11.30.4) and `rhizome` (before 2026.11.15). The
- * bridge and WireGuard interface names didn't change with either. `/etc/nox`
- * is nox's: only the overlay's directories under it go.
+ * 2026.11.15.1 until 2026.11.30.4) and `rhizome` (before 2026.11.15). Hosts
+ * kept the `rz-`/`rzw-` link names through both; those changed later, on
+ * their own ({@link OLD_IFACES}). `/etc/nox` is nox's: only the overlay's
+ * directories under it go.
  */
 export const RETIRED: readonly RetiredNames[] = [
   {

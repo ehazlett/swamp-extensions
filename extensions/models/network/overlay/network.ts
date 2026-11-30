@@ -25,7 +25,7 @@ import { checkRules, RuleSchema, TAG_RE } from "./_lib/rules.ts";
 
 const GlobalArgsSchema = z.object({
   name: NetName.describe(
-    "Network name (a DNS label; interfaces rz-<id>, rzw-<id>, where the id is the name when it's 11 letters and digits or fewer)",
+    "Network name (a DNS label; interfaces ov-<id>, ovw-<id>, where the id is the name when it's 11 letters and digits or fewer)",
   ),
   domain: NetConfigSchema.shape.domain,
   subnet: z.string().describe(
@@ -225,7 +225,7 @@ const RenameArgs = z.object({
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/network/overlay",
-  version: "2026.11.30.4",
+  version: "2026.11.30.7",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -278,6 +278,12 @@ export const behavior = {
       toVersion: "2026.11.30.4",
       description:
         "Lease MACs come from a named seed (MAC_SEED); every MAC is unchanged. Released with the member's host names without nox; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.30.7",
+      description:
+        "The network's links are named ov-<id>/ovw-<id> (were rz-<id>/rzw-<id>): new leases name ov-<id>; relink moves every lease to it, and allocate returns an existing lease with it; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -364,6 +370,8 @@ export const behavior = {
           }
           const same = {
             ...existing,
+            // A lease from before the links' rename names the old bridge: it takes today's.
+            bridge: bridgeOf(g.name),
             host: args.host,
             tags: args.tags.length ? args.tags : existing.tags,
           };
@@ -564,6 +572,37 @@ export const behavior = {
           }
         }
         handles.push(await snapshot(ctx));
+        return { dataHandles: handles };
+      },
+    },
+    relink: {
+      description:
+        "The network's links were renamed (rz-<id> to ov-<id>): every lease naming another bridge names bridgeOf(network) now. Done already: a no-op. Run once the members applied (network-relink).",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        const net = ctx.globalArgs.name, bridge = bridgeOf(net);
+        const handles = [];
+        for (const l of await readLeases(ctx)) {
+          if (l.bridge === bridge) continue;
+          handles.push(
+            await ctx.writeResource("lease", `lease-${l.name}`, {
+              ...l,
+              bridge,
+            }),
+          );
+          ctx.logger.info("{name} on {net}: bridge {from} -> {to}", {
+            name: l.name,
+            net,
+            from: l.bridge,
+            to: bridge,
+          });
+        }
+        if (!handles.length) {
+          ctx.logger.info("every lease on {net} names {bridge} already", {
+            net,
+            bridge,
+          });
+        }
         return { dataHandles: handles };
       },
     },

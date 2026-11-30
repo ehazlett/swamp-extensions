@@ -15,6 +15,8 @@ import {
   MAC_SEED,
   type NetConfig,
   NetName,
+  OLD_IFACES,
+  oldIfacesOf,
   renderDnsmasq,
   renderDnsUnit,
   renderFirewall,
@@ -64,7 +66,7 @@ Deno.test("firewall denies traffic to attachments by default; internet toggles N
   const on = renderFirewall(NET);
   assert(
     on.includes(
-      'oifname "rz-lab" ip daddr 10.250.0.0/16 ct state established,related accept',
+      'oifname "ov-lab" ip daddr 10.250.0.0/16 ct state established,related accept',
     ),
   );
   assert(on.includes('counter drop comment "default deny"'));
@@ -110,10 +112,10 @@ Deno.test("DNS answers <name>.<domain> and <name> on the gateway only; the domai
   );
   for (
     const want of [
-      "interface=rz-lab",
+      "interface=ov-lab",
       "bind-interfaces",
       "listen-address=10.250.0.1",
-      "no-dhcp-interface=rz-lab",
+      "no-dhcp-interface=ov-lab",
       "local=/lab.internal/",
       "addn-hosts=/etc/overlay/dns/lab/hosts",
       "no-hosts",
@@ -380,7 +382,7 @@ Deno.test("a port any other listener holds is refused; our own interface up on i
     () =>
       check(
         fake(
-          "9: rzw-apps: <POINTOPOINT,NOARP> mtu 1420 state DOWN",
+          "9: ovw-apps: <POINTOPOINT,NOARP> mtu 1420 state DOWN",
           "51820",
           busy,
         ),
@@ -390,7 +392,7 @@ Deno.test("a port any other listener holds is refused; our own interface up on i
   );
   await check(
     fake(
-      "9: rzw-apps: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420",
+      "9: ovw-apps: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420",
       "51820",
       busy,
     ),
@@ -470,12 +472,17 @@ Deno.test("network names: DNS labels; interfaces named by the name when short, e
       "",
     ]
   ) assertThrows(() => NetName.parse(bad));
-  // Every network from before keeps its interfaces and table.
+  // Every network from before keeps its id and table; its links are ov-/ovw- now, rz-/rzw- before.
   assertEquals([bridgeOf("apps"), wgOf("apps"), tableOf("apps")], [
-    "rz-apps",
-    "rzw-apps",
+    "ov-apps",
+    "ovw-apps",
     "overlay_apps",
   ]);
+  assertEquals(oldIfacesOf("apps"), { bridge: "rz-apps", wg: "rzw-apps" });
+  assertEquals(
+    [OLD_IFACES.bridge("prism-workers"), bridgeOf("prism-workers")],
+    [`rz-${ifaceId("prism-workers")}`, `ov-${ifaceId("prism-workers")}`],
+  );
   assertEquals(ifaceId("abcdefghijk"), "abcdefghijk");
   // Longer or dashed names: x- and a stable hash, within Linux's 15 characters, never equal to a short name.
   const id = ifaceId("prism-workers");
@@ -487,6 +494,14 @@ Deno.test("network names: DNS labels; interfaces named by the name when short, e
     assertMatch(tableOf(n), /^overlay_x_[0-9a-z]{7}$/);
   }
   assert(ifaceId("prism-workers") !== ifaceId("prism-worker"));
+  // network-relink (nox) names a lease's VM bridges from its bridge: "rz-"/"ov-" + bridge.substring(3).
+  for (const n of ["apps", "prism-workers", "x".padEnd(63, "y")]) {
+    assertEquals(
+      [bridgeOf(n).slice(3), OLD_IFACES.bridge(n).slice(3)],
+      [ifaceId(n), ifaceId(n)],
+      n,
+    );
+  }
 });
 
 Deno.test("network.json describes the network; the unit runs boot.sh beside it", async () => {
@@ -521,8 +536,8 @@ Deno.test("network.json describes the network; the unit runs boot.sh beside it",
   assertEquals(j, {
     version: 1,
     name: "prism-workers",
-    bridge: "rz-x-8x0pr6c",
-    wg: "rzw-x-8x0pr6c",
+    bridge: "ov-x-8x0pr6c",
+    wg: "ovw-x-8x0pr6c",
     mac,
     gateway: "10.251.0.1",
     subnet: "10.251.0.0/20",
@@ -865,14 +880,14 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
       "a fresh host gets nothing under /etc/nox",
     );
     // The host has the network.
-    assertEquals([h.links.get("rz-lab")?.up, h.links.get("rzw-lab")?.mtu], [
+    assertEquals([h.links.get("ov-lab")?.up, h.links.get("ovw-lab")?.mtu], [
       true,
       1380,
     ]);
-    assertEquals([...h.wg.get("rzw-lab")!.peers.keys()], [OTHER.publicKey]);
+    assertEquals([...h.wg.get("ovw-lab")!.peers.keys()], [OTHER.publicKey]);
     assert(
       h.routes.some((r) =>
-        r.dst === "10.250.0.11/32" && r.dev === "rz-lab" && r.proto === "static"
+        r.dst === "10.250.0.11/32" && r.dev === "ov-lab" && r.proto === "static"
       ),
     );
     // The boot unit runs the script apply wrote, which brings the same network up.
@@ -884,9 +899,9 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
     );
     const boot = await Deno.readTextFile(`${dir}/boot.sh`);
     assert(
-      boot.includes("ip link add rz-lab type bridge") &&
+      boot.includes("ip link add ov-lab type bridge") &&
         boot.includes(
-          "wg set rzw-lab listen-port 51820 private-key /etc/overlay/wg/lab.key",
+          "wg set ovw-lab listen-port 51820 private-key /etc/overlay/wg/lab.key",
         ),
     );
     assertEquals(
@@ -925,7 +940,7 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
     (ctx2 as any).deleteResource = ctx.deleteResource;
     await run("leave", ctx2);
     assert(
-      !h.links.has("rz-lab") && !h.links.has("rzw-lab") &&
+      !h.links.has("ov-lab") && !h.links.has("ovw-lab") &&
         !h.tables.has("overlay_lab"),
     );
     assert(
@@ -961,7 +976,7 @@ Deno.test("member apply finishes when a peer roams during it; leave finishes, an
     h.run = async (cmd, args, opts) => {
       const r = await run0(cmd, args, opts);
       if (cmd === "nft" && args[0] === "-f") {
-        h.wg.get("rzw-lab")!.peers.get(OTHER.publicKey)!.endpoint =
+        h.wg.get("ovw-lab")!.peers.get(OTHER.publicKey)!.endpoint =
           "203.0.113.7:40000";
       }
       return r;
@@ -985,7 +1000,7 @@ Deno.test("member apply finishes when a peer roams during it; leave finishes, an
     logs.length = 0;
     await run("leave", ctx);
     assert(
-      !h.links.has("rz-lab") && !h.links.has("rzw-lab") &&
+      !h.links.has("ov-lab") && !h.links.has("ovw-lab") &&
         !h.tables.has("overlay_lab"),
     );
     assert(logs.some((l) => l.includes("can't read")), logs.join("\n"));
@@ -1003,7 +1018,12 @@ const exists = (p: string) => Deno.stat(p).then(() => true, () => false);
  * A host as an apply under an old set of names left it (the network up, its
  * unit, network.json, key and resolver unit), with nox's own file in /etc/nox.
  */
-async function oldHost(root: string, r: (typeof RETIRED)[number]) {
+async function oldHost(
+  root: string,
+  r: (typeof RETIRED)[number],
+  /** The links' names: the new ones, or the old ones (`rz-lab`, `rzw-lab`) every host had then. */
+  links: "new" | "old" = "new",
+) {
   const h = new FakeHost();
   const dir = `${root}${r.stateDir}/lab`;
   await Deno.mkdir(dir, { recursive: true });
@@ -1042,6 +1062,7 @@ async function oldHost(root: string, r: (typeof RETIRED)[number]) {
     )),
     fwTable: r.table("lab"),
     keyFile,
+    ...(links === "old" ? oldIfacesOf("lab") : {}),
   };
   await Deno.writeTextFile(`${dir}/network.json`, JSON.stringify(spec));
   h.setUpLikeNoxHost(spec, priv);
@@ -1071,20 +1092,32 @@ for (const r of RETIRED) {
       const before = JSON.stringify({
         links: [...h.links],
         routes: h.routes,
-        peers: [...h.wg.get("rzw-lab")!.peers],
+        peers: [...h.wg.get("ovw-lab")!.peers],
       });
       h.log = [];
       await run("apply", ctx);
       const dir = `${root}/var/lib/overlay/lab`;
-      assertEquals(h.mutations().filter((l) => !l.startsWith("systemctl")), [
-        `nft -f ${dir}/fw.nft`,
-        `nft delete table inet ${r.table("lab")}`,
-      ], "the new table loads, then the old one goes");
+      assertEquals(
+        h.mutations().filter((l) => !l.startsWith("systemctl")),
+        [
+          `nft -f ${dir}/fw.nft`,
+          "ip link property add dev ovw-lab altname rzw-lab",
+          "ip link property add dev ov-lab altname rz-lab",
+          `nft delete table inet ${r.table("lab")}`,
+        ],
+        "the new table loads, the links get their old names as altnames, then the old table goes",
+      );
+      assertEquals(
+        [h.links.get("ov-lab")?.altnames, h.links.get("ovw-lab")?.altnames],
+        [["rz-lab"], ["rzw-lab"]],
+      );
       assertEquals(
         JSON.stringify({
-          links: [...h.links],
+          links: [...h.links].map((
+            [n, l],
+          ) => [n, { ...l, altnames: undefined }]),
           routes: h.routes,
-          peers: [...h.wg.get("rzw-lab")!.peers],
+          peers: [...h.wg.get("ovw-lab")!.peers],
         }),
         before,
         "the network stays up as it was",
@@ -1146,7 +1179,7 @@ for (const r of RETIRED) {
       });
       store.set("member", rec);
       await run("leave", ctx);
-      assert(!h.links.has("rz-lab") && !h.links.has("rzw-lab"));
+      assert(!h.links.has("ov-lab") && !h.links.has("ovw-lab"));
       assertEquals(h.tables.size, 0);
       for (const unit of [r.unit("lab"), r.dnsUnit("lab")]) {
         assert(!(await exists(`${root}/etc/systemd/system/${unit}`)), unit);
@@ -1306,4 +1339,235 @@ Deno.test("nothing in the overlay extension calls or requires nox-host", async (
       `${f} still checks for nox-host`,
     );
   }
+});
+
+// ---- the links' rename (rz-<id>, rzw-<id> to ov-<id>, ovw-<id>) ----
+
+Deno.test("member apply renames a host's old links in place: the VM's tap and routes stay, altnames added, the resolver restarts on the new bridge", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
+    h.addTap("tap-web1", "rz-lab");
+    const cfg = { ...LAB, dns: true };
+    const { ctx, store, logs } = memberCtx(root, h, {
+      cfg,
+      leases: LEASES,
+      others: [OTHER],
+    });
+    store.set("member", rec);
+    const routes = () =>
+      h.routes.filter((r) => r.dev !== "eth0").map((r) => `${r.dst} ${r.dev}`)
+        .sort();
+    const before = routes().map((r) =>
+      r.replace(" rzw-", " ovw-").replace(" rz-", " ov-")
+    );
+    // check first (on a host already on /etc/overlay, as every host since 2026.11.30.4): it says it
+    // would rename, and plans nothing else.
+    await Deno.mkdir(`${root}/etc/overlay/wg`, { recursive: true });
+    await Deno.copyFile(
+      `${root}${RETIRED[0].keyPath("lab")}`,
+      `${root}/etc/overlay/wg/lab.key`,
+    );
+    await run("check", ctx);
+    assert(
+      logs.some((l) => l.includes("would rename rzw-lab to ovw-lab")) &&
+        logs.some((l) => l.includes("would rename rz-lab to ov-lab")),
+      logs.join("\n"),
+    );
+    assert(logs.some((l) => l.includes("already as wanted")), logs.join("\n"));
+    assert(h.links.has("rz-lab"), "check changes nothing");
+    logs.length = 0;
+    h.log = [];
+    // Our own WireGuard listens on the port under its old name: the port check lets it be.
+    await run("apply", ctx);
+    assert(!h.links.has("rz-lab") && !h.links.has("rzw-lab"));
+    assertEquals(h.masterOf("tap-web1"), "ov-lab");
+    assertEquals(routes(), before);
+    assertEquals(
+      [h.links.get("ov-lab")?.altnames, h.links.get("ovw-lab")?.altnames],
+      [["rz-lab"], ["rzw-lab"]],
+    );
+    assert(
+      logs.some((l) =>
+        l.includes("renamed rzw-lab → ovw-lab, rz-lab → ov-lab")
+      ),
+      logs.join("\n"),
+    );
+    const conf = await Deno.readTextFile(
+      `${root}/etc/overlay/dns/lab/dnsmasq.conf`,
+    );
+    assert(conf.includes("interface=ov-lab"), conf);
+    const restart = h.log.indexOf("systemctl restart overlay-lab-dns.service");
+    assert(
+      restart > h.log.indexOf("ip link set dev rz-lab name ov-lab"),
+      h.log.join("\n"),
+    );
+    const boot = await Deno.readTextFile(
+      `${root}/var/lib/overlay/lab/boot.sh`,
+    );
+    assert(boot.trimEnd().endsWith("altname rz-lab || true"), boot);
+    const m = store.get("member") as { ifaces: Record<string, unknown> };
+    assertEquals([m.ifaces.bridge, m.ifaces.wg], ["ov-lab", "ovw-lab"]);
+    // A second apply renames nothing.
+    h.log = [];
+    await run("apply", ctx);
+    assert(!h.log.some((l) => / name |altname/.test(l)), h.log.join("\n"));
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member apply whose rename fails leaves the host on its old names, routes and resolver as they were", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
+    h.addTap("tap-web1", "rz-lab");
+    const { ctx, store } = memberCtx(root, h, {
+      cfg: { ...LAB, dns: true },
+      leases: LEASES,
+      others: [OTHER],
+    });
+    store.set("member", rec);
+    const before = JSON.stringify(h.routes);
+    h.failOnce(/^ip link set dev rz-lab name ov-lab$/);
+    await assertRejects(() => run("apply", ctx), Error, "renamed back");
+    assert(h.links.get("rz-lab")?.up && h.links.get("rzw-lab")?.up);
+    assertEquals(h.masterOf("tap-web1"), "rz-lab");
+    assertEquals(
+      JSON.parse(JSON.stringify(h.routes)).sort((
+        a: { dst: string },
+        b: { dst: string },
+      ) => a.dst.localeCompare(b.dst)),
+      JSON.parse(before).sort((a: { dst: string }, b: { dst: string }) =>
+        a.dst.localeCompare(b.dst)
+      ),
+    );
+    assert(
+      !(await exists(`${root}/etc/overlay/dns/lab/dnsmasq.conf`)),
+      "the resolver isn't pointed at a link that isn't there",
+    );
+    assert(h.active.has(RETIRED[0].dnsUnit("lab")), "the old resolver runs on");
+    assertEquals(store.get("member"), rec, "the record isn't rewritten");
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member sync on a host not moved yet reads the old links and records their names; leave removes them", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
+    const { ctx, store } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: [LEASES[1]],
+      others: [OTHER],
+    });
+    store.set("member", { ...rec, up: false });
+    await run("sync", ctx);
+    const m = store.get("member") as {
+      up: boolean;
+      ifaces: Record<string, unknown>;
+    };
+    assertEquals([m.up, m.ifaces.bridge, m.ifaces.wg], [
+      true,
+      "rz-lab",
+      "rzw-lab",
+    ]);
+    // The network.json in the new state dir names the new links; the old ones go anyway.
+    await run("leave", ctx);
+    assert(!h.links.has("rz-lab") && !h.links.has("rzw-lab"));
+    assertEquals(store.has("member"), false);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("a member that never had the old names gets them as altnames, at join and at boot", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const h = new FakeHost();
+    const { ctx, logs } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: LEASES,
+      others: [OTHER],
+    });
+    await run("join", ctx, { address: "192.168.1.10" });
+    assertEquals(
+      [h.links.get("ov-lab")?.altnames, h.links.get("ovw-lab")?.altnames],
+      [["rz-lab"], ["rzw-lab"]],
+    );
+    assert(
+      (await Deno.readTextFile(`${root}/var/lib/overlay/lab/boot.sh`))
+        .includes("ip link property add dev ov-lab altname rz-lab || true"),
+    );
+    // A host that refuses one: apply warns and finishes.
+    h.links.get("ov-lab")!.altnames = [];
+    h.failOnce(/altname rz-lab$/);
+    logs.length = 0;
+    await run("apply", ctx);
+    assert(
+      logs.some((l) => l.includes("refused altname rz-lab on ov-lab")),
+      logs.join("\n"),
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("network relink moves every lease to the current bridge; allocate returns an old lease with it", async () => {
+  const store = new Map<string, Record<string, unknown>>([
+    ["lease-web", {
+      name: "web",
+      ip: "10.251.0.2",
+      bridge: "rz-apps",
+      kind: "attachment",
+    }],
+    ["lease-db", {
+      name: "db",
+      ip: "10.251.0.3",
+      bridge: "ov-apps",
+      kind: "attachment",
+    }],
+  ]);
+  const ctx = {
+    globalArgs: {
+      name: "apps",
+      subnet: "10.251.0.0/24",
+      port: 51820,
+      mtu: 1420,
+      reserved: [],
+      nameservers: [],
+      dns: true,
+      internet: true,
+      domain: "apps.internal",
+    },
+    definition: { name: "overlay-apps" },
+    logger: { info() {} },
+    readResource: (n: string) => Promise.resolve(store.get(n) ?? null),
+    writeResource: (_s: string, n: string, d: Record<string, unknown>) =>
+      Promise.resolve(void store.set(n, d)).then(() => ({ name: n })),
+    deleteResource: (n: string) => Promise.resolve(void store.delete(n)),
+    readModelData: () =>
+      Promise.resolve(
+        [...store].filter(([k]) => k.startsWith("lease-")).map((
+          [name, attributes],
+        ) => ({ name, attributes })),
+      ),
+    queryData: () => Promise.resolve([]),
+  };
+  // deno-lint-ignore no-explicit-any
+  const m = network.methods as any;
+  const r = await m.relink.execute({}, ctx);
+  assertEquals(r.dataHandles, [{ name: "lease-web" }]);
+  assertEquals(store.get("lease-web")?.bridge, "ov-apps");
+  assertEquals((await m.relink.execute({}, ctx)).dataHandles, []);
+  store.set("lease-web", { ...store.get("lease-web")!, bridge: "rz-apps" });
+  await m.allocate.execute(
+    { name: "web", host: "hv2", tags: [], kind: "attachment" },
+    ctx,
+  );
+  assertEquals(
+    [store.get("lease-web")?.bridge, store.get("lease-web")?.host],
+    ["ov-apps", "hv2"],
+  );
 });

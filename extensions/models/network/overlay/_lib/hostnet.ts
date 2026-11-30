@@ -24,6 +24,13 @@
  * {@link renderBootScript} is the plan against an empty host, as the shell
  * script the network's unit runs at boot.
  *
+ * {@link netUpMoving} first moves a host whose links still have their old
+ * names (`rz-<id>`, `rzw-<id>`) onto the new ones in place: a rename keeps the
+ * link (its ifindex), so its VM taps, addresses, sysctls and WireGuard key and
+ * peers stay; only its routes, which go when the link goes down, are put back.
+ * The old names stay as altnames ({@link ensureAltnames}) for whatever still
+ * names them.
+ *
  * @module
  */
 import { type Runner, shQuote } from "./exec.ts";
@@ -667,6 +674,281 @@ export async function netCheck(
   ).filter((c) => !c.firewall);
 }
 
+/** The links' names a host had before (`OLD_IFACES` in net.ts). */
+export interface LinkNames {
+  bridge: string;
+  wg: string;
+}
+
+/**
+ * The real name of the link `name` finds, or null: `ip` resolves an altname
+ * too, so after a move the old name finds the new link.
+ */
+export async function linkName(
+  runner: Runner,
+  name: string,
+): Promise<string | null> {
+  const r = await runner.run("ip", ["-j", "-d", "link", "show", "dev", name], {
+    allowFailure: true,
+  });
+  if (r.code !== 0) {
+    if (/does not exist/i.test(r.stderr)) return null;
+    throw new Error(`ip link show dev ${name}: ${r.stderr.trim()}`);
+  }
+  return (JSON.parse(r.stdout) as Array<{ ifname?: string }>)[0]?.ifname ??
+    null;
+}
+
+/** A link's altnames (none when it doesn't exist). */
+async function altnamesOf(runner: Runner, name: string): Promise<string[]> {
+  const r = await runner.run("ip", ["-j", "-d", "link", "show", "dev", name], {
+    allowFailure: true,
+  });
+  if (r.code !== 0) return [];
+  return (JSON.parse(r.stdout) as Array<{ altnames?: string[] }>)[0]
+    ?.altnames ?? [];
+}
+
+/** A link to rename: the old name, the new one. */
+export type Move = [from: string, to: string];
+
+/**
+ * The links to move, WireGuard first: those a link has the old name of (its
+ * real name, not an altname) and none has the new name of. `leftover` lists an
+ * old link beside a new one of the same kind: nothing renames it; leave
+ * deletes it.
+ */
+export async function pendingMoves(
+  runner: Runner,
+  spec: Pick<NetSpec, "bridge" | "wg">,
+  old: LinkNames,
+): Promise<{ moves: Move[]; leftover: string[] }> {
+  const moves: Move[] = [], leftover: string[] = [];
+  for (const [from, to] of [[old.wg, spec.wg], [old.bridge, spec.bridge]]) {
+    if (from === to || (await linkName(runner, from)) !== from) continue;
+    if ((await linkName(runner, to)) === null) moves.push([from, to]);
+    else leftover.push(from);
+  }
+  return { moves, leftover };
+}
+
+/** A spec whose link names are the old ones for each move not done yet (what `check` plans against). */
+export function specBefore(spec: NetSpec, moves: Move[]): NetSpec {
+  const back = (n: string) => moves.find(([, to]) => to === n)?.[0] ?? n;
+  return { ...spec, bridge: back(spec.bridge), wg: back(spec.wg) };
+}
+
+/** The firewall text with each quoted link name swapped (the network's table, for the old names). */
+export function swapLinkNames(text: string, pairs: Move[]): string {
+  let out = text;
+  for (const [a, b] of pairs) out = out.replaceAll(`"${a}"`, `"${b}"`);
+  return out;
+}
+
+const routeArgs = (r: RouteState, dev: string) => [
+  "route",
+  "replace",
+  r.dst,
+  "dev",
+  dev,
+  "proto",
+  r.proto,
+  ...srcArgs(r.src),
+];
+
+/** What {@link netUpMoving} did: {@link netUp}'s result, and each link it renamed (`old → new`). */
+export interface MoveUpResult extends NetUpResult {
+  moved: string[];
+  /** An old link left beside a new one of its kind (see {@link pendingMoves}). */
+  leftover: string[];
+}
+
+/**
+ * {@link netUp}, after moving the host's links off their old names, if it
+ * has them. In order: check the new firewall (`nft -c`; a failure renames
+ * nothing); make sure the kernel takes altnames (a refusal renames nothing:
+ * whatever still names the old links would stop finding them); save the old
+ * links' routes; for WireGuard then the bridge, take it down, rename it and
+ * give it its old name as an altname; load the new firewall while both are
+ * down, so the default deny never lapses; set them up. Any failure up to
+ * here renames them back, loads the firewall for the old names, sets them up,
+ * puts the routes back and raises. Then {@link netUp}, which puts the routes
+ * back on the new names; if it fails, the move stands (it isn't why), the
+ * saved routes are put back on the new names and the error is raised, as any
+ * failed apply.
+ */
+export async function netUpMoving(
+  runner: Runner,
+  spec: NetSpec,
+  old: LinkNames,
+  now: () => number = Date.now,
+): Promise<MoveUpResult> {
+  const { moves, leftover } = await pendingMoves(runner, spec, old);
+  if (!moves.length) {
+    return { ...(await netUp(runner, spec, now)), moved: [], leftover };
+  }
+  const what = moves.map(([f, t]) => `${f} → ${t}`).join(", ");
+  const check = await runner.run("nft", ["-c", "-f", spec.fwFile], {
+    allowFailure: true,
+  });
+  if (check.code !== 0) {
+    throw new Error(
+      `${spec.name}: the new firewall doesn't load (${
+        check.stderr.trim() || `nft exit ${check.code}`
+      }); ${what} not renamed`,
+    );
+  }
+  // A throwaway altname on the old WireGuard link: the kernel (5.5+) must take them.
+  const probe = `ovt-${moves[0][1].replace(/^[a-z]+-/, "")}`.slice(0, 15);
+  const pr = await runner.run(
+    "ip",
+    ["link", "property", "add", "dev", moves[0][0], "altname", probe],
+    { allowFailure: true },
+  );
+  if (pr.code !== 0) {
+    throw new Error(
+      `${spec.name}: this host refuses altnames (${
+        pr.stderr.trim() || `ip exit ${pr.code}`
+      }; Linux 5.5+ has them), so VMs naming ${old.bridge} would lose it; ${what} not renamed`,
+    );
+  }
+  await runner.run(
+    "ip",
+    ["link", "property", "del", "dev", moves[0][0], "altname", probe],
+    { allowFailure: true },
+  );
+  const saved = parseRoutes(
+    (await runner.run("ip", ["-j", "-4", "route", "show", "table", "main"]))
+      .stdout,
+  ).filter((r) => moves.some(([from]) => r.dev === from));
+  const renamed: Move[] = [];
+  try {
+    for (const [from, to] of moves) {
+      await runner.run("ip", ["link", "set", "dev", from, "down"]);
+      await runner.run("ip", ["link", "set", "dev", from, "name", to]);
+      renamed.push([from, to]);
+      await runner.run("ip", [
+        "link",
+        "property",
+        "add",
+        "dev",
+        to,
+        "altname",
+        from,
+      ]);
+    }
+    await runner.run("nft", ["-f", spec.fwFile]);
+    for (const [, to] of moves) {
+      await runner.run("ip", ["link", "set", "dev", to, "up"]);
+    }
+  } catch (e) {
+    const errs = await moveBack(runner, spec, moves, renamed, saved);
+    throw new Error(
+      `${spec.name}: moving ${what} failed (${
+        (e as Error).message
+      }); renamed back${errs.length ? `, but: ${errs.join("; ")}` : ""}`,
+    );
+  }
+  try {
+    return { ...(await netUp(runner, spec, now)), moved: [what], leftover };
+  } catch (e) {
+    const to = new Map(moves);
+    for (const r of saved) {
+      await runner.run("ip", routeArgs(r, to.get(r.dev) ?? r.dev), {
+        allowFailure: true,
+      });
+    }
+    throw e;
+  }
+}
+
+/** Undo a partial move: rename back, the firewall for the old names, up, the saved routes. Returns what failed. */
+async function moveBack(
+  runner: Runner,
+  spec: NetSpec,
+  moves: Move[],
+  renamed: Move[],
+  saved: RouteState[],
+): Promise<string[]> {
+  const errs: string[] = [];
+  const step = async (args: string[], cmd = "ip", stdin?: string) => {
+    const r = await runner.run(cmd, args, { allowFailure: true, stdin });
+    if (r.code !== 0) {
+      errs.push(`${cmd} ${args.join(" ")}: ${r.stderr.trim() || r.code}`);
+    }
+  };
+  for (const [from, to] of [...renamed].reverse()) {
+    await step(["link", "set", "dev", to, "down"]);
+    await runner.run("ip", [
+      "link",
+      "property",
+      "del",
+      "dev",
+      to,
+      "altname",
+      from,
+    ], {
+      allowFailure: true,
+    });
+    await step(["link", "set", "dev", to, "name", from]);
+  }
+  let fw = "";
+  try {
+    fw = swapLinkNames(
+      await Deno.readTextFile(spec.fwFile),
+      moves.map(([from, to]) => [to, from]),
+    );
+  } catch (e) {
+    errs.push(`read ${spec.fwFile}: ${(e as Error).message}`);
+  }
+  if (fw) await step(["-f", "-"], "nft", fw);
+  for (const [from] of moves) await step(["link", "set", "dev", from, "up"]);
+  for (const r of saved) await step(routeArgs(r, r.dev));
+  return errs;
+}
+
+/**
+ * Give the network's links their old names as altnames, so a VM spec, a
+ * route or a migration that still names `rz-<id>` finds the link. Adds only
+ * what's missing; returns a warning for each the host refused.
+ */
+export async function ensureAltnames(
+  runner: Runner,
+  spec: Pick<NetSpec, "bridge" | "wg">,
+  old: LinkNames,
+): Promise<{ added: string[]; refused: string[] }> {
+  const added: string[] = [], refused: string[] = [];
+  for (const [link, alt] of [[spec.wg, old.wg], [spec.bridge, old.bridge]]) {
+    if (link === alt || (await linkName(runner, link)) !== link) continue;
+    if ((await altnamesOf(runner, link)).includes(alt)) continue;
+    const r = await runner.run(
+      "ip",
+      ["link", "property", "add", "dev", link, "altname", alt],
+      { allowFailure: true },
+    );
+    if (r.code === 0) added.push(`${alt} on ${link}`);
+    else refused.push(`${alt} on ${link}: ${r.stderr.trim() || r.code}`);
+  }
+  return { added, refused };
+}
+
+/** Delete links with these exact names (not ones an altname finds); returns what went. Never fails. */
+export async function deleteLinks(
+  runner: Runner,
+  names: string[],
+): Promise<string[]> {
+  const done: string[] = [];
+  for (const n of names) {
+    if ((await linkName(runner, n).catch(() => null)) !== n) continue;
+    if (
+      (await runner.run("ip", ["link", "del", "dev", n], {
+        allowFailure: true,
+      })).code === 0
+    ) done.push(n);
+  }
+  return done;
+}
+
 /** Take down what {@link netUp} made: the firewall table, WireGuard and the bridge (routes go with the links). Never fails. */
 export async function netDown(
   runner: Runner,
@@ -702,13 +984,32 @@ export async function netDown(
 /**
  * The script the network's unit runs at boot: the plan against an empty host,
  * as idempotent shell (a link is made only when missing; the rest are
- * replaces and sets), so running it again on a host that has the network is harmless.
+ * replaces and sets), so running it again on a host that has the network is
+ * harmless. With `altnames`, it ends by giving the links those old names
+ * (`|| true`: one there already, or a kernel without them, doesn't stop it).
  */
-export function renderBootScript(spec: NetSpec): string {
+export function renderBootScript(spec: NetSpec, altnames?: LinkNames): string {
   const lines = planNet(spec, EMPTY_HOST, "").map((c) => {
     const cmd = [c.cmd, ...c.args].map(shQuote).join(" ");
     return c.unless ? `${c.unless} || ${cmd}` : cmd;
   });
+  if (altnames) {
+    for (
+      const [link, alt] of [[spec.wg, altnames.wg], [
+        spec.bridge,
+        altnames.bridge,
+      ]]
+    ) {
+      if (link === alt) continue;
+      lines.push(
+        `${
+          ["ip", "link", "property", "add", "dev", link, "altname", alt].map(
+            shQuote,
+          ).join(" ")
+        } || true`,
+      );
+    }
+  }
   return `#!/bin/sh
 # Managed by @ehazlett/network/overlay — do not edit. Brings overlay network ${spec.name} up at boot.
 set -e

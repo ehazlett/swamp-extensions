@@ -6,8 +6,11 @@
  * without `/32`, no `protocol` for proto boot, the source as `prefsrc`, a
  * bridge with no ports UP but `operstate` DOWN, `(none)` and `off` in dumps.
  * Like the kernel, deleting an address flushes the routes sourced from it,
- * and deleting a link its addresses and routes. Any command it doesn't know
- * (nox-host included) fails the test.
+ * deleting a link its addresses and routes, and setting a link down its
+ * routes. A link is found by its name or an altname; a rename keeps its
+ * ifindex, so its ports (taps, enslaved by ifindex), addresses, sysctls and
+ * WireGuard state go with it. Any command it doesn't know (nox-host included)
+ * fails the test, and {@link FakeHost.failOnce} makes a command fail once.
  *
  * @module
  */
@@ -20,6 +23,10 @@ import {
 
 export interface FakeLink {
   kind: string;
+  /** Other names the link answers to (`ip link property add ... altname`). */
+  altnames?: string[];
+  /** A port's bridge, by ifindex (a VM's tap). */
+  master?: number;
   mac: string;
   mtu: number;
   up: boolean;
@@ -88,6 +95,47 @@ export class FakeHost implements Runner {
   active = new Set<string>();
   /** Every command run, as `cmd arg …`. */
   log: string[] = [];
+  /** One-shot failures: the next command matching a pattern fails with its message. */
+  private failures: { re: RegExp; stderr: string }[] = [];
+  private nextIndex = 10;
+
+  /** Make the next command whose `cmd arg …` matches `re` fail (exit 2) with `stderr`, once. */
+  failOnce(
+    re: RegExp,
+    stderr = "RTNETLINK answers: Operation not permitted",
+  ): void {
+    this.failures.push({ re, stderr });
+  }
+
+  /** Add a VM's tap, up and enslaved to `bridge` (by its ifindex, as the kernel holds it). */
+  addTap(name: string, bridge: string): void {
+    const br = this.link(bridge);
+    if (!br) throw new Error(`fake host: no bridge ${bridge}`);
+    this.links.set(name, {
+      kind: "tun",
+      mac: "fe:00:00:00:00:01",
+      mtu: 1500,
+      up: true,
+      addrs: [],
+      master: this.indexOf(bridge),
+    });
+  }
+
+  /** The name of the bridge a port is enslaved to now, or null. */
+  masterOf(port: string): string | null {
+    const m = this.links.get(port)?.master;
+    if (m === undefined) return null;
+    for (const n of this.links.keys()) if (this.indexOf(n) === m) return n;
+    return null;
+  }
+
+  /** Each link's ifindex, kept beside it (so a rename keeps it), given on first ask. */
+  private ifindexes = new WeakMap<FakeLink, number>();
+  private indexOf(name: string): number {
+    const l = this.links.get(name)!;
+    if (!this.ifindexes.has(l)) this.ifindexes.set(l, this.nextIndex++);
+    return this.ifindexes.get(l)!;
+  }
 
   /** The commands that changed something (not reads). */
   mutations(): string[] {
@@ -110,10 +158,15 @@ export class FakeHost implements Runner {
     args: string[],
     opts: RunOptions = {},
   ): Promise<CommandResult> {
-    this.log.push([cmd, ...args].join(" "));
+    const line = [cmd, ...args].join(" ");
+    this.log.push(line);
     let r: CommandResult;
+    const f = this.failures.findIndex((x) => x.re.test(line));
     try {
-      r = this.exec(cmd, args, opts);
+      if (f >= 0) {
+        r = fail(this.failures[f].stderr, 2);
+        this.failures.splice(f, 1);
+      } else r = this.exec(cmd, args, opts);
     } catch (e) {
       return Promise.reject(e);
     }
@@ -132,11 +185,15 @@ export class FakeHost implements Runner {
       case "sysctl":
         return this.sysctl(a);
       case "nft":
-        return this.nft(a);
+        return this.nft(a, opts);
       case "systemctl":
         return this.systemctl(a);
-      case "ss":
-        return ok();
+      case "ss": {
+        // A WireGuard interface's socket is the kernel's: no users:(...).
+        const port = /sport = :(\d+)/.exec(a.join(" "))?.[1];
+        const wg = [...this.wg.values()].some((w) => String(w.port) === port);
+        return ok(wg ? `UNCONN 0 0 0.0.0.0:${port} 0.0.0.0:*\n` : "");
+      }
       case "sh":
         return ok("/usr/bin/x\n"); // command -v: every tool is installed
       case "cat":
@@ -145,8 +202,16 @@ export class FakeHost implements Runner {
     throw new Error(`fake host: unexpected command ${cmd} ${a.join(" ")}`);
   }
 
+  /** The link named `name`, or the one with it as an altname, as the kernel resolves a name. */
   private link(name: string): FakeLink | undefined {
-    return this.links.get(name);
+    return this.links.get(name) ?? this.links.get(this.realName(name) ?? "");
+  }
+
+  /** A name's link's real name (itself, or the link it's an altname of). */
+  private realName(name: string): string | undefined {
+    if (this.links.has(name)) return name;
+    for (const [n, l] of this.links) if (l.altnames?.includes(name)) return n;
+    return undefined;
   }
 
   private ip(a: string[]): CommandResult {
@@ -155,7 +220,11 @@ export class FakeHost implements Runner {
     if ((m = s.match(/^-j -d link show dev (\S+)$/))) {
       const l = this.link(m[1]);
       if (!l) return fail(`Device "${m[1]}" does not exist.`);
-      const ports = false; // nothing is enslaved in the fake
+      const name = this.realName(m[1])!;
+      const idx = this.indexOf(name);
+      const ports = [...this.links.values()].some((p) =>
+        p.master === idx && p.up
+      );
       const flags = [
         "BROADCAST",
         "MULTICAST",
@@ -170,8 +239,8 @@ export class FakeHost implements Runner {
         ? "UNKNOWN"
         : "UP";
       return ok(JSON.stringify([{
-        ifindex: 5,
-        ifname: m[1],
+        ifindex: idx,
+        ifname: name,
         flags,
         mtu: l.mtu,
         qdisc: "noqueue",
@@ -183,13 +252,14 @@ export class FakeHost implements Runner {
           ? {}
           : { address: l.mac, broadcast: "ff:ff:ff:ff:ff:ff" }),
         ...(l.kind ? { linkinfo: { info_kind: l.kind, info_data: {} } } : {}),
+        ...(l.altnames?.length ? { altnames: [...l.altnames] } : {}),
       }]));
     }
     if ((m = s.match(/^-o link show dev (\S+)$/))) {
       const l = this.link(m[1]);
       if (!l) return fail(`Device "${m[1]}" does not exist.`);
       return ok(
-        `5: ${m[1]}: <POINTOPOINT,NOARP${
+        `5: ${this.realName(m[1])}: <POINTOPOINT,NOARP${
           l.up ? ",UP,LOWER_UP" : ""
         }> mtu ${l.mtu} qdisc noqueue state UNKNOWN\n`,
       );
@@ -259,19 +329,63 @@ export class FakeHost implements Runner {
       else l.mtu = Number(m[3]);
       return ok();
     }
-    if ((m = s.match(/^link set dev (\S+) up$/))) {
+    if ((m = s.match(/^link set dev (\S+) (up|down)$/))) {
       const l = this.link(m[1]);
       if (!l) return fail(`Cannot find device "${m[1]}"`);
-      l.up = true;
+      l.up = m[2] === "up";
+      // Like the kernel: an IPv4 route through a link that goes down goes.
+      if (!l.up) {
+        const n = this.realName(m[1]);
+        this.routes = this.routes.filter((r) => r.dev !== n);
+      }
+      return ok();
+    }
+    if ((m = s.match(/^link set dev (\S+) name (\S+)$/))) {
+      const from = this.realName(m[1]), to = m[2];
+      const l = from ? this.links.get(from) : undefined;
+      if (!l || !from) return fail(`Cannot find device "${m[1]}"`);
+      if (l.up) return fail("RTNETLINK answers: Device or resource busy", 2);
+      if (this.realName(to)) return fail("RTNETLINK answers: File exists", 2);
+      this.indexOf(from);
+      this.links.delete(from);
+      this.links.set(to, l);
+      const w = this.wg.get(from);
+      if (w) this.wg.delete(from), this.wg.set(to, w);
+      for (const [k, v] of [...this.sysctls]) {
+        const pre = `net.ipv4.conf.${from}.`;
+        if (k.startsWith(pre)) {
+          this.sysctls.delete(k);
+          this.sysctls.set(`net.ipv4.conf.${to}.${k.slice(pre.length)}`, v);
+        }
+      }
+      for (const r of this.routes) if (r.dev === from) r.dev = to;
+      return ok();
+    }
+    if ((m = s.match(/^link property (add|del) dev (\S+) altname (\S+)$/))) {
+      const l = this.link(m[2]);
+      if (!l) return fail(`Cannot find device "${m[2]}"`);
+      const alt = l.altnames ?? [];
+      if (m[1] === "add") {
+        if (this.realName(m[3])) {
+          return fail("RTNETLINK answers: File exists", 2);
+        }
+        l.altnames = [...alt, m[3]];
+      } else {
+        if (!alt.includes(m[3])) {
+          return fail("RTNETLINK answers: No such file or directory", 2);
+        }
+        l.altnames = alt.filter((x) => x !== m![3]);
+      }
       return ok();
     }
     if ((m = s.match(/^link del dev (\S+)$/))) {
-      const l = this.link(m[1]);
-      if (!l) return fail(`Cannot find device "${m[1]}"`);
-      for (const x of [...l.addrs]) this.dropAddr(m[1], x);
-      this.links.delete(m[1]);
-      this.wg.delete(m[1]);
-      this.routes = this.routes.filter((r) => r.dev !== m![1]);
+      const n = this.realName(m[1]);
+      const l = n ? this.links.get(n) : undefined;
+      if (!l || !n) return fail(`Cannot find device "${m[1]}"`);
+      for (const x of [...l.addrs]) this.dropAddr(n, x);
+      this.links.delete(n);
+      this.wg.delete(n);
+      this.routes = this.routes.filter((r) => r.dev !== n);
       return ok();
     }
     if ((m = s.match(/^addr (replace|del) (\S+) dev (\S+)$/))) {
@@ -292,8 +406,9 @@ export class FakeHost implements Runner {
         /^route (replace|del) (\S+) dev (\S+)(?: proto (\S+))?(?: src (\S+))?$/,
       ))
     ) {
-      const [, op, dst, dev, proto, src] = m;
-      if (!this.link(dev)) return fail(`Cannot find device "${dev}"`);
+      const [, op, dst, given, proto, src] = m;
+      const dev = this.realName(given);
+      if (!dev) return fail(`Cannot find device "${given}"`);
       if (op === "del") {
         const i = this.routes.findIndex((r) =>
           r.dst === dst && r.dev === dev && (!proto || r.proto === proto)
@@ -326,7 +441,7 @@ export class FakeHost implements Runner {
   private wgCmd(a: string[], opts: RunOptions): CommandResult {
     if (a[0] === "genkey") return ok(fakeKey(`priv-${Math.random()}`) + "\n");
     if (a[0] === "pubkey") return ok(fakePub(opts.stdin ?? "") + "\n");
-    const w = this.wg.get(a[1]);
+    const w = this.wg.get(this.realName(a[1] ?? "") ?? a[1]);
     if (a[0] === "show" && !w) {
       return fail(`Unable to access interface: No such device`);
     }
@@ -400,10 +515,12 @@ export class FakeHost implements Runner {
   }
 
   private sysctl(a: string[]): CommandResult {
+    // /proc/sys/net/ipv4/conf/ has the real names only.
     const ifKey = (k: string) => k.match(/^net\.ipv4\.conf\.([^.]+)\./)?.[1];
+    const link = (n: string) => this.links.get(n);
     if (a[0] === "-n") {
       const dev = ifKey(a[1]);
-      if (dev && !this.link(dev)) {
+      if (dev && !link(dev)) {
         return fail(
           `sysctl: cannot stat /proc/sys/${
             a[1].replaceAll(".", "/")
@@ -416,7 +533,7 @@ export class FakeHost implements Runner {
     if (a[0] === "-qw") {
       const [k, v] = a[1].split("=");
       const dev = ifKey(k);
-      if (dev && !this.link(dev)) {
+      if (dev && !link(dev)) {
         return fail(
           `sysctl: cannot stat /proc/sys/${
             k.replaceAll(".", "/")
@@ -430,11 +547,20 @@ export class FakeHost implements Runner {
     throw new Error(`fake host: unexpected sysctl ${a.join(" ")}`);
   }
 
-  private nft(a: string[]): CommandResult {
+  /** Each table's text as last loaded (what `nft -f` read). */
+  tableText = new Map<string, string>();
+
+  private nft(a: string[], opts: RunOptions): CommandResult {
+    const check = a[0] === "-c";
+    if (check) a = a.slice(1);
     if (a[0] === "-f") {
-      const text = Deno.readTextFileSync(a[1]);
+      const text = a[1] === "-"
+        ? opts.stdin ?? ""
+        : Deno.readTextFileSync(a[1]);
+      if (check) return ok();
       for (const m of text.matchAll(/^table inet (\S+) \{/gm)) {
         this.tables.add(m[1]);
+        this.tableText.set(m[1], text);
       }
       return ok();
     }

@@ -113,3 +113,19 @@ Deno.test("workflow names: a short, unquoted, foreign or unknown name is reporte
     if (!p.includes(want)) throw new Error(`missing "${want}" in:\n${p}`);
   }
 });
+
+Deno.test("network-relink names each VM's bridges from its lease's bridge id, so hashed ids (x-<hash>) work", async () => {
+  const text = await Deno.readTextFile(
+    new URL("./workflows/network-relink.yaml", import.meta.url),
+  );
+  const id =
+    "self.l.attributes.bridge.substring(3, size(self.l.attributes.bridge))";
+  for (
+    const want of [`from: \${{ "rz-" + ${id} }}`, `to: \${{ "ov-" + ${id} }}`]
+  ) {
+    if (!text.includes(want)) throw new Error(`missing ${want}`);
+  }
+  if (/(from|to): .*inputs\.network/.test(text)) {
+    throw new Error("a bridge named from the network's name misses hashed ids");
+  }
+});

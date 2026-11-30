@@ -70,6 +70,19 @@ jobs:
             # The address other hosts already reach the target on (its endpoint on another overlay
             # network) when it has one; otherwise its default route's source.
             address: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
+      - name: relink-target
+        description: A target already on the network whose links still have their old names (rz-) applies first, so the VM's ov- bridge is there (skipped once it has moved)
+        guard: '${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member") == null || data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").?attributes.?ifaces.?bridge.orValue("").startsWith("ov-") }}'
+        target: ${{ inputs.to }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + inputs.to }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ inputs.to }}
       - name: peer-${{ self.w }}
         description: After a join, every member and the new one peer with each other
         dependsOn:

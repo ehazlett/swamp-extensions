@@ -216,6 +216,20 @@ jobs:
             host: ${{ inputs.host }}
             ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
             tags: ${{ inputs.tags }}
+      - name: ovmember
+        description: The VM's host applies its overlay membership before the VM is written, so a host whose links still have their old names (rz-) has the lease's ov- bridge (skipped once it has moved, and off overlay networks)
+        dependsOn:
+          - step: ovlease
+            condition: { type: succeeded }
+        guard: '${{ inputs.overlay == "" || data.latest("overlay-" + inputs.overlay + "-" + inputs.host, "member").?attributes.?ifaces.?bridge.orValue("").startsWith("ov-") }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.overlay + "-" + inputs.host }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.overlay }}
+            worker: ${{ inputs.host }}
       - name: image-check
         description: With imageDigest, the host's image must have it (a pull from a URL whose file changed upstream doesn't)
         dependsOn:
@@ -257,6 +271,11 @@ jobs:
               conditions: [{ type: succeeded }, { type: skipped }],
             }
           - step: ovlease
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: ovmember
             condition: {
               type: or,
               conditions: [{ type: succeeded }, { type: skipped }],
