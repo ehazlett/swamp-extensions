@@ -5,7 +5,7 @@
  * publishes its public key and endpoint; `apply` renders the bridge,
  * WireGuard peers, this host's VM routes and the firewall from the network's
  * leases and every member's data, brings them up itself (`_lib/hostnet.ts`:
- * `ip`, `wg`, `nft`, `sysctl`; no nox components needed), and installs a boot
+ * `ip`, `wg`, `nft`, `sysctl`; nothing else needed), and installs a boot
  * unit; `check` says what apply would change; `leave` tears it all down. See
  * `_lib/net.ts` for the shape.
  *

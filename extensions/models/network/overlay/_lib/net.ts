@@ -3,10 +3,10 @@
  * WireGuard, routes, firewall, DNS) shared by `@ehazlett/network/overlay` and
  * `@ehazlett/network/overlay/member`. Pure apart from `gatewayMac`'s hashing.
  *
- * Shape: every member host has a bridge `ov-<net>` carrying the network's gateway address (/32)
+ * Shape: every member host has a bridge `ov-<id>` ({@link ifaceId}) carrying the network's gateway address (/32)
  * and the same MAC, answers ARP for the whole subnet (proxy ARP, pvlan) while
  * VM ports are isolated, routes its own VMs as /32s on the bridge and the rest
- * of the subnet into `ovw-<net>`, whose peers' allowed-ips are the VMs each
+ * of the subnet into `ovw-<id>`, whose peers' allowed-ips are the VMs each
  * peer hosts. Traffic to an attachment (e.g. a VM) is dropped unless a rule allows it.
  *
  * @module
@@ -270,8 +270,8 @@ ${
 }
 
 /**
- * network.json: what the member applies (`_lib/hostnet.ts`; nox-host's
- * `net up|down|check` read the same file). The private key stays in its file.
+ * network.json: what the member applies (`_lib/hostnet.ts`). The private
+ * key stays in its file.
  */
 export function renderNetJson(
   cfg: NetConfig,

@@ -1678,7 +1678,7 @@ export function sameBridge(a: string, b: string): boolean {
   return id !== null && id === overlayId(b);
 }
 
-/** The VM's overlay NIC (bridge rz-<net> or ov-<net>), its WireGuard link (rzw-/ovw-, the same family) and address, if it has one. Exported for tests. */
+/** The VM's overlay NIC (bridge rz-<id> or ov-<id>), its WireGuard link (rzw-/ovw-, the same family) and address, if it has one. Exported for tests. */
 export function rhizomeNic(
   nics: { bridge: string; ip?: string | null }[],
 ): { bridge: string; wg: string; ip: string } | null {

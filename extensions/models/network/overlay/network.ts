@@ -1,6 +1,6 @@
 /**
  * `@ehazlett/network/overlay` — a network that spans hosts (one instance per
- * network, named `rhizome-<net>`). Holds the network's config, its
+ * network, named `overlay-<net>`). Holds the network's config, its
  * network-wide leases (an attachment, e.g. a VM, keeps its address on any
  * host), tags and allow rules. Pure data: its methods touch no host, so they
  * run wherever the workflow puts them. The host side is
