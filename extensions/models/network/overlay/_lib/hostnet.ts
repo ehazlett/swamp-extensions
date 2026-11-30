@@ -761,13 +761,19 @@ export interface MoveUpResult extends NetUpResult {
   moved: string[];
   /** An old link left beside a new one of its kind (see {@link pendingMoves}). */
   leftover: string[];
+  /** The links' names the host has now: the new ones, or the old ones when it stayed on them. */
+  links: LinkNames;
+  /** Why the host stayed on its old names (it refuses altnames), when it did. */
+  stayed?: string;
 }
 
 /**
  * {@link netUp}, after moving the host's links off their old names, if it
  * has them. In order: check the new firewall (`nft -c`; a failure renames
- * nothing); make sure the kernel takes altnames (a refusal renames nothing:
- * whatever still names the old links would stop finding them); save the old
+ * nothing); make sure the kernel takes altnames (on a refusal the host stays
+ * on its old names, since whatever names them would stop finding them: it is
+ * brought in line on them, with the firewall for them, and `stayed` says
+ * why; the next apply tries again); save the old
  * links' routes; for WireGuard then the bridge, take it down, rename it and
  * give it its old name as an altname; load the new firewall while both are
  * down, so the default deny never lapses; set them up. Any failure up to
@@ -784,8 +790,9 @@ export async function netUpMoving(
   now: () => number = Date.now,
 ): Promise<MoveUpResult> {
   const { moves, leftover } = await pendingMoves(runner, spec, old);
+  const links = { bridge: spec.bridge, wg: spec.wg };
   if (!moves.length) {
-    return { ...(await netUp(runner, spec, now)), moved: [], leftover };
+    return { ...(await netUp(runner, spec, now)), moved: [], leftover, links };
   }
   const what = moves.map(([f, t]) => `${f} → ${t}`).join(", ");
   const check = await runner.run("nft", ["-c", "-f", spec.fwFile], {
@@ -798,18 +805,29 @@ export async function netUpMoving(
       }); ${what} not renamed`,
     );
   }
-  // A throwaway altname on the old WireGuard link: the kernel (5.5+) must take them.
+  // A throwaway altname on the old WireGuard link: the kernel (5.5+) must take them. One left by
+  // a run that stopped half-way goes first, so it isn't read as a refusal.
   const probe = `ovt-${moves[0][1].replace(/^[a-z]+-/, "")}`.slice(0, 15);
+  await runner.run(
+    "ip",
+    ["link", "property", "del", "dev", moves[0][0], "altname", probe],
+    { allowFailure: true },
+  );
   const pr = await runner.run(
     "ip",
     ["link", "property", "add", "dev", moves[0][0], "altname", probe],
     { allowFailure: true },
   );
   if (pr.code !== 0) {
-    throw new Error(
-      `${spec.name}: this host refuses altnames (${
+    return await stayOnOld(
+      runner,
+      spec,
+      moves,
+      `this host refuses altnames (${
         pr.stderr.trim() || `ip exit ${pr.code}`
       }; Linux 5.5+ has them), so VMs naming ${old.bridge} would lose it; ${what} not renamed`,
+      leftover,
+      now,
     );
   }
   await runner.run(
@@ -850,7 +868,12 @@ export async function netUpMoving(
     );
   }
   try {
-    return { ...(await netUp(runner, spec, now)), moved: [what], leftover };
+    return {
+      ...(await netUp(runner, spec, now)),
+      moved: [what],
+      leftover,
+      links,
+    };
   } catch (e) {
     const to = new Map(moves);
     for (const r of saved) {
@@ -860,6 +883,42 @@ export async function netUpMoving(
     }
     throw e;
   }
+}
+
+/** The firewall for the old link names, beside the network's own (`fw.nft` stays what boot loads). */
+export const oldNamesFw = (fwFile: string) =>
+  `${fwFile.replace(/\.nft$/, "")}.old-names.nft`;
+
+/**
+ * Bring the host in line on the links' old names (a host that can't keep
+ * them as altnames): the plan against the old links, with the network's
+ * firewall rewritten for them so the default deny holds on the links there are.
+ */
+async function stayOnOld(
+  runner: Runner,
+  spec: NetSpec,
+  moves: Move[],
+  stayed: string,
+  leftover: string[],
+  now: () => number,
+): Promise<MoveUpResult> {
+  const before = specBefore(spec, moves);
+  const fwFile = oldNamesFw(spec.fwFile);
+  await Deno.writeTextFile(
+    fwFile,
+    swapLinkNames(
+      await Deno.readTextFile(spec.fwFile),
+      moves.map(([from, to]) => [to, from]),
+    ),
+    { mode: 0o600 },
+  );
+  return {
+    ...(await netUp(runner, { ...before, fwFile }, now)),
+    moved: [],
+    leftover,
+    links: { bridge: before.bridge, wg: before.wg },
+    stayed,
+  };
 }
 
 /** Undo a partial move: rename back, the firewall for the old names, up, the saved routes. Returns what failed. */

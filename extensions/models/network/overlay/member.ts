@@ -61,6 +61,7 @@ import {
   netDown,
   type NetSpec,
   netUpMoving,
+  oldNamesFw,
   parseNetSpec,
   pendingMoves,
   renderBootScript,
@@ -524,13 +525,14 @@ async function apply(
   await writeFileAtomic(`${dir}/fw.nft`, firewall, 0o600);
   await writeFileAtomic(`${dir}/network.json`, netJson, 0o600);
   const sd = new Systemd(runner, at(ctx, SYSTEMD_UNIT_DIR));
-  await bringUp(ctx, runner, sd, dir, netJson);
+  const links = await bringUp(ctx, runner, sd, dir, netJson);
   const dns = await applyDns(
     ctx,
     runner,
     sd,
     { ...cfg, dns: cfg.dns ?? true },
     leases,
+    links.bridge,
   );
   if (await retireLegacy(ctx, runner, sd, g.network, dir)) {
     ctx.logger.info(
@@ -540,7 +542,7 @@ async function apply(
   }
 
   const ages = parseWgDump(
-    (await runner.run("wg", ["show", wgOf(g.network), "dump"], {
+    (await runner.run("wg", ["show", links.wg, "dump"], {
       allowFailure: true,
     })).stdout,
   );
@@ -565,7 +567,7 @@ async function apply(
     appliedAt: new Date().toISOString(),
     appliedBy: "overlay",
     checkedAt: new Date().toISOString(),
-    ifaces: ifacesOf(g.network),
+    ifaces: ifacesOf(g.network, undefined, links),
   };
   ctx.logger.info(
     "{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s){edge}",
@@ -693,7 +695,7 @@ async function bringUp(
   sd: Systemd,
   dir: string,
   netJson: string,
-): Promise<void> {
+): Promise<{ bridge: string; wg: string }> {
   const net = ctx.globalArgs.network, unit = unitOf(net);
   const host = ctx.globalArgs.worker;
   const spec = parseNetSpec(netJson, `${dir}/network.json`);
@@ -706,11 +708,17 @@ async function bringUp(
   if (await sd.writeUnit(unit, renderUnit(net, dir))) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
   const live = hostSpec(ctx, netJson, `${dir}/network.json`);
-  const { changed, roamed, moved, leftover } = await netUpMoving(
+  const { changed, roamed, moved, leftover, links, stayed } = await netUpMoving(
     runner,
     live,
     old,
   );
+  if (stayed) {
+    ctx.logger.warning(
+      "{net} on {host}: stays on its old link names: {why}",
+      { net, host, why: stayed },
+    );
+  }
   for (const m of moved) {
     ctx.logger.info("{net} on {host}: renamed {what} in place", {
       net,
@@ -744,6 +752,9 @@ async function bringUp(
   for (const f of SCRIPT_FILES) {
     await Deno.remove(`${dir}/${f}`).catch(() => {});
   }
+  // The old names' firewall is only for a host that stayed on them.
+  if (!stayed) await Deno.remove(oldNamesFw(live.fwFile)).catch(() => {});
+  return links;
 }
 
 function logChanges(ctx: Ctx, cs: Change[], verb: string): void {
@@ -774,6 +785,8 @@ async function applyDns(
   sd: Systemd,
   cfg: NetConfig,
   leases: Lease[],
+  /** The bridge the host has now (its old name, on a host that stayed on it). */
+  bridge: string,
 ): Promise<boolean> {
   const unit = dnsUnitOf(cfg.name);
   const dir = dnsDir(cfg.name);
@@ -801,7 +814,7 @@ async function applyDns(
   );
   const confChanged = await writeIfChanged(
     at(ctx, `${dir}/dnsmasq.conf`),
-    renderDnsmasq(cfg, dir, upstream),
+    renderDnsmasq(cfg, dir, upstream, bridge),
     0o644,
   );
   // The old resolver holds port 53 on the gateway: it goes first (a second or two without DNS, once).

@@ -1571,3 +1571,49 @@ Deno.test("network relink moves every lease to the current bridge; allocate retu
     ["ov-apps", "hv2"],
   );
 });
+
+Deno.test("member apply on a host that refuses altnames keeps it on its old names: applied, warned, its resolver and record on them", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
+    const { ctx, store, logs } = memberCtx(root, h, {
+      cfg: { ...LAB, dns: true },
+      leases: LEASES,
+      others: [OTHER],
+    });
+    store.set("member", rec);
+    h.failOnce(/^ip link property add dev rzw-lab altname ovt-lab$/);
+    await run("apply", ctx);
+    assert(h.links.get("rz-lab")?.up && !h.links.has("ov-lab"));
+    assert(
+      logs.some((l) => l.includes("stays on its old link names")),
+      logs.join("\n"),
+    );
+    const conf = await Deno.readTextFile(
+      `${root}/etc/overlay/dns/lab/dnsmasq.conf`,
+    );
+    assert(conf.includes("interface=rz-lab"), conf);
+    const m = store.get("member") as {
+      up: boolean;
+      ifaces: Record<string, unknown>;
+    };
+    assertEquals([m.up, m.ifaces.bridge, m.ifaces.wg], [
+      true,
+      "rz-lab",
+      "rzw-lab",
+    ]);
+    const dir = `${root}/var/lib/overlay/lab`;
+    assert(await exists(`${dir}/fw.old-names.nft`));
+    // Once it takes them, apply moves it and the old names' firewall goes.
+    logs.length = 0;
+    await run("apply", ctx);
+    assert(h.links.has("ov-lab") && !h.links.has("rz-lab"));
+    assert(!(await exists(`${dir}/fw.old-names.nft`)));
+    assert(
+      (await Deno.readTextFile(`${root}/etc/overlay/dns/lab/dnsmasq.conf`))
+        .includes("interface=ov-lab"),
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});

@@ -362,8 +362,9 @@ export function renderDnsmasq(
   cfg: NetConfig,
   dir: string,
   upstream: string,
+  /** The bridge the host has (its old name on a host that stayed on it). */
+  br: string = bridgeOf(cfg.name),
 ): string {
-  const br = bridgeOf(cfg.name);
   return `# Managed by @ehazlett/network/overlay — do not edit. DNS for network ${cfg.name}.
 interface=${br}
 bind-interfaces

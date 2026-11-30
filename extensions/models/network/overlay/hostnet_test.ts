@@ -731,26 +731,73 @@ Deno.test("hostnet: once the links moved, a failing netUp leaves them moved and 
   }
 });
 
-Deno.test("hostnet: nothing is renamed when the new firewall doesn't check, or the host refuses altnames", async () => {
-  for (
-    const [re, msg] of [
-      [/^nft -c -f /, "the new firewall doesn't load"],
-      [/altname ovt-lab$/, "refuses altnames"],
-    ] as const
-  ) {
-    const { spec, h, done } = await oldNamesHost();
-    try {
-      h.failOnce(re, "Error: nope");
-      h.log = [];
-      await assertRejects(() => netUpMoving(h, spec, OLD), Error, msg);
-      assert(h.links.get("rz-lab")?.up && h.links.get("rzw-lab")?.up);
-      assert(
-        !h.mutations().some((l) => / down$| name /.test(l)),
-        h.mutations().join("\n"),
-      );
-    } finally {
-      await done();
-    }
+Deno.test("hostnet: nothing is renamed when the new firewall doesn't check", async () => {
+  const { spec, h, done } = await oldNamesHost();
+  try {
+    h.failOnce(/^nft -c -f /, "Error: nope");
+    h.log = [];
+    await assertRejects(
+      () => netUpMoving(h, spec, OLD),
+      Error,
+      "the new firewall doesn't load",
+    );
+    assert(h.links.get("rz-lab")?.up && h.links.get("rzw-lab")?.up);
+    assert(
+      !h.mutations().some((l) => / down$| name /.test(l)),
+      h.mutations().join("\n"),
+    );
+  } finally {
+    await done();
+  }
+});
+
+Deno.test("hostnet: a host that refuses altnames stays on its old names, in line, with the firewall for them; it tries again next time", async () => {
+  const { spec, h, done } = await oldNamesHost();
+  try {
+    const was = JSON.stringify(h.routes);
+    h.failOnce(
+      /^ip link property add dev rzw-lab altname ovt-lab$/,
+      "Error: nope",
+    );
+    h.log = [];
+    const r = await netUpMoving(h, spec, OLD);
+    assertEquals([r.moved, r.links], [[], OLD]);
+    assertMatch(r.stayed ?? "", /refuses altnames \(Error: nope/);
+    assert(h.links.get("rz-lab")?.up && h.links.get("rzw-lab")?.up);
+    assert(!h.links.has("ov-lab") && !h.links.has("ovw-lab"));
+    assertEquals(h.masterOf("tap-web1"), "rz-lab");
+    assertEquals(JSON.stringify(h.routes), was);
+    assert(
+      !h.mutations().some((l) => / down$| name | link add /.test(l)),
+      h.mutations().join("\n"),
+    );
+    const fw = h.tableText.get("overlay_lab")!;
+    assert(fw.includes('"rz-lab"') && !fw.includes('"ov-lab"'), fw);
+    assert(
+      (await Deno.readTextFile(spec.fwFile)).includes('"ov-lab"'),
+      "fw.nft, which boot loads, is left as written",
+    );
+    // A kernel that takes them now: the next run moves the host.
+    assertEquals((await netUpMoving(h, spec, OLD)).links, {
+      bridge: "ov-lab",
+      wg: "ovw-lab",
+    });
+    assert(h.links.has("ov-lab") && !h.links.has("rz-lab"));
+  } finally {
+    await done();
+  }
+});
+
+Deno.test("hostnet: a probe altname left by a run that stopped half-way doesn't read as a refusal", async () => {
+  const { spec, h, done } = await oldNamesHost();
+  try {
+    h.links.get("rzw-lab")!.altnames = ["ovt-lab"];
+    const r = await netUpMoving(h, spec, OLD);
+    assertEquals(r.stayed, undefined);
+    assertEquals(r.moved, ["rzw-lab → ovw-lab, rz-lab → ov-lab"]);
+    assertEquals(h.links.get("ovw-lab")?.altnames, ["rzw-lab"]);
+  } finally {
+    await done();
   }
 });
 
