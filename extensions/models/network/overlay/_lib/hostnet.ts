@@ -10,7 +10,9 @@
  * behind NAT may roam in between; that is reported, not an error). Nothing that already matches
  * is touched: on a host nox-host set up, the only change is the firewall load
  * (an atomic replace of the network's table), so the bridge, its VM ports,
- * the routes and the WireGuard sessions stay.
+ * the routes and the WireGuard sessions stay. A peer with a handshake in the
+ * last {@link HANDSHAKE_FRESH_S} seconds keeps the endpoint WireGuard learned
+ * for it; only a peer without one is set back to its configured endpoint.
  *
  * The order is nox-host's (firewall, forwarding, bridge, WireGuard, routes),
  * except that wanted addresses and routes are added before stale ones are
@@ -140,7 +142,22 @@ export interface WgPeerState {
   endpoint: string;
   allowedIps: string[];
   keepalive: number;
+  /** Its latest handshake, in epoch seconds; 0 or absent for never. */
+  handshake?: number;
 }
+
+/** A handshake this recent means the tunnel to that peer works (WireGuard rekeys every 2 minutes; older counts as stale). */
+export const HANDSHAKE_FRESH_S = 300;
+
+/** Is a handshake `ageSeconds` old (null: never) recent enough to count as fresh? */
+export const isFresh = (ageSeconds: number | null) =>
+  ageSeconds !== null && ageSeconds <= HANDSHAKE_FRESH_S;
+
+/** Seconds from a handshake at `handshake` (epoch seconds; 0 for never) to `nowMs`; null for never. */
+export const handshakeAge = (handshake: number | undefined, nowMs: number) =>
+  handshake && handshake > 0
+    ? Math.max(0, Math.round(nowMs / 1000 - handshake))
+    : null;
 
 /** The WireGuard interface's configuration. */
 export interface WgState {
@@ -285,6 +302,7 @@ export function parseWgConf(dump: string, publicKeyOf: string): WgState {
         ? []
         : f[3].split(",").filter((x) => x).sort(),
       keepalive: f[7] === "off" ? 0 : Number(f[7]) || 0,
+      handshake: Number(f[4]) || 0,
     });
   }
   return {
@@ -344,11 +362,15 @@ const peerName = (p: SpecPeer) => p.name || p.publicKey.slice(0, 8);
 /**
  * The changes that bring the host in line with `spec`, in order. `publicKey`
  * is this host's (from the key file); it decides whether the key is set again.
+ * `now` (ms) dates the peers' handshakes: a known peer with a fresh one keeps
+ * the endpoint WireGuard learned (a peer behind NAT roams), so its endpoint
+ * alone is no change, and a change to its other settings leaves it out.
  */
 export function planNet(
   spec: NetSpec,
   s: HostState,
   publicKey: string,
+  now: number = Date.now(),
 ): Change[] {
   const cs: Change[] = [];
   const add = (c: Change) => cs.push(c);
@@ -467,18 +489,21 @@ export function planNet(
   ) {
     wanted.add(p.publicKey);
     const h = s.wgConf.peers.get(p.publicKey);
-    if (
-      h && h.endpoint === p.endpoint && sameList(h.allowedIps, p.allowedIps) &&
-      h.keepalive === p.keepalive
-    ) continue;
+    // A fresh handshake from somewhere else: WireGuard learned where the peer is now; keep it.
+    const learned = !!h && h.endpoint !== "" && h.endpoint !== p.endpoint &&
+      isFresh(handshakeAge(h.handshake, now));
+    // Only the endpoint differs (or nothing does).
     const roam = !!h && sameList(h.allowedIps, p.allowedIps) &&
       h.keepalive === p.keepalive;
+    if (roam && (h!.endpoint === p.endpoint || learned)) continue;
     add({
       what: roam
         ? `set peer ${peerName(p)} endpoint on ${wg} (${
           h?.endpoint || "none"
         } → ${p.endpoint})`
-        : `${h ? "update" : "add"} peer ${peerName(p)} on ${wg}`,
+        : `${h ? "update" : "add"} peer ${peerName(p)} on ${wg}${
+          learned ? ` (keeps its learned endpoint ${h!.endpoint})` : ""
+        }`,
       ...(roam ? { roam } : {}),
       cmd: "wg",
       args: [
@@ -486,8 +511,7 @@ export function planNet(
         wg,
         "peer",
         p.publicKey,
-        "endpoint",
-        p.endpoint,
+        ...(learned ? [] : ["endpoint", p.endpoint]),
         "allowed-ips",
         p.allowedIps.join(","),
         "persistent-keepalive",
@@ -605,17 +629,19 @@ export interface NetUpResult {
  * Bring the host in line with `spec`, then read it again: anything still
  * different (the firewall load aside, which always runs, and a peer's
  * endpoint alone, which WireGuard updates as the peer roams) is an error.
+ * `now` gives the time (ms) the peers' handshakes are dated against.
  */
 export async function netUp(
   runner: Runner,
   spec: NetSpec,
+  now: () => number = Date.now,
 ): Promise<NetUpResult> {
   const pub = await publicKeyOf(runner, spec.keyFile);
-  const changed = planNet(spec, await readHost(runner, spec), pub);
+  const changed = planNet(spec, await readHost(runner, spec), pub, now());
   await runPlan(runner, changed);
-  const left = planNet(spec, await readHost(runner, spec), pub).filter((c) =>
-    !c.firewall
-  );
+  const left = planNet(spec, await readHost(runner, spec), pub, now()).filter((
+    c,
+  ) => !c.firewall);
   const still = left.filter((c) => !c.roam);
   if (still.length) {
     throw new Error(
@@ -631,11 +657,13 @@ export async function netUp(
 export async function netCheck(
   runner: Runner,
   spec: NetSpec,
+  now: () => number = Date.now,
 ): Promise<Change[]> {
   return planNet(
     spec,
     await readHost(runner, spec),
     await publicKeyOf(runner, spec.keyFile),
+    now(),
   ).filter((c) => !c.firewall);
 }
 

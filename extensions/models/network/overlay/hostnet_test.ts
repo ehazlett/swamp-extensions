@@ -5,6 +5,7 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1.0.19";
 import {
+  handshakeAge,
   type HostState,
   netCheck,
   netDown,
@@ -102,9 +103,9 @@ Deno.test("hostnet: ip -j routes read as CIDR, proto boot when absent, prefsrc a
   ]);
 });
 
-Deno.test("hostnet: wg dump placeholders ((none), off) and sorted allowed-ips", () => {
+Deno.test("hostnet: wg dump placeholders ((none), off, 0 for no handshake) and sorted allowed-ips", () => {
   const w = parseWgConf(
-    `PRIV\tPUB\t51820\toff\n${K2}\t(none)\t192.168.1.20:51820\t10.250.0.21/32,10.250.0.20/32\t0\t0\t0\t25\n${K3}\t(none)\t(none)\t(none)\t0\t0\t0\toff\n`,
+    `PRIV\tPUB\t51820\toff\n${K2}\t(none)\t192.168.1.20:51820\t10.250.0.21/32,10.250.0.20/32\t1700000000\t0\t0\t25\n${K3}\t(none)\t(none)\t(none)\t0\t0\t0\toff\n`,
     "",
   );
   assertEquals([w.publicKey, w.listenPort], ["PUB", 51820]);
@@ -112,8 +113,16 @@ Deno.test("hostnet: wg dump placeholders ((none), off) and sorted allowed-ips", 
     endpoint: "192.168.1.20:51820",
     allowedIps: ["10.250.0.20/32", "10.250.0.21/32"],
     keepalive: 25,
+    handshake: 1700000000,
   });
-  assertEquals(w.peers.get(K3), { endpoint: "", allowedIps: [], keepalive: 0 });
+  assertEquals(w.peers.get(K3), {
+    endpoint: "",
+    allowedIps: [],
+    keepalive: 0,
+    handshake: 0,
+  });
+  assertEquals(handshakeAge(1700000000, 1700000030_000), 30);
+  assertEquals(handshakeAge(0, 1700000030_000), null);
 });
 
 Deno.test("hostnet: network.json is checked", async () => {
@@ -430,6 +439,82 @@ Deno.test("hostnet: a peer that roams during up is reported, not an error; any o
       Error,
       "still differs after apply: update peer hv2",
     );
+  } finally {
+    await done();
+  }
+});
+
+Deno.test("hostnet: a roamed peer with a recent handshake keeps its learned endpoint; without one it is pinned again", async () => {
+  const { spec, done } = await setup();
+  try {
+    const NOW = 1_800_000_000_000, LEARNED = "203.0.113.7:40000";
+    const now = () => NOW;
+    const h = new FakeHost();
+    await netUp(h, spec, now);
+    const hv2 = () => h.wg.get("rzw-lab")!.peers.get(K2)!;
+    // WireGuard learned hv2's address behind NAT from its packets.
+    const roam = (handshake: number) => {
+      hv2().endpoint = LEARNED;
+      hv2().handshake = handshake;
+    };
+    const wgSets = (cs: { cmd: string; args: string[] }[]) =>
+      cs.filter((c) => c.cmd === "wg").map((c) => c.args.join(" "));
+
+    // A recent handshake (30 s): nothing to change, check is quiet, the learned endpoint stays.
+    roam(NOW / 1000 - 30);
+    assertEquals(await netCheck(h, spec, now), []);
+    let r = await netUp(h, spec, now);
+    assertEquals(r.changed.map((c) => c.cmd), ["nft"]);
+    assertEquals(r.roamed, []);
+    assertEquals(hv2().endpoint, LEARNED);
+
+    // Its VMs change too (an attach): the peer is updated, its learned endpoint left out.
+    const attached = {
+      ...spec,
+      peers: spec.peers.map((p) =>
+        p.publicKey === K2
+          ? { ...p, allowedIps: [...p.allowedIps, "10.250.0.22/32"].sort() }
+          : p
+      ),
+    };
+    assertEquals((await netCheck(h, attached, now)).map((c) => c.what), [
+      `update peer hv2 on rzw-lab (keeps its learned endpoint ${LEARNED})`,
+    ]);
+    r = await netUp(h, attached, now);
+    assertEquals(wgSets(r.changed), [
+      `set rzw-lab peer ${K2} allowed-ips 10.250.0.20/32,10.250.0.21/32,10.250.0.22/32 persistent-keepalive 25`,
+    ]);
+    assertEquals(hv2().endpoint, LEARNED);
+    assertEquals(hv2().allowedIps, [
+      "10.250.0.20/32",
+      "10.250.0.21/32",
+      "10.250.0.22/32",
+    ]);
+
+    // And detached again: the same.
+    r = await netUp(h, spec, now);
+    assertEquals(wgSets(r.changed), [
+      `set rzw-lab peer ${K2} allowed-ips 10.250.0.20/32,10.250.0.21/32 persistent-keepalive 25`,
+    ]);
+    assertEquals(hv2().endpoint, LEARNED);
+
+    // A stale handshake (400 s) or none: the configured endpoint is set again.
+    for (const handshake of [NOW / 1000 - 400, 0]) {
+      roam(handshake);
+      assertEquals(
+        (await netCheck(h, spec, now)).map((c) => [c.roam, c.what]),
+        [[
+          true,
+          `set peer hv2 endpoint on rzw-lab (${LEARNED} → 192.168.1.20:51820)`,
+        ]],
+      );
+      r = await netUp(h, spec, now);
+      assertEquals(wgSets(r.changed), [
+        `set rzw-lab peer ${K2} endpoint 192.168.1.20:51820 allowed-ips 10.250.0.20/32,10.250.0.21/32 persistent-keepalive 25`,
+      ]);
+      assertEquals(r.roamed, []);
+      assertEquals(hv2().endpoint, "192.168.1.20:51820");
+    }
   } finally {
     await done();
   }

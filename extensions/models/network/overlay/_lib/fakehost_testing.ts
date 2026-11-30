@@ -35,6 +35,8 @@ export interface FakePeer {
   endpoint: string;
   allowedIps: string[];
   keepalive: number;
+  /** Latest handshake, epoch seconds (0 or absent: never). */
+  handshake?: number;
 }
 export interface FakeWg {
   privateKey: string;
@@ -344,7 +346,7 @@ export class FakeHost implements Runner {
             "(none)",
             p.endpoint || "(none)",
             p.allowedIps.length ? p.allowedIps.join(",") : "(none)",
-            "0",
+            String(p.handshake ?? 0),
             "0",
             "0",
             p.keepalive ? String(p.keepalive) : "off",

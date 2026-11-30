@@ -50,6 +50,9 @@ import {
 import { AbsPath, ensurePackages, requireLinuxRoot } from "./_lib/host.ts";
 import {
   type Change,
+  HANDSHAKE_FRESH_S,
+  handshakeAge,
+  isFresh,
   netCheck,
   netDown,
   type NetSpec,
@@ -339,8 +342,7 @@ export async function requireFreePort(
   }
 }
 
-/** A handshake this recent means the tunnel to that peer works (WireGuard rekeys every 2 minutes; older counts as stale). */
-export const HANDSHAKE_FRESH_S = 300;
+export { HANDSHAKE_FRESH_S };
 
 /** The member record's `ifaces`: what the host's check reads to tell whether this record is current. */
 export const ifacesOf = (net: string, dnsUnit = dnsUnitOf(net)) => ({
@@ -373,8 +375,7 @@ export function withFresh<T extends { handshakeAgeSeconds: number | null }>(
 ): T & { fresh: boolean } {
   return {
     ...p,
-    fresh: p.handshakeAgeSeconds !== null &&
-      p.handshakeAgeSeconds <= HANDSHAKE_FRESH_S,
+    fresh: isFresh(p.handshakeAgeSeconds),
   };
 }
 
@@ -418,8 +419,7 @@ export function parseWgDump(
   for (const line of out.trim().split("\n").slice(1)) {
     const f = line.split("\t");
     if (f.length < 5) continue;
-    const t = Number(f[4]);
-    ages.set(f[0], t > 0 ? Math.max(0, Math.round(now / 1000 - t)) : null);
+    ages.set(f[0], handshakeAge(Number(f[4]), now));
   }
   return ages;
 }
