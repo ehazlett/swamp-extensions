@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/network/overlay"
-version: 2026.11.30.4
+version: 2026.11.30.5
 license: AGPL-3.0-only
 description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, and a default-deny firewall with tag-based allow rules."
 repository: https://github.com/ehazlett/swamp-extensions

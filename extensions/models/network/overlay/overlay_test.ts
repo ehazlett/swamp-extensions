@@ -220,23 +220,23 @@ Deno.test("rules: compile to tag sets and accept lines ahead of the drop", () =>
 Deno.test("join refuses a WireGuard port another network on the host listens on", async () => {
   const dir = await Deno.makeTempDir();
   try {
-    assertEquals(await portTakenBy(`${dir}/missing`, "edge", 51820), null);
+    assertEquals(await portTakenBy(`${dir}/missing`, "edge", 51820, []), null);
     await Deno.mkdir(`${dir}/lab`);
     await Deno.writeTextFile(
       `${dir}/lab/network.json`,
       renderNetJson(NET, `${dir}/lab`, "02:00:00:00:00:01", [], null, []),
     );
-    assertEquals(await portTakenBy(dir, "edge", 51820), "lab");
-    assertEquals(await portTakenBy(dir, "edge", 51821), null);
+    assertEquals(await portTakenBy(dir, "edge", 51820, []), "lab");
+    assertEquals(await portTakenBy(dir, "edge", 51821, []), null);
     assertEquals(
-      await portTakenBy(dir, "lab", 51820),
+      await portTakenBy(dir, "lab", 51820, []),
       null,
       "its own config isn't a clash",
     );
     // A network an apply before nox-host left: its wg.conf.
     await Deno.mkdir(`${dir}/old`);
     await Deno.writeTextFile(`${dir}/old/wg.conf`, "ListenPort = 51825\n\n");
-    assertEquals(await portTakenBy(dir, "edge", 51825), "old");
+    assertEquals(await portTakenBy(dir, "edge", 51825, []), "old");
     // A network still under an old state dir counts too.
     assertEquals(
       await portTakenBy(`${dir}/missing`, "edge", 51820, [dir]),
@@ -370,7 +370,7 @@ Deno.test("a port any other listener holds is refused; our own interface up on i
   const g = { stateDir: "/nonexistent", network: "apps", worker: "hv1" };
   const busy = "UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*\n";
   // deno-lint-ignore no-explicit-any
-  const check = (r: any) => requireFreePort(r, g, 51820);
+  const check = (r: any) => requireFreePort(r, g, 51820, []);
   await assertRejects(
     () => check(fake("", "", busy)),
     Error,
@@ -1181,6 +1181,70 @@ Deno.test("member sync, before a host's first apply on the new names, reports th
       (m.ifaces as Record<string, unknown>).dnsUnit,
       "nox-overlay-lab-dns.service",
     );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+for (const r of RETIRED) {
+  Deno.test(`member checkPort refuses a port a network still under the ${r.label} state dir holds`, async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      // lab, not yet moved off the old names, listens on 51820 under the old state dir.
+      const { h } = await oldHost(root, r);
+      const { ctx } = memberCtx(root, h, {
+        cfg: { ...LAB, name: "edge" },
+        leases: [],
+        others: [],
+      });
+      await assertRejects(
+        () => run("checkPort", ctx, { port: LAB.port }),
+        Error,
+        `UDP port ${LAB.port} is already in use on hv1 by network lab`,
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+}
+
+Deno.test("member sync checks its resolver units in one systemctl is-active call; the current name wins", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0]);
+    const { ctx, store } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: LEASES,
+      others: [OTHER],
+    });
+    const cases: Array<[string[], string | null]> = [
+      [[], null],
+      [[dnsUnitOf("lab")], dnsUnitOf("lab")],
+      ...RETIRED.map((r): [string[], string] => [
+        [r.dnsUnit("lab")],
+        r.dnsUnit("lab"),
+      ]),
+      [RETIRED.map((r) => r.dnsUnit("lab")), RETIRED[0].dnsUnit("lab")],
+      [
+        [RETIRED[1].dnsUnit("lab"), dnsUnitOf("lab")],
+        dnsUnitOf("lab"),
+      ],
+    ];
+    for (const [active, want] of cases) {
+      h.active = new Set(active);
+      h.log = [];
+      store.set("member", { ...rec, dns: !want, checkedAt: "" });
+      await run("sync", ctx);
+      const isActive = h.log.filter((l) => l.startsWith("systemctl is-active"));
+      assertEquals(isActive.length, 1, `one is-active call with ${active}`);
+      const m = store.get("member") as Record<string, unknown>;
+      assertEquals(m.dns, want !== null, `dns with ${active}`);
+      assertEquals(
+        (m.ifaces as Record<string, unknown>).dnsUnit,
+        want ?? dnsUnitOf("lab"),
+        `dnsUnit with ${active}`,
+      );
+    }
   } finally {
     await Deno.remove(root, { recursive: true });
   }

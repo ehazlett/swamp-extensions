@@ -243,13 +243,15 @@ async function underlayAddress(
 /**
  * Another overlay network on this host already listening on `port`, or null.
  * Reads the other networks' network.json under `stateDir` and `oldStateDirs`
- * (or the wg.conf an apply before nox-host left). Exported for tests.
+ * (or the wg.conf an apply before nox-host left). `oldStateDirs` has no
+ * default: a host part-way off the old layouts keeps networks there, so every
+ * caller passes them (`retiredStateDirs(ctx)`). Exported for tests.
  */
 export async function portTakenBy(
   stateDir: string,
   net: string,
   port: number,
-  oldStateDirs: string[] = [],
+  oldStateDirs: readonly string[],
 ): Promise<string | null> {
   // A host part-way off the old layouts keeps some networks under an old path.
   for (const root of [...new Set([stateDir, ...oldStateDirs])]) {
@@ -299,7 +301,7 @@ export async function requireFreePort(
   runner: Runner,
   g: { stateDir: string; network: string; worker: string },
   port: number,
-  oldStateDirs: string[] = [],
+  oldStateDirs: readonly string[],
 ): Promise<void> {
   const other = await portTakenBy(g.stateDir, g.network, port, oldStateDirs);
   if (other) {
@@ -357,13 +359,12 @@ export async function servingDnsUnit(
   runner: Runner,
   net: string,
 ): Promise<string | null> {
-  for (const unit of [dnsUnitOf(net), ...RETIRED.map((r) => r.dnsUnit(net))]) {
-    const r = await runner.run("systemctl", ["is-active", unit], {
-      allowFailure: true,
-    });
-    if (r.stdout.trim() === "active") return unit;
-  }
-  return null;
+  const units = [dnsUnitOf(net), ...RETIRED.map((r) => r.dnsUnit(net))];
+  // One call: systemctl prints a line per unit, in the order given (exit 3 unless all are active).
+  const out = (await runner.run("systemctl", ["is-active", ...units], {
+    allowFailure: true,
+  })).stdout.split("\n");
+  return units.find((_, i) => out[i]?.trim() === "active") ?? null;
 }
 
 /** A peer record with its `fresh` flag. */
@@ -785,7 +786,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.30.4",
+  version: "2026.11.30.5",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -880,6 +881,12 @@ export const behavior = {
       toVersion: "2026.11.30.4",
       description:
         "Host names without nox: overlay-<net>[-dns].service, nft table overlay_<id>, /var/lib/overlay and /etc/overlay; /etc/nox is no longer touched. apply moves a host off the nox-overlay and rhizome names in place (same WireGuard key), and a stateDir set to an old default means the new one; leave removes any of them. Run apply on every member after upgrading. Until then, sync reports the old resolver unit as ifaces.dnsUnit; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.30.5",
+      description:
+        "sync checks its resolver units in one systemctl call; the port check always reads the old state dirs; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
