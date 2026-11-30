@@ -11,7 +11,11 @@ trigger:
 inputs:
   type: object
   properties:
-    host: { type: string, default: "", description: Only this edge (a worker name); empty for every installed edge }
+    host: {
+      type: string,
+      default: "",
+      description: Only this edge (a worker name); empty for every installed edge,
+    }
 writes: true
 jobs:
   - name: status

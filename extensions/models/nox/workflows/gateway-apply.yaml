@@ -9,16 +9,26 @@ tags:
 inputs:
   type: object
   properties:
-    host: { type: string, default: "", description: Only this edge (a worker name); empty for every installed edge }
+    host: {
+      type: string,
+      default: "",
+      description: Only this edge (a worker name); empty for every installed edge,
+    }
     edgeNetworks:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
       description: "Edges to give an address on an overlay network first (a route's upstream is on it): [{network, host}]"
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "Overlay networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array
@@ -45,7 +55,10 @@ jobs:
   - name: rules
     dependsOn:
       - job: edges
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: rules-${{ self.r.network }}
         description: Let the edges reach the upstreams (edge → each on its port)
@@ -62,7 +75,10 @@ jobs:
   - name: apply
     dependsOn:
       - job: rules
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: apply-${{ self.w }}
         forEach:

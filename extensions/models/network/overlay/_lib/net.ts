@@ -12,7 +12,13 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { defaultGateway, inSubnet, ipToInt, macFor, parseCidr } from "./ipam.ts";
+import {
+  defaultGateway,
+  inSubnet,
+  ipToInt,
+  macFor,
+  parseCidr,
+} from "./ipam.ts";
 
 /**
  * Network names are DNS labels: 1-63 lowercase letters, digits and dashes,
@@ -39,40 +45,63 @@ export function ifaceId(net: string): string {
   if (SHORT_NAME.test(net)) return net;
   // FNV-1a (64-bit) of the name, in base 36.
   let h = 0xcbf29ce484222325n;
-  for (const b of new TextEncoder().encode(net)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  for (const b of new TextEncoder().encode(net)) {
+    h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  }
   return `x-${h.toString(36).padStart(7, "0").slice(-7)}`;
 }
 
 export const NetConfigSchema = z.object({
   name: NetName,
-  domain: z.string().regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/, "a DNS domain like lab.internal")
+  domain: z.string().regex(
+    /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/,
+    "a DNS domain like lab.internal",
+  )
     .describe("Attachments resolve as <name>.<domain>"),
-  subnet: z.string().describe("IPv4 CIDR for the whole network, e.g. 10.250.0.0/16"),
-  port: z.number().int().min(1024).max(65535).describe("WireGuard UDP port on every member host"),
-  mtu: z.number().int().min(1280).max(1500).describe("Guest MTU (WireGuard adds up to 80 bytes)"),
-  internet: z.boolean().describe("VMs may reach the outside (NAT through their host)"),
-  nameservers: z.array(z.string()).describe("DNS servers handed to guests when dns is off"),
-  dns: z.boolean().describe("Each member host answers <vm>.<domain> (and <vm>) on the gateway; guests use it"),
+  subnet: z.string().describe(
+    "IPv4 CIDR for the whole network, e.g. 10.250.0.0/16",
+  ),
+  port: z.number().int().min(1024).max(65535).describe(
+    "WireGuard UDP port on every member host",
+  ),
+  mtu: z.number().int().min(1280).max(1500).describe(
+    "Guest MTU (WireGuard adds up to 80 bytes)",
+  ),
+  internet: z.boolean().describe(
+    "VMs may reach the outside (NAT through their host)",
+  ),
+  nameservers: z.array(z.string()).describe(
+    "DNS servers handed to guests when dns is off",
+  ),
+  dns: z.boolean().describe(
+    "Each member host answers <vm>.<domain> (and <vm>) on the gateway; guests use it",
+  ),
 });
 export type NetConfig = z.infer<typeof NetConfigSchema>;
 
 /** Validate a config's subnet (/8–/28) and return the parsed CIDR. Exported for tests. */
 export function checkSubnet(subnet: string) {
   const c = parseCidr(subnet);
-  if (c.prefix > 28) throw new Error(`${subnet}: use /28 or larger for a network`);
-  if (ipToInt(subnet.split("/")[0]) !== c.network) throw new Error(`${subnet} isn't a network address`);
+  if (c.prefix > 28) {
+    throw new Error(`${subnet}: use /28 or larger for a network`);
+  }
+  if (ipToInt(subnet.split("/")[0]) !== c.network) {
+    throw new Error(`${subnet} isn't a network address`);
+  }
   return c;
 }
 
 export const bridgeOf = (net: string) => `rz-${ifaceId(net)}`;
 export const wgOf = (net: string) => `rzw-${ifaceId(net)}`;
-export const tableOf = (net: string) => `nox_overlay_${ifaceId(net).replace(/-/g, "_")}`;
+export const tableOf = (net: string) =>
+  `nox_overlay_${ifaceId(net).replace(/-/g, "_")}`;
 export const unitOf = (net: string) => `nox-overlay-${net}.service`;
 export const dnsUnitOf = (net: string) => `nox-overlay-${net}-dns.service`;
 /** The network's behavior name (one per network). */
 export const networkBehavior = (net: string) => `overlay-${net}`;
 /** A member's behavior name (one per network × host). */
-export const memberBehavior = (net: string, worker: string) => `overlay-${net}-${worker}`;
+export const memberBehavior = (net: string, worker: string) =>
+  `overlay-${net}-${worker}`;
 
 /** Where a host keeps its networks' files (network.json, firewall), by default; root-only. */
 export const STATE_DIR = "/var/lib/nox-overlay";
@@ -136,7 +165,11 @@ export interface Peer {
  * outside only when `internet` is on, NAT'd through this host. The host's own
  * traffic to its VMs (SSH, DNS replies) isn't forwarded, so it isn't affected.
  */
-export function renderFirewall(cfg: NetConfig, rules: string[] = [], sets: string[] = []): string {
+export function renderFirewall(
+  cfg: NetConfig,
+  rules: string[] = [],
+  sets: string[] = [],
+): string {
   const t = tableOf(cfg.name), br = bridgeOf(cfg.name);
   return `# Managed by @ehazlett/network/overlay — do not edit.
 table inet ${t}
@@ -146,14 +179,22 @@ ${sets.map((x) => `  ${x}\n`).join("")}  chain forward {
     type filter hook forward priority filter; policy accept;
     oifname "${br}" ip daddr ${cfg.subnet} ct state established,related accept
     oifname "${br}" ip daddr ${cfg.subnet} jump to_vm
-    iifname "${br}" ip daddr != ${cfg.subnet} ct state new ${cfg.internet ? "accept" : 'counter drop comment "internet off"'}
+    iifname "${br}" ip daddr != ${cfg.subnet} ct state new ${
+    cfg.internet ? "accept" : 'counter drop comment "internet off"'
+  }
   }
   chain to_vm {
-${rules.map((r) => `    ${r}`).join("\n")}${rules.length ? "\n" : ""}    counter drop comment "default deny"
+${rules.map((r) => `    ${r}`).join("\n")}${
+    rules.length ? "\n" : ""
+  }    counter drop comment "default deny"
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
-${cfg.internet ? `    ip saddr ${cfg.subnet} ip daddr != ${cfg.subnet} masquerade\n` : ""}  }
+${
+    cfg.internet
+      ? `    ip saddr ${cfg.subnet} ip daddr != ${cfg.subnet} masquerade\n`
+      : ""
+  }  }
 }
 `;
 }
@@ -162,30 +203,43 @@ ${cfg.internet ? `    ip saddr ${cfg.subnet} ip daddr != ${cfg.subnet} masquerad
  * network.json: what `nox-host net up|down|check` applies (the private key
  * stays in its file).
  */
-export function renderNetJson(cfg: NetConfig, dir: string, gwMac: string, localIps: string[], edgeIp: string | null, peers: Peer[]): string {
-  return JSON.stringify({
-    version: 1,
-    name: cfg.name,
-    bridge: bridgeOf(cfg.name),
-    wg: wgOf(cfg.name),
-    mac: gwMac,
-    gateway: gatewayOf(cfg.subnet),
-    subnet: cfg.subnet,
-    mtu: cfg.mtu,
-    ...(edgeIp ? { edge: edgeIp } : {}),
-    local: [...localIps].sort(),
-    fwFile: `${dir}/fw.nft`,
-    fwTable: tableOf(cfg.name),
-    keyFile: keyPath(cfg.name),
-    listenPort: cfg.port,
-    peers: [...peers].sort((a, b) => a.worker.localeCompare(b.worker)).map((p) => ({
-      name: p.worker,
-      publicKey: p.publicKey,
-      endpoint: p.endpoint,
-      allowedIps: [...p.ips].sort().map((ip) => `${ip}/32`),
-      keepalive: 25,
-    })),
-  }, null, 2) + "\n";
+export function renderNetJson(
+  cfg: NetConfig,
+  dir: string,
+  gwMac: string,
+  localIps: string[],
+  edgeIp: string | null,
+  peers: Peer[],
+): string {
+  return JSON.stringify(
+    {
+      version: 1,
+      name: cfg.name,
+      bridge: bridgeOf(cfg.name),
+      wg: wgOf(cfg.name),
+      mac: gwMac,
+      gateway: gatewayOf(cfg.subnet),
+      subnet: cfg.subnet,
+      mtu: cfg.mtu,
+      ...(edgeIp ? { edge: edgeIp } : {}),
+      local: [...localIps].sort(),
+      fwFile: `${dir}/fw.nft`,
+      fwTable: tableOf(cfg.name),
+      keyFile: keyPath(cfg.name),
+      listenPort: cfg.port,
+      peers: [...peers].sort((a, b) => a.worker.localeCompare(b.worker)).map((
+        p,
+      ) => ({
+        name: p.worker,
+        publicKey: p.publicKey,
+        endpoint: p.endpoint,
+        allowedIps: [...p.ips].sort().map((ip) => `${ip}/32`),
+        keepalive: 25,
+      })),
+    },
+    null,
+    2,
+  ) + "\n";
 }
 
 /** systemd unit that brings the network up at boot (before VMs start) with nox-host. */
@@ -208,9 +262,17 @@ WantedBy=multi-user.target
 }
 
 /** The records a member's resolver serves: `<ip> <name>.<domain> <name>` per lease, plus the gateway. */
-export function renderHosts(cfg: NetConfig, leases: { name: string; ip: string }[]): string {
-  const lines = [`# Managed by @ehazlett/network/overlay — do not edit. ${cfg.name} (${cfg.domain})`, `${gatewayOf(cfg.subnet)} gateway.${cfg.domain}`];
-  for (const l of [...leases].sort((a, b) => a.name.localeCompare(b.name))) lines.push(`${l.ip} ${l.name}.${cfg.domain} ${l.name}`);
+export function renderHosts(
+  cfg: NetConfig,
+  leases: { name: string; ip: string }[],
+): string {
+  const lines = [
+    `# Managed by @ehazlett/network/overlay — do not edit. ${cfg.name} (${cfg.domain})`,
+    `${gatewayOf(cfg.subnet)} gateway.${cfg.domain}`,
+  ];
+  for (const l of [...leases].sort((a, b) => a.name.localeCompare(b.name))) {
+    lines.push(`${l.ip} ${l.name}.${cfg.domain} ${l.name}`);
+  }
   return lines.join("\n") + "\n";
 }
 
@@ -219,7 +281,11 @@ export function renderHosts(cfg: NetConfig, leases: { name: string; ip: string }
  * gateway on the network's bridge, authoritative for the domain from the
  * hosts file, everything else forwarded to the host's upstream resolvers.
  */
-export function renderDnsmasq(cfg: NetConfig, dir: string, upstream: string): string {
+export function renderDnsmasq(
+  cfg: NetConfig,
+  dir: string,
+  upstream: string,
+): string {
   const br = bridgeOf(cfg.name);
   return `# Managed by @ehazlett/network/overlay — do not edit. DNS for network ${cfg.name}.
 interface=${br}

@@ -11,7 +11,11 @@ trigger:
 inputs:
   type: object
   properties:
-    force: { type: boolean, default: false, description: Re-issue every certificate now }
+    force: {
+      type: boolean,
+      default: false,
+      description: Re-issue every certificate now,
+    }
 writes: true
 vaults: [nox-gateway]
 jobs:

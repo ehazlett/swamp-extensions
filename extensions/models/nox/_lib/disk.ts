@@ -28,7 +28,11 @@ export async function usage(path: string): Promise<FileUsage> {
 
 /** Create a new sparse file of `bytes`. Fails if it already exists. */
 export async function createBlank(path: string, bytes: number): Promise<void> {
-  const f = await Deno.open(path, { write: true, createNew: true, mode: 0o600 });
+  const f = await Deno.open(path, {
+    write: true,
+    createNew: true,
+    mode: 0o600,
+  });
   try {
     await f.truncate(bytes);
     await f.sync();
@@ -82,13 +86,19 @@ export async function digHoles(runner: Runner, path: string): Promise<void> {
  * Throw if any process has `path` open (e.g. a running VM). Uses `fuser` in a
  * subprocess because the swamp extension sandbox restricts direct /proc access.
  */
-export async function requireUnused(runner: Runner, path: string, what: string): Promise<void> {
+export async function requireUnused(
+  runner: Runner,
+  path: string,
+  what: string,
+): Promise<void> {
   if (Deno.build.os !== "linux") return;
   const r = await runner.run("fuser", [path], { allowFailure: true });
   // fuser exits 0 when at least one process uses the file; PIDs go to stdout.
   if (r.code === 0) {
     const pids = r.stdout.trim().split(/\s+/).filter(Boolean).join(", ");
-    throw new Error(`${what} ${path} is in use by pid(s) ${pids}; stop the VM first`);
+    throw new Error(
+      `${what} ${path} is in use by pid(s) ${pids}; stop the VM first`,
+    );
   }
 }
 

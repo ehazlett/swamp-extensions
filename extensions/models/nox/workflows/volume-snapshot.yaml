@@ -10,13 +10,21 @@ inputs:
   required: [name, provider, action]
   properties:
     name: { type: string, description: "The volume's name" }
-    provider: { type: string, enum: [strata], description: The volume's provider }
+    provider: {
+      type: string,
+      enum: [strata],
+      description: The volume's provider,
+    }
     strata:
       type: object
       default: {}
       description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
     action: { type: string, enum: [create, delete] }
-    snapshot: { type: string, default: "", description: "create: the snapshot's name; delete: its id" }
+    snapshot: {
+      type: string,
+      default: "",
+      description: "create: the snapshot's name; delete: its id",
+    }
 writes: true
 vaults: [nox-providers]
 jobs:
@@ -36,9 +44,9 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
           inputs:
             name: ${{ inputs.snapshot }}
       - name: remove
@@ -55,9 +63,9 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
           inputs:
             snapshot: ${{ inputs.snapshot }}
 version: 1

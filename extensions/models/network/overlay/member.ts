@@ -11,7 +11,13 @@
  */
 import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
-import { denoRunner, pathExists, type Runner, writeFileAtomic, writeIfChanged } from "./_lib/exec.ts";
+import {
+  denoRunner,
+  pathExists,
+  type Runner,
+  writeFileAtomic,
+  writeIfChanged,
+} from "./_lib/exec.ts";
 import {
   bridgeOf,
   dnsDir,
@@ -21,22 +27,28 @@ import {
   keyPath,
   LEGACY,
   memberBehavior,
-  STATE_DIR,
   type NetConfig,
-  NetName,
   netDir,
+  NetName,
   networkBehavior,
   type Peer,
   renderDnsmasq,
   renderDnsUnit,
   renderFirewall,
   renderHosts,
-  renderUnit,
   renderNetJson,
+  renderUnit,
+  STATE_DIR,
   unitOf,
   wgOf,
 } from "./_lib/net.ts";
-import { AbsPath, ensurePackages, HOST_BIN, requireHostNets, requireLinuxRoot } from "./_lib/host.ts";
+import {
+  AbsPath,
+  ensurePackages,
+  HOST_BIN,
+  requireHostNets,
+  requireLinuxRoot,
+} from "./_lib/host.ts";
 import { Systemd } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
 import { compileRules, type Rule } from "./_lib/rules.ts";
@@ -44,7 +56,9 @@ import { compileRules, type Rule } from "./_lib/rules.ts";
 const GlobalArgsSchema = z.object({
   network: NetName.describe("The network (its behavior is overlay-<network>)"),
   worker: z.string().min(1).describe("This host's swamp worker name"),
-  stateDir: AbsPath.default(STATE_DIR).describe("Where this host keeps its networks' files"),
+  stateDir: AbsPath.default(STATE_DIR).describe(
+    "Where this host keeps its networks' files",
+  ),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
@@ -83,18 +97,33 @@ const MemberSchema = z.object({
    * (and only then have sync run): the bridge, the WireGuard interface, the DNS unit, and how recent
    * a handshake must be to count as fresh. Records from before 2026.11.14.2 lack it.
    */
-  ifaces: z.object({ bridge: z.string(), wg: z.string(), dnsUnit: z.string(), freshSeconds: z.number() }).optional(),
+  ifaces: z.object({
+    bridge: z.string(),
+    wg: z.string(),
+    dnsUnit: z.string(),
+    freshSeconds: z.number(),
+  }).optional(),
 });
 type Member = z.infer<typeof MemberSchema>;
 
 type Ctx = {
   globalArgs: GlobalArgs;
   definition: { name: string };
-  logger: { info(msg: string, props?: Record<string, unknown>): void; warning(msg: string, props?: Record<string, unknown>): void };
-  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  logger: {
+    info(msg: string, props?: Record<string, unknown>): void;
+    warning(msg: string, props?: Record<string, unknown>): void;
+  };
+  writeResource: (
+    spec: string,
+    name: string,
+    data: Record<string, unknown>,
+  ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   deleteResource: (name: string) => Promise<void>;
-  readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
+  readModelData: (
+    model: string,
+    spec?: string,
+  ) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
   queryData: (predicate: string) => Promise<unknown[]>;
   _runner?: Runner;
   _hostBin?: string;
@@ -109,7 +138,9 @@ const MEMBER_TYPE = "@ehazlett/network/overlay/member";
  */
 function requireOwnHost(me: Member | null, worker: string): void {
   if (me?.hostname && me.hostname !== Deno.hostname()) {
-    throw new Error(`overlay member ${worker} lives on ${me.hostname}, but this is ${Deno.hostname()}: the step was placed on the wrong worker`);
+    throw new Error(
+      `overlay member ${worker} lives on ${me.hostname}, but this is ${Deno.hostname()}: the step was placed on the wrong worker`,
+    );
   }
 }
 
@@ -117,17 +148,29 @@ async function networkConfig(ctx: Ctx): Promise<NetConfig> {
   const net = ctx.globalArgs.network;
   const recs = await ctx.readModelData(networkBehavior(net), "network");
   const a = recs[0]?.attributes as NetConfig | undefined;
-  if (!a?.subnet) throw new Error(`network ${net} doesn't exist; create it first (@ehazlett/network/overlay/network-create)`);
+  if (!a?.subnet) {
+    throw new Error(
+      `network ${net} doesn't exist; create it first (@ehazlett/network/overlay/network-create)`,
+    );
+  }
   return a;
 }
 
 async function leasesOf(ctx: Ctx): Promise<Lease[]> {
-  const recs = await ctx.readModelData(networkBehavior(ctx.globalArgs.network), "lease");
-  return recs.map((r) => r.attributes as Lease).filter((l) => l && typeof l.ip === "string");
+  const recs = await ctx.readModelData(
+    networkBehavior(ctx.globalArgs.network),
+    "lease",
+  );
+  return recs.map((r) => r.attributes as Lease).filter((l) =>
+    l && typeof l.ip === "string"
+  );
 }
 
 async function rulesOf(ctx: Ctx): Promise<Rule[]> {
-  const recs = await ctx.readModelData(networkBehavior(ctx.globalArgs.network), "rules");
+  const recs = await ctx.readModelData(
+    networkBehavior(ctx.globalArgs.network),
+    "rules",
+  );
   const r = recs[0]?.attributes as { rules?: Rule[] } | undefined;
   return Array.isArray(r?.rules) ? r.rules : [];
 }
@@ -141,12 +184,18 @@ async function membersOf(ctx: Ctx): Promise<Member[]> {
 }
 
 /** This host's underlay address: the one given, or the source of its default route. */
-async function underlayAddress(runner: Runner, given: string | null | undefined): Promise<string> {
+async function underlayAddress(
+  runner: Runner,
+  given: string | null | undefined,
+): Promise<string> {
   // An endpoint from another network (host:port) works too: its port is that network's, not this one's.
   if (given) return given.replace(/:\d+$/, "");
-  const out = (await runner.run("ip", ["-4", "route", "get", "1.1.1.1"])).stdout;
+  const out =
+    (await runner.run("ip", ["-4", "route", "get", "1.1.1.1"])).stdout;
   const m = /\bsrc (\d+\.\d+\.\d+\.\d+)/.exec(out);
-  if (!m) throw new Error("couldn't work out this host's address; pass address");
+  if (!m) {
+    throw new Error("couldn't work out this host's address; pass address");
+  }
   return m[1];
 }
 
@@ -155,7 +204,11 @@ async function underlayAddress(runner: Runner, given: string | null | undefined)
  * Reads the other networks' network.json under `stateDir` (or the wg.conf an
  * apply before nox-host left). Exported for tests.
  */
-export async function portTakenBy(stateDir: string, net: string, port: number): Promise<string | null> {
+export async function portTakenBy(
+  stateDir: string,
+  net: string,
+  port: number,
+): Promise<string | null> {
   // A host part-way off the old layout keeps some networks under the old path.
   for (const root of [...new Set([stateDir, LEGACY.stateDir])]) {
     const other = await portTakenIn(root, net, port);
@@ -164,20 +217,30 @@ export async function portTakenBy(stateDir: string, net: string, port: number): 
   return null;
 }
 
-async function portTakenIn(stateDir: string, net: string, port: number): Promise<string | null> {
+async function portTakenIn(
+  stateDir: string,
+  net: string,
+  port: number,
+): Promise<string | null> {
   try {
     for await (const e of Deno.readDir(stateDir)) {
       if (!e.isDirectory || e.name === net) continue;
       const dir = netDir(stateDir, e.name);
-      const json = await Deno.readTextFile(`${dir}/network.json`).catch(() => null);
+      const json = await Deno.readTextFile(`${dir}/network.json`).catch(() =>
+        null
+      );
       if (json !== null) {
         try {
-          if ((JSON.parse(json) as { listenPort?: number }).listenPort === port) return e.name;
+          if (
+            (JSON.parse(json) as { listenPort?: number }).listenPort === port
+          ) return e.name;
         } catch { /* a broken file isn't a listener */ }
         continue;
       }
       const conf = await Deno.readTextFile(`${dir}/wg.conf`).catch(() => "");
-      if (new RegExp(`^ListenPort\\s*=\\s*${port}\\s*$`, "m").test(conf)) return e.name;
+      if (new RegExp(`^ListenPort\\s*=\\s*${port}\\s*$`, "m").test(conf)) {
+        return e.name;
+      }
     }
   } catch (e) {
     if (!(e instanceof Deno.errors.NotFound)) throw e;
@@ -190,21 +253,44 @@ async function portTakenIn(stateDir: string, net: string, port: number): Promise
  * another overlay network, or anything else (e.g. another WireGuard tunnel),
  * which would otherwise fail later as "Address already in use".
  */
-export async function requireFreePort(runner: Runner, g: { stateDir: string; network: string; worker: string }, port: number): Promise<void> {
+export async function requireFreePort(
+  runner: Runner,
+  g: { stateDir: string; network: string; worker: string },
+  port: number,
+): Promise<void> {
   const other = await portTakenBy(g.stateDir, g.network, port);
-  if (other) throw new Error(`UDP port ${port} is already in use on ${g.worker} by network ${other}. Pick another port for ${g.network}.`);
+  if (other) {
+    throw new Error(
+      `UDP port ${port} is already in use on ${g.worker} by network ${other}. Pick another port for ${g.network}.`,
+    );
+  }
   // Our own interface, up on this port, is the listener we'd see: that's fine.
-  const link = await runner.run("ip", ["-o", "link", "show", "dev", wgOf(g.network)], { allowFailure: true });
+  const link = await runner.run("ip", [
+    "-o",
+    "link",
+    "show",
+    "dev",
+    wgOf(g.network),
+  ], { allowFailure: true });
   if (link.code === 0 && /[<,]UP[,>]/.test(link.stdout)) {
-    const ours = (await runner.run("wg", ["show", wgOf(g.network), "listen-port"], { allowFailure: true })).stdout.trim();
+    const ours =
+      (await runner.run("wg", ["show", wgOf(g.network), "listen-port"], {
+        allowFailure: true,
+      })).stdout.trim();
     if (ours === String(port)) return;
   }
-  const ss = await runner.run("ss", ["-Hlunp", `sport = :${port}`], { allowFailure: true });
+  const ss = await runner.run("ss", ["-Hlunp", `sport = :${port}`], {
+    allowFailure: true,
+  });
   if (ss.code === 0 && ss.stdout.trim()) {
     // A process shows as users:(("name",pid=…)); a kernel socket (e.g. a WireGuard interface) shows none.
     const proc = /users:\(\("([^"]+)"/.exec(ss.stdout)?.[1];
-    const by = proc ? `by ${proc}` : "by another WireGuard tunnel or kernel socket";
-    throw new Error(`UDP port ${port} is already in use on ${g.worker} (${by}). Pick another port for ${g.network}.`);
+    const by = proc
+      ? `by ${proc}`
+      : "by another WireGuard tunnel or kernel socket";
+    throw new Error(
+      `UDP port ${port} is already in use on ${g.worker} (${by}). Pick another port for ${g.network}.`,
+    );
   }
 }
 
@@ -212,11 +298,22 @@ export async function requireFreePort(runner: Runner, g: { stateDir: string; net
 export const HANDSHAKE_FRESH_S = 300;
 
 /** The member record's `ifaces`: what the host's check reads to tell whether this record is current. */
-export const ifacesOf = (net: string) => ({ bridge: bridgeOf(net), wg: wgOf(net), dnsUnit: dnsUnitOf(net), freshSeconds: HANDSHAKE_FRESH_S });
+export const ifacesOf = (net: string) => ({
+  bridge: bridgeOf(net),
+  wg: wgOf(net),
+  dnsUnit: dnsUnitOf(net),
+  freshSeconds: HANDSHAKE_FRESH_S,
+});
 
 /** A peer record with its `fresh` flag. */
-export function withFresh<T extends { handshakeAgeSeconds: number | null }>(p: T): T & { fresh: boolean } {
-  return { ...p, fresh: p.handshakeAgeSeconds !== null && p.handshakeAgeSeconds <= HANDSHAKE_FRESH_S };
+export function withFresh<T extends { handshakeAgeSeconds: number | null }>(
+  p: T,
+): T & { fresh: boolean } {
+  return {
+    ...p,
+    fresh: p.handshakeAgeSeconds !== null &&
+      p.handshakeAgeSeconds <= HANDSHAKE_FRESH_S,
+  };
 }
 
 /** How old a member record may get before sync writes it anyway. */
@@ -227,19 +324,34 @@ export const SYNC_HEARTBEAT_MS = 10 * 60_000;
  * attachments, freshness) changed, or the record is older than the heartbeat:
  * every write is a version kept until data gc. Exported for tests.
  */
-export function syncWorthWriting(prev: Member, next: Member, now = Date.now()): boolean {
+export function syncWorthWriting(
+  prev: Member,
+  next: Member,
+  now = Date.now(),
+): boolean {
   const at = Date.parse(prev.checkedAt ?? "");
   if (!Number.isFinite(at) || now - at >= SYNC_HEARTBEAT_MS) return true;
-  if (JSON.stringify(prev.ifaces ?? null) !== JSON.stringify(next.ifaces ?? null)) return true;
-  const view = (m: Member) => JSON.stringify({ up: m.up, dns: m.dns, peers: m.peers.map((p) => [p.worker, p.endpoint, p.vms, p.fresh ?? null]) });
+  if (
+    JSON.stringify(prev.ifaces ?? null) !== JSON.stringify(next.ifaces ?? null)
+  ) return true;
+  const view = (m: Member) =>
+    JSON.stringify({
+      up: m.up,
+      dns: m.dns,
+      peers: m.peers.map((p) => [p.worker, p.endpoint, p.vms, p.fresh ?? null]),
+    });
   return view(prev) !== view(next);
 }
 
 /** `addr:port` with the network's port. Exported for tests. */
-export const withPort = (endpoint: string, port: number) => `${endpoint.replace(/:\d+$/, "")}:${port}`;
+export const withPort = (endpoint: string, port: number) =>
+  `${endpoint.replace(/:\d+$/, "")}:${port}`;
 
 /** `wg show <if> dump` → handshake age per public key. Exported for tests. */
-export function parseWgDump(out: string, now = Date.now()): Map<string, number | null> {
+export function parseWgDump(
+  out: string,
+  now = Date.now(),
+): Map<string, number | null> {
   const ages = new Map<string, number | null>();
   for (const line of out.trim().split("\n").slice(1)) {
     const f = line.split("\t");
@@ -251,10 +363,18 @@ export function parseWgDump(out: string, now = Date.now()): Map<string, number |
 }
 
 /** Render this host's files from the network's current state, bring them up, record the result. */
-async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promise<Member> {
+async function apply(
+  ctx: Ctx,
+  runner: Runner,
+  endpointOverride?: string,
+): Promise<Member> {
   const g = ctx.globalArgs;
   const me = (await ctx.readResource("member")) as Member | null;
-  if (!me && !endpointOverride) throw new Error(`${g.worker} hasn't joined ${g.network}; run @ehazlett/network/overlay/network-join`);
+  if (!me && !endpointOverride) {
+    throw new Error(
+      `${g.worker} hasn't joined ${g.network}; run @ehazlett/network/overlay/network-join`,
+    );
+  }
   if (!endpointOverride) requireOwnHost(me, g.worker);
   const cfg = await networkConfig(ctx);
   const leases = await leasesOf(ctx);
@@ -264,8 +384,12 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
   await adoptLegacyKey(g.network);
 
-  const local = leases.filter((l) => l.host === g.worker && leaseKind(l) === "attachment").map((l) => l.ip);
-  const edgeIp = leases.find((l) => l.host === g.worker && leaseKind(l) === "edge")?.ip ?? null;
+  const local = leases.filter((l) =>
+    l.host === g.worker && leaseKind(l) === "attachment"
+  ).map((l) => l.ip);
+  const edgeIp =
+    leases.find((l) => l.host === g.worker && leaseKind(l) === "edge")?.ip ??
+      null;
   const peers: Peer[] = members.map((m) => ({
     worker: m.worker,
     publicKey: m.publicKey,
@@ -274,15 +398,37 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     ips: leases.filter((l) => l.host === m.worker).map((l) => l.ip),
   }));
   const compiled = compileRules(await rulesOf(ctx), leases, cfg.subnet);
-  await writeFileAtomic(`${dir}/fw.nft`, renderFirewall(cfg, compiled.rules, compiled.sets), 0o600);
+  await writeFileAtomic(
+    `${dir}/fw.nft`,
+    renderFirewall(cfg, compiled.rules, compiled.sets),
+    0o600,
+  );
   const gwMac = await gatewayMac(g.network);
-  await writeFileAtomic(`${dir}/network.json`, renderNetJson(cfg, dir, gwMac, local, edgeIp, peers), 0o600);
+  await writeFileAtomic(
+    `${dir}/network.json`,
+    renderNetJson(cfg, dir, gwMac, local, edgeIp, peers),
+    0o600,
+  );
   const sd = new Systemd(runner);
   await bringUp(ctx, runner, sd, dir);
-  const dns = await applyDns(runner, sd, { ...cfg, dns: cfg.dns ?? true }, leases);
-  if (await retireLegacy(runner, sd, g.network)) ctx.logger.info("{net} on {host}: moved off the old rhizome names and paths", { net: g.network, host: g.worker });
+  const dns = await applyDns(
+    runner,
+    sd,
+    { ...cfg, dns: cfg.dns ?? true },
+    leases,
+  );
+  if (await retireLegacy(runner, sd, g.network)) {
+    ctx.logger.info(
+      "{net} on {host}: moved off the old rhizome names and paths",
+      { net: g.network, host: g.worker },
+    );
+  }
 
-  const ages = parseWgDump((await runner.run("wg", ["show", wgOf(g.network), "dump"], { allowFailure: true })).stdout);
+  const ages = parseWgDump(
+    (await runner.run("wg", ["show", wgOf(g.network), "dump"], {
+      allowFailure: true,
+    })).stdout,
+  );
   const member: Member = {
     network: g.network,
     worker: g.worker,
@@ -291,7 +437,14 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     endpoint: withPort(endpointOverride ?? me!.endpoint, cfg.port),
     vms: local,
     edgeAddress: edgeIp,
-    peers: peers.map((p) => withFresh({ worker: p.worker, endpoint: p.endpoint, vms: p.ips.length, handshakeAgeSeconds: ages.get(p.publicKey) ?? null })),
+    peers: peers.map((p) =>
+      withFresh({
+        worker: p.worker,
+        endpoint: p.endpoint,
+        vms: p.ips.length,
+        handshakeAgeSeconds: ages.get(p.publicKey) ?? null,
+      })
+    ),
     up: true,
     dns,
     appliedAt: new Date().toISOString(),
@@ -299,14 +452,17 @@ async function apply(ctx: Ctx, runner: Runner, endpointOverride?: string): Promi
     checkedAt: new Date().toISOString(),
     ifaces: ifacesOf(g.network),
   };
-  ctx.logger.info("{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s){edge}", {
-    net: g.network,
-    host: g.worker,
-    edge: edgeIp ? `, edge address ${edgeIp}` : "",
-    vms: local.length,
-    peers: peers.length,
-    rules: compiled.rules.filter((r) => !r.startsWith("#")).length,
-  });
+  ctx.logger.info(
+    "{net} on {host}: {vms} local attachment(s), {peers} peer(s), {rules} rule(s){edge}",
+    {
+      net: g.network,
+      host: g.worker,
+      edge: edgeIp ? `, edge address ${edgeIp}` : "",
+      vms: local.length,
+      peers: peers.length,
+      rules: compiled.rules.filter((r) => !r.startsWith("#")).length,
+    },
+  );
   return member;
 }
 
@@ -348,7 +504,11 @@ async function stopLegacyDns(sd: Systemd, net: string): Promise<void> {
  * firewall table (the new one is loaded), the old files and key. Says whether
  * there was anything to retire.
  */
-async function retireLegacy(runner: Runner, sd: Systemd, net: string): Promise<boolean> {
+async function retireLegacy(
+  runner: Runner,
+  sd: Systemd,
+  net: string,
+): Promise<boolean> {
   let any = false;
   const unit = LEGACY.unit(net);
   if (await pathExists(`/etc/systemd/system/${unit}`)) {
@@ -357,36 +517,69 @@ async function retireLegacy(runner: Runner, sd: Systemd, net: string): Promise<b
     await sd.systemctl("stop", unit).catch(() => {});
     if (await sd.removeUnitPath(unit)) await sd.daemonReload();
   }
-  if ((await runner.run("nft", ["list", "table", "inet", LEGACY.table(net)], { allowFailure: true })).code === 0) {
+  if (
+    (await runner.run("nft", ["list", "table", "inet", LEGACY.table(net)], {
+      allowFailure: true,
+    })).code === 0
+  ) {
     any = true;
-    await runner.run("nft", ["delete", "table", "inet", LEGACY.table(net)], { allowFailure: true });
+    await runner.run("nft", ["delete", "table", "inet", LEGACY.table(net)], {
+      allowFailure: true,
+    });
   }
-  for (const p of [netDir(LEGACY.stateDir, net), LEGACY.dnsDir(net), LEGACY.keyPath(net)]) {
+  for (
+    const p of [
+      netDir(LEGACY.stateDir, net),
+      LEGACY.dnsDir(net),
+      LEGACY.keyPath(net),
+    ]
+  ) {
     if (await pathExists(p)) {
       any = true;
       await Deno.remove(p, { recursive: true }).catch(() => {});
     }
   }
   // The old roots go once nothing is left in them.
-  for (const d of [`${LEGACY.etcDir}/wg`, `${LEGACY.etcDir}/dns`, LEGACY.etcDir, LEGACY.stateDir]) await Deno.remove(d).catch(() => {});
+  for (
+    const d of [
+      `${LEGACY.etcDir}/wg`,
+      `${LEGACY.etcDir}/dns`,
+      LEGACY.etcDir,
+      LEGACY.stateDir,
+    ]
+  ) await Deno.remove(d).catch(() => {});
   return any;
 }
 
-async function bringUp(ctx: Ctx, runner: Runner, sd: Systemd, dir: string): Promise<void> {
+async function bringUp(
+  ctx: Ctx,
+  runner: Runner,
+  sd: Systemd,
+  dir: string,
+): Promise<void> {
   const net = ctx.globalArgs.network, unit = unitOf(net);
   const bin = ctx._hostBin ?? HOST_BIN;
   await requireHostNets(runner, bin);
-  if (await sd.writeUnit(unit, renderUnit(net, dir, bin))) await sd.daemonReload();
+  if (await sd.writeUnit(unit, renderUnit(net, dir, bin))) {
+    await sd.daemonReload();
+  }
   await sd.systemctl("enable", unit).catch(() => {});
   await runner.run(bin, ["net", "up", `${dir}/network.json`]);
-  for (const f of SCRIPT_FILES) await Deno.remove(`${dir}/${f}`).catch(() => {});
+  for (const f of SCRIPT_FILES) {
+    await Deno.remove(`${dir}/${f}`).catch(() => {});
+  }
 }
 
 /**
  * Run (or stop) this host's resolver for the network. New records are a
  * reload; a config change (e.g. the domain) is a restart. Returns whether it runs.
  */
-async function applyDns(runner: Runner, sd: Systemd, cfg: NetConfig, leases: Lease[]): Promise<boolean> {
+async function applyDns(
+  runner: Runner,
+  sd: Systemd,
+  cfg: NetConfig,
+  leases: Lease[],
+): Promise<boolean> {
   const unit = dnsUnitOf(cfg.name);
   const dir = dnsDir(cfg.name);
   if (!cfg.dns) {
@@ -403,24 +596,43 @@ async function applyDns(runner: Runner, sd: Systemd, cfg: NetConfig, leases: Lea
     await Deno.chmod(d, 0o755);
   }
   await ensurePackages(runner, ["dnsmasq"]);
-  const upstream = (await pathExists("/run/systemd/resolve/resolv.conf")) ? "/run/systemd/resolve/resolv.conf" : "/etc/resolv.conf";
-  const hostsChanged = await writeIfChanged(`${dir}/hosts`, renderHosts(cfg, leases), 0o644);
-  const confChanged = await writeIfChanged(`${dir}/dnsmasq.conf`, renderDnsmasq(cfg, dir, upstream), 0o644);
+  const upstream = (await pathExists("/run/systemd/resolve/resolv.conf"))
+    ? "/run/systemd/resolve/resolv.conf"
+    : "/etc/resolv.conf";
+  const hostsChanged = await writeIfChanged(
+    `${dir}/hosts`,
+    renderHosts(cfg, leases),
+    0o644,
+  );
+  const confChanged = await writeIfChanged(
+    `${dir}/dnsmasq.conf`,
+    renderDnsmasq(cfg, dir, upstream),
+    0o644,
+  );
   // The old resolver holds port 53 on the gateway: it goes first (a second or two without DNS, once).
   await stopLegacyDns(sd, cfg.name);
   const unitChanged = await sd.writeUnit(unit, renderDnsUnit(cfg.name, dir));
   if (unitChanged) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
-  const active = (await runner.run("systemctl", ["is-active", unit], { allowFailure: true })).stdout.trim() === "active";
-  if (!active || confChanged || unitChanged) await sd.systemctl("restart", unit);
-  else if (hostsChanged) await sd.systemctl("reload", unit);
-  return (await runner.run("systemctl", ["is-active", unit], { allowFailure: true })).stdout.trim() === "active";
+  const active =
+    (await runner.run("systemctl", ["is-active", unit], { allowFailure: true }))
+      .stdout.trim() === "active";
+  if (!active || confChanged || unitChanged) {
+    await sd.systemctl("restart", unit);
+  } else if (hostsChanged) await sd.systemctl("reload", unit);
+  return (await runner.run("systemctl", ["is-active", unit], {
+    allowFailure: true,
+  })).stdout.trim() === "active";
 }
 
 const JoinArgs = z.object({
   address: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?$/).nullish()
-    .describe("This host's address other members reach it on (default: the address it joined with before, else the source of its default route); a port, as in another network's endpoint, is ignored"),
-  rotate: z.boolean().default(false).describe("Make a new WireGuard key (peers pick it up on their next apply)"),
+    .describe(
+      "This host's address other members reach it on (default: the address it joined with before, else the source of its default route); a port, as in another network's endpoint, is ignored",
+    ),
+  rotate: z.boolean().default(false).describe(
+    "Make a new WireGuard key (peers pick it up on their next apply)",
+  ),
 });
 
 /** Overlay member behavior definition. */
@@ -435,74 +647,88 @@ export const behavior = {
     },
     {
       toVersion: "2026.11.05.2",
-      description: "Member data records checkedAt; sync also reports DNS; arguments unchanged",
+      description:
+        "Member data records checkedAt; sync also reports DNS; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.05.3",
-      description: "Adds checkPort; refuses a port anything else on the host uses; arguments and data unchanged",
+      description:
+        "Adds checkPort; refuses a port anything else on the host uses; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.05.4",
-      description: "join accepts an address with a port (another network's endpoint) and drops the port; arguments and data unchanged",
+      description:
+        "join accepts an address with a port (another network's endpoint) and drops the port; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.06.1",
-      description: "Edge addresses: apply puts this host's edge lease on its bridge and sources routes from it; member data adds edgeAddress",
+      description:
+        "Edge addresses: apply puts this host's edge lease on its bridge and sources routes from it; member data adds edgeAddress",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.07.1",
-      description: "Network names may be any DNS label; interfaces and the firewall table use the network's interface id (the name when short, so existing networks are unchanged)",
+      description:
+        "Network names may be any DNS label; interfaces and the firewall table use the network's interface id (the name when short, so existing networks are unchanged)",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.07.2",
-      description: "apply writes network.json; where nox-host can apply networks and its check finds nothing more to change, the unit runs `nox-host net up` instead of up.sh; member data adds appliedBy and hostCheck; arguments unchanged",
+      description:
+        "apply writes network.json; where nox-host can apply networks and its check finds nothing more to change, the unit runs `nox-host net up` instead of up.sh; member data adds appliedBy and hostCheck; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.08.1",
-      description: "join without an address keeps the member's address from before (detects one only on a first join); arguments and data unchanged",
+      description:
+        "join without an address keeps the member's address from before (detects one only on a first join); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.08.2",
-      description: "nox-host only: join, apply and leave need it (no up.sh, down.sh or wg.conf; apply removes them and switches a scripts unit to nox-host); appliedBy is always nox-host; arguments unchanged",
+      description:
+        "nox-host only: join, apply and leave need it (no up.sh, down.sh or wg.conf; apply removes them and switches a scripts unit to nox-host); appliedBy is always nox-host; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.08.3",
-      description: "Peers carry fresh (a handshake within 300 s); sync writes a new version only when up, dns or a peer changed, or every 10 minutes; arguments unchanged",
+      description:
+        "Peers carry fresh (a handshake within 300 s); sync writes a new version only when up, dns or a peer changed, or every 10 minutes; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.12.1",
-      description: "Renamed from @ehazlett/rhizome/member; adopt (type migration) added; arguments and data unchanged",
+      description:
+        "Renamed from @ehazlett/rhizome/member; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.14.1",
-      description: "Adds forget (drop a member whose host is gone, without touching the host); arguments and data unchanged",
+      description:
+        "Adds forget (drop a member whose host is gone, without touching the host); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.14.2",
-      description: "Member data names its interfaces (ifaces), so the host's check runs sync only when the record is out of date; arguments unchanged",
+      description:
+        "Member data names its interfaces (ifaces), so the host's check runs sync only when the record is out of date; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.15.1",
-      description: "Overlay names: behaviors overlay-<net>-<worker>; on the host nox-overlay-<net>[-dns].service, nft table nox_overlay_<net>, /var/lib/nox-overlay and /etc/nox/overlay (apply moves a host off the old rhizome ones in place; leave removes either); arguments and data unchanged",
+      description:
+        "Overlay names: behaviors overlay-<net>-<worker>; on the host nox-overlay-<net>[-dns].service, nft table nox_overlay_<net>, /var/lib/nox-overlay and /etc/nox/overlay (apply moves a host off the old rhizome ones in place; leave removes either); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
     member: {
-      description: "This host's public key, endpoint, VMs and peers on the network",
+      description:
+        "This host's public key, endpoint, VMs and peers on the network",
       schema: MemberSchema,
       lifetime: "infinite",
       garbageCollection: 20,
@@ -519,14 +745,20 @@ export const behavior = {
         const runner = ctx._runner ?? denoRunner;
         const g = ctx.globalArgs;
         if (ctx.definition.name !== memberBehavior(g.network, g.worker)) {
-          throw new Error(`name the behavior ${memberBehavior(g.network, g.worker)} (got ${ctx.definition.name})`);
+          throw new Error(
+            `name the behavior ${
+              memberBehavior(g.network, g.worker)
+            } (got ${ctx.definition.name})`,
+          );
         }
         const cfg = await networkConfig(ctx);
         // Before anything is published: without nox-host, nothing here could bring the network up.
         await requireHostNets(runner, ctx._hostBin ?? HOST_BIN);
         await requireFreePort(runner, g, cfg.port);
         const pkgs = await ensurePackages(runner, ["wg", "bridge", "nft"]);
-        if (pkgs.length) ctx.logger.info("Installed {pkgs}", { pkgs: pkgs.join(" ") });
+        if (pkgs.length) {
+          ctx.logger.info("Installed {pkgs}", { pkgs: pkgs.join(" ") });
+        }
         const key = keyPath(g.network);
         await adoptLegacyKey(g.network);
         if (args.rotate || !(await pathExists(key))) {
@@ -534,16 +766,31 @@ export const behavior = {
           await Deno.mkdir(`${ETC_DIR}/wg`, { recursive: true, mode: 0o700 });
           const priv = (await runner.run("wg", ["genkey"])).stdout.trim();
           await writeFileAtomic(key, priv + "\n", 0o600);
-          ctx.logger.info("Made a WireGuard key for {net} on {host}", { net: g.network, host: g.worker });
+          ctx.logger.info("Made a WireGuard key for {net} on {host}", {
+            net: g.network,
+            host: g.worker,
+          });
         }
-        const pub = (await runner.run("wg", ["pubkey"], { stdin: await Deno.readTextFile(key) })).stdout.trim();
+        const pub = (await runner.run("wg", ["pubkey"], {
+          stdin: await Deno.readTextFile(key),
+        })).stdout.trim();
         // Publish first so apply (here and on the other members) sees this host.
         const prev = (await ctx.readResource("member")) as Member | null;
         // Joining again without an address (an edge apply does) keeps the address it was given;
         // only a first join works one out.
-        const endpoint = `${await underlayAddress(runner, args.address ?? prev?.endpoint)}:${cfg.port}`;
+        const endpoint = `${await underlayAddress(
+          runner,
+          args.address ?? prev?.endpoint,
+        )}:${cfg.port}`;
         await ctx.writeResource("member", "member", {
-          ...(prev ?? { vms: [], peers: [], up: false, dns: false, appliedAt: new Date().toISOString() }),
+          ...(prev ??
+            {
+              vms: [],
+              peers: [],
+              up: false,
+              dns: false,
+              appliedAt: new Date().toISOString(),
+            }),
           network: g.network,
           worker: g.worker,
           hostname: Deno.hostname(),
@@ -552,8 +799,14 @@ export const behavior = {
         });
         const member = await apply(ctx, runner, endpoint);
         member.publicKey = pub;
-        ctx.logger.info("{host} joined {net} at {endpoint}", { host: g.worker, net: g.network, endpoint });
-        return { dataHandles: [await ctx.writeResource("member", "member", member)] };
+        ctx.logger.info("{host} joined {net} at {endpoint}", {
+          host: g.worker,
+          net: g.network,
+          endpoint,
+        });
+        return {
+          dataHandles: [await ctx.writeResource("member", "member", member)],
+        };
       },
     },
     apply: {
@@ -563,59 +816,112 @@ export const behavior = {
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         requireLinuxRoot();
         const member = await apply(ctx, ctx._runner ?? denoRunner);
-        return { dataHandles: [await ctx.writeResource("member", "member", member)] };
+        return {
+          dataHandles: [await ctx.writeResource("member", "member", member)],
+        };
       },
     },
     checkPort: {
-      description: "Check that a UDP port is free for this network on this host (changes nothing). network-create runs it on every member before changing a network's port.",
+      description:
+        "Check that a UDP port is free for this network on this host (changes nothing). network-create runs it on every member before changing a network's port.",
       arguments: z.object({ port: z.number().int().min(1024).max(65535) }),
       execute: async (args: { port: number }, ctx: Ctx) => {
         requireLinuxRoot();
         const g = ctx.globalArgs;
         await requireFreePort(ctx._runner ?? denoRunner, g, args.port);
-        ctx.logger.info("UDP {port} is free for {net} on {host}", { port: args.port, net: g.network, host: g.worker });
+        ctx.logger.info("UDP {port} is free for {net} on {host}", {
+          port: args.port,
+          net: g.network,
+          host: g.worker,
+        });
         return { dataHandles: [] };
       },
     },
     leave: {
-      description: "Take this host off the network: tear down its bridge, WireGuard and firewall, and forget its key. Run apply on the rest after.",
+      description:
+        "Take this host off the network: tear down its bridge, WireGuard and firewall, and forget its key. Run apply on the rest after.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         requireLinuxRoot();
         const runner = ctx._runner ?? denoRunner;
         const g = ctx.globalArgs;
-        requireOwnHost((await ctx.readResource("member")) as Member | null, g.worker);
+        requireOwnHost(
+          (await ctx.readResource("member")) as Member | null,
+          g.worker,
+        );
         // Its edge address goes with it (network-leave releases the lease); attachments must move first.
-        const local = (await leasesOf(ctx)).filter((l) => l.host === g.worker && leaseKind(l) === "attachment");
-        if (local.length) throw new Error(`${local.map((l) => l.name).join(", ")} still run here on ${g.network}; move or delete them first`);
+        const local = (await leasesOf(ctx)).filter((l) =>
+          l.host === g.worker && leaseKind(l) === "attachment"
+        );
+        if (local.length) {
+          throw new Error(
+            `${
+              local.map((l) => l.name).join(", ")
+            } still run here on ${g.network}; move or delete them first`,
+          );
+        }
         const dir = netDir(g.stateDir, g.network);
         const sd = new Systemd(runner);
-        await sd.systemctl("disable", "--now", dnsUnitOf(g.network)).catch(() => {});
-        if (await sd.removeUnitPath(dnsUnitOf(g.network))) await sd.daemonReload();
-        await Deno.remove(dnsDir(g.network), { recursive: true }).catch(() => {});
+        await sd.systemctl("disable", "--now", dnsUnitOf(g.network)).catch(
+          () => {},
+        );
+        if (await sd.removeUnitPath(dnsUnitOf(g.network))) {
+          await sd.daemonReload();
+        }
+        await Deno.remove(dnsDir(g.network), { recursive: true }).catch(
+          () => {},
+        );
         const bin = ctx._hostBin ?? HOST_BIN;
         await requireHostNets(runner, bin);
         // It has no stop action (the teardown is net down, below): stopping it only stops systemd
         // listing it as active once its file is gone.
-        await sd.systemctl("disable", "--now", unitOf(g.network)).catch(() => {});
+        await sd.systemctl("disable", "--now", unitOf(g.network)).catch(
+          () => {},
+        );
         if (await sd.removeUnitPath(unitOf(g.network))) await sd.daemonReload();
         // network.json names what to remove; one that's missing (or a network whose config is gone)
         // is rendered from the names alone.
         if (!(await pathExists(`${dir}/network.json`))) {
           const cfg = await networkConfig(ctx).catch(() => null);
-          if (cfg) await writeFileAtomic(`${dir}/network.json`, renderNetJson(cfg, dir, await gatewayMac(g.network), [], null, []), 0o600);
+          if (cfg) {
+            await writeFileAtomic(
+              `${dir}/network.json`,
+              renderNetJson(
+                cfg,
+                dir,
+                await gatewayMac(g.network),
+                [],
+                null,
+                [],
+              ),
+              0o600,
+            );
+          }
         }
-        if (await pathExists(`${dir}/network.json`)) await runner.run(bin, ["net", "down", `${dir}/network.json`], { allowFailure: true });
-        else ctx.logger.warning("{net}: no network.json or network config here; its links and firewall table may remain", { net: g.network });
+        if (await pathExists(`${dir}/network.json`)) {
+          await runner.run(bin, ["net", "down", `${dir}/network.json`], {
+            allowFailure: true,
+          });
+        } else {ctx.logger.warning(
+            "{net}: no network.json or network config here; its links and firewall table may remain",
+            { net: g.network },
+          );}
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await Deno.remove(keyPath(g.network)).catch(() => {});
         // A host that never moved off the old names: take those down too.
         await stopLegacyDns(sd, g.network);
         const old = netDir(LEGACY.stateDir, g.network);
-        if (await pathExists(`${old}/network.json`)) await runner.run(bin, ["net", "down", `${old}/network.json`], { allowFailure: true });
+        if (await pathExists(`${old}/network.json`)) {
+          await runner.run(bin, ["net", "down", `${old}/network.json`], {
+            allowFailure: true,
+          });
+        }
         await retireLegacy(runner, sd, g.network);
         await ctx.deleteResource("member");
-        ctx.logger.info("{host} left {net}", { host: g.worker, net: g.network });
+        ctx.logger.info("{host} left {net}", {
+          host: g.worker,
+          net: g.network,
+        });
         return { dataHandles: [] };
       },
     },
@@ -625,17 +931,31 @@ export const behavior = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const g = ctx.globalArgs;
-        if (!(await ctx.readResource("member"))) throw new Error(`${g.worker} isn't a member of ${g.network}`);
+        if (!(await ctx.readResource("member"))) {
+          throw new Error(`${g.worker} isn't a member of ${g.network}`);
+        }
         // As with leave: what runs there must move first (its edge address goes with it).
-        const local = (await leasesOf(ctx)).filter((l) => l.host === g.worker && leaseKind(l) === "attachment");
-        if (local.length) throw new Error(`${local.map((l) => l.name).join(", ")} still run on ${g.worker} on ${g.network}; move or delete them first`);
+        const local = (await leasesOf(ctx)).filter((l) =>
+          l.host === g.worker && leaseKind(l) === "attachment"
+        );
+        if (local.length) {
+          throw new Error(
+            `${
+              local.map((l) => l.name).join(", ")
+            } still run on ${g.worker} on ${g.network}; move or delete them first`,
+          );
+        }
         await ctx.deleteResource("member");
-        ctx.logger.warning("{host} forgotten on {net}; nothing on the host was changed", { host: g.worker, net: g.network });
+        ctx.logger.warning(
+          "{host} forgotten on {net}; nothing on the host was changed",
+          { host: g.worker, net: g.network },
+        );
         return { dataHandles: [] };
       },
     },
     sync: {
-      description: "Refresh this member's status (bridge up, WireGuard handshakes) without changing anything",
+      description:
+        "Refresh this member's status (bridge up, WireGuard handshakes) without changing anything",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         requireLinuxRoot();
@@ -644,16 +964,42 @@ export const behavior = {
         const me = (await ctx.readResource("member")) as Member | null;
         if (!me) throw new Error(`${g.worker} hasn't joined ${g.network}`);
         requireOwnHost(me, g.worker);
-        const up = (await runner.run("ip", ["link", "show", "dev", bridgeOf(g.network)], { allowFailure: true })).code === 0;
-        const ages = parseWgDump((await runner.run("wg", ["show", wgOf(g.network), "dump"], { allowFailure: true })).stdout);
+        const up = (await runner.run(
+          "ip",
+          ["link", "show", "dev", bridgeOf(g.network)],
+          { allowFailure: true },
+        )).code === 0;
+        const ages = parseWgDump(
+          (await runner.run("wg", ["show", wgOf(g.network), "dump"], {
+            allowFailure: true,
+          })).stdout,
+        );
         const members = await membersOf(ctx);
         const byWorker = new Map(members.map((m) => [m.worker, m]));
-        const peers = me.peers.map((p) => withFresh({ ...p, handshakeAgeSeconds: ages.get(byWorker.get(p.worker)?.publicKey ?? "") ?? null }));
-        const dns = (await runner.run("systemctl", ["is-active", dnsUnitOf(g.network)], { allowFailure: true })).stdout.trim() === "active";
-        const next = { ...me, up, dns, peers, checkedAt: new Date().toISOString(), ifaces: ifacesOf(g.network) };
+        const peers = me.peers.map((p) =>
+          withFresh({
+            ...p,
+            handshakeAgeSeconds:
+              ages.get(byWorker.get(p.worker)?.publicKey ?? "") ?? null,
+          })
+        );
+        const dns =
+          (await runner.run("systemctl", ["is-active", dnsUnitOf(g.network)], {
+            allowFailure: true,
+          })).stdout.trim() === "active";
+        const next = {
+          ...me,
+          up,
+          dns,
+          peers,
+          checkedAt: new Date().toISOString(),
+          ifaces: ifacesOf(g.network),
+        };
         // Handshake ages change every check; what matters is whether each peer is fresh (and up, dns).
         if (!syncWorthWriting(me, next)) return { dataHandles: [] };
-        return { dataHandles: [await ctx.writeResource("member", "member", next)] };
+        return {
+          dataHandles: [await ctx.writeResource("member", "member", next)],
+        };
       },
     },
   },

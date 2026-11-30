@@ -12,14 +12,22 @@ inputs:
   required: [name, provider, vm, host]
   properties:
     name: { type: string, description: "The volume's name" }
-    provider: { type: string, enum: [strata], description: The volume's provider }
+    provider: {
+      type: string,
+      enum: [strata],
+      description: The volume's provider,
+    }
     vm: { type: string, description: The VM }
     host: { type: string, description: "Worker name of the VM's host" }
     strata:
       type: object
       default: {}
       description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
-    instance: { type: string, default: "", description: "Strata: the host's Strata instance (ins_…)" }
+    instance: {
+      type: string,
+      default: "",
+      description: "Strata: the host's Strata instance (ins_…)",
+    }
 writes: true
 vaults: [nox-providers, nox-vm-keys]
 jobs:
@@ -39,9 +47,9 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
           inputs:
             host: ${{ inputs.host }}
             instance: ${{ inputs.instance }}
@@ -76,9 +84,9 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
           inputs:
             vm: ${{ inputs.vm }}
 version: 1

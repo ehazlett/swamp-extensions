@@ -12,26 +12,49 @@ inputs:
   required: [enabled]
   properties:
     enabled: { type: boolean }
-    listen: { type: string, default: auto, description: "host:port, or auto (:22 when it's free, else :2222)" }
+    listen: {
+      type: string,
+      default: auto,
+      description: "host:port, or auto (:22 when it's free, else :2222)",
+    }
     users:
       type: array
       default: []
-      items: { type: object, properties: { name: { type: string }, keys: { type: array, items: { type: string } } } }
+      items: {
+        type: object,
+        properties: {
+          name: { type: string },
+          keys: { type: array, items: { type: string } },
+        },
+      }
       description: "Who may use it: [{name, keys}] (authorized_keys lines)"
     targets:
       type: array
       default: []
-      items: { type: object, properties: { name: { type: string }, network: { type: string }, address: { type: string } } }
+      items: {
+        type: object,
+        properties: {
+          name: { type: string },
+          network: { type: string },
+          address: { type: string },
+        },
+      }
       description: "VMs it reaches: [{name, network, address}]"
     edgeNetworks:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
       description: "Edges to give an address on an overlay network first: [{network, host}]"
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "Overlay networks' new allow rules (edge → VMs on tcp 22), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array

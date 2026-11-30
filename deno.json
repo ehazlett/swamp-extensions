@@ -15,17 +15,13 @@
   "fmt": {
     "exclude": [
       ".swamp/",
-      ".claude/",
-      "extensions/models/nox/",
-      "extensions/models/network/overlay/"
+      ".claude/"
     ]
   },
   "lint": {
     "exclude": [
       ".swamp/",
-      ".claude/",
-      "extensions/models/nox/",
-      "extensions/models/network/overlay/"
+      ".claude/"
     ],
     "rules": {
       "exclude": [

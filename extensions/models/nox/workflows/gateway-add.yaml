@@ -11,19 +11,37 @@ inputs:
   required: [host]
   properties:
     host: { type: string, description: Worker name of the edge host }
-    http: { type: string, default: ":80", description: Plain HTTP listen address (redirects and passthrough); empty for none }
+    http: {
+      type: string,
+      default: ":80",
+      description: Plain HTTP listen address (redirects and passthrough); empty for none,
+    }
     https: { type: string, default: ":443", description: TLS listen address }
-    status: { type: string, default: "127.0.0.1:7491", description: Loopback address for nox-gateway status }
-    upgrade: { type: boolean, default: false, description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses) }
+    status: {
+      type: string,
+      default: "127.0.0.1:7491",
+      description: Loopback address for nox-gateway status,
+    }
+    upgrade: {
+      type: boolean,
+      default: false,
+      description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses),
+    }
     edgeNetworks:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
       description: "Edges to give an address on an overlay network first (a route's upstream is on it): [{network, host}]"
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "Overlay networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array

@@ -85,7 +85,10 @@ jobs:
     concurrency: 1
     dependsOn:
       - job: networks
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: reapply-${{ self.vm.attributes.name }}
         description: Rewrite the VM's unit and launch.json (a running VM keeps running)

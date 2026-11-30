@@ -27,17 +27,26 @@ inputs:
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "The network's rules with both LBs' (while both run): [{network, rules}]"
     finalRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "The network's rules without the old LB's: [{network, rules}]"
     edgeNetworks:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
     skipMembers:
       type: array
       items: { type: string }
@@ -98,7 +107,10 @@ jobs:
     description: Edges move to the new LB in one reload, with its custom hostnames
     dependsOn:
       - job: ports
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: route
         guard: '${{ data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == "lb-" + inputs.from)) == 0 }}'
@@ -113,7 +125,10 @@ jobs:
     description: Delete the old LB (its route already moved)
     dependsOn:
       - job: switch
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: delete
         task:

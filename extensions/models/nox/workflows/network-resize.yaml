@@ -15,12 +15,21 @@ inputs:
   properties:
     network: { type: string, description: The overlay network's name }
     subnet: { type: string, description: "The new subnet, e.g. 10.250.0.0/20" }
-    prefix: { type: integer, description: The new subnet's prefix length (20 for a /20) }
-    bridge: { type: string, description: "The network's bridge on hosts (rz-<name>, or rz-x-<hash>)" }
+    prefix: {
+      type: integer,
+      description: The new subnet's prefix length (20 for a /20),
+    }
+    bridge: {
+      type: string,
+      description: "The network's bridge on hosts (rz-<name>, or rz-x-<hash>)",
+    }
     vms:
       type: array
       default: []
-      items: { type: object, properties: { name: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { name: { type: string }, host: { type: string } },
+      }
       description: "The VMs attached to the network: [{name, host}]"
 writes: true
 jobs:

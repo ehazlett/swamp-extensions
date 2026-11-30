@@ -11,7 +11,10 @@ import type { Supervisor, SupervisorKind } from "./types.ts";
 export * from "./types.ts";
 
 /** Construct the supervisor for `kind`. */
-export function supervisorFor(kind: SupervisorKind, runner: Runner): Supervisor {
+export function supervisorFor(
+  kind: SupervisorKind,
+  runner: Runner,
+): Supervisor {
   switch (kind) {
     case "systemd":
       return new SystemdSupervisor(runner);

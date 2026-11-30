@@ -50,7 +50,11 @@ export function renderDropIn(spec: LaunchSpec, hostBin: string): string {
   return `# Managed by @ehazlett/nox — do not edit.
 [Service]
 WorkingDirectory=${spec.workDir}
-${spec.launch.volumes ? `ExecStartPre=/bin/sh ${spec.workDir}/volumes-up.sh\n` : ""}ExecStartPre=${step("prestart")}
+${
+    spec.launch.volumes
+      ? `ExecStartPre=/bin/sh ${spec.workDir}/volumes-up.sh\n`
+      : ""
+  }ExecStartPre=${step("prestart")}
 ExecStart=${step("run")}
 ExecStop=${step("stop")}
 ExecStopPost=${step("poststop")}
@@ -62,23 +66,33 @@ TimeoutStopSec=${spec.stopTimeoutSeconds}
 /** launch.json for nox-host (host/nox-host vm.go Launch). */
 export function renderLaunch(spec: LaunchSpec): string {
   const l = spec.launch;
-  return JSON.stringify({
-    version: 1,
-    name: spec.name,
-    command: spec.command,
-    apiSocket: l.apiSocket,
-    vsockSocket: l.vsockSocket,
-    nics: l.nics,
-    stopTimeoutSeconds: l.stopTimeoutSeconds,
-    disks: l.disks,
-  }, null, 2) + "\n";
+  return JSON.stringify(
+    {
+      version: 1,
+      name: spec.name,
+      command: spec.command,
+      apiSocket: l.apiSocket,
+      vsockSocket: l.vsockSocket,
+      nics: l.nics,
+      stopTimeoutSeconds: l.stopTimeoutSeconds,
+      disks: l.disks,
+    },
+    null,
+    2,
+  ) + "\n";
 }
 
 /** The VM steps nox-host must offer. */
 const HOST_VM_STEPS = ["prestart", "run", "stop", "poststop", "afterstop"];
 
 /** The step scripts a VM dir had before nox-host ran its steps. */
-const SCRIPT_FILES = ["run.sh", "prestart.sh", "stop.sh", "poststop.sh", "afterstop.sh"];
+const SCRIPT_FILES = [
+  "run.sh",
+  "prestart.sh",
+  "stop.sh",
+  "poststop.sh",
+  "afterstop.sh",
+];
 
 function mapState(active: string, load: string): ProcessState {
   // A template instance whose drop-in was removed loads as "bad-setting"
@@ -107,7 +121,11 @@ export class SystemdSupervisor implements Supervisor {
   private readonly runner: Runner;
 
   /** Create a systemd supervisor; `unitDir` is overridable for tests, as is nox-host's path. */
-  constructor(runner: Runner, unitDir?: string, private readonly hostBinPath: string = HOST_BIN) {
+  constructor(
+    runner: Runner,
+    unitDir?: string,
+    private readonly hostBinPath: string = HOST_BIN,
+  ) {
     this.sd = new Systemd(runner, unitDir);
     this.runner = runner;
   }
@@ -115,17 +133,26 @@ export class SystemdSupervisor implements Supervisor {
   /** nox-host must run the VM's steps here (asked once per supervisor). */
   private hostChecked: Promise<void> | null = null;
   private requireNoxHost(): Promise<void> {
-    this.hostChecked ??= requireHost(this.runner, "vm", HOST_VM_STEPS, this.hostBinPath);
+    this.hostChecked ??= requireHost(
+      this.runner,
+      "vm",
+      HOST_VM_STEPS,
+      this.hostBinPath,
+    );
     return this.hostChecked;
   }
 
   private unit(h: SupervisorHandle): string {
-    if (h.kind !== "systemd") throw new Error(`not a systemd handle: ${h.kind}`);
+    if (h.kind !== "systemd") {
+      throw new Error(`not a systemd handle: ${h.kind}`);
+    }
     return h.ref;
   }
 
   async install(): Promise<void> {
-    if (await this.sd.writeUnit(`${VM_UNIT_PREFIX}.service`, VM_TEMPLATE_UNIT)) {
+    if (
+      await this.sd.writeUnit(`${VM_UNIT_PREFIX}.service`, VM_TEMPLATE_UNIT)
+    ) {
       await this.sd.daemonReload();
     }
   }
@@ -133,13 +160,25 @@ export class SystemdSupervisor implements Supervisor {
   async prepare(spec: LaunchSpec): Promise<SupervisorHandle> {
     await this.requireNoxHost();
     await Deno.mkdir(spec.workDir, { recursive: true });
-    await writeIfChanged(`${spec.workDir}/launch.json`, renderLaunch(spec), 0o600);
+    await writeIfChanged(
+      `${spec.workDir}/launch.json`,
+      renderLaunch(spec),
+      0o600,
+    );
     const unit = unitName(spec.name);
-    const t = await this.sd.writeUnit(`${VM_UNIT_PREFIX}.service`, VM_TEMPLATE_UNIT);
+    const t = await this.sd.writeUnit(
+      `${VM_UNIT_PREFIX}.service`,
+      VM_TEMPLATE_UNIT,
+    );
     // A running VM's unit switches in place: systemd uses the new steps from its next stop or start.
-    const d = await this.sd.writeUnit(`${unit}.d/10-launch.conf`, renderDropIn(spec, this.hostBinPath));
+    const d = await this.sd.writeUnit(
+      `${unit}.d/10-launch.conf`,
+      renderDropIn(spec, this.hostBinPath),
+    );
     if (t || d) await this.sd.daemonReload();
-    for (const f of SCRIPT_FILES) await Deno.remove(`${spec.workDir}/${f}`).catch(() => {});
+    for (const f of SCRIPT_FILES) {
+      await Deno.remove(`${spec.workDir}/${f}`).catch(() => {});
+    }
     const h: SupervisorHandle = { kind: "systemd", ref: unit };
     await this.setAutostart(h, spec.autostart);
     return h;

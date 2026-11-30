@@ -22,15 +22,24 @@ export const AdoptArgs = z.object({
   records: z.array(AdoptRecord).describe("The old behavior's latest resources"),
 });
 
-type Writer = { writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }> };
+type Writer = {
+  writeResource: (
+    spec: string,
+    name: string,
+    data: Record<string, unknown>,
+  ) => Promise<{ name: string }>;
+};
 
 /** The `adopt` method every renamed type carries. */
 export const adoptMethod = {
-  description: "Type migration: write another behavior's latest resources as this one's (the type-migrate workflow calls it)",
+  description:
+    "Type migration: write another behavior's latest resources as this one's (the type-migrate workflow calls it)",
   arguments: AdoptArgs,
   execute: async (args: z.infer<typeof AdoptArgs>, ctx: Writer) => {
     const dataHandles = [];
-    for (const r of args.records) dataHandles.push(await ctx.writeResource(r.spec, r.name, r.attributes));
+    for (const r of args.records) {
+      dataHandles.push(await ctx.writeResource(r.spec, r.name, r.attributes));
+    }
     return { dataHandles };
   },
 };

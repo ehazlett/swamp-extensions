@@ -9,8 +9,15 @@ inputs:
   type: object
   required: [domain]
   properties:
-    domain: { type: object, description: "The domain (gateway-domains' schema: name, certificates, provider, providerEnv, acmeServer, email, generatedNames, default)" }
-    force: { type: boolean, default: false, description: Re-issue the wildcard now }
+    domain: {
+      type: object,
+      description: "The domain (gateway-domains' schema: name, certificates, provider, providerEnv, acmeServer, email, generatedNames, default)",
+    }
+    force: {
+      type: boolean,
+      default: false,
+      description: Re-issue the wildcard now,
+    }
 writes: true
 vaults: [nox-gateway]
 jobs:

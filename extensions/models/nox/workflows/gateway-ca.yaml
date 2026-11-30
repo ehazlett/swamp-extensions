@@ -9,7 +9,11 @@ tags:
 inputs:
   type: object
   properties:
-    name: { type: string, default: nox, description: The CA (behavior ca-<name>) }
+    name: {
+      type: string,
+      default: nox,
+      description: The CA (behavior ca-<name>),
+    }
     commonName: { type: string, default: nox gateway CA }
     validityDays: { type: integer, default: 3650 }
     replace: { type: boolean, default: false }

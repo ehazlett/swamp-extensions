@@ -45,7 +45,11 @@ export function parseCidr(cidr: string): Cidr {
   const ip = ipToInt(addr);
   const network = (ip & mask) >>> 0;
   if (network !== ip) {
-    throw new Error(`${cidr} is not a network address (did you mean ${intToIp(network)}/${prefix}?)`);
+    throw new Error(
+      `${cidr} is not a network address (did you mean ${
+        intToIp(network)
+      }/${prefix}?)`,
+    );
   }
   return { network, prefix, broadcast: (network | (~mask >>> 0)) >>> 0 };
 }
@@ -85,12 +89,21 @@ async function sha256Hex(s: string): Promise<string> {
 /** Deterministic locally-administered unicast MAC derived from `seed`. */
 export async function macFor(seed: string): Promise<string> {
   const h = await sha256Hex(`mac:${seed}`);
-  const bytes = ["02", h.slice(0, 2), h.slice(2, 4), h.slice(4, 6), h.slice(6, 8), h.slice(8, 10)];
+  const bytes = [
+    "02",
+    h.slice(0, 2),
+    h.slice(2, 4),
+    h.slice(4, 6),
+    h.slice(6, 8),
+    h.slice(8, 10),
+  ];
   return bytes.join(":");
 }
 
 /** Deterministic TAP name (`noxt` + 8 hex + nic index), always <= 15 chars. */
 export async function tapName(vm: string, index: number): Promise<string> {
-  if (index < 0 || index > 99) throw new Error(`nic index out of range: ${index}`);
+  if (index < 0 || index > 99) {
+    throw new Error(`nic index out of range: ${index}`);
+  }
   return `noxt${(await sha256Hex(`tap:${vm}`)).slice(0, 8)}${index}`;
 }

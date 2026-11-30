@@ -12,7 +12,10 @@ inputs:
   type: object
   required: [domain]
   properties:
-    domain: { type: object, description: "The domain as gateway-domains keeps it (with slug and certificate)" }
+    domain: {
+      type: object,
+      description: "The domain as gateway-domains keeps it (with slug and certificate)",
+    }
     force: { type: boolean, default: false, description: Re-issue now }
     secretKeys:
       type: object

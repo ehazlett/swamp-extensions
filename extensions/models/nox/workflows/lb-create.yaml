@@ -10,25 +10,60 @@ inputs:
   type: object
   required: [name, network, host, pools, routes, imageUrls]
   properties:
-    name: { type: string, description: "LB name (its VM is lb-<name>, its edge route lb-<name>)" }
+    name: {
+      type: string,
+      description: "LB name (its VM is lb-<name>, its edge route lb-<name>)",
+    }
     network: { type: string, description: The overlay network it serves }
-    hostnames: { type: array, items: { type: string }, default: [], description: Hostnames the edge routes to it }
-    pools: { type: array, items: { type: object }, description: "[{name, select (tag or vm:<name>), port, check: {path, intervalSeconds, timeoutSeconds, rise, fall}}]" }
-    routes: { type: array, items: { type: object }, description: "[{name, path, pool, hosts?}]" }
-    listeners: { type: array, items: { type: object }, default: [], description: "TCP/UDP listeners: [{name, protocol, port, pool, publish, publicPort, proxyProtocol, idleSeconds}]" }
-    certificate: { type: string, default: "", description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the nox CA" }
+    hostnames: {
+      type: array,
+      items: { type: string },
+      default: [],
+      description: Hostnames the edge routes to it,
+    }
+    pools: {
+      type: array,
+      items: { type: object },
+      description: "[{name, select (tag or vm:<name>), port, check: {path, intervalSeconds, timeoutSeconds, rise, fall}}]",
+    }
+    routes: {
+      type: array,
+      items: { type: object },
+      description: "[{name, path, pool, hosts?}]",
+    }
+    listeners: {
+      type: array,
+      items: { type: object },
+      default: [],
+      description: "TCP/UDP listeners: [{name, protocol, port, pool, publish, publicPort, proxyProtocol, idleSeconds}]",
+    }
+    certificate: {
+      type: string,
+      default: "",
+      description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the nox CA",
+    }
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "The network's whole rule list with the LB's (edge → LB, LB → pools): [{network, rules}]"
     edgeNetworks:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
       description: "Edges to give an address on the network first: [{network, host}]"
     host: { type: string, description: The host to run the LB VM on }
-    skipRoute: { type: boolean, default: false, description: "Don't route its hostnames (lb-rename moves the old LB's route to it instead)" }
+    skipRoute: {
+      type: boolean,
+      default: false,
+      description: "Don't route its hostnames (lb-rename moves the old LB's route to it instead)",
+    }
     vcpus: { type: integer, default: 1 }
     memoryMb: { type: integer, default: 256 }
     diskGb: { type: integer, default: 1 }
@@ -96,7 +131,10 @@ jobs:
   - name: apply
     dependsOn:
       - job: rules
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: apply
         description: Send nox-gateway and the config to the LB VM (on its host)
@@ -137,7 +175,10 @@ jobs:
   - name: route
     dependsOn:
       - job: ports
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: route
         description: The edge route for the LB's hostnames (skipped when it has none)

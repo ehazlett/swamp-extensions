@@ -21,7 +21,12 @@ export interface MemberLike {
   up?: boolean;
   dns?: boolean;
   peers?: { worker: string; fresh?: boolean }[];
-  ifaces?: { bridge: string; wg: string; dnsUnit: string; freshSeconds: number };
+  ifaces?: {
+    bridge: string;
+    wg: string;
+    dnsUnit: string;
+    freshSeconds: number;
+  };
 }
 
 /** What the host sees: its links, each WireGuard peer's last handshake, its DNS units. */
@@ -60,8 +65,14 @@ export function parseWgAllDump(out: string): Map<string, number> {
  * record without `ifaces` (written before members named them) is, once: its
  * next sync adds them.
  */
-export function overlayDue(worker: string, members: MemberLike[], f: LinkFacts): string[] {
-  const keyOf = new Map(members.map((m) => [`${m.network} ${m.worker}`, m.publicKey ?? ""]));
+export function overlayDue(
+  worker: string,
+  members: MemberLike[],
+  f: LinkFacts,
+): string[] {
+  const keyOf = new Map(
+    members.map((m) => [`${m.network} ${m.worker}`, m.publicKey ?? ""]),
+  );
   const due: string[] = [];
   for (const m of members) {
     if (m.worker !== worker) continue;
@@ -73,10 +84,16 @@ export function overlayDue(worker: string, members: MemberLike[], f: LinkFacts):
     const up = f.links.has(i.bridge);
     const dns = f.activeUnits.has(i.dnsUnit);
     const peers = (m.peers ?? []).map((p) => {
-      const t = f.handshakes.get(`${i.wg} ${keyOf.get(`${m.network} ${p.worker}`) ?? ""}`) ?? 0;
+      const t = f.handshakes.get(
+        `${i.wg} ${keyOf.get(`${m.network} ${p.worker}`) ?? ""}`,
+      ) ?? 0;
       return t > 0 && f.nowSeconds - t <= i.freshSeconds;
     });
-    const was = JSON.stringify({ up: m.up !== false, dns: m.dns === true, peers: (m.peers ?? []).map((p) => p.fresh ?? null) });
+    const was = JSON.stringify({
+      up: m.up !== false,
+      dns: m.dns === true,
+      peers: (m.peers ?? []).map((p) => p.fresh ?? null),
+    });
     if (was !== JSON.stringify({ up, dns, peers })) due.push(m.network);
   }
   return [...new Set(due)].sort();
@@ -90,7 +107,10 @@ export interface LbStateLike {
   serving: boolean;
   reloadError: string | null;
   gatewayVersion: string | null;
-  pools: { name: string; backends: { address: string; healthy: boolean | null }[] }[];
+  pools: {
+    name: string;
+    backends: { address: string; healthy: boolean | null }[];
+  }[];
   listeners?: { name: string; error: string | null }[];
 }
 
@@ -111,13 +131,21 @@ function lbView(rec: LbStateLike, st: LbGatewayStatus | null | "recorded") {
     version: st?.version ?? null,
     pools: rec.pools.map((p) => {
       const live = st?.pools.find((x) => x.name === p.name);
-      return p.backends.map((b) => live?.backends.find((x) => x.address === b.address)?.healthy ?? null);
+      return p.backends.map((b) =>
+        live?.backends.find((x) => x.address === b.address)?.healthy ?? null
+      );
     }),
-    listeners: (rec.listeners ?? []).map((l) => st?.listeners?.find((x) => x.name === l.name)?.error ?? null),
+    listeners: (rec.listeners ?? []).map((l) =>
+      st?.listeners?.find((x) => x.name === l.name)?.error ?? null
+    ),
   };
 }
 
 /** Does the gateway report something the LB's record doesn't say (health, serving, errors, version)? */
-export function lbStatusChanged(rec: LbStateLike, st: LbGatewayStatus | null): boolean {
-  return JSON.stringify(lbView(rec, "recorded")) !== JSON.stringify(lbView(rec, st));
+export function lbStatusChanged(
+  rec: LbStateLike,
+  st: LbGatewayStatus | null,
+): boolean {
+  return JSON.stringify(lbView(rec, "recorded")) !==
+    JSON.stringify(lbView(rec, st));
 }

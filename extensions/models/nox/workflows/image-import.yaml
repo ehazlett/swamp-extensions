@@ -73,7 +73,10 @@ jobs:
   - name: distribute
     dependsOn:
       - job: pull
-        condition: { type: or, conditions: [{ type: succeeded }, { type: failed }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: failed }],
+        }
     steps:
       - name: distribute-${{ self.s.host }}
         description: From each seed whose pull went through, copy the image to that architecture's other hosts

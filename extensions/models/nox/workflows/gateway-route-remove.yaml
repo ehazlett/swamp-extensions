@@ -28,7 +28,10 @@ jobs:
   - name: route
     dependsOn:
       - job: release
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: remove
         task:

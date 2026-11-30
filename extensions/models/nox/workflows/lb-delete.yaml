@@ -19,7 +19,10 @@ inputs:
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "The network's rule list without the LB's: [{network, rules}]"
     skipMembers:
       type: array
@@ -73,11 +76,20 @@ jobs:
   - name: vm
     dependsOn:
       - job: unhost
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
       - job: unroute
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
       - job: unport
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: delete
         guard: ${{ data.latest("lb-" + inputs.name, "vm") == null }}
@@ -91,7 +103,10 @@ jobs:
   - name: rules
     dependsOn:
       - job: vm
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: rules-${{ self.r.network }}
         description: The LB's rules (edge → LB, LB → its pools)
@@ -108,7 +123,10 @@ jobs:
   - name: forget
     dependsOn:
       - job: rules
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: delete
         task:

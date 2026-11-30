@@ -10,7 +10,10 @@ inputs:
   type: object
   required: [custom]
   properties:
-    custom: { type: object, description: "{email, acmeServer, http01 (serve host:port)}" }
+    custom: {
+      type: object,
+      description: "{email, acmeServer, http01 (serve host:port)}",
+    }
 writes: true
 vaults: [nox-gateway]
 jobs:

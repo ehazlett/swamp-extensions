@@ -62,7 +62,10 @@ jobs:
   - name: create
     dependsOn:
       - job: check
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: network
         task:

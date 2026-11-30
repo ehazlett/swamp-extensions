@@ -11,8 +11,14 @@ inputs:
   type: object
   required: [hostname, name, parent]
   properties:
-    hostname: { type: string, description: "The custom hostname (e.g. www.example.com)" }
-    name: { type: string, description: "Its route and certificate name (h-<slug>)" }
+    hostname: {
+      type: string,
+      description: "The custom hostname (e.g. www.example.com)",
+    }
+    name: {
+      type: string,
+      description: "Its route and certificate name (h-<slug>)",
+    }
     parent: { type: string, description: The route it's added to }
 writes: true
 vaults: [nox-gateway]

@@ -113,7 +113,10 @@ jobs:
   - name: provision
     dependsOn:
       - job: image
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     # Co-locate this job's steps on the VM's host (job-level, so the overlay job's
     # per-member targets aren't pinned to it).
     affinity: true
@@ -134,7 +137,10 @@ jobs:
         guard: '${{ (inputs.imageSource != "" && inputs.imageSource != inputs.host) || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/") && (inputs.imageDigest != "" ? data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest : data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch in inputs.imageUrls && inputs.imageUrls[data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch] == data.latest(inputs.image + "-" + inputs.host, "image").attributes.sourceUrl)) }}'
         dependsOn:
           - step: host
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/image"
@@ -149,7 +155,10 @@ jobs:
         description: Ensure the bridge, gateway and NAT exist (local network only)
         dependsOn:
           - step: host
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         guard: ${{ inputs.overlay != "" }}
         task:
           type: behavior
@@ -163,7 +172,10 @@ jobs:
         description: Lease an IP and MAC for the VM (local network)
         dependsOn:
           - step: network
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         guard: ${{ inputs.overlay != "" }}
         task:
           type: behavior
@@ -179,7 +191,10 @@ jobs:
         # this puts the lease in the same level as the volume clone, so they run side by side.
         dependsOn:
           - step: network
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         guard: ${{ inputs.overlay == "" }}
         task:
           type: behavior
@@ -205,7 +220,10 @@ jobs:
         description: With imageDigest, the host's image must have it (a pull from a URL whose file changed upstream doesn't)
         dependsOn:
           - step: image
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         task:
           type: assert
           expr: >-
@@ -234,9 +252,15 @@ jobs:
           - step: volume
             condition: { type: succeeded }
           - step: lease
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
           - step: ovlease
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"

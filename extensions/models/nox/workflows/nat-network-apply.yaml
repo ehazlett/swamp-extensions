@@ -12,7 +12,11 @@ inputs:
   required: [host]
   properties:
     host: { type: string, description: Worker name of the host }
-    network: { type: string, default: lan, description: The network's name without the host (lan for lan-<host>) }
+    network: {
+      type: string,
+      default: lan,
+      description: The network's name without the host (lan for lan-<host>),
+    }
 target: ${{ inputs.host }}
 affinity: true
 writes: true

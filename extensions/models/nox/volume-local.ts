@@ -9,13 +9,29 @@
 import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
 import { denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
-import { cloneSparse, createBlank, digHoles, gib, grow, requireUnused, usage } from "./_lib/disk.ts";
-import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
+import {
+  cloneSparse,
+  createBlank,
+  digHoles,
+  gib,
+  grow,
+  requireUnused,
+  usage,
+} from "./_lib/disk.ts";
+import {
+  AbsPath,
+  DEFAULT_DATA_DIR,
+  layout,
+  requireHypervisorHost,
+  ResourceName,
+} from "./_lib/paths.ts";
 
 const GlobalArgsSchema = z.object({
-  sizeGb: z.number().int().min(1).nullish().describe("Virtual size in GiB (sparse); required by create"),
+  sizeGb: z.number().int().min(1).nullish().describe(
+    "Virtual size in GiB (sparse); required by create",
+  ),
   image: AbsPath.nullish().describe(
-    "Base image path to clone, usually ${{ data.latest(\"<image>\", \"image\").attributes.path }}. Omit for a blank disk.",
+    'Base image path to clone, usually ${{ data.latest("<image>", "image").attributes.path }}. Omit for a blank disk.',
   ),
   serial: z.string().regex(/^[A-Za-z0-9_-]{1,20}$/).nullish().describe(
     "virtio serial (guest sees /dev/disk/by-id/virtio-<serial>); defaults to the volume name truncated to 20 chars",
@@ -44,21 +60,31 @@ type Ctx = {
     info(msg: string, props?: Record<string, unknown>): void;
     warning(msg: string, props?: Record<string, unknown>): void;
   };
-  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  writeResource: (
+    spec: string,
+    name: string,
+    data: Record<string, unknown>,
+  ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   deleteResource: (name: string) => Promise<void>;
   _runner?: Runner;
 };
 
 const ResizeArgs = z.object({
-  sizeGb: z.number().int().min(1).describe("New size in GiB; must be >= current size"),
+  sizeGb: z.number().int().min(1).describe(
+    "New size in GiB; must be >= current size",
+  ),
 });
 
 function volumeName(ctx: Ctx): string {
   return ResourceName.parse(ctx.definition.name);
 }
 
-async function snapshot(ctx: Ctx, path: string, prev: VolumeData | null): Promise<VolumeData> {
+async function snapshot(
+  ctx: Ctx,
+  path: string,
+  prev: VolumeData | null,
+): Promise<VolumeData> {
   const present = await pathExists(path);
   const u = present ? await usage(path) : { sizeBytes: 0, allocatedBytes: 0 };
   const now = new Date().toISOString();
@@ -83,17 +109,20 @@ export const behavior = {
   upgrades: [
     {
       toVersion: "2026.11.09.1",
-      description: "First version: @ehazlett/nox/volume under its new name, its arguments and data unchanged",
+      description:
+        "First version: @ehazlett/nox/volume under its new name, its arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.10.2",
-      description: "forget: drop the record of a volume whose file moved away (a VM rename); arguments and data unchanged",
+      description:
+        "forget: drop the record of a volume whose file moved away (a VM rename); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.12.1",
-      description: "Renamed from @ehazlett/nox/volume/local; adopt (type migration) added; arguments and data unchanged",
+      description:
+        "Renamed from @ehazlett/nox/volume/local; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -109,7 +138,8 @@ export const behavior = {
   methods: {
     adopt: adoptMethod,
     create: {
-      description: "Create the disk (clone image or blank) at sizeGb. No-op if it already exists.",
+      description:
+        "Create the disk (clone image or blank) at sizeGb. No-op if it already exists.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -118,34 +148,54 @@ export const behavior = {
         const L = layout(g.dataDir);
         const path = L.volumePath(volumeName(ctx));
         const prev = (await ctx.readResource("volume")) as VolumeData | null;
-        if (g.sizeGb == null) throw new Error("sizeGb is required to create a volume");
+        if (g.sizeGb == null) {
+          throw new Error("sizeGb is required to create a volume");
+        }
         const want = gib(g.sizeGb);
 
         if (await pathExists(path)) {
           const { sizeBytes } = await usage(path);
           if (sizeBytes !== want) {
-            ctx.logger.warning("Volume {path} exists with size {have} (wanted {want}); use `resize` to grow", {
-              path,
-              have: sizeBytes,
-              want,
-            });
+            ctx.logger.warning(
+              "Volume {path} exists with size {have} (wanted {want}); use `resize` to grow",
+              {
+                path,
+                have: sizeBytes,
+                want,
+              },
+            );
           }
         } else {
           await Deno.mkdir(L.volumes, { recursive: true });
           if (g.image) {
-            if (!(await pathExists(g.image))) throw new Error(`base image ${g.image} not found; pull it first`);
+            if (!(await pathExists(g.image))) {
+              throw new Error(`base image ${g.image} not found; pull it first`);
+            }
             const base = await usage(g.image);
             if (want < base.sizeBytes) {
-              throw new Error(`sizeGb ${g.sizeGb} is smaller than image ${g.image} (${base.sizeBytes} bytes)`);
+              throw new Error(
+                `sizeGb ${g.sizeGb} is smaller than image ${g.image} (${base.sizeBytes} bytes)`,
+              );
             }
             await cloneSparse(runner, g.image, path);
             await grow(path, want);
           } else {
             await createBlank(path, want);
           }
-          ctx.logger.info("Created volume {path} ({size} GiB)", { path, size: g.sizeGb });
+          ctx.logger.info("Created volume {path} ({size} GiB)", {
+            path,
+            size: g.sizeGb,
+          });
         }
-        return { dataHandles: [await ctx.writeResource("volume", "volume", await snapshot(ctx, path, prev))] };
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "volume",
+              "volume",
+              await snapshot(ctx, path, prev),
+            ),
+          ],
+        };
       },
     },
     resize: {
@@ -155,18 +205,32 @@ export const behavior = {
       execute: async (args: z.infer<typeof ResizeArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
         const path = layout(ctx.globalArgs.dataDir).volumePath(volumeName(ctx));
-        if (!(await pathExists(path))) throw new Error(`volume ${path} does not exist`);
+        if (!(await pathExists(path))) {
+          throw new Error(`volume ${path} does not exist`);
+        }
         const changed = await grow(path, gib(args.sizeGb));
-        ctx.logger.info(changed ? "Grew {path} to {size} GiB" : "{path} already {size} GiB", {
-          path,
-          size: args.sizeGb,
-        });
+        ctx.logger.info(
+          changed ? "Grew {path} to {size} GiB" : "{path} already {size} GiB",
+          {
+            path,
+            size: args.sizeGb,
+          },
+        );
         const prev = (await ctx.readResource("volume")) as VolumeData | null;
-        return { dataHandles: [await ctx.writeResource("volume", "volume", await snapshot(ctx, path, prev))] };
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "volume",
+              "volume",
+              await snapshot(ctx, path, prev),
+            ),
+          ],
+        };
       },
     },
     compact: {
-      description: "Punch holes for zero-filled blocks (fallocate --dig-holes). Requires the VM to be stopped.",
+      description:
+        "Punch holes for zero-filled blocks (fallocate --dig-holes). Requires the VM to be stopped.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -175,13 +239,24 @@ export const behavior = {
         const before = await usage(path);
         await digHoles(ctx._runner ?? denoRunner, path);
         const after = await usage(path);
-        ctx.logger.info("Compacted {path}: {before} -> {after} bytes allocated", {
-          path,
-          before: before.allocatedBytes,
-          after: after.allocatedBytes,
-        });
+        ctx.logger.info(
+          "Compacted {path}: {before} -> {after} bytes allocated",
+          {
+            path,
+            before: before.allocatedBytes,
+            after: after.allocatedBytes,
+          },
+        );
         const prev = (await ctx.readResource("volume")) as VolumeData | null;
-        return { dataHandles: [await ctx.writeResource("volume", "volume", await snapshot(ctx, path, prev))] };
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "volume",
+              "volume",
+              await snapshot(ctx, path, prev),
+            ),
+          ],
+        };
       },
     },
     sync: {
@@ -191,23 +266,37 @@ export const behavior = {
         await requireHypervisorHost();
         const path = layout(ctx.globalArgs.dataDir).volumePath(volumeName(ctx));
         const prev = (await ctx.readResource("volume")) as VolumeData | null;
-        return { dataHandles: [await ctx.writeResource("volume", "volume", await snapshot(ctx, path, prev))] };
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "volume",
+              "volume",
+              await snapshot(ctx, path, prev),
+            ),
+          ],
+        };
       },
     },
     forget: {
-      description: "Drop this volume's record, keeping files alone (after a VM rename moved its root disk to the new name's volume). Refused while its file is still here.",
+      description:
+        "Drop this volume's record, keeping files alone (after a VM rename moved its root disk to the new name's volume). Refused while its file is still here.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
         const path = layout(ctx.globalArgs.dataDir).volumePath(volumeName(ctx));
-        if (await pathExists(path)) throw new Error(`${path} is still here; not forgetting it (delete removes the file)`);
+        if (await pathExists(path)) {
+          throw new Error(
+            `${path} is still here; not forgetting it (delete removes the file)`,
+          );
+        }
         await ctx.deleteResource("volume");
         ctx.logger.info("Forgot volume {name}", { name: volumeName(ctx) });
         return { dataHandles: [] };
       },
     },
     delete: {
-      description: "Delete the disk file. Refuses while any process (a running VM) has it open.",
+      description:
+        "Delete the disk file. Refuses while any process (a running VM) has it open.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();

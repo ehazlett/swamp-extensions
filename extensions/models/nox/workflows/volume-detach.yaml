@@ -11,10 +11,18 @@ inputs:
   required: [name, provider, vm, host]
   properties:
     name: { type: string, description: "The volume's name" }
-    provider: { type: string, enum: [strata], description: The volume's provider }
+    provider: {
+      type: string,
+      enum: [strata],
+      description: The volume's provider,
+    }
     vm: { type: string, description: The VM }
     host: { type: string, description: "Worker name of the VM's host" }
-    unplug: { type: boolean, default: true, description: "false: the VM is gone (deleted); only record that no VM uses the volume" }
+    unplug: {
+      type: boolean,
+      default: true,
+      description: "false: the VM is gone (deleted); only record that no VM uses the volume",
+    }
     strata:
       type: object
       default: {}
@@ -40,7 +48,10 @@ jobs:
         guard: '${{ inputs.provider != "strata" }}'
         dependsOn:
           - step: unplug
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         task:
           type: behavior
           behaviorType: "@ehazlett/volume/strata"
@@ -52,7 +63,7 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
 version: 1

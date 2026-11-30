@@ -12,29 +12,70 @@ inputs:
   type: object
   required: [name, hosts, upstream]
   properties:
-    name: { type: string, description: "Route name (lowercase, digits, dashes)" }
+    name: {
+      type: string,
+      description: "Route name (lowercase, digits, dashes)",
+    }
     hosts:
       type: array
       items: { type: string }
       description: Hostnames, or *.domain for one label
     kind: { type: string, enum: [http, passthrough], default: http }
-    upstream: { type: string, description: "http: http(s)://host:port; passthrough: host:port" }
-    httpUpstream: { type: string, default: "", description: "passthrough: host:port for plain HTTP to these hosts" }
-    certificate: { type: string, default: "", description: "http: an existing certificate (cert-<name>) to serve; empty to issue cert-<route> for the hosts" }
-    ca: { type: string, default: nox, description: "The CA (ca-<name>) that issues the route's certificate" }
-    upstreamCA: { type: string, default: "", description: "https upstream: PEM its certificate must chain to" }
-    upstreamServerName: { type: string, default: "", description: "https upstream: the name to verify its certificate against" }
-    holdSeconds: { type: integer, default: 10, description: How long requests wait for a restarting upstream }
-    system: { type: boolean, default: false, description: A system route (nox-ui, an old ingress) }
+    upstream: {
+      type: string,
+      description: "http: http(s)://host:port; passthrough: host:port",
+    }
+    httpUpstream: {
+      type: string,
+      default: "",
+      description: "passthrough: host:port for plain HTTP to these hosts",
+    }
+    certificate: {
+      type: string,
+      default: "",
+      description: "http: an existing certificate (cert-<name>) to serve; empty to issue cert-<route> for the hosts",
+    }
+    ca: {
+      type: string,
+      default: nox,
+      description: "The CA (ca-<name>) that issues the route's certificate",
+    }
+    upstreamCA: {
+      type: string,
+      default: "",
+      description: "https upstream: PEM its certificate must chain to",
+    }
+    upstreamServerName: {
+      type: string,
+      default: "",
+      description: "https upstream: the name to verify its certificate against",
+    }
+    holdSeconds: {
+      type: integer,
+      default: 10,
+      description: How long requests wait for a restarting upstream,
+    }
+    system: {
+      type: boolean,
+      default: false,
+      description: A system route (nox-ui,
+      an old ingress),
+    }
     edgeNetworks:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
       description: "Edges to give an address on an overlay network first (the upstream is on it): [{network, host}]"
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "Overlay networks' new allow rules (edge → the upstream), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array
@@ -62,7 +103,10 @@ jobs:
   - name: route
     dependsOn:
       - job: certificate
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: set
         task:

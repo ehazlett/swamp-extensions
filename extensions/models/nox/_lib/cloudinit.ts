@@ -74,12 +74,18 @@ exec /usr/local/bin/nox-agent install`;
 export function resolvConfBootcmd(nameservers: string[]): string | null {
   const ns = nameservers.filter((n) => /^[0-9a-fA-F.:]+$/.test(n));
   if (!ns.length) return null;
-  return `[ -s /etc/resolv.conf ] || printf '${ns.map((n) => `nameserver ${n}\\n`).join("")}' > /etc/resolv.conf`;
+  return `[ -s /etc/resolv.conf ] || printf '${
+    ns.map((n) => `nameserver ${n}\\n`).join("")
+  }' > /etc/resolv.conf`;
 }
 
 /** Render `meta-data`. */
 export function renderMetaData(o: CloudInitOptions): string {
-  return JSON.stringify({ "instance-id": o.instanceId, "local-hostname": o.hostname }, null, 2) + "\n";
+  return JSON.stringify(
+    { "instance-id": o.instanceId, "local-hostname": o.hostname },
+    null,
+    2,
+  ) + "\n";
 }
 
 /** Render `user-data` (#cloud-config). */
@@ -91,7 +97,9 @@ export const TRIM_SETUP = [
 ].join(" ");
 
 export function renderUserData(o: CloudInitOptions): string {
-  if (o.userData) return o.userData.endsWith("\n") ? o.userData : o.userData + "\n";
+  if (o.userData) {
+    return o.userData.endsWith("\n") ? o.userData : o.userData + "\n";
+  }
   const doc: Record<string, unknown> = {
     hostname: o.hostname,
     fqdn: o.hostname,
@@ -111,7 +119,9 @@ export function renderUserData(o: CloudInitOptions): string {
       ...(o.runcmd ?? []),
     ],
   };
-  if (o.sshAuthorizedKeys?.length) doc.ssh_authorized_keys = o.sshAuthorizedKeys;
+  if (o.sshAuthorizedKeys?.length) {
+    doc.ssh_authorized_keys = o.sshAuthorizedKeys;
+  }
   if (o.packages?.length) {
     doc.packages = o.packages;
     doc.package_update = true;

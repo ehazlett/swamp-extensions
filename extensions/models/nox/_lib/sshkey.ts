@@ -51,7 +51,9 @@ export function publicBlob(pub: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 export async function fingerprintOf(pub: Uint8Array): Promise<string> {
-  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", publicBlob(pub)));
+  const h = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", publicBlob(pub)),
+  );
   return `SHA256:${b64(h).replace(/=+$/, "")}`;
 }
 
@@ -61,7 +63,12 @@ export async function fingerprintOfLine(line: string): Promise<string | null> {
   if (!blob) return null;
   try {
     const bin = atob(blob);
-    const h = new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(bin, (c) => c.charCodeAt(0))));
+    const h = new Uint8Array(
+      await crypto.subtle.digest(
+        "SHA-256",
+        Uint8Array.from(bin, (c) => c.charCodeAt(0)),
+      ),
+    );
     return `SHA256:${b64(h).replace(/=+$/, "")}`;
   } catch {
     return null;
@@ -69,8 +76,20 @@ export async function fingerprintOfLine(line: string): Promise<string | null> {
 }
 
 /** Encode a raw ed25519 seed + public key as an OpenSSH private key. Exported for tests. */
-export function openSshPrivateKey(seed: Uint8Array, pub: Uint8Array, comment: string, check: number): string {
-  let priv = cat(u32(check), u32(check), str(TYPE), str(pub), str(cat(seed, pub)), str(comment));
+export function openSshPrivateKey(
+  seed: Uint8Array,
+  pub: Uint8Array,
+  comment: string,
+  check: number,
+): string {
+  let priv = cat(
+    u32(check),
+    u32(check),
+    str(TYPE),
+    str(pub),
+    str(cat(seed, pub)),
+    str(comment),
+  );
   const pad = (8 - (priv.length % 8)) % 8;
   priv = cat(priv, Uint8Array.from({ length: pad }, (_, i) => i + 1));
   const body = cat(
@@ -83,17 +102,30 @@ export function openSshPrivateKey(seed: Uint8Array, pub: Uint8Array, comment: st
     str(priv),
   );
   const lines = b64(body).match(/.{1,70}/g) ?? [];
-  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${lines.join("\n")}\n-----END OPENSSH PRIVATE KEY-----\n`;
+  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${
+    lines.join("\n")
+  }\n-----END OPENSSH PRIVATE KEY-----\n`;
 }
 
 /** Make a new ed25519 keypair labelled `comment`. */
 export async function generateSshKeypair(comment: string): Promise<SshKeypair> {
-  if (!/^[\x21-\x7e]{1,128}$/.test(comment)) throw new Error("key comment must be printable ASCII without spaces");
-  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]) as CryptoKeyPair;
-  const pub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
-  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+  if (!/^[\x21-\x7e]{1,128}$/.test(comment)) {
+    throw new Error("key comment must be printable ASCII without spaces");
+  }
+  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ]) as CryptoKeyPair;
+  const pub = new Uint8Array(
+    await crypto.subtle.exportKey("raw", kp.publicKey),
+  );
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", kp.privateKey),
+  );
   // PKCS#8 for ed25519 is a fixed 16-byte header followed by the 32-byte seed.
-  if (pub.length !== 32 || pkcs8.length !== 48) throw new Error("unexpected ed25519 key encoding");
+  if (pub.length !== 32 || pkcs8.length !== 48) {
+    throw new Error("unexpected ed25519 key encoding");
+  }
   const seed = pkcs8.slice(16);
   const check = crypto.getRandomValues(new Uint32Array(1))[0];
   return {

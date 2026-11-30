@@ -93,7 +93,10 @@ jobs:
   - name: move
     dependsOn:
       - job: join
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: export
         description: On the source, record what the target needs to build the same VM
@@ -207,7 +210,10 @@ jobs:
           - step: finish
             condition: { type: succeeded }
           - step: release-volumes
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         target: ${{ inputs.from }}
         task:
           type: behavior

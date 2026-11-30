@@ -26,7 +26,7 @@ jobs:
         forEach:
           item: h
           in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
-        target: '${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}'
+        target: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
         # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
         # the run, and every VM's up/agent state behind it, for minutes.
         queueTimeout: 20
@@ -48,7 +48,7 @@ jobs:
           item: vm
           in: ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm"') }}
         guard: '${{ !(self.vm.attributes.name in data.latest("host-" + (has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host), "host").attributes.?keysDue.orValue([])) }}'
-        target: '${{ has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host }}'
+        target: "${{ has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host }}"
         queueTimeout: 120
         allowFailure: true
         task:
