@@ -66,7 +66,7 @@ jobs:
       - job: keys
         condition: { type: completed }
     steps:
-      - name: ${{ "rz-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
+      - name: ${{ "overlay-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
         description: Refresh the member's link status
         forEach:
           item: m

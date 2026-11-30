@@ -990,7 +990,7 @@ async function applyConfig(
 
 const SetPrefixArgs = z.object({
   bridge: z.string().min(1).describe(
-    "The bridge of the NIC whose network was resized (e.g. rz-apps)",
+    "The bridge of the NIC whose network was resized (e.g. ov-apps; its older name rz-apps names the same bridge)",
   ),
   prefix: z.number().int().min(8).max(30).describe(
     "The network's new prefix length (e.g. 20 for a /20)",
@@ -1012,7 +1012,8 @@ async function setPrefix(
   const { sup } = deps(ctx, h.kind);
   const dir = vmDirOf(ctx);
   const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
-  const nics = spec.nics.filter((n) => n.bridge === args.bridge);
+  // rz-<id> and ov-<id> are one overlay bridge, so a resize works while hosts and VMs are mid-rename.
+  const nics = spec.nics.filter((n) => sameBridge(n.bridge, args.bridge));
   if (!nics.length) {
     throw new Error(`${vmName(ctx)} has no NIC on ${args.bridge}`);
   }
@@ -1043,7 +1044,10 @@ async function setPrefix(
     dataDir: ctx.globalArgs.dataDir,
     nics: spec.nics.map((
       n,
-    ) => (n.bridge === args.bridge ? { ...n, prefix: args.prefix } : n)),
+    ) => (sameBridge(n.bridge, args.bridge)
+      ? { ...n, prefix: args.prefix }
+      : n)
+    ),
   };
   const launchedBefore = await readText(`${dir}/launched.hash`);
   const hashBefore = await readText(`${dir}/config.hash`);
@@ -1090,6 +1094,215 @@ async function setPrefix(
     await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
   }
   return await observe(ctx, h, sup);
+}
+
+const SetBridgeArgs = z.object({
+  from: z.string().min(1).describe(
+    "The bridge the VM's NICs name now (e.g. rz-apps)",
+  ),
+  to: z.string().min(1).describe(
+    "The bridge they move to, already a bridge on this host (e.g. ov-apps: the same link, renamed)",
+  ),
+});
+
+/** A running VM whose NICs moved bridge while their taps weren't on the new one yet (see setBridge). */
+const BRIDGE_PENDING = "bridge-pending.json";
+const BridgePendingSchema = z.object({
+  /** launched.hash and config.hash just after the move: the VM ran the old config, nothing else changed. */
+  launched: z.string(),
+  config: z.string(),
+  to: z.string(),
+});
+
+/** The bridge a link is enslaved to, from `ip -o link show dev <link>`. Exported for tests. */
+export function linkMaster(out: string): string | null {
+  return /\bmaster (\S+)/.exec(out)?.[1] ?? null;
+}
+
+/**
+ * Whether a VM whose NICs moved to `to` may count as running its new config
+ * (launched.hash takes the new config.hash): it runs, it ran the config from
+ * before the move (a VM already waiting for a restart keeps waiting), and
+ * every moved NIC's tap sits on `to` (the link was renamed under it). A tap
+ * still on the old bridge is real drift: the VM needs its restart. Exported
+ * for tests.
+ */
+export function bridgeCarries(o: {
+  running: boolean;
+  launchedBefore: string | null;
+  hashBefore: string | null;
+  masters: (string | null)[];
+  to: string;
+}): boolean {
+  return o.running && o.launchedBefore !== null &&
+    o.launchedBefore === o.hashBefore && o.masters.length > 0 &&
+    o.masters.every((m) => m === o.to);
+}
+
+/**
+ * A bridge was renamed under the VM (rz-<id> to ov-<id>): its NICs naming
+ * `from` name `to` in its spec, seed and config. A running VM's taps already
+ * sit on the renamed link, so it keeps running and doesn't show "restart
+ * required". Run before the rename, or with `to` a different bridge, the VM
+ * does show it; once its taps are on `to`, running setBridge again (now a
+ * no-op) clears it.
+ */
+async function setBridge(
+  ctx: Ctx,
+  args: z.infer<typeof SetBridgeArgs>,
+): Promise<VmData> {
+  await requireHypervisorHost();
+  const h = await requireHandle(ctx);
+  const { runner, sup } = deps(ctx, h.kind);
+  const dir = vmDirOf(ctx);
+  const name = vmName(ctx);
+  const spec = GlobalArgsSchema.parse(await loadSpec(ctx));
+  const running = (await sup.status(h)).state === "running";
+  // The taps of the NICs at these indexes in the spec (tap names follow the full list's index).
+  const masters = (idx: number[]) =>
+    Promise.all(idx.map(async (i) => {
+      const tap = await tapName(name, i);
+      const r = await runner.run("ip", ["-o", "link", "show", "dev", tap], {
+        allowFailure: true,
+      });
+      return { tap, master: r.code === 0 ? linkMaster(r.stdout) : null };
+    }));
+  const indexesOn = (bridge: string) =>
+    spec.nics.flatMap((n, i) => (n.bridge === bridge ? [i] : []));
+  const moved = args.from === args.to ? [] : indexesOn(args.from);
+  if (!moved.length) {
+    await settleBridgePending(ctx, dir, running, masters, indexesOn);
+    ctx.logger.info("{name}: no NIC on {from}; nothing to move", {
+      name,
+      from: args.from,
+    });
+    return await observe(ctx, h, sup);
+  }
+  const isBridge = await runner.run(
+    "test",
+    ["-d", `/sys/class/net/${args.to}/bridge`],
+    { allowFailure: true },
+  );
+  if (isBridge.code !== 0) {
+    throw new Error(
+      `${args.to} is not a bridge on this host; rename or create it first, then run this again`,
+    );
+  }
+  const next: GlobalArgs = {
+    ...spec,
+    worker: spec.worker ?? ctx.globalArgs.worker,
+    dataDir: ctx.globalArgs.dataDir,
+    nics: spec.nics.map((n) =>
+      n.bridge === args.from ? { ...n, bridge: args.to } : n
+    ),
+  };
+  const launchedBefore = await readText(`${dir}/launched.hash`);
+  const hashBefore = await readText(`${dir}/config.hash`);
+  const { data } = await applyConfig(
+    { ...ctx, globalArgs: next },
+    false,
+    running,
+  );
+  await Deno.remove(`${dir}/${BRIDGE_PENDING}`).catch(() => {});
+  if (!running) {
+    ctx.logger.info("{name}: {from} -> {to} from its next start", {
+      name,
+      from: args.from,
+      to: args.to,
+    });
+    return data;
+  }
+  const hash = await readText(`${dir}/config.hash`);
+  const taps = await masters(moved);
+  if (
+    hash &&
+    bridgeCarries({
+      running,
+      launchedBefore,
+      hashBefore,
+      masters: taps.map((t) => t.master),
+      to: args.to,
+    })
+  ) {
+    await Deno.writeTextFile(`${dir}/launched.hash`, hash + "\n");
+    ctx.logger.info(
+      "{name}: {from} -> {to}; its taps are on {to}, no restart",
+      {
+        name,
+        from: args.from,
+        to: args.to,
+      },
+    );
+    return await observe(ctx, h, sup);
+  }
+  if (hash && launchedBefore !== null && launchedBefore === hashBefore) {
+    // Ran the old config, but its taps aren't on `to`: remember the move, so setBridge again clears
+    // "restart required" once they are (the rename done after this).
+    await Deno.writeTextFile(
+      `${dir}/${BRIDGE_PENDING}`,
+      JSON.stringify({ launched: launchedBefore, config: hash, to: args.to }) +
+        "\n",
+    );
+    ctx.logger.warning(
+      "{name}: {from} -> {to} in its config, but its taps are on {on}; restart it, or rename {from} to {to} and run setBridge again",
+      {
+        name,
+        from: args.from,
+        to: args.to,
+        on: taps.map((t) => `${t.tap}: ${t.master ?? "no bridge"}`).join(", "),
+      },
+    );
+  }
+  return await observe(ctx, h, sup);
+}
+
+/**
+ * setBridge with nothing to move: a move recorded while the VM's taps weren't
+ * on the new bridge counts as applied once they are and nothing else changed
+ * (launched.hash and config.hash as the move left them). A stale record goes.
+ */
+async function settleBridgePending(
+  ctx: Ctx,
+  dir: string,
+  running: boolean,
+  masters: (idx: number[]) => Promise<{ tap: string; master: string | null }[]>,
+  indexesOn: (bridge: string) => number[],
+): Promise<void> {
+  const path = `${dir}/${BRIDGE_PENDING}`;
+  const text = await readText(path);
+  if (text === null) return;
+  const p = BridgePendingSchema.safeParse(
+    (() => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        return null;
+      }
+    })(),
+  );
+  const launched = await readText(`${dir}/launched.hash`);
+  const config = await readText(`${dir}/config.hash`);
+  if (!p.success || launched !== p.data.launched || config !== p.data.config) {
+    await Deno.remove(path).catch(() => {});
+    return;
+  }
+  if (!running) return;
+  const taps = await masters(indexesOn(p.data.to));
+  if (
+    !bridgeCarries({
+      running,
+      launchedBefore: launched,
+      hashBefore: launched,
+      masters: taps.map((t) => t.master),
+      to: p.data.to,
+    })
+  ) return;
+  await Deno.writeTextFile(`${dir}/launched.hash`, config + "\n");
+  await Deno.remove(path).catch(() => {});
+  ctx.logger.info("{name}: its taps are on {to} now; no restart required", {
+    name: vmName(ctx),
+    to: p.data.to,
+  });
 }
 
 const ResizeArgs = z.object({
@@ -1402,16 +1615,33 @@ const MigrateOutArgs = z.object({
   ),
 });
 
-/** The VM's overlay NIC (bridge rz-<net>) and address, if it has one. */
-function rhizomeNic(
+/**
+ * An overlay bridge's id: `rz-<id>` or `ov-<id>`, the id a short name or
+ * `x-<hash>` for a long or dashed one; null for any other link. Exported for tests.
+ */
+export function overlayId(bridge: string): string | null {
+  return /^(?:rz|ov)-(x-[0-9a-z]{7}|[a-z][a-z0-9]{0,10})$/.exec(bridge)?.[1] ??
+    null;
+}
+
+/** Whether two names are one bridge: equal, or `rz-<id>` and `ov-<id>` (an overlay link mid-rename). Exported for tests. */
+export function sameBridge(a: string, b: string): boolean {
+  if (a === b) return true;
+  const id = overlayId(a);
+  return id !== null && id === overlayId(b);
+}
+
+/** The VM's overlay NIC (bridge rz-<net> or ov-<net>), its WireGuard link (rzw-/ovw-, the same family) and address, if it has one. Exported for tests. */
+export function rhizomeNic(
   nics: { bridge: string; ip?: string | null }[],
 ): { bridge: string; wg: string; ip: string } | null {
-  // overlay bridges: rz-<name>, or rz-x-<hash> for a long or dashed name.
-  const n = nics.find((x) =>
-    /^rz-(x-[0-9a-z]{7}|[a-z][a-z0-9]{0,10})$/.test(x.bridge) && x.ip
-  );
+  const n = nics.find((x) => overlayId(x.bridge) !== null && x.ip);
   return n
-    ? { bridge: n.bridge, wg: n.bridge.replace(/^rz-/, "rzw-"), ip: n.ip! }
+    ? {
+      bridge: n.bridge,
+      wg: n.bridge.replace(/^(rz|ov)-/, "$1w-"),
+      ip: n.ip!,
+    }
     : null;
 }
 
@@ -2798,7 +3028,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.11.30.1",
+  version: "2026.11.30.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -2978,6 +3208,12 @@ export const behavior = {
         "migrateIn takes the target's NICs as targetNics (was nics), so a definition's own nics no longer reach it; definition arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.11.30.2",
+      description:
+        "Overlay bridges may be named ov-<id> (WireGuard ovw-<id>) as well as rz-<id>; setPrefix treats the two names as one bridge; adds setBridge (a NIC's bridge was renamed: no restart); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -3123,6 +3359,13 @@ export const behavior = {
       arguments: SetPrefixArgs,
       execute: async (args: z.infer<typeof SetPrefixArgs>, ctx: Ctx) =>
         await write(ctx, await setPrefix(ctx, args)),
+    },
+    setBridge: {
+      description:
+        "A bridge the VM's NICs use was renamed (rz-<id> to ov-<id>): its NICs on `from` name `to` in its spec, seed and config. Refused unless `to` is a bridge on this host; a no-op when no NIC names `from`. A running VM whose taps sit on `to` needs no restart.",
+      arguments: SetBridgeArgs,
+      execute: async (args: z.infer<typeof SetBridgeArgs>, ctx: Ctx) =>
+        await write(ctx, await setBridge(ctx, args)),
     },
     start: {
       description: "Start the VM and wait for the VMM to report Running",

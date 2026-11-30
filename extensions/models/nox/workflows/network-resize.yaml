@@ -21,7 +21,7 @@ inputs:
     }
     bridge: {
       type: string,
-      description: "The network's bridge on hosts (rz-<name>, or rz-x-<hash>)",
+      description: "The network's bridge on hosts (ov-<name>, or ov-x-<hash>; a VM whose NIC still names rz-<name> is matched too)",
     }
     vms:
       type: array

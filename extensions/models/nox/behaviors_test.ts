@@ -12,12 +12,21 @@ import {
 } from "./network.ts";
 import {
   behavior as ch,
+  bridgeCarries,
   buildPlan,
   deriveState,
   incomingSpec,
+  linkMaster,
+  overlayId,
   renamedSpec,
   resizedSpec,
+  rhizomeNic,
+  sameBridge,
 } from "./cloud-hypervisor.ts";
+import { kvmPresent } from "./_lib/paths.ts";
+import { tapName } from "./_lib/ipam.ts";
+import type { Runner } from "./_lib/exec.ts";
+import type { Supervisor } from "./_lib/supervisor/types.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import { checkVms, healthIssues, inUse, isDrift } from "./host.ts";
 import {
@@ -1566,4 +1575,367 @@ Deno.test("migrate methods' arguments share no names with the global arguments (
       `${m} shares ${shared.join(", ")} with the global arguments`,
     );
   }
+});
+
+// ---- overlay bridges: rz-<id> and ov-<id>, setPrefix across them, setBridge
+
+Deno.test("vm: overlay NICs on rz- and ov- bridges, hashed or not; other bridges aren't", () => {
+  const nic = (
+    bridge: string,
+  ) => [{ bridge: "nox0", ip: "10.210.0.2" }, { bridge, ip: "10.250.0.5" }];
+  assertEquals(rhizomeNic(nic("rz-apps")), {
+    bridge: "rz-apps",
+    wg: "rzw-apps",
+    ip: "10.250.0.5",
+  });
+  assertEquals(rhizomeNic(nic("ov-apps")), {
+    bridge: "ov-apps",
+    wg: "ovw-apps",
+    ip: "10.250.0.5",
+  });
+  assertEquals(rhizomeNic(nic("rz-x-0a1b2c3")), {
+    bridge: "rz-x-0a1b2c3",
+    wg: "rzw-x-0a1b2c3",
+    ip: "10.250.0.5",
+  });
+  assertEquals(rhizomeNic(nic("ov-x-0a1b2c3")), {
+    bridge: "ov-x-0a1b2c3",
+    wg: "ovw-x-0a1b2c3",
+    ip: "10.250.0.5",
+  });
+  for (
+    const b of [
+      "nox0",
+      "rzw-apps",
+      "ovw-apps",
+      "ov-Apps",
+      "ov-",
+      "xx-apps",
+      "ov-x-0A1b2c3",
+      "ov-abcdefghijkl",
+    ]
+  ) {
+    assertEquals(rhizomeNic(nic(b)), null, b);
+  }
+  assertEquals(
+    rhizomeNic([{ bridge: "ov-apps", ip: null }]),
+    null,
+    "no address, no overlay NIC",
+  );
+  assertEquals(overlayId("ov-x-0a1b2c3"), "x-0a1b2c3");
+  assertEquals(overlayId("nox0"), null);
+  assert(sameBridge("rz-apps", "ov-apps"));
+  assert(sameBridge("ov-x-0a1b2c3", "rz-x-0a1b2c3"));
+  assert(sameBridge("nox0", "nox0"));
+  assert(!sameBridge("rz-apps", "ov-lab"));
+  assert(!sameBridge("rzw-apps", "ovw-apps"), "WireGuard links aren't bridges");
+  assert(!sameBridge("rz-apps", "rzw-apps"));
+});
+
+Deno.test("vm: a moved NIC counts as running its config only when every tap is on the new bridge", () => {
+  const base = {
+    running: true,
+    launchedBefore: "h1",
+    hashBefore: "h1",
+    masters: ["ov-apps", "ov-apps"],
+    to: "ov-apps",
+  };
+  assert(bridgeCarries(base));
+  assert(
+    !bridgeCarries({ ...base, masters: ["ov-apps", "rz-apps"] }),
+    "one tap still on the old bridge",
+  );
+  assert(
+    !bridgeCarries({ ...base, masters: ["ov-apps", null] }),
+    "a tap on no bridge",
+  );
+  assert(!bridgeCarries({ ...base, masters: [] }));
+  assert(
+    !bridgeCarries({ ...base, launchedBefore: "h0" }),
+    "already waiting for a restart",
+  );
+  assert(!bridgeCarries({ ...base, launchedBefore: null }));
+  assert(!bridgeCarries({ ...base, running: false }));
+  assertEquals(
+    linkMaster(
+      "9: noxt1234abcd1: <BROADCAST,MULTICAST,UP> mtu 1420 qdisc fq master ov-apps state UP mode DEFAULT",
+    ),
+    "ov-apps",
+  );
+  assertEquals(
+    linkMaster("9: noxt1234abcd1: <BROADCAST> mtu 1500 state DOWN"),
+    null,
+  );
+});
+
+const kvm = Deno.build.os === "linux" && await kvmPresent();
+
+/**
+ * A VM on this host, faked below the behavior: its files in a temp dataDir, a runner that answers
+ * for links (`bridges`, and each tap's master in `taps`), and a supervisor whose VM runs or not.
+ * The overlay NIC is the second, so tap names must follow the full NIC list.
+ */
+async function fakeVm(o: { running: boolean; overlay?: string }) {
+  const dir = await Deno.makeTempDir({ prefix: "nox-vm-" });
+  for (const f of ["root.raw", "fw", "ch"]) {
+    await Deno.writeTextFile(`${dir}/${f}`, "");
+  }
+  const name = "web01";
+  const bridges = new Set(["nox0", "rz-apps"]);
+  const taps = new Map<string, string>();
+  const calls: string[][] = [];
+  const runner: Runner = {
+    run: (cmd, args) => {
+      calls.push([cmd, ...args]);
+      const ok = (stdout = "") =>
+        Promise.resolve({ code: 0, stdout, stderr: "" });
+      const no = () => Promise.resolve({ code: 1, stdout: "", stderr: "" });
+      if (cmd === "genisoimage") {
+        return Deno.writeTextFile(args[args.indexOf("-output") + 1], "iso")
+          .then(() => ok());
+      }
+      if (cmd === "test" && args[0] === "-d") {
+        const m = /^\/sys\/class\/net\/(.+)\/bridge$/.exec(args[1]);
+        return m && bridges.has(m[1]) ? ok() : no();
+      }
+      if (cmd === "ip" && args[0] === "-o") {
+        const tap = args[args.length - 1];
+        const m = taps.get(tap);
+        return m === undefined
+          ? no()
+          : ok(`9: ${tap}: <BROADCAST,UP> mtu 1420 master ${m} state UP`);
+      }
+      return ok();
+    },
+  };
+  const state = { running: o.running };
+  const handle = { kind: "systemd" as const, ref: `nox-vm@${name}` };
+  const sup = {
+    kind: "systemd",
+    install: () => Promise.resolve(),
+    prepare: () => Promise.resolve(handle),
+    start: () => Promise.resolve(),
+    stop: () => Promise.resolve(),
+    kill: () => Promise.resolve(),
+    status: () =>
+      Promise.resolve({
+        state: state.running ? "running" : "stopped",
+        autostart: true,
+      }),
+    logs: () => Promise.resolve(""),
+    setAutostart: () => Promise.resolve(),
+    remove: () => Promise.resolve(),
+    list: () => Promise.resolve([name]),
+  } as unknown as Supervisor;
+  const globalArgs = {
+    worker: "host-a",
+    vcpus: 2,
+    memoryMb: 1024,
+    disks: [{ path: `${dir}/root.raw`, readonly: false }],
+    nics: [
+      {
+        bridge: "nox0",
+        mac: "02:aa:bb:cc:dd:01",
+        ip: "10.210.0.2",
+        prefix: 24,
+        gateway: "10.210.0.1",
+      },
+      {
+        bridge: o.overlay ?? "rz-apps",
+        mac: "02:aa:bb:cc:dd:02",
+        ip: "10.250.0.5",
+        prefix: 16,
+        gateway: "10.250.0.1",
+        isolated: true,
+        mtu: 1420,
+      },
+    ],
+    cloudInit: { sshAuthorizedKeys: [], packages: [], runcmd: [] },
+    autostart: true,
+    nested: false,
+    stopTimeoutSeconds: 60,
+    supervisor: "systemd",
+    firmware: `${dir}/fw`,
+    chBinary: `${dir}/ch`,
+    dataDir: dir,
+  };
+  const f = fakeCtx(name, globalArgs);
+  f.store.set("vm", { spec: "vm", data: { supervisor: handle } });
+  const ctx = {
+    ...f.ctx,
+    createFileWriter: () => ({
+      writeText: () => Promise.resolve({ name: "f" }),
+    }),
+    _runner: runner,
+    _supervisor: sup,
+    _ch: { info: () => Promise.resolve({ state: "Running" }) },
+  };
+  const m = ch.methods as unknown as Record<
+    string,
+    { execute: (a: unknown, c: unknown) => Promise<unknown> }
+  >;
+  await m.update.execute({}, ctx);
+  const vmDir = `${dir}/vms/${name}`;
+  const read = async (f: string) =>
+    (await Deno.readTextFile(`${vmDir}/${f}`)).trim();
+  // The VM runs the config just applied, its overlay tap on the overlay bridge.
+  await Deno.writeTextFile(
+    `${vmDir}/launched.hash`,
+    (await read("config.hash")) + "\n",
+  );
+  const overlayTap = await tapName(name, 1);
+  taps.set(await tapName(name, 0), "nox0");
+  taps.set(overlayTap, globalArgs.nics[1].bridge);
+  const vm = () =>
+    f.store.get("vm")!.data as {
+      restartRequired: boolean;
+      configHash: string;
+      launchedConfigHash: string | null;
+    };
+  const spec = async () =>
+    JSON.parse(await read("spec.json")) as {
+      nics: { bridge: string; prefix?: number }[];
+    };
+  return {
+    dir,
+    vmDir,
+    bridges,
+    taps,
+    calls,
+    state,
+    overlayTap,
+    read,
+    vm,
+    spec,
+    run: (method: string, args: unknown) => m[method].execute(args, ctx),
+    [Symbol.asyncDispose]: () => Deno.remove(dir, { recursive: true }),
+  };
+}
+
+Deno.test({
+  name:
+    "vm setBridge: the link renamed under a running VM, it moves with no restart required",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: true });
+    const before = await v.read("config.hash");
+    // The rename: rz-apps is ov-apps now, and the tap sits on it.
+    v.bridges.delete("rz-apps");
+    v.bridges.add("ov-apps");
+    v.taps.set(v.overlayTap, "ov-apps");
+    await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+    assertEquals((await v.spec()).nics.map((n) => n.bridge), [
+      "nox0",
+      "ov-apps",
+    ]);
+    const cfg = JSON.parse(await v.read("vm-config.json")) as {
+      nics: { bridge: string }[];
+    };
+    assertEquals(cfg.nics.map((n) => n.bridge), ["nox0", "ov-apps"]);
+    const after = await v.read("config.hash");
+    assert(after !== before, "the bridge is in the config hash");
+    assertEquals(await v.read("launched.hash"), after);
+    assertEquals((await v.vm()).restartRequired, false);
+  },
+});
+
+Deno.test({
+  name:
+    "vm setBridge: a tap still on the old bridge shows restart required, cleared by setBridge again once it's renamed",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: true });
+    const launched = await v.read("launched.hash");
+    v.bridges.add("ov-apps"); // both links exist: setBridge before the rename
+    await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+    assertEquals((await v.spec()).nics[1].bridge, "ov-apps");
+    assertEquals(await v.read("launched.hash"), launched);
+    assertEquals((await v.vm()).restartRequired, true);
+    // Nothing on rz-apps now, and the tap still isn't on ov-apps: still required.
+    await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+    assertEquals((await v.vm()).restartRequired, true);
+    // The rename happens; setBridge again (a no-op move) sees the tap on ov-apps.
+    v.taps.set(v.overlayTap, "ov-apps");
+    await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+    assertEquals((await v.vm()).restartRequired, false);
+    assertEquals(await v.read("launched.hash"), await v.read("config.hash"));
+  },
+});
+
+Deno.test({
+  name: "vm setBridge: a VM already waiting for a restart keeps waiting",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: true });
+    await Deno.writeTextFile(`${v.vmDir}/launched.hash`, "an-older-config\n");
+    v.bridges.add("ov-apps");
+    v.taps.set(v.overlayTap, "ov-apps");
+    await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+    assertEquals(await v.read("launched.hash"), "an-older-config");
+    assertEquals((await v.vm()).restartRequired, true);
+  },
+});
+
+Deno.test({
+  name:
+    "vm setBridge: a stopped VM moves from its next start, its taps unasked",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    const launched = await v.read("launched.hash");
+    v.bridges.add("ov-apps");
+    v.calls.length = 0;
+    await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
+    assertEquals((await v.spec()).nics[1].bridge, "ov-apps");
+    assertEquals(await v.read("launched.hash"), launched);
+    assertEquals(v.calls.filter((c) => c[0] === "ip").length, 0);
+  },
+});
+
+Deno.test({
+  name:
+    "vm setBridge: refused when `to` isn't a bridge here; a no-op when no NIC names `from`",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: true });
+    const hash = await v.read("config.hash");
+    v.bridges.add("ovw-apps-not-a-bridge");
+    await assertRejects(
+      () => v.run("setBridge", { from: "rz-apps", to: "ov-apps" }),
+      Error,
+      "ov-apps is not a bridge on this host",
+    );
+    assertEquals((await v.spec()).nics[1].bridge, "rz-apps", "nothing written");
+    assertEquals(await v.read("config.hash"), hash);
+    await v.run("setBridge", { from: "rz-lab", to: "ov-lab" });
+    assertEquals(await v.read("config.hash"), hash);
+    assertEquals((await v.spec()).nics.map((n) => n.bridge), [
+      "nox0",
+      "rz-apps",
+    ]);
+    assertEquals((await v.vm()).restartRequired, false);
+  },
+});
+
+Deno.test({
+  name: "vm setPrefix: rz-<id> and ov-<id> name the same bridge",
+  ignore: !kvm,
+  fn: async () => {
+    for (const [nic, arg] of [["rz-apps", "ov-apps"], ["ov-apps", "rz-apps"]]) {
+      await using v = await fakeVm({ running: false, overlay: nic });
+      await v.run("setPrefix", { bridge: arg, prefix: 20 });
+      const nics = (await v.spec()).nics;
+      assertEquals(
+        nics[1],
+        { ...nics[1], bridge: nic, prefix: 20 },
+        `${arg} finds the NIC on ${nic}`,
+      );
+      assertEquals(nics[0].prefix, 24, "the other NIC keeps its prefix");
+      await assertRejects(
+        () => v.run("setPrefix", { bridge: "ov-lab", prefix: 20 }),
+        Error,
+        "has no NIC on ov-lab",
+      );
+    }
+  },
 });

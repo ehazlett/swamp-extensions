@@ -4,7 +4,7 @@
     "test": "deno test --allow-run=sh,cat,lscpu,/usr/bin/sw_vers,/usr/sbin/sysctl,/usr/sbin/scutil --allow-sys=hostname,osRelease,systemMemoryInfo --allow-read --allow-write extensions/models/_lib extensions/models/probe extensions/models/alert extensions/models/notify extensions/models/node",
     "verify": "deno fmt --check extensions/ && deno lint extensions/ && deno task check && deno task test",
     "check:nox": "deno check extensions/models/nox/",
-    "test:nox": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net extensions/models/nox/",
+    "test:nox": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net --allow-sys=hostname extensions/models/nox/",
     "check:overlay": "deno check extensions/models/network/overlay/",
     "test:overlay": "deno test --allow-read --allow-write --allow-env --allow-run --allow-sys=hostname extensions/models/network/overlay/",
     "check:all": "deno task check && deno task check:nox && deno task check:overlay && deno task check:tart",
