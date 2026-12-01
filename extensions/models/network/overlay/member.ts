@@ -750,15 +750,26 @@ async function bringUp(
   await writeBoot();
   if (await sd.writeUnit(unit, renderUnit(net, dir))) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
+  // The old names' firewall is only for a host still on them (it stayed).
+  const dropOldFw = () => Deno.remove(oldNamesFw(live.fwFile)).catch(() => {});
   let up: Awaited<ReturnType<typeof netUpMoving>>;
   try {
     up = await netUpMoving(runner, live, old);
   } catch (e) {
-    await writeBoot().catch(() => {});
+    // A move can stand though the apply after it failed: boot on what's here.
+    if (!(await writeBoot().catch(() => true))) await dropOldFw();
     throw e;
   }
-  const pending = await writeBoot();
   const { changed, roamed, moved, leftover, links, stayed } = up;
+  // The network is up: a boot.sh that can't be rewritten now is a warning, not
+  // a failed apply (the next apply writes it). Still pending: the host stayed.
+  const pending = await writeBoot().catch((e) => {
+    ctx.logger.warning(
+      "{net} on {host}: boot.sh not rewritten for the links it has now: {why}",
+      { net, host, why: (e as Error).message },
+    );
+    return stayed !== undefined;
+  });
   if (stayed) {
     ctx.logger.warning(
       "{net} on {host}: stays on its old link names: {why}",
@@ -798,8 +809,7 @@ async function bringUp(
   for (const f of SCRIPT_FILES) {
     await Deno.remove(`${dir}/${f}`).catch(() => {});
   }
-  // The old names' firewall is only for a host still on them (it stayed).
-  if (!pending) await Deno.remove(oldNamesFw(live.fwFile)).catch(() => {});
+  if (!pending) await dropOldFw();
   return links;
 }
 

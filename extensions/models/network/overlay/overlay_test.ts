@@ -1703,6 +1703,47 @@ Deno.test("member apply whose links moved but whose apply then failed leaves boo
     const boot = await Deno.readTextFile(`${dir}/boot.sh`);
     assert(boot.includes("dev ov-lab") && !boot.includes("old-names"), boot);
     assert(boot.trimEnd().endsWith("altname rz-lab || true"), boot);
+    assert(
+      !(await exists(`${dir}/fw.old-names.nft`)),
+      "the old names' firewall goes with the move",
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member apply whose network came up isn't failed by a boot.sh it can't rewrite after: it warns", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
+    const { ctx, store, logs } = memberCtx(root, h, {
+      cfg: { ...LAB, dns: true },
+      leases: LEASES,
+      others: [OTHER],
+    });
+    store.set("member", rec);
+    await run("apply", ctx);
+    assert(h.links.has("ov-lab"));
+    // On the next apply, the third look for the old WireGuard link (boot.sh's
+    // before the apply, the apply's own, boot.sh's after it) fails.
+    const run0 = h.run.bind(h);
+    let n = 0;
+    h.run = (cmd, args, opts) =>
+      cmd === "ip" && args.join(" ") === "-j -d link show dev rzw-lab" &&
+        ++n === 3
+        ? Promise.resolve({ code: 1, stdout: "", stderr: "ip: boom" })
+        : run0(cmd, args, opts);
+    logs.length = 0;
+    await run("apply", ctx);
+    assertEquals(n >= 3, true, `looked ${n} times`);
+    assert(
+      logs.some((l) =>
+        l.includes("boot.sh not rewritten") && l.includes("boom")
+      ),
+      logs.join("\n"),
+    );
+    const m = store.get("member") as { up: boolean };
+    assert(m.up, "the record is written");
   } finally {
     await Deno.remove(root, { recursive: true });
   }
