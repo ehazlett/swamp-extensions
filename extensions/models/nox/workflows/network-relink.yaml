@@ -6,7 +6,11 @@ description: >-
   host applies, one at a time (each renames its links in place, its VMs stay
   attached and keep the old names as altnames), the network's leases name the
   new bridge, then each VM on the network names it in its spec (setBridge, no
-  restart). Idempotent: run it again once skipped or failed hosts are back.
+  restart). Every member is tried even when one fails, but any failed member
+  fails the run and leaves the leases and VM specs as they were (a VM must not
+  name a bridge its host may not have); likewise any VM whose spec can't be
+  changed fails the run. Idempotent: run it again once skipped or failed hosts
+  are back.
 tags:
   domain: overlay
 inputs:
@@ -24,6 +28,9 @@ jobs:
   - name: members
     description: Every member applies, one at a time, so only one host's VMs see the brief gap at once
     concurrency: 1
+    # No allowFailure: the rest of the members still apply after one fails, but
+    # the job fails, so leases and vms (which need it to succeed) are skipped and
+    # the run reports failed.
     steps:
       - name: apply-${{ self.m.attributes.worker }}
         forEach:
@@ -32,7 +39,6 @@ jobs:
         concurrency: 1
         target: ${{ self.m.attributes.worker }}
         queueTimeout: 120
-        allowFailure: true
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
@@ -69,7 +75,8 @@ jobs:
       names come from the lease's bridge's id (the network's name, or x-<hash>
       for a long or dashed one): rz-<id> to ov-<id>. Leases of skipped hosts,
       and leases with no VM, are left out.
-    # One VM at a time; a failure (e.g. a host that didn't move) doesn't stop the rest.
+    # One VM at a time; a failure doesn't stop the rest, but it fails the run
+    # (no allowFailure).
     concurrency: 1
     dependsOn:
       - job: leases
@@ -82,7 +89,6 @@ jobs:
         concurrency: 1
         target: ${{ self.l.attributes.host }}
         queueTimeout: 120
-        allowFailure: true
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
