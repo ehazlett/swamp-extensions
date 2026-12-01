@@ -1712,7 +1712,7 @@ Deno.test("member apply whose links moved but whose apply then failed leaves boo
   }
 });
 
-Deno.test("member apply whose network came up isn't failed by a boot.sh it can't rewrite after: it warns", async () => {
+Deno.test("member apply whose links moved but whose boot.sh can't be rewritten after: it warns, and the old names' firewall boot.sh loads stays", async () => {
   const root = await Deno.makeTempDir();
   try {
     const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
@@ -1722,28 +1722,43 @@ Deno.test("member apply whose network came up isn't failed by a boot.sh it can't
       others: [OTHER],
     });
     store.set("member", rec);
-    await run("apply", ctx);
-    assert(h.links.has("ov-lab"));
-    // On the next apply, the third look for the old WireGuard link (boot.sh's
-    // before the apply, the apply's own, boot.sh's after it) fails.
+    const dir = `${root}/var/lib/overlay/lab`;
+    // Mid-move (boot.sh already on the old names), boot.sh stops being writable.
     const run0 = h.run.bind(h);
-    let n = 0;
-    h.run = (cmd, args, opts) =>
-      cmd === "ip" && args.join(" ") === "-j -d link show dev rzw-lab" &&
-        ++n === 3
-        ? Promise.resolve({ code: 1, stdout: "", stderr: "ip: boom" })
-        : run0(cmd, args, opts);
-    logs.length = 0;
+    h.run = async (cmd, args, opts) => {
+      if (
+        cmd === "ip" && args.join(" ") === "link set dev rz-lab name ov-lab"
+      ) {
+        assert(
+          (await Deno.readTextFile(`${dir}/boot.sh`)).includes("rz-lab"),
+        );
+        await Deno.remove(`${dir}/boot.sh`);
+        await Deno.mkdir(`${dir}/boot.sh`);
+      }
+      return run0(cmd, args, opts);
+    };
     await run("apply", ctx);
-    assertEquals(n >= 3, true, `looked ${n} times`);
+    assert(h.links.has("ov-lab") && !h.links.has("rz-lab"), "moved");
     assert(
-      logs.some((l) =>
-        l.includes("boot.sh not rewritten") && l.includes("boom")
-      ),
+      logs.some((l) => l.includes("boot.sh not rewritten")),
       logs.join("\n"),
     );
-    const m = store.get("member") as { up: boolean };
-    assert(m.up, "the record is written");
+    assert(
+      (store.get("member") as { up: boolean }).up,
+      "the record is written",
+    );
+    assert(
+      await exists(`${dir}/fw.old-names.nft`),
+      "boot.sh wasn't rewritten, so the firewall it may load stays",
+    );
+    // Once boot.sh can be written, the next apply puts it on the new names and the firewall goes.
+    h.run = run0;
+    await Deno.remove(`${dir}/boot.sh`);
+    logs.length = 0;
+    await run("apply", ctx);
+    const boot = await Deno.readTextFile(`${dir}/boot.sh`);
+    assert(boot.includes("dev ov-lab") && !boot.includes("old-names"), boot);
+    assert(!(await exists(`${dir}/fw.old-names.nft`)));
   } finally {
     await Deno.remove(root, { recursive: true });
   }

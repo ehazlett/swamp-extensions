@@ -16,7 +16,9 @@ description: >-
   specs (setBridge is refused there, which fails the run), and create-vm and
   migrating a VM on ov-<id> there stop early. Upgrade its kernel and run this
   again. A pre-5.5 host that rebooted under overlay 2026.12.01.1 came up on
-  ov-<id> without the old names: this moves its VMs onto ov-<id>.
+  ov-<id> without the old names: this moves its VMs onto ov-<id>. So does a
+  pre-5.5 host that joined after the rename (on ov-<id>, no rz-<id> altname): a
+  VM still naming rz-<id> can't migrate there until this has run.
 tags:
   domain: overlay
 inputs:

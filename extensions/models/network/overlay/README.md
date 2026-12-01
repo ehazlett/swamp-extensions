@@ -134,11 +134,13 @@ its old names: it is brought in line on them (its firewall in
 a warning, and it tries again on its next apply. Whatever names the old links
 (its VMs) keeps working there, but a lease's `ov-<id>` bridge doesn't exist on
 it: give it a kernel that takes altnames (Linux 5.5+) before putting a new VM
-there or moving one named `ov-<id>` there. Once every member's record shows
-`ifaces.bridge` as `ov-<id>` (`apply` and `sync` record what the host has), the
-network's `relink` moves every lease that still names the old bridge to
-`ov-<id>`. New leases, and leases `allocate` returns again, name `ov-<id>`
-already.
+there or moving one named `ov-<id>` there. A pre-5.5 host that joins after the
+rename is on `ov-<id>` without the `rz-<id>` altname, so a VM still naming
+`rz-<id>` can't move there until its spec names `ov-<id>`. Once every member's
+record shows `ifaces.bridge` as `ov-<id>` (`apply` and `sync` record what the
+host has), the network's `relink` moves every lease that still names the old
+bridge to `ov-<id>`. New leases, and leases `allocate` returns again, name
+`ov-<id>` already.
 
 Members must reach each other on the network's UDP port, and it must be free on
 every member: each network needs its own, and none may be one something else

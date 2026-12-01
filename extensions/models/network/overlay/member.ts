@@ -60,6 +60,7 @@ import {
   handshakeAge,
   isFresh,
   linkName,
+  type Move,
   netCheck,
   netDown,
   type NetSpec,
@@ -736,8 +737,8 @@ async function bringUp(
   // moved, or it stayed), the old ones with the firewall for them; else the
   // new ones, with the old as altnames. Written before the move, so a failed
   // apply still leaves the newest spec, and again after it, whatever happened.
-  const writeBoot = async (): Promise<boolean> => {
-    const { moves } = await pendingMoves(runner, live, old);
+  // Returns whether it names the old links (so their firewall must stay).
+  const writeBoot = async (moves: Move[]): Promise<boolean> => {
     await writeIfChanged(
       `${dir}/${BOOT_SCRIPT}`,
       moves.length
@@ -747,7 +748,8 @@ async function bringUp(
     );
     return moves.length > 0;
   };
-  await writeBoot();
+  const pendingNow = async () => (await pendingMoves(runner, live, old)).moves;
+  await writeBoot(await pendingNow());
   if (await sd.writeUnit(unit, renderUnit(net, dir))) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
   // The old names' firewall is only for a host still on them (it stayed).
@@ -757,18 +759,25 @@ async function bringUp(
     up = await netUpMoving(runner, live, old);
   } catch (e) {
     // A move can stand though the apply after it failed: boot on what's here.
-    if (!(await writeBoot().catch(() => true))) await dropOldFw();
+    // If that can't be told or written, boot.sh is as before: keep the firewall.
+    const onOld = await pendingNow().then(writeBoot).catch(() => true);
+    if (!onOld) await dropOldFw();
     throw e;
   }
   const { changed, roamed, moved, leftover, links, stayed } = up;
-  // The network is up: a boot.sh that can't be rewritten now is a warning, not
-  // a failed apply (the next apply writes it). Still pending: the host stayed.
-  const pending = await writeBoot().catch((e) => {
+  // The network is up on `links`: boot.sh follows them, with nothing to look
+  // up again. A write that fails now is a warning, not a failed apply (the
+  // next apply writes it); boot.sh is then as before, so the old names'
+  // firewall stays (at worst it is left over until then).
+  const linkMoves =
+    ([[links.wg, live.wg], [links.bridge, live.bridge]] as Move[])
+      .filter(([from, to]) => from !== to);
+  const pending = await writeBoot(linkMoves).catch((e) => {
     ctx.logger.warning(
       "{net} on {host}: boot.sh not rewritten for the links it has now: {why}",
       { net, host, why: (e as Error).message },
     );
-    return stayed !== undefined;
+    return true;
   });
   if (stayed) {
     ctx.logger.warning(
