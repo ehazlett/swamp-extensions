@@ -478,7 +478,12 @@ export class FakeHost implements Runner {
         const k = a[i++];
         if (k === "listen-port") w.port = Number(a[i++]);
         else if (k === "private-key") {
-          w.privateKey = Deno.readTextFileSync(a[i++]).trim();
+          // Like Ubuntu's AppArmor profile for wg: keys only from /etc/wireguard.
+          const path = a[i++];
+          if (!path.includes("/etc/wireguard/")) {
+            return fail("fopen: Permission denied");
+          }
+          w.privateKey = Deno.readTextFileSync(path).trim();
         } else if (k === "peer") {
           const key = a[i++];
           if (a[i] === "remove") {

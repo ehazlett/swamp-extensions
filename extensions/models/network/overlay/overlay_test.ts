@@ -546,7 +546,7 @@ Deno.test("network.json describes the network; the unit runs boot.sh beside it",
     local: ["10.251.0.2", "10.251.0.5"],
     fwFile: "/var/lib/overlay/prism-workers/fw.nft",
     fwTable: "overlay_x_8x0pr6c",
-    keyFile: "/etc/overlay/wg/prism-workers.key",
+    keyFile: "/etc/wireguard/overlay/prism-workers.key",
     listenPort: 51830,
     peers: [{
       name: "hv2",
@@ -873,7 +873,9 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
       true,
       ["10.250.0.11"],
     ]);
-    const key = await Deno.readTextFile(`${root}/etc/overlay/wg/lab.key`);
+    const key = await Deno.readTextFile(
+      `${root}/etc/wireguard/overlay/lab.key`,
+    );
     assertEquals(me.publicKey, fakePub(key));
     assert(
       !(await exists(`${root}/etc/nox`)),
@@ -901,7 +903,7 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
     assert(
       boot.includes("ip link add ov-lab type bridge") &&
         boot.includes(
-          "wg set ovw-lab listen-port 51820 private-key /etc/overlay/wg/lab.key",
+          "wg set ovw-lab listen-port 51820 private-key /etc/wireguard/overlay/lab.key",
         ),
     );
     assertEquals(
@@ -948,7 +950,7 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
         .then(() => true, () => false)),
     );
     assert(
-      !(await Deno.stat(`${root}/etc/overlay/wg/lab.key`).then(
+      !(await Deno.stat(`${root}/etc/wireguard/overlay/lab.key`).then(
         () => true,
         () => false,
       )),
@@ -1124,7 +1126,7 @@ for (const r of RETIRED) {
       );
       assertEquals([...h.tables], ["overlay_lab"]);
       assertEquals(
-        await Deno.readTextFile(`${root}/etc/overlay/wg/lab.key`),
+        await Deno.readTextFile(`${root}/etc/wireguard/overlay/lab.key`),
         priv + "\n",
         "same WireGuard key",
       );
@@ -1361,13 +1363,14 @@ Deno.test("member apply renames a host's old links in place: the VM's tap and ro
     const before = routes().map((r) =>
       r.replace(" rzw-", " ovw-").replace(" rz-", " ov-")
     );
-    // check first (on a host already on /etc/overlay, as every host since 2026.11.30.4): it says it
-    // would rename, and plans nothing else.
+    // check first (on a host already on /etc/overlay, as every host since 2026.11.30.4, its key
+    // still in /etc/overlay/wg): it says it would rename, and plans nothing else.
     await Deno.mkdir(`${root}/etc/overlay/wg`, { recursive: true });
     await Deno.copyFile(
       `${root}${RETIRED[0].keyPath("lab")}`,
       `${root}/etc/overlay/wg/lab.key`,
     );
+    const heldKey = await Deno.readTextFile(`${root}/etc/overlay/wg/lab.key`);
     await run("check", ctx);
     assert(
       logs.some((l) => l.includes("would rename rzw-lab to ovw-lab")) &&
@@ -1406,6 +1409,30 @@ Deno.test("member apply renames a host's old links in place: the VM's tap and ro
       `${root}/var/lib/overlay/lab/boot.sh`,
     );
     assert(boot.trimEnd().endsWith("altname rz-lab || true"), boot);
+    // The key moved where wg's AppArmor profile lets it read keys (same key), and the old one went.
+    assert(boot.includes("private-key /etc/wireguard/overlay/lab.key"), boot);
+    assertEquals(
+      await Deno.readTextFile(`${root}/etc/wireguard/overlay/lab.key`),
+      heldKey,
+    );
+    assertEquals(
+      (await Deno.stat(`${root}/etc/wireguard/overlay`)).mode! & 0o777,
+      0o700,
+    );
+    assert(
+      !(await Deno.stat(`${root}/etc/overlay/wg`).then(
+        () => true,
+        () => false,
+      )),
+      "the old key dir goes",
+    );
+    assert(
+      await Deno.stat(`${root}/etc/overlay/dns/lab`).then(
+        () => true,
+        () => false,
+      ),
+      "the resolver's files stay in /etc/overlay",
+    );
     const m = store.get("member") as { ifaces: Record<string, unknown> };
     assertEquals([m.ifaces.bridge, m.ifaces.wg], ["ov-lab", "ovw-lab"]);
     // A second apply renames nothing.

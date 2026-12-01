@@ -31,7 +31,9 @@ const K2 = fakeKey("peer-2"), K3 = fakeKey("peer-3"), K4 = fakeKey("peer-4");
 async function setup(over: Partial<NetSpec> = {}) {
   const dir = await Deno.makeTempDir();
   const priv = fakeKey("me");
-  await Deno.writeTextFile(`${dir}/lab.key`, priv + "\n");
+  // Under etc/wireguard: the fake's wg, like AppArmor's profile, reads keys only there.
+  await Deno.mkdir(`${dir}/etc/wireguard`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/etc/wireguard/lab.key`, priv + "\n");
   await Deno.writeTextFile(
     `${dir}/fw.nft`,
     "table inet overlay_lab\ndelete table inet overlay_lab\ntable inet overlay_lab {\n}\n",
@@ -48,7 +50,7 @@ async function setup(over: Partial<NetSpec> = {}) {
     local: ["10.250.0.12", "10.250.0.11"],
     fwFile: `${dir}/fw.nft`,
     fwTable: "overlay_lab",
-    keyFile: `${dir}/lab.key`,
+    keyFile: `${dir}/etc/wireguard/lab.key`,
     listenPort: 51820,
     peers: [
       {

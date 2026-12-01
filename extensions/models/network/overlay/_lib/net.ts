@@ -192,8 +192,22 @@ export function netDir(stateDir: string, net: string): string {
  * the WireGuard config).
  */
 export const dnsDir = (net: string) => `${ETC_DIR}/dns/${net}`;
-/** WireGuard private key (never leaves the host). */
-export const keyPath = (net: string) => `${ETC_DIR}/wg/${net}.key`;
+/**
+ * Where the WireGuard private keys live (root-only; they never leave the
+ * host). Under /etc/wireguard because distro AppArmor profiles for `wg` let it
+ * read keys only there (Ubuntu's allows `/etc/wireguard/**`): a key anywhere
+ * else makes `wg set … private-key` fail with "fopen: Permission denied".
+ */
+export const KEY_DIR = "/etc/wireguard/overlay";
+/** WireGuard private key. */
+export const keyPath = (net: string) => `${KEY_DIR}/${net}.key`;
+/** Where 2026.11.30.4 through 2026.11.30.7 kept the key; apply moves it to {@link keyPath}. */
+export const PRE_WIREGUARD_KEY_DIR = `${ETC_DIR}/wg`;
+/** Every place a host may still hold the network's key from before, newest first. */
+export const oldKeyPaths = (net: string): string[] => [
+  `${PRE_WIREGUARD_KEY_DIR}/${net}.key`,
+  ...RETIRED.map((r) => r.keyPath(net)),
+];
 
 /** The gateway: the subnet's first address, the same on every host. */
 export function gatewayOf(subnet: string): string {

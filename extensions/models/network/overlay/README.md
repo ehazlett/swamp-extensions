@@ -95,7 +95,13 @@ internet access is on.
 | Firewall                 | nftables table `inet overlay_<id>` (dashes in `<id>` as underscores)                                                       |
 | Network files, root-only | `<stateDir>/<net>/` (`stateDir` is the member's argument, default `/var/lib/overlay`): `network.json`, `fw.nft`, `boot.sh` |
 | Resolver files           | `/etc/overlay/dns/<net>/`: `hosts`, `dnsmasq.conf`                                                                         |
-| WireGuard private key    | `/etc/overlay/wg/<net>.key`, root-only                                                                                     |
+| WireGuard private key    | `/etc/wireguard/overlay/<net>.key`, root-only (where AppArmor's `wg` profile lets `wg` read keys)                          |
+
+Before 2026.12.1.1 the key was in `/etc/overlay/wg/`, which Ubuntu's AppArmor
+profile for `wg` (it allows `/etc/wireguard/**` only) refuses, so `boot.sh`
+stopped at `wg set … private-key` and the resolver unit never started. apply
+moves the key to `/etc/wireguard/overlay/` (same key, same public key) and
+removes the old file.
 
 ## Host requirements
 

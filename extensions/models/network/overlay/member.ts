@@ -27,6 +27,7 @@ import {
   dnsUnitOf,
   ETC_DIR,
   gatewayMac,
+  KEY_DIR,
   keyPath,
   memberBehavior,
   type NetConfig,
@@ -34,7 +35,9 @@ import {
   NetName,
   networkBehavior,
   oldIfacesOf,
+  oldKeyPaths,
   type Peer,
+  PRE_WIREGUARD_KEY_DIR,
   renderDnsmasq,
   renderDnsUnit,
   renderFirewall,
@@ -534,7 +537,8 @@ async function apply(
     leases,
     links.bridge,
   );
-  if (await retireLegacy(ctx, runner, sd, g.network, dir)) {
+  const movedKey = await retirePreWireguardKey(ctx, g.network);
+  if (await retireLegacy(ctx, runner, sd, g.network, dir) || movedKey) {
     ctx.logger.info(
       "{net} on {host}: moved off the old names and paths",
       { net: g.network, host: g.worker },
@@ -586,21 +590,47 @@ async function apply(
 /** The files an apply before nox-host wrote (nothing uses them now). */
 const SCRIPT_FILES = ["up.sh", "down.sh", "wg.conf"];
 
+/** Make the key dir (and /etc/wireguard, when wireguard-tools didn't), root-only. */
+async function ensureKeyDir(ctx: Ctx): Promise<void> {
+  for (const d of ["/etc/wireguard", KEY_DIR]) {
+    if (await pathExists(at(ctx, d))) continue;
+    await Deno.mkdir(at(ctx, d), { recursive: true, mode: 0o700 });
+  }
+}
+
 /** The network's WireGuard key from an old path, when the new one has none (its public key stays the same). */
 async function adoptLegacyKey(ctx: Ctx, net: string): Promise<void> {
   const key = at(ctx, keyPath(net));
   if (await pathExists(key)) return;
-  for (const r of RETIRED) {
-    const old = at(ctx, r.keyPath(net));
+  for (const p of oldKeyPaths(net)) {
+    const old = at(ctx, p);
     if (!(await pathExists(old))) continue;
-    await Deno.mkdir(at(ctx, ETC_DIR), { recursive: true, mode: 0o755 });
-    await Deno.mkdir(at(ctx, `${ETC_DIR}/wg`), {
-      recursive: true,
-      mode: 0o700,
-    });
+    await ensureKeyDir(ctx);
     await writeFileAtomic(key, await Deno.readTextFile(old), 0o600);
     return;
   }
+}
+
+/** The key file this host holds for the network now: the current path, or an old one apply hasn't moved yet. */
+async function heldKeyFile(ctx: Ctx, net: string): Promise<string> {
+  for (const p of [keyPath(net), ...oldKeyPaths(net)]) {
+    if (await pathExists(at(ctx, p))) return at(ctx, p);
+  }
+  return at(ctx, keyPath(net));
+}
+
+/**
+ * Remove the key from where 2026.11.30.4–.7 kept it, once it is at the new
+ * path, and that dir once empty. Says whether there was one.
+ */
+async function retirePreWireguardKey(ctx: Ctx, net: string): Promise<boolean> {
+  const old = at(ctx, `${PRE_WIREGUARD_KEY_DIR}/${net}.key`);
+  if (!(await pathExists(old)) || !(await pathExists(at(ctx, keyPath(net))))) {
+    return false;
+  }
+  await Deno.remove(old).catch(() => {});
+  await Deno.remove(at(ctx, PRE_WIREGUARD_KEY_DIR)).catch(() => {});
+  return true;
 }
 
 /** Stop and remove the old resolver units, if this host still has any. */
@@ -797,7 +827,7 @@ async function applyDns(
     return false;
   }
   // Every directory on the way must be traversable by dnsmasq's unprivileged user
-  // (only wg/, which holds keys, is private).
+  // (the keys are under /etc/wireguard, root-only).
   for (const d of [ETC_DIR, `${ETC_DIR}/dns`, dir]) {
     await Deno.mkdir(at(ctx, d), { recursive: true, mode: 0o755 });
     await Deno.chmod(at(ctx, d), 0o755);
@@ -846,7 +876,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.11.30.7",
+  version: "2026.12.1.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -955,6 +985,12 @@ export const behavior = {
         "Links are named ov-<id> (bridge) and ovw-<id> (WireGuard): apply renames a host's rz-<id>/rzw-<id> in place (VMs stay attached; a failed rename is undone) and keeps the old names as altnames on every member, at boot too; check says when it would rename; sync reads the old names on a host not moved yet and records them in ifaces; leave removes links still under the old names. Run network-relink (nox) to move every member, lease and VM; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.1.1",
+      description:
+        "The WireGuard key is kept in /etc/wireguard/overlay/<net>.key (was /etc/overlay/wg), the only place AppArmor's wg profile (Ubuntu) lets wg read it: before, boot.sh and the resolver unit failed there. apply moves the key (same key) and removes the old file; check reads it wherever it is now; leave removes either. Run apply on every member; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -993,11 +1029,7 @@ export const behavior = {
         const key = at(ctx, keyPath(g.network));
         await adoptLegacyKey(ctx, g.network);
         if (args.rotate || !(await pathExists(key))) {
-          await Deno.mkdir(at(ctx, ETC_DIR), { recursive: true, mode: 0o755 });
-          await Deno.mkdir(at(ctx, `${ETC_DIR}/wg`), {
-            recursive: true,
-            mode: 0o700,
-          });
+          await ensureKeyDir(ctx);
           const priv = (await runner.run("wg", ["genkey"])).stdout.trim();
           await writeFileAtomic(key, priv + "\n", 0o600);
           ctx.logger.info("Made a WireGuard key for {net} on {host}", {
@@ -1064,7 +1096,11 @@ export const behavior = {
         const runner = ctx._runner ?? denoRunner;
         const g = hostArgs(ctx);
         const { dir, firewall, netJson } = await desired(ctx);
-        const spec = hostSpec(ctx, netJson, `${dir}/network.json`);
+        // The key where it is now: a host apply hasn't moved yet keeps it at an old path.
+        const spec = {
+          ...hostSpec(ctx, netJson, `${dir}/network.json`),
+          keyFile: await heldKeyFile(ctx, g.network),
+        };
         // A host not moved yet: apply renames its links first; the rest is planned on them.
         const { moves } = await pendingMoves(
           runner,
@@ -1208,6 +1244,10 @@ export const behavior = {
         }
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await Deno.remove(at(ctx, keyPath(g.network))).catch(() => {});
+        await Deno.remove(at(ctx, KEY_DIR)).catch(() => {});
+        await Deno.remove(at(ctx, `${PRE_WIREGUARD_KEY_DIR}/${g.network}.key`))
+          .catch(() => {});
+        await Deno.remove(at(ctx, PRE_WIREGUARD_KEY_DIR)).catch(() => {});
         // A host that never moved off old names: take those down too.
         await stopLegacyDns(sd, g.network);
         for (const r of RETIRED) {
