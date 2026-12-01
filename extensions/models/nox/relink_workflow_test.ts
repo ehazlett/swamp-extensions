@@ -15,7 +15,7 @@ const text = await Deno.readTextFile(
 /** Each job's YAML, by name (jobs are `  - name: <job>` at two spaces). */
 function jobs(yaml: string): Map<string, string> {
   const out = new Map<string, string>();
-  const parts = yaml.split(/^  - name: /m).slice(1);
+  const parts = yaml.split(/^ {2}- name: /m).slice(1);
   for (const p of parts) out.set(p.split("\n")[0].trim(), p);
   return out;
 }

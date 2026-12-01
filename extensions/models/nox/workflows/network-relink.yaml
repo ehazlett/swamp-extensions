@@ -10,7 +10,13 @@ description: >-
   fails the run and leaves the leases and VM specs as they were (a VM must not
   name a bridge its host may not have); likewise any VM whose spec can't be
   changed fails the run. Idempotent: run it again once skipped or failed hosts
-  are back.
+  are back. A host whose kernel refuses altnames (before Linux 5.5) applies but
+  stays on rz-<id>/rzw-<id>, under its firewall for the old names
+  (fw.old-names.nft) and at boot too, with a warning; its VMs keep their old
+  specs (setBridge is refused there, which fails the run), and create-vm and
+  migrating a VM on ov-<id> there stop early. Upgrade its kernel and run this
+  again. A pre-5.5 host that rebooted under overlay 2026.12.01.1 came up on
+  ov-<id> without the old names: this moves its VMs onto ov-<id>.
 tags:
   domain: overlay
 inputs:

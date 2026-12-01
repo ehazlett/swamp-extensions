@@ -885,9 +885,30 @@ export async function netUpMoving(
   }
 }
 
-/** The firewall for the old link names, beside the network's own (`fw.nft` stays what boot loads). */
+/** The firewall for the old link names, beside the network's own (`fw.nft` is what a moved host loads). */
 export const oldNamesFw = (fwFile: string) =>
   `${fwFile.replace(/\.nft$/, "")}.old-names.nft`;
+
+/**
+ * Write {@link oldNamesFw}: the network's firewall with each move's new link
+ * name swapped back to its old one. Returns the spec on the old names, with
+ * that firewall (what a host that hasn't moved runs, now and at boot).
+ */
+export async function writeOldNamesFw(
+  spec: NetSpec,
+  moves: Move[],
+): Promise<NetSpec> {
+  const fwFile = oldNamesFw(spec.fwFile);
+  await Deno.writeTextFile(
+    fwFile,
+    swapLinkNames(
+      await Deno.readTextFile(spec.fwFile),
+      moves.map(([from, to]) => [to, from]),
+    ),
+    { mode: 0o600 },
+  );
+  return { ...specBefore(spec, moves), fwFile };
+}
 
 /**
  * Bring the host in line on the links' old names (a host that can't keep
@@ -902,18 +923,9 @@ async function stayOnOld(
   leftover: string[],
   now: () => number,
 ): Promise<MoveUpResult> {
-  const before = specBefore(spec, moves);
-  const fwFile = oldNamesFw(spec.fwFile);
-  await Deno.writeTextFile(
-    fwFile,
-    swapLinkNames(
-      await Deno.readTextFile(spec.fwFile),
-      moves.map(([from, to]) => [to, from]),
-    ),
-    { mode: 0o600 },
-  );
+  const before = await writeOldNamesFw(spec, moves);
   return {
-    ...(await netUp(runner, { ...before, fwFile }, now)),
+    ...(await netUp(runner, before, now)),
     moved: [],
     leftover,
     links: { bridge: before.bridge, wg: before.wg },

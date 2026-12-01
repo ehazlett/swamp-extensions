@@ -217,7 +217,7 @@ jobs:
             ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
             tags: ${{ inputs.tags }}
       - name: ovmember
-        description: The VM's host applies its overlay membership before the VM is written, so a host whose links still have their old names (rz-) has the lease's ov- bridge (skipped once it has moved, and off overlay networks)
+        description: The VM's host applies its overlay membership before the VM is written, so a host whose links still have their old names (rz-) has the lease's ov- bridge (skipped once it has moved, and off overlay networks); a host that refuses altnames stays on rz-, and ovbridge stops the create there
         dependsOn:
           - step: ovlease
             condition: { type: succeeded }
@@ -230,6 +230,28 @@ jobs:
           globalArgs:
             network: ${{ inputs.overlay }}
             worker: ${{ inputs.host }}
+      - name: ovbridge
+        description: >-
+          On an overlay network, the host must have the bridge the lease gives the VM. A host whose kernel
+          refuses altnames (before Linux 5.5) stays on its old link names (rz-) after the apply above
+        dependsOn:
+          - step: ovlease
+            condition: { type: succeeded }
+          - step: ovmember
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        guard: ${{ inputs.overlay == "" }}
+        task:
+          type: assert
+          expr: >-
+            data.latest("overlay-" + inputs.overlay + "-" + inputs.host, "member") != null &&
+            data.latest("overlay-" + inputs.overlay + "-" + inputs.host, "member").?attributes.?ifaces.?bridge.orValue("") == steps.ovlease.outputs.bridge
+          message: >-
+            ${{ inputs.host }} doesn't have overlay ${{ inputs.overlay }}'s bridge for the VM: its kernel refuses altnames
+            (Linux 5.5+ has them), so it stays on its old link names (rz-). Upgrade its kernel and apply it (network-relink), then
+            create ${{ inputs.name }} again, or run delete-vm with overlay to release the lease and root volume this run made
       - name: image-check
         description: With imageDigest, the host's image must have it (a pull from a URL whose file changed upstream doesn't)
         dependsOn:
@@ -276,6 +298,11 @@ jobs:
               conditions: [{ type: succeeded }, { type: skipped }],
             }
           - step: ovmember
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: ovbridge
             condition: {
               type: or,
               conditions: [{ type: succeeded }, { type: skipped }],

@@ -1631,15 +1631,78 @@ Deno.test("member apply on a host that refuses altnames keeps it on its old name
     ]);
     const dir = `${root}/var/lib/overlay/lab`;
     assert(await exists(`${dir}/fw.old-names.nft`));
+    // At boot it comes up on the names its VMs have, under the old names' firewall.
+    let boot = await Deno.readTextFile(`${dir}/boot.sh`);
+    assert(boot.includes("rz-lab") && boot.includes("rzw-lab"), boot);
+    assert(!boot.includes("ov-lab") && !boot.includes("ovw-lab"), boot);
+    assert(boot.includes(`${dir}/fw.old-names.nft`), boot);
+    assert(!boot.includes("altname"), boot);
     // Once it takes them, apply moves it and the old names' firewall goes.
     logs.length = 0;
     await run("apply", ctx);
     assert(h.links.has("ov-lab") && !h.links.has("rz-lab"));
     assert(!(await exists(`${dir}/fw.old-names.nft`)));
+    boot = await Deno.readTextFile(`${dir}/boot.sh`);
+    assert(boot.includes(`${dir}/fw.nft`) && !boot.includes("old-names"), boot);
+    assert(boot.includes("dev ov-lab") && boot.includes("dev ovw-lab"), boot);
+    assert(boot.trimEnd().endsWith("altname rz-lab || true"), boot);
     assert(
       (await Deno.readTextFile(`${root}/etc/overlay/dns/lab/dnsmasq.conf`))
         .includes("interface=ov-lab"),
     );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member apply that fails on a host that refuses altnames still leaves boot.sh on its old names (a stale ov- one is replaced)", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
+    const { ctx, store } = memberCtx(root, h, {
+      cfg: { ...LAB, dns: true },
+      leases: LEASES,
+      others: [OTHER],
+    });
+    store.set("member", rec);
+    const dir = `${root}/var/lib/overlay/lab`;
+    await Deno.mkdir(dir, { recursive: true });
+    // What 2026.12.01.1 wrote: the new names, though the host can't move.
+    await Deno.writeTextFile(
+      `${dir}/boot.sh`,
+      "#!/bin/sh\nip link add dev ov-lab type bridge\n",
+    );
+    h.failOnce(/^ip link property add dev rzw-lab altname ovt-lab$/);
+    h.failOnce(/^nft -f .*fw\.old-names\.nft$/, "nft: boom");
+    await assertRejects(() => run("apply", ctx));
+    assert(h.links.has("rz-lab") && !h.links.has("ov-lab"));
+    const boot = await Deno.readTextFile(`${dir}/boot.sh`);
+    assert(boot.includes("rz-lab") && !boot.includes("ov-lab"), boot);
+    assert(boot.includes(`${dir}/fw.old-names.nft`), boot);
+    assert(await exists(`${dir}/fw.old-names.nft`));
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member apply whose links moved but whose apply then failed leaves boot.sh on the new names", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const { h, member: rec } = await oldHost(root, RETIRED[0], "old");
+    h.addTap("tap-web1", "rz-lab");
+    const { ctx, store } = memberCtx(root, h, {
+      cfg: { ...LAB, dns: true },
+      leases: LEASES,
+      others: [OTHER],
+    });
+    store.set("member", rec);
+    h.failOnce(/^ip route replace .* dev ov-lab/, "RTNETLINK answers: boom");
+    await assertRejects(() => run("apply", ctx));
+    assert(h.links.has("ov-lab") && !h.links.has("rz-lab"), "the move stands");
+    const dir = `${root}/var/lib/overlay/lab`;
+    const boot = await Deno.readTextFile(`${dir}/boot.sh`);
+    assert(boot.includes("dev ov-lab") && !boot.includes("old-names"), boot);
+    assert(boot.trimEnd().endsWith("altname rz-lab || true"), boot);
   } finally {
     await Deno.remove(root, { recursive: true });
   }

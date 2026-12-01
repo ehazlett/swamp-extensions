@@ -130,11 +130,15 @@ still named `rz-<id>` (bridge) and `rzw-<id>` (WireGuard) are renamed to
 `ov-<id>` and `ovw-<id>`, keeping VMs attached, and every member keeps the old
 names as altnames, at boot too. A host whose kernel refuses altnames stays on
 its old names: it is brought in line on them (its firewall in
-`fw.old-names.nft`), logs a warning, and tries again on its next apply. Once
-every member's record shows `ifaces.bridge` as `ov-<id>` (`apply` and `sync`
-record what the host has), the network's `relink` moves every lease that still
-names the old bridge to `ov-<id>`. New leases, and leases `allocate` returns
-again, name `ov-<id>` already.
+`fw.old-names.nft`), its `boot.sh` brings it up on them after a reboot, it logs
+a warning, and it tries again on its next apply. Whatever names the old links
+(its VMs) keeps working there, but a lease's `ov-<id>` bridge doesn't exist on
+it: give it a kernel that takes altnames (Linux 5.5+) before putting a new VM
+there or moving one named `ov-<id>` there. Once every member's record shows
+`ifaces.bridge` as `ov-<id>` (`apply` and `sync` record what the host has), the
+network's `relink` moves every lease that still names the old bridge to
+`ov-<id>`. New leases, and leases `allocate` returns again, name `ov-<id>`
+already.
 
 Members must reach each other on the network's UDP port, and it must be free on
 every member: each network needs its own, and none may be one something else

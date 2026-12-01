@@ -71,7 +71,7 @@ jobs:
             # network) when it has one; otherwise its default route's source.
             address: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
       - name: relink-target
-        description: A target already on the network whose links still have their old names (rz-) applies first, so the VM's ov- bridge is there (skipped once it has moved)
+        description: A target already on the network whose links still have their old names (rz-) applies first, so the VM's ov- bridge is there (skipped once it has moved); a target that refuses altnames stays on rz-, and target-bridge checks the VM can go there
         guard: '${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member") == null || data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").?attributes.?ifaces.?bridge.orValue("").startsWith("ov-") }}'
         target: ${{ inputs.to }}
         queueTimeout: 120
@@ -111,8 +111,27 @@ jobs:
           conditions: [{ type: succeeded }, { type: skipped }],
         }
     steps:
+      - name: target-bridge
+        description: >-
+          Before anything is built, the target must have the bridge the VM names. A target whose kernel refuses
+          altnames (before Linux 5.5) stays on rz-<id> after relink-target, so a VM already on ov-<id> can't go there
+          (one still on rz-<id> can). A missing record passes, and incoming decides as before
+        task:
+          type: assert
+          expr: >-
+            data.latest("overlay-" + inputs.network + "-" + inputs.to, "member") == null ||
+            !data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").?attributes.?ifaces.?bridge.orValue("").startsWith("rz-") ||
+            data.latest(inputs.name, "vm") == null ||
+            !data.latest(inputs.name, "vm").?attributes.?nics.orValue([]).exists(n, n.?bridge.orValue("") == "ov-" + data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").attributes.ifaces.bridge.substring(3))
+          message: >-
+            ${{ inputs.name }} is on overlay ${{ inputs.network }}'s new bridge (ov-), but ${{ inputs.to }} stays on its old link
+            names (rz-): its kernel refuses altnames (Linux 5.5+ has them). Upgrade its kernel and apply it (network-relink), then
+            migrate again; ${{ inputs.name }} keeps running on ${{ inputs.from }}
       - name: export
         description: On the source, record what the target needs to build the same VM
+        dependsOn:
+          - step: target-bridge
+            condition: { type: succeeded }
         target: ${{ inputs.from }}
         task:
           type: behavior

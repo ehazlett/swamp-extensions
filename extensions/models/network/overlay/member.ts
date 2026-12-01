@@ -69,6 +69,7 @@ import {
   pendingMoves,
   renderBootScript,
   specBefore,
+  writeOldNamesFw,
 } from "./_lib/hostnet.ts";
 import { Systemd, SYSTEMD_UNIT_DIR } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
@@ -730,19 +731,34 @@ async function bringUp(
   const host = ctx.globalArgs.worker;
   const spec = parseNetSpec(netJson, `${dir}/network.json`);
   const old = oldIfacesOf(net);
-  await writeIfChanged(
-    `${dir}/${BOOT_SCRIPT}`,
-    renderBootScript(spec, old),
-    0o700,
-  );
+  const live = hostSpec(ctx, netJson, `${dir}/network.json`);
+  // boot.sh names the links the host has: while a move is pending (it hasn't
+  // moved, or it stayed), the old ones with the firewall for them; else the
+  // new ones, with the old as altnames. Written before the move, so a failed
+  // apply still leaves the newest spec, and again after it, whatever happened.
+  const writeBoot = async (): Promise<boolean> => {
+    const { moves } = await pendingMoves(runner, live, old);
+    await writeIfChanged(
+      `${dir}/${BOOT_SCRIPT}`,
+      moves.length
+        ? renderBootScript(await writeOldNamesFw(spec, moves))
+        : renderBootScript(spec, old),
+      0o700,
+    );
+    return moves.length > 0;
+  };
+  await writeBoot();
   if (await sd.writeUnit(unit, renderUnit(net, dir))) await sd.daemonReload();
   await sd.systemctl("enable", unit).catch(() => {});
-  const live = hostSpec(ctx, netJson, `${dir}/network.json`);
-  const { changed, roamed, moved, leftover, links, stayed } = await netUpMoving(
-    runner,
-    live,
-    old,
-  );
+  let up: Awaited<ReturnType<typeof netUpMoving>>;
+  try {
+    up = await netUpMoving(runner, live, old);
+  } catch (e) {
+    await writeBoot().catch(() => {});
+    throw e;
+  }
+  const pending = await writeBoot();
+  const { changed, roamed, moved, leftover, links, stayed } = up;
   if (stayed) {
     ctx.logger.warning(
       "{net} on {host}: stays on its old link names: {why}",
@@ -782,8 +798,8 @@ async function bringUp(
   for (const f of SCRIPT_FILES) {
     await Deno.remove(`${dir}/${f}`).catch(() => {});
   }
-  // The old names' firewall is only for a host that stayed on them.
-  if (!stayed) await Deno.remove(oldNamesFw(live.fwFile)).catch(() => {});
+  // The old names' firewall is only for a host still on them (it stayed).
+  if (!pending) await Deno.remove(oldNamesFw(live.fwFile)).catch(() => {});
   return links;
 }
 
@@ -876,7 +892,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.12.01.1",
+  version: "2026.12.01.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -989,6 +1005,17 @@ export const behavior = {
       toVersion: "2026.12.01.1",
       description:
         "The WireGuard key is kept in /etc/wireguard/overlay/<net>.key (was /etc/overlay/wg), the only place AppArmor's wg profile (Ubuntu) lets wg read it: before, boot.sh and the resolver unit failed there. apply moves the key (same key) and removes the old file; check reads it wherever it is now; leave removes either. Run apply on every member; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.01.2",
+      description:
+        "A host whose kernel refuses altnames (before Linux 5.5) stays on rz-<id>/rzw-<id> under fw.old-names.nft, with a warning, " +
+        "and now across a reboot too: boot.sh names the links the host has (the old ones, with that firewall, until it moves), even when apply fails. " +
+        "Its VMs keep their old specs (setBridge is refused there); a new VM or one on ov-<id> can't go there until its kernel takes altnames. " +
+        "A freshly joined pre-5.5 host is on ov-<id> without the rz-<id> altname, so a VM still naming rz-<id> can't move there before network-relink. " +
+        "Run apply on every member before rebooting; a pre-5.5 host that already rebooted under 2026.12.01.1 came up on ov-<id>, " +
+        "so run network-relink (nox) to move its VMs. Arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
