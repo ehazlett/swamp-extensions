@@ -876,7 +876,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.12.1.1",
+  version: "2026.12.01.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -986,7 +986,7 @@ export const behavior = {
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
-      toVersion: "2026.12.1.1",
+      toVersion: "2026.12.01.1",
       description:
         "The WireGuard key is kept in /etc/wireguard/overlay/<net>.key (was /etc/overlay/wg), the only place AppArmor's wg profile (Ubuntu) lets wg read it: before, boot.sh and the resolver unit failed there. apply moves the key (same key) and removes the old file; check reads it wherever it is now; leave removes either. Run apply on every member; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,

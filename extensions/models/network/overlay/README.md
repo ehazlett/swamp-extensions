@@ -97,7 +97,7 @@ internet access is on.
 | Resolver files           | `/etc/overlay/dns/<net>/`: `hosts`, `dnsmasq.conf`                                                                         |
 | WireGuard private key    | `/etc/wireguard/overlay/<net>.key`, root-only (where AppArmor's `wg` profile lets `wg` read keys)                          |
 
-Before 2026.12.1.1 the key was in `/etc/overlay/wg/`, which Ubuntu's AppArmor
+Before 2026.12.01.1 the key was in `/etc/overlay/wg/`, which Ubuntu's AppArmor
 profile for `wg` (it allows `/etc/wireguard/**` only) refuses, so `boot.sh`
 stopped at `wg set … private-key` and the resolver unit never started. apply
 moves the key to `/etc/wireguard/overlay/` (same key, same public key) and
