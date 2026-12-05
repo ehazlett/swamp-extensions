@@ -1,7 +1,8 @@
 id: 1938a7ca-a730-428c-972e-a2aeaa10d91d
 name: "@ehazlett/tart/create-vm"
 description: >-
-  Create a Tart VM on a Mac and bring it up: check the Mac is ready, pull the
+  Create a Tart VM on a Mac (a swamp worker named by host, or this machine when
+  host is empty) and bring it up: check the Mac is ready, pull the
   image, clone and configure the VM, start it under launchd, wait for its
   address, run its bootstrap steps, and optionally make it a swamp worker.
   Every step is safe to re-run, so a run that stopped part way converges when
@@ -11,14 +12,15 @@ tags:
   provider: tart
 inputs:
   type: object
-  required: [name, host]
+  required: [name]
   properties:
     name:
       type: string
       description: VM name; also the name of its behavior
     host:
       type: string
-      description: swamp worker name of the Mac to create the VM on
+      default: ""
+      description: swamp worker name of the Mac to create the VM on (empty = run locally, on the machine running the workflow)
     image:
       type: string
       default: ghcr.io/cirruslabs/macos-tahoe-base:latest
@@ -76,31 +78,48 @@ inputs:
       type: object
       default: {}
       description: Labels for the VM's worker, on top of tart=guest, os, tart-host and tart-vm
+# Empty host clears the target, so every step runs locally.
 target: ${{ inputs.host }}
 writes: true
 jobs:
   - name: provision
     affinity: true
-    description: Every step runs on the Mac's worker
+    description: Every step runs on the Mac's worker, or locally when host is empty
     steps:
+      - name: same-host
+        description: >-
+          Stop a run without host for a VM recorded on another Mac's worker, so
+          it is not cloned again locally (pass that host)
+        task:
+          type: assert
+          expr: >-
+            inputs.host != ""
+            || data.latest(inputs.name, "vm").?attributes.?worker.orValue("") == null
+            || data.latest(inputs.name, "vm").?attributes.?worker.orValue("") == ""
+          message: >-
+            ${{ inputs.name }} is on ${{ data.latest(inputs.name, "vm").?attributes.?worker.orValue("") }}; pass host=${{ data.latest(inputs.name, "vm").?attributes.?worker.orValue("") }}
+          severity: high
       - name: host
         description: >-
           Record the Mac's Tart installation and volume; skipped when its last
           record is of this TART_HOME, shows no problems, and checked launchd's
           access to it (a host install record does not)
+        dependsOn:
+          - step: same-host
+            condition: { type: succeeded }
         guard: >-
-          ${{ size(data.latest("tart-host-" + inputs.host, "host").?attributes.?problems.orValue(["no record"])) == 0
-          && data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.volumeAccess != "notChecked"
+          ${{ size(data.latest("tart-host-" + (inputs.host == "" ? "local" : inputs.host), "host").?attributes.?problems.orValue(["no record"])) == 0
+          && data.latest("tart-host-" + (inputs.host == "" ? "local" : inputs.host), "host").attributes.tartHome.volumeAccess != "notChecked"
           && (inputs.tartHome == ""
-            ? data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.path.endsWith("/.tart")
-            : data.latest("tart-host-" + inputs.host, "host").attributes.tartHome.path == inputs.tartHome) }}
+            ? data.latest("tart-host-" + (inputs.host == "" ? "local" : inputs.host), "host").attributes.tartHome.path.endsWith("/.tart")
+            : data.latest("tart-host-" + (inputs.host == "" ? "local" : inputs.host), "host").attributes.tartHome.path == inputs.tartHome) }}
         task:
           type: behavior
           behaviorType: "@ehazlett/tart/host"
-          behaviorName: ${{ "tart-host-" + inputs.host }}
+          behaviorName: '${{ "tart-host-" + (inputs.host == "" ? "local" : inputs.host) }}'
           methodName: sync
           globalArgs:
-            worker: ${{ inputs.host }}
+            worker: '${{ inputs.host == "" ? null : inputs.host }}'
             tartHome: '${{ inputs.tartHome == "" ? null : inputs.tartHome }}'
       - name: host-ready
         description: Stop here when the Mac has a problem a VM would run into
@@ -113,9 +132,9 @@ jobs:
         task:
           type: assert
           expr: >-
-            size(data.latest("tart-host-" + inputs.host, "host").attributes.problems) == 0
+            size(data.latest("tart-host-" + (inputs.host == "" ? "local" : inputs.host), "host").attributes.problems) == 0
           message: >-
-            ${{ inputs.host }} is not ready for Tart VMs: ${{ data.latest("tart-host-" + inputs.host, "host").attributes.problems.join("; ") }}
+            ${{ inputs.host == "" ? "This machine" : inputs.host }} is not ready for Tart VMs: ${{ data.latest("tart-host-" + (inputs.host == "" ? "local" : inputs.host), "host").attributes.problems.join("; ") }}
           severity: high
       - name: image
         description: Pull the image into the Mac's cache; skipped when it is cached already
@@ -124,14 +143,14 @@ jobs:
             condition: { type: succeeded }
         guard: >-
           ${{ !inputs.pull
-          || data.latest("tart-images-" + inputs.host, "images").?attributes.?images.orValue([]).exists(i, inputs.image in i.names) }}
+          || data.latest("tart-images-" + (inputs.host == "" ? "local" : inputs.host), "images").?attributes.?images.orValue([]).exists(i, inputs.image in i.names) }}
         task:
           type: behavior
           behaviorType: "@ehazlett/tart/image"
-          behaviorName: ${{ "tart-images-" + inputs.host }}
+          behaviorName: '${{ "tart-images-" + (inputs.host == "" ? "local" : inputs.host) }}'
           methodName: pull
           globalArgs:
-            worker: ${{ inputs.host }}
+            worker: '${{ inputs.host == "" ? null : inputs.host }}'
             tartHome: '${{ inputs.tartHome == "" ? null : inputs.tartHome }}'
           inputs:
             image: ${{ inputs.image }}
@@ -154,7 +173,7 @@ jobs:
           methodName: create
           globalArgs:
             image: ${{ inputs.image }}
-            worker: ${{ inputs.host }}
+            worker: '${{ inputs.host == "" ? null : inputs.host }}'
             cpu: "${{ inputs.cpu == 0 ? null : inputs.cpu }}"
             memoryMb: "${{ inputs.memoryMb == 0 ? null : inputs.memoryMb }}"
             diskGb: "${{ inputs.diskGb == 0 ? null : inputs.diskGb }}"

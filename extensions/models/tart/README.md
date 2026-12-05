@@ -1,8 +1,9 @@
 # @ehazlett/tart
 
-Run [Tart](https://tart.run) VMs on an Apple silicon Mac from swamp. The Mac
-joins your swamp server as a **worker**; workflows send VM methods to it by
-worker name. Each VM is one behavior: its name is the VM's name and its global
+Run [Tart](https://tart.run) VMs on an Apple silicon Mac from swamp, either on
+the Mac running swamp or on a Mac that joins your swamp server as a
+**worker**: workflows send VM methods to it by worker name when given `host`,
+and run them locally when not. Each VM is one behavior: its name is the VM's name and its global
 arguments are the VM's specification.
 
 - `create` clones the VM from an OCI image (pulling it if needed) or a local VM,
@@ -326,9 +327,10 @@ swamp workflow run @ehazlett/tart/attach-host-worker \
   --input path=/Users/runner/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 ```
 
-The workflow's `check` job asserts that the host record names the Mac's worker
-(`worker` in the host behavior's arguments, recorded by `sync`) and that `id` is
-set, then `connectWorker` runs on the Mac (`affinity: true`). Its inputs are
+The workflow's `check` job asserts that `id` is set, then `connectWorker` runs
+on the Mac the host record names (`worker` in the host behavior's arguments,
+recorded by `sync`; `affinity: true`), or locally when the record names no
+worker. Its inputs are
 `host`, `id`, `workerUrl`, `vault`, `tokenKey`, `serverTokenKey` (when the serve
 or its proxy asks for a server access token), `workerLabels`, `concurrency` (a
 positive integer or `auto`; empty keeps swamp's 1) and `path` (the jobs' `PATH`,
@@ -447,17 +449,35 @@ swamp behavior run mac-mini-images prune \
 
 ## Workflows
 
-Three workflows do the common jobs end to end. They place every VM step on the
-Mac by its worker name, so run them through the serve the Mac's worker is
-connected to.
+Three workflows do the common jobs end to end. Where their steps run depends
+on `host`:
+
+- **`host` given**: every step runs on the Mac with that worker name, so run the
+  workflow through the serve the Mac's worker is connected to.
+- **`host` empty** (the default): `create-vm` runs every step locally, on the
+  machine running the workflow, and leaves the VM's `worker` unset. The others
+  run on the worker the VM's record names, or locally when it names none.
+
+A local run through a serve runs on the serve's own machine, and a serve in
+remote-only mode refuses it: pass `host` there. `create-vm` without `host`
+stops before changing anything when the VM's record names a worker, so a VM on
+another Mac is never cloned again locally; pass that `host`.
+
+```sh
+# On the Mac itself, no worker needed:
+swamp workflow run @ehazlett/tart/create-vm --input name=dev-01
+swamp workflow run @ehazlett/tart/vm-action --input name=dev-01 --input action=stop
+```
 
 `@ehazlett/tart/create-vm` takes a VM from nothing to running:
 
-1. `host`: records the Mac as behavior `tart-host-<host>` (skipped while its
-   last record shows no problems), then stops the run if it has one, such as
-   Tart missing or `tartHome` on an unmounted volume;
-2. `image`: pulls the image into `tart-images-<host>`'s cache (skipped when it
-   is cached, or with `pull=false` for a local VM);
+1. `host`: records the Mac as behavior `tart-host-<host>` (`tart-host-local`
+   without `host`; skipped while its last record shows no problems), then stops
+   the run if it has one, such as Tart missing or `tartHome` on an unmounted
+   volume;
+2. `image`: pulls the image into `tart-images-<host>`'s cache
+   (`tart-images-local` without `host`; skipped when it is cached, or with
+   `pull=false` for a local VM);
 3. `create`, `start`, and `ip`: clones the VM as behavior `<name>`, starts it,
    and waits for its address;
 4. `bootstrap`: runs `bootstrap` steps in the guest, when there are any;
@@ -497,10 +517,12 @@ and a guest it cannot reach (no agent within 30 seconds) is deleted anyway.
 `workerUrl`, `vault`, `tokenKey`, `serverTokenKey`, `workerLabels`) to a running
 VM, and `@ehazlett/tart/detach-worker` (`id`, `removeUser`, `confirm`) detaches
 it; see [A shared VM with several projects](#a-shared-vm-with-several-projects).
-All four find the Mac from the VM's record, or take `host`.
+All four take `host`, or find the Mac from the VM's record, and run locally when
+neither names one.
 `@ehazlett/tart/attach-host-worker` and `@ehazlett/tart/detach-host-worker` do
 the same for a project's worker on the Mac itself, taking the host behavior's
-name as `host`; see
+name as `host` and running on the worker its record names (locally when none);
+see
 [A project's worker on the Mac itself](#a-projects-worker-on-the-mac-itself).
 
 ```sh
@@ -516,7 +538,7 @@ serve.
 | Argument             | Default                  | Meaning                                                         |
 | -------------------- | ------------------------ | --------------------------------------------------------------- |
 | `image`              | required                 | OCI image or local VM to clone                                  |
-| `worker`             | unset                    | The Mac's worker name, recorded for workflows to target         |
+| `worker`             | unset                    | The Mac's worker name, for workflows to target; unset = local   |
 | `cpu`                | the image's              | vCPUs                                                           |
 | `memoryMb`           | the image's              | Memory in MiB                                                   |
 | `diskGb`             | the image's              | Disk size in GB; can only grow                                  |

@@ -18,7 +18,7 @@ inputs:
   properties:
     host:
       type: string
-      description: The Mac's host behavior name (its record names the Mac's worker)
+      description: The Mac's host behavior name (its record names the Mac's worker; none = run locally)
     id:
       type: string
       description: The worker's id on the Mac, such as the project's name
@@ -49,16 +49,8 @@ inputs:
       description: PATH for the worker's jobs, e.g. with ~/.cargo/bin (empty = the default)
 jobs:
   - name: check
-    description: Before anything runs on the Mac, find it (runs on the serve)
+    description: Before anything runs on the Mac, check the request (runs on the serve)
     steps:
-      - name: has-worker
-        task:
-          type: assert
-          expr: >-
-            data.latest(inputs.host, "host").?attributes.?worker.orValue("") != ""
-          message: >-
-            No host record of ${{ inputs.host }} names the Mac's worker; set its worker argument and run sync
-          severity: high
       - name: has-id
         task:
           type: assert
@@ -68,7 +60,11 @@ jobs:
           severity: high
   - name: attach
     writes: true
-    target: ${{ data.latest(inputs.host, "host").attributes.worker }}
+    # The worker the host record names, else "": an empty target runs
+    # locally, on the machine running the workflow.
+    target: >-
+      ${{ data.latest(inputs.host, "host").?attributes.?worker.orValue("") == null ? ""
+        : data.latest(inputs.host, "host").?attributes.?worker.orValue("") }}
     affinity: true
     dependsOn:
       - job: check

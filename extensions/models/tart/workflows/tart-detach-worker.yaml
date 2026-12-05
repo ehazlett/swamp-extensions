@@ -19,7 +19,7 @@ inputs:
     host:
       type: string
       default: ""
-      description: swamp worker name of the Mac (empty = the one the VM's record names)
+      description: swamp worker name of the Mac (empty = the one the VM's record names, or locally when it names none)
     id:
       type: string
       description: The worker's id in the VM
@@ -46,18 +46,14 @@ jobs:
           message: >-
             Detaching worker ${{ inputs.id }} stops it; run again with confirm=true
           severity: high
-      - name: has-host
-        task:
-          type: assert
-          expr: >-
-            inputs.host != "" || data.latest(inputs.name, "vm").?attributes.?worker.orValue("") != ""
-          message: >-
-            No record says which Mac ${{ inputs.name }} is on; pass host
-          severity: high
   - name: detach
     writes: true
+    # host, else the worker the VM's record names, else "": an empty target
+    # runs locally, on the machine running the workflow.
     target: >-
-      ${{ inputs.host != "" ? inputs.host : data.latest(inputs.name, "vm").attributes.worker }}
+      ${{ inputs.host != "" ? inputs.host
+        : data.latest(inputs.name, "vm").?attributes.?worker.orValue("") == null ? ""
+        : data.latest(inputs.name, "vm").?attributes.?worker.orValue("") }}
     affinity: true
     dependsOn:
       - job: check
