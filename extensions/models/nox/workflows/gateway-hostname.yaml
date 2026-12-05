@@ -1,5 +1,5 @@
 id: 88257ebb-98a4-4fed-9e41-ac96b44905a9
-name: gateway-hostname
+name: "@ehazlett/nox/gateway-hostname"
 description: >-
   Add a custom hostname to a route (or a load balancer's): issue its
   certificate from ACME with HTTP-01 (lego on serve answers; every edge
@@ -11,8 +11,14 @@ inputs:
   type: object
   required: [hostname, name, parent]
   properties:
-    hostname: { type: string, description: "The custom hostname (e.g. www.example.com)" }
-    name: { type: string, description: "Its route and certificate name (h-<slug>)" }
+    hostname: {
+      type: string,
+      description: "The custom hostname (e.g. www.example.com)",
+    }
+    name: {
+      type: string,
+      description: "Its route and certificate name (h-<slug>)",
+    }
     parent: { type: string, description: The route it's added to }
 writes: true
 vaults: [nox-gateway]
@@ -51,5 +57,5 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
 version: 1

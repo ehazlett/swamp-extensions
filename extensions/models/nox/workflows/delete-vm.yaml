@@ -1,5 +1,5 @@
 id: 9750eaa5-5a29-428b-a38e-1bf3dff20abe
-name: delete-vm
+name: "@ehazlett/nox/delete-vm"
 description: >-
   Stop and delete a VM created by create-vm, then delete its root volume and
   release its network lease. Idempotent: missing pieces are skipped. The

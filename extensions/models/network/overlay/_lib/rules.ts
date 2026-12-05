@@ -28,8 +28,15 @@ export const RuleSchema = z.object({
 });
 export type Rule = z.infer<typeof RuleSchema>;
 
-export type Endpoint = { kind: "any" } | { kind: "edge" } | { kind: "tag"; tag: string } | { kind: "vm"; vm: string };
-export type Ports = { kind: "all" } | { kind: "icmp" } | { kind: "l4"; proto: "tcp" | "udp"; ports: string[] };
+export type Endpoint = { kind: "any" } | { kind: "edge" } | {
+  kind: "tag";
+  tag: string;
+} | { kind: "vm"; vm: string };
+export type Ports = { kind: "all" } | { kind: "icmp" } | {
+  kind: "l4";
+  proto: "tcp" | "udp";
+  ports: string[];
+};
 
 export function parseEndpoint(s: string): Endpoint {
   const v = s.trim().toLowerCase();
@@ -37,11 +44,15 @@ export function parseEndpoint(s: string): Endpoint {
   if (v === "edge") return { kind: "edge" };
   if (v.startsWith("vm:")) {
     const vm = v.slice(3);
-    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(vm)) throw new Error(`bad VM name in "${s}"`);
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(vm)) {
+      throw new Error(`bad VM name in "${s}"`);
+    }
     return { kind: "vm", vm };
   }
   const tag = v.startsWith("tag:") ? v.slice(4) : v;
-  if (!TAG_RE.test(tag)) throw new Error(`"${s}" isn't a tag, vm:<name>, any or edge`);
+  if (!TAG_RE.test(tag)) {
+    throw new Error(`"${s}" isn't a tag, vm:<name>, any or edge`);
+  }
   return { kind: "tag", tag };
 }
 
@@ -50,13 +61,19 @@ export function parsePorts(s: string): Ports {
   if (v === "all") return { kind: "all" };
   if (v === "icmp") return { kind: "icmp" };
   const m = /^(tcp|udp)\s+(.+)$/.exec(v);
-  if (!m) throw new Error(`ports "${s}": use all, icmp, or tcp/udp with ports (tcp 80,443)`);
+  if (!m) {
+    throw new Error(
+      `ports "${s}": use all, icmp, or tcp/udp with ports (tcp 80,443)`,
+    );
+  }
   const ports = m[2].split(",").map((p) => p.trim()).filter(Boolean);
   if (!ports.length) throw new Error(`ports "${s}": no ports`);
   for (const p of ports) {
     const r = /^(\d+)(?:-(\d+))?$/.exec(p);
     const lo = r ? Number(r[1]) : NaN, hi = r?.[2] ? Number(r[2]) : lo;
-    if (!r || lo < 1 || hi > 65535 || hi < lo) throw new Error(`ports "${s}": bad port or range "${p}"`);
+    if (!r || lo < 1 || hi > 65535 || hi < lo) {
+      throw new Error(`ports "${s}": bad port or range "${p}"`);
+    }
   }
   return { kind: "l4", proto: m[1] as "tcp" | "udp", ports };
 }
@@ -66,12 +83,21 @@ export function checkRules(rules: Rule[]): Rule[] {
   return rules.map((r, i) => {
     try {
       parseEndpoint(r.from);
-      if (parseEndpoint(r.to).kind === "edge") throw new Error(`"edge" is a source only: edges reach into the network, nothing reaches them`);
+      if (parseEndpoint(r.to).kind === "edge") {
+        throw new Error(
+          `"edge" is a source only: edges reach into the network, nothing reaches them`,
+        );
+      }
       parsePorts(r.ports);
     } catch (err) {
       throw new Error(`rule ${i + 1}: ${(err as Error).message}`);
     }
-    return { ...r, from: r.from.trim().toLowerCase(), to: r.to.trim().toLowerCase(), ports: r.ports.trim().toLowerCase().replace(/\s+/g, " ") };
+    return {
+      ...r,
+      from: r.from.trim().toLowerCase(),
+      to: r.to.trim().toLowerCase(),
+      ports: r.ports.trim().toLowerCase().replace(/\s+/g, " "),
+    };
   });
 }
 
@@ -120,16 +146,29 @@ export function compileRules(
       continue;
     }
     const p = parsePorts(r.ports);
-    const match = p.kind === "all" ? "" : p.kind === "icmp" ? " meta l4proto icmp" : ` ${p.proto} dport { ${p.ports.join(", ")} }`;
-    out.push(`ip saddr ${from} ip daddr ${to}${match} accept comment "${label}"`);
+    const match = p.kind === "all"
+      ? ""
+      : p.kind === "icmp"
+      ? " meta l4proto icmp"
+      : ` ${p.proto} dport { ${p.ports.join(", ")} }`;
+    out.push(
+      `ip saddr ${from} ip daddr ${to}${match} accept comment "${label}"`,
+    );
   }
   const sets = [...tags].sort().map((t) => {
-    const ips = leases.filter((l) => l.tags?.includes(t)).map((l) => l.ip).sort();
-    return `set ${tagSet(t)} {\n    type ipv4_addr\n${ips.length ? `    elements = { ${ips.join(", ")} }\n` : ""}  }`;
+    const ips = leases.filter((l) => l.tags?.includes(t)).map((l) => l.ip)
+      .sort();
+    return `set ${tagSet(t)} {\n    type ipv4_addr\n${
+      ips.length ? `    elements = { ${ips.join(", ")} }\n` : ""
+    }  }`;
   });
   if (edge) {
     const ips = leases.filter((l) => l.kind === "edge").map((l) => l.ip).sort();
-    sets.push(`set ${EDGE_SET} {\n    type ipv4_addr\n${ips.length ? `    elements = { ${ips.join(", ")} }\n` : ""}  }`);
+    sets.push(
+      `set ${EDGE_SET} {\n    type ipv4_addr\n${
+        ips.length ? `    elements = { ${ips.join(", ")} }\n` : ""
+      }  }`,
+    );
   }
   return { sets, rules: out };
 }

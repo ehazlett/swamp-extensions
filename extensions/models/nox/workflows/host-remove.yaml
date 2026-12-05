@@ -1,5 +1,5 @@
 id: efbb0116-ae05-4b00-9fc2-14b3daae7475
-name: host-remove
+name: "@ehazlett/nox/host-remove"
 description: >-
   Take a host out of nox: nox-bootstrap leave on the machine (when it's
   online; it stops the worker and console agent a few seconds later), then a

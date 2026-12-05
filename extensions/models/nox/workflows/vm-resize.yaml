@@ -1,5 +1,5 @@
 id: 3841c0fd-f599-4dfe-8f25-4eed1698e8d1
-name: vm-resize
+name: "@ehazlett/nox/vm-resize"
 description: >-
   Modify a VM: its vCPUs, memory, root disk size and/or nested virtualization,
   then restart it so the change takes effect. 0 (or "" for nested) means
@@ -53,15 +53,18 @@ jobs:
           behaviorName: ${{ inputs.name }}
           methodName: resize
           inputs:
-            vcpus: '${{ inputs.vcpus == 0 ? null : inputs.vcpus }}'
-            memoryMb: '${{ inputs.memoryMb == 0 ? null : inputs.memoryMb }}'
+            vcpus: "${{ inputs.vcpus == 0 ? null : inputs.vcpus }}"
+            memoryMb: "${{ inputs.memoryMb == 0 ? null : inputs.memoryMb }}"
             nested: ${{ inputs.nested }}
       - name: disk-grow
         description: Grow the root volume file
         dependsOn:
           - step: vm-resize
             # A skipped step (nothing to change there) mustn't skip the rest.
-            condition: { type: or, conditions: [{ type: completed }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: completed }, { type: skipped }],
+            }
         guard: ${{ inputs.diskGb == 0 }}
         task:
           type: behavior
@@ -75,7 +78,10 @@ jobs:
         dependsOn:
           - step: disk-grow
             # A skipped step (nothing to change there) mustn't skip the rest.
-            condition: { type: or, conditions: [{ type: completed }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: completed }, { type: skipped }],
+            }
         guard: ${{ !inputs.restart || (inputs.vcpus == 0 && inputs.memoryMb == 0 && inputs.diskGb == 0 && inputs.nested == "") }}
         task:
           type: behavior

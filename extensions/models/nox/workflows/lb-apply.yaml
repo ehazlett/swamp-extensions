@@ -1,5 +1,5 @@
 id: 00a623f8-20f7-469a-b898-f8c37e2f3a40
-name: lb-apply
+name: "@ehazlett/nox/lb-apply"
 description: >-
   Send every load balancer (or one) its config compiled against its network's
   current leases, so VMs tagged into a pool join it and deleted ones leave, and
@@ -11,10 +11,26 @@ tags:
 inputs:
   type: object
   properties:
-    name: { type: string, default: "", description: One load balancer; empty for all }
-    bootSeconds: { type: integer, default: 20, description: How long to wait for the LB VM's nox-agent (a new VM is still booting) }
-    refresh: { type: boolean, default: false, description: "Fetch nox-gateway again from the nox UI and send it to the LB (a rolling update)" }
-    failOnError: { type: boolean, default: false, description: "Fail the run when an LB can't be applied (lb-create and lb-update); a run over every LB carries on past one"}
+    name: {
+      type: string,
+      default: "",
+      description: One load balancer; empty for all,
+    }
+    bootSeconds: {
+      type: integer,
+      default: 20,
+      description: How long to wait for the LB VM's nox-agent (a new VM is still booting),
+    }
+    refresh: {
+      type: boolean,
+      default: false,
+      description: "Fetch nox-gateway again from the nox UI and send it to the LB (a rolling update)",
+    }
+    failOnError: {
+      type: boolean,
+      default: false,
+      description: "Fail the run when an LB can't be applied (lb-create and lb-update); a run over every LB carries on past one",
+    }
 writes: true
 jobs:
   - name: apply

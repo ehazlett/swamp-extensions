@@ -18,17 +18,35 @@ export interface GuestTarget {
 }
 
 /** Users that cloud images log in as, tried in order when the VM doesn't record one. */
-export const LOGIN_CANDIDATES = ["ubuntu", "debian", "alpine", "fedora", "cloud-user", "rocky", "almalinux", "arch"];
+export const LOGIN_CANDIDATES = [
+  "ubuntu",
+  "debian",
+  "alpine",
+  "fedora",
+  "cloud-user",
+  "rocky",
+  "almalinux",
+  "arch",
+];
 
 /** Start an agent holding only `privateKey`, run `fn` with its socket, then kill it. */
-export async function withAgent<T>(runner: Runner, privateKey: string, fn: (sock: string) => Promise<T>): Promise<T> {
+export async function withAgent<T>(
+  runner: Runner,
+  privateKey: string,
+  fn: (sock: string) => Promise<T>,
+): Promise<T> {
   const out = (await runner.run("ssh-agent", ["-s"])).stdout;
   const sock = /SSH_AUTH_SOCK=([^;]+);/.exec(out)?.[1];
   const pid = /SSH_AGENT_PID=(\d+);/.exec(out)?.[1];
-  if (!sock || !pid) throw new Error(`could not start ssh-agent: ${out.slice(0, 200)}`);
+  if (!sock || !pid) {
+    throw new Error(`could not start ssh-agent: ${out.slice(0, 200)}`);
+  }
   const env = { SSH_AUTH_SOCK: sock, SSH_AGENT_PID: pid };
   try {
-    await runner.run("ssh-add", ["-q", "-"], { stdin: privateKey.endsWith("\n") ? privateKey : privateKey + "\n", env });
+    await runner.run("ssh-add", ["-q", "-"], {
+      stdin: privateKey.endsWith("\n") ? privateKey : privateKey + "\n",
+      env,
+    });
     return await fn(sock);
   } finally {
     await runner.run("ssh-agent", ["-k"], { env, allowFailure: true });
@@ -36,7 +54,11 @@ export async function withAgent<T>(runner: Runner, privateKey: string, fn: (sock
 }
 
 /** ssh arguments for one remote command. Exported for tests. */
-export function sshArgs(sock: string, t: GuestTarget, remote: string): string[] {
+export function sshArgs(
+  sock: string,
+  t: GuestTarget,
+  remote: string,
+): string[] {
   return [
     "-F",
     "/dev/null",
@@ -65,14 +87,17 @@ export function sshArgs(sock: string, t: GuestTarget, remote: string): string[] 
 
 export class GuestSshError extends Error {
   constructor(readonly code: number, readonly stderr: string) {
-    super(`ssh exited ${code}: ${stderr.trim().slice(0, 500) || "(no output)"}`);
+    super(
+      `ssh exited ${code}: ${stderr.trim().slice(0, 500) || "(no output)"}`,
+    );
     this.name = "GuestSshError";
   }
 }
 
 /** True when ssh failed to authenticate (as opposed to connect or run). */
 export function isAuthFailure(e: unknown): boolean {
-  return e instanceof GuestSshError && /Permission denied|Too many authentication failures/i.test(e.stderr);
+  return e instanceof GuestSshError &&
+    /Permission denied|Too many authentication failures/i.test(e.stderr);
 }
 
 /** Run `remote` (a POSIX sh command line) in the guest. */
@@ -84,7 +109,11 @@ export async function guestRun(
   stdin?: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const r = await runner.run("ssh", sshArgs(sock, t, remote), { stdin, allowFailure: true, signal });
+  const r = await runner.run("ssh", sshArgs(sock, t, remote), {
+    stdin,
+    allowFailure: true,
+    signal,
+  });
   if (r.code !== 0) throw new GuestSshError(r.code, r.stderr);
   return r.stdout;
 }

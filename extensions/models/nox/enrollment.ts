@@ -28,24 +28,40 @@ const EnrollmentSchema = z.object({
   components: z.record(z.string(), z.string()),
   removedBy: z.string().nullable(),
   removedAt: z.string().nullable(),
-  history: z.array(Event).describe("Every request, join, update and removal, oldest first (the last 50)"),
+  history: z.array(Event).describe(
+    "Every request, join, update and removal, oldest first (the last 50)",
+  ),
 });
 type Enrollment = z.infer<typeof EnrollmentSchema>;
 
 type Ctx = {
   definition: { name: string };
   logger: { info(msg: string, props?: Record<string, unknown>): void };
-  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  writeResource: (
+    spec: string,
+    name: string,
+    data: Record<string, unknown>,
+  ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
 };
 
-const Who = z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/).describe("Who did it (a nox-ui user)");
-const RequestArgs = z.object({ by: Who, expiresAt: z.string().describe("When the Connect link expires (ISO 8601)") });
+const Who = z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/).describe(
+  "Who did it (a nox-ui user)",
+);
+const RequestArgs = z.object({
+  by: Who,
+  expiresAt: z.string().describe("When the Connect link expires (ISO 8601)"),
+});
 const JoinedArgs = z.object({
-  components: z.record(z.string(), z.string()).default({}).describe("Versions on the host (swamp, cloud-hypervisor, nox-migrate, …)"),
+  components: z.record(z.string(), z.string()).default({}).describe(
+    "Versions on the host (swamp, cloud-hypervisor, nox-migrate, …)",
+  ),
 });
 const UpdatedArgs = JoinedArgs;
-const RemovedArgs = z.object({ by: Who, detail: z.string().max(500).nullish() });
+const RemovedArgs = z.object({
+  by: Who,
+  detail: z.string().max(500).nullish(),
+});
 
 /** The host this enrollment is for (behavior `enroll-<host>`). Exported for tests. */
 export function hostOf(definitionName: string): string {
@@ -71,15 +87,25 @@ export function applyEvent(
     removedAt: null,
     history: [],
   };
-  return EnrollmentSchema.parse({ ...base, ...patch, history: [...base.history, e].slice(-50) });
+  return EnrollmentSchema.parse({
+    ...base,
+    ...patch,
+    history: [...base.history, e].slice(-50),
+  });
 }
 
-async function record(ctx: Ctx, e: z.infer<typeof Event>, patch: Partial<Enrollment>) {
+async function record(
+  ctx: Ctx,
+  e: z.infer<typeof Event>,
+  patch: Partial<Enrollment>,
+) {
   const host = hostOf(ctx.definition.name);
   const prev = EnrollmentSchema.safeParse(await ctx.readResource("enrollment"));
   const next = applyEvent(prev.success ? prev.data : null, host, e, patch);
   ctx.logger.info("{host}: {event}", { host, event: e.event });
-  return { dataHandles: [await ctx.writeResource("enrollment", "enrollment", next)] };
+  return {
+    dataHandles: [await ctx.writeResource("enrollment", "enrollment", next)],
+  };
 }
 
 export const behavior = {
@@ -95,7 +121,8 @@ export const behavior = {
   globalArguments: z.object({}),
   resources: {
     enrollment: {
-      description: "Who connected this host and when; when it joined, updated and was removed",
+      description:
+        "Who connected this host and when; when it joined, updated and was removed",
       schema: EnrollmentSchema,
       lifetime: "infinite",
       garbageCollection: 20,
@@ -103,11 +130,17 @@ export const behavior = {
   },
   methods: {
     request: {
-      description: "Record that a user started connecting this host (Hosts → Connect)",
+      description:
+        "Record that a user started connecting this host (Hosts → Connect)",
       arguments: RequestArgs,
       execute: async (a: z.infer<typeof RequestArgs>, ctx: Ctx) => {
         const at = new Date().toISOString();
-        return await record(ctx, { at, event: "requested", by: a.by, detail: null }, {
+        return await record(ctx, {
+          at,
+          event: "requested",
+          by: a.by,
+          detail: null,
+        }, {
           status: "requested",
           requestedBy: a.by,
           requestedAt: at,
@@ -118,19 +151,31 @@ export const behavior = {
       },
     },
     joined: {
-      description: "Record that the host joined and was set up, with its component versions",
+      description:
+        "Record that the host joined and was set up, with its component versions",
       arguments: JoinedArgs,
       execute: async (a: z.infer<typeof JoinedArgs>, ctx: Ctx) => {
         const at = new Date().toISOString();
-        return await record(ctx, { at, event: "joined", by: null, detail: null }, { status: "joined", joinedAt: at, components: a.components });
+        return await record(ctx, {
+          at,
+          event: "joined",
+          by: null,
+          detail: null,
+        }, { status: "joined", joinedAt: at, components: a.components });
       },
     },
     updated: {
-      description: "Record that the host's nox components were refreshed (nox-bootstrap update)",
+      description:
+        "Record that the host's nox components were refreshed (nox-bootstrap update)",
       arguments: UpdatedArgs,
       execute: async (a: z.infer<typeof UpdatedArgs>, ctx: Ctx) => {
         const at = new Date().toISOString();
-        return await record(ctx, { at, event: "updated", by: null, detail: null }, { components: a.components });
+        return await record(ctx, {
+          at,
+          event: "updated",
+          by: null,
+          detail: null,
+        }, { components: a.components });
       },
     },
     removed: {
@@ -138,7 +183,12 @@ export const behavior = {
       arguments: RemovedArgs,
       execute: async (a: z.infer<typeof RemovedArgs>, ctx: Ctx) => {
         const at = new Date().toISOString();
-        return await record(ctx, { at, event: "removed", by: a.by, detail: a.detail ?? null }, { status: "removed", removedBy: a.by, removedAt: at });
+        return await record(ctx, {
+          at,
+          event: "removed",
+          by: a.by,
+          detail: a.detail ?? null,
+        }, { status: "removed", removedBy: a.by, removedAt: at });
       },
     },
   },

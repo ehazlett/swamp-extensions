@@ -1,5 +1,5 @@
 id: 4ba3ede9-0330-45c7-92aa-89fe6c77dbb6
-name: gateway-domain-remove
+name: "@ehazlett/nox/gateway-domain-remove"
 description: >-
   Remove a managed domain. Refused while a route has a host under it. Its
   wildcard certificate's data and its DNS provider secrets are kept until

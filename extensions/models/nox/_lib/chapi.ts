@@ -92,7 +92,9 @@ export const unixTransport: ChTransport = async (
     return parsed;
   } catch (err) {
     if (err instanceof Deno.errors.BadResource) {
-      throw new Error(`timed out after ${timeoutMs}ms calling ${endpoint} on ${socketPath}`);
+      throw new Error(
+        `timed out after ${timeoutMs}ms calling ${endpoint} on ${socketPath}`,
+      );
     }
     throw err;
   } finally {
@@ -165,7 +167,9 @@ export class ChClient {
    * config has it too.
    */
   async addVsock(cid: number, socket: string): Promise<void> {
-    if (!Number.isInteger(cid) || cid < 3) throw new Error(`vsock cid must be an integer >= 3 (got ${cid})`);
+    if (!Number.isInteger(cid) || cid < 3) {
+      throw new Error(`vsock cid must be an integer >= 3 (got ${cid})`);
+    }
     await this.call("PUT", "vm.add-vsock", { cid, socket });
   }
 
@@ -179,8 +183,16 @@ export class ChClient {
    * `PUT vm.add-disk` — hot-plug a disk (a durable volume's block device) into
    * the running VM. The guest sees it as /dev/disk/by-id/virtio-<serial>.
    */
-  async addDisk(d: { path: string; id: string; serial: string; readonly?: boolean }): Promise<void> {
-    await this.call("PUT", "vm.add-disk", { path: d.path, id: d.id, serial: d.serial, readonly: d.readonly ?? false, image_type: "Raw" });
+  async addDisk(
+    d: { path: string; id: string; serial: string; readonly?: boolean },
+  ): Promise<void> {
+    await this.call("PUT", "vm.add-disk", {
+      path: d.path,
+      id: d.id,
+      serial: d.serial,
+      readonly: d.readonly ?? false,
+      image_type: "Raw",
+    });
   }
 
   /** `PUT vm.remove-device` — unplug a hot-plugged device by its id (the guest is told through ACPI). */
@@ -190,7 +202,9 @@ export class ChClient {
 
   /** The ids of the running VM's disks (from `vm.info`'s config). */
   async diskIds(): Promise<string[]> {
-    const c = (await this.info()).config as { disks?: { id?: string }[] | null } | undefined;
+    const c = (await this.info()).config as
+      | { disks?: { id?: string }[] | null }
+      | undefined;
     return (c?.disks ?? []).map((d) => d.id ?? "").filter(Boolean);
   }
 

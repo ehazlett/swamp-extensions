@@ -1,5 +1,5 @@
 id: b15ffed6-0867-4831-aa14-fcb32571d60f
-name: gateway-route-remove
+name: "@ehazlett/nox/gateway-route-remove"
 description: >-
   Remove a gateway route, then push the table to every edge. Its certificate
   (cert-<route>) is kept.
@@ -28,7 +28,10 @@ jobs:
   - name: route
     dependsOn:
       - job: release
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: remove
         task:
@@ -46,5 +49,5 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
 version: 1

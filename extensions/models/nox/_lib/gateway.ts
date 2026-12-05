@@ -23,13 +23,24 @@ export const GATEWAY_UNIT = "nox-gateway.service";
 export const GATEWAY_SSH_HOST_KEY = `${GATEWAY_ETC}/ssh_host_key`;
 export const GATEWAY_USER = "nox-gateway";
 
-const HostPort = z.string().regex(/^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]*):\d{1,5}$/, "host:port (host may be empty for every address)");
-const Name = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes");
+const HostPort = z.string().regex(
+  /^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]*):\d{1,5}$/,
+  "host:port (host may be empty for every address)",
+);
+const Name = z.string().regex(
+  /^[a-z0-9][a-z0-9-]{0,62}$/,
+  "lowercase letters, digits and dashes",
+);
 
 export const ListenSchema = z.object({
-  http: HostPort.nullable().describe("Plain HTTP (redirects, passthrough by Host); null for none"),
+  http: HostPort.nullable().describe(
+    "Plain HTTP (redirects, passthrough by Host); null for none",
+  ),
   https: HostPort.describe("TLS"),
-  status: z.string().regex(/^(127\.\d+\.\d+\.\d+|\[::1\]):\d{1,5}$/, "a loopback host:port"),
+  status: z.string().regex(
+    /^(127\.\d+\.\d+\.\d+|\[::1\]):\d{1,5}$/,
+    "a loopback host:port",
+  ),
 });
 export type ListenConfig = z.infer<typeof ListenSchema>;
 
@@ -38,22 +49,68 @@ export const RouteSchema = z.object({
   name: Name,
   hosts: z.array(z.string().regex(DNS_NAME)).min(1).max(50),
   kind: z.enum(["http", "passthrough"]),
-  upstream: z.string().min(1).describe("http: http(s)://host:port; passthrough: host:port"),
-  httpUpstream: HostPort.nullish().describe("passthrough: where plain HTTP for these hosts goes"),
-  certificate: Name.nullish().describe("http: the certificate (cert-<name>) to serve"),
-  upstreamCA: z.string().nullish().describe("http with an https:// upstream: PEM the upstream's certificate must chain to"),
-  upstreamServerName: z.string().nullish().describe("The name to verify the upstream's certificate against"),
-  holdSeconds: z.number().int().min(0).max(120).nullish().describe("How long a request waits for a restarting upstream (default 10)"),
-  system: z.boolean().default(false).describe("A system route (nox-ui, an old ingress) rather than a load balancer's"),
-  parent: Name.nullish().describe("A custom hostname's route: the route it was added to (same upstream, its own certificate)"),
+  upstream: z.string().min(1).describe(
+    "http: http(s)://host:port; passthrough: host:port",
+  ),
+  httpUpstream: HostPort.nullish().describe(
+    "passthrough: where plain HTTP for these hosts goes",
+  ),
+  certificate: Name.nullish().describe(
+    "http: the certificate (cert-<name>) to serve",
+  ),
+  upstreamCA: z.string().nullish().describe(
+    "http with an https:// upstream: PEM the upstream's certificate must chain to",
+  ),
+  upstreamServerName: z.string().nullish().describe(
+    "The name to verify the upstream's certificate against",
+  ),
+  holdSeconds: z.number().int().min(0).max(120).nullish().describe(
+    "How long a request waits for a restarting upstream (default 10)",
+  ),
+  system: z.boolean().default(false).describe(
+    "A system route (nox-ui, an old ingress) rather than a load balancer's",
+  ),
+  parent: Name.nullish().describe(
+    "A custom hostname's route: the route it was added to (same upstream, its own certificate)",
+  ),
 }).superRefine((r, ctx) => {
   if (r.kind === "http") {
-    if (!/^https?:\/\/[^/\s]+\/?$/.test(r.upstream)) ctx.addIssue({ code: "custom", message: "upstream must be http(s)://host:port", path: ["upstream"] });
-    if (!r.certificate) ctx.addIssue({ code: "custom", message: "an http route needs a certificate", path: ["certificate"] });
-    if (r.httpUpstream) ctx.addIssue({ code: "custom", message: "httpUpstream is for passthrough routes", path: ["httpUpstream"] });
+    if (!/^https?:\/\/[^/\s]+\/?$/.test(r.upstream)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "upstream must be http(s)://host:port",
+        path: ["upstream"],
+      });
+    }
+    if (!r.certificate) {
+      ctx.addIssue({
+        code: "custom",
+        message: "an http route needs a certificate",
+        path: ["certificate"],
+      });
+    }
+    if (r.httpUpstream) {
+      ctx.addIssue({
+        code: "custom",
+        message: "httpUpstream is for passthrough routes",
+        path: ["httpUpstream"],
+      });
+    }
   } else {
-    if (!HostPort.safeParse(r.upstream).success) ctx.addIssue({ code: "custom", message: "upstream must be host:port", path: ["upstream"] });
-    if (r.certificate || r.upstreamCA) ctx.addIssue({ code: "custom", message: "a passthrough route takes no certificate or upstreamCA", path: ["certificate"] });
+    if (!HostPort.safeParse(r.upstream).success) {
+      ctx.addIssue({
+        code: "custom",
+        message: "upstream must be host:port",
+        path: ["upstream"],
+      });
+    }
+    if (r.certificate || r.upstreamCA) {
+      ctx.addIssue({
+        code: "custom",
+        message: "a passthrough route takes no certificate or upstreamCA",
+        path: ["certificate"],
+      });
+    }
   }
 });
 export type GatewayRoute = z.infer<typeof RouteSchema>;
@@ -61,7 +118,10 @@ export type GatewayRoute = z.infer<typeof RouteSchema>;
 /** The SSH jump host: who may use it and which VMs it reaches (see host/nox-gateway ssh.go). */
 export const SshConfigSchema = z.object({
   enabled: z.boolean(),
-  listen: z.string().regex(/^auto$|^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]*):\d{1,5}$/).default("auto").describe("host:port, or auto: :22 when it's free, else :2222"),
+  listen: z.string().regex(/^auto$|^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]*):\d{1,5}$/)
+    .default("auto").describe(
+      "host:port, or auto: :22 when it's free, else :2222",
+    ),
   users: z.array(z.object({
     name: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/),
     keys: z.array(z.string().min(1)).describe("authorized_keys lines"),
@@ -84,7 +144,13 @@ export type ApplyCert = z.infer<typeof ApplyCertSchema>;
 
 /** Which certificates a route table uses. */
 export function usedCertificates(routes: GatewayRoute[]): string[] {
-  return [...new Set(routes.flatMap((r) => (r.kind === "http" && r.certificate ? [r.certificate] : [])))].sort();
+  return [
+    ...new Set(
+      routes.flatMap((
+        r,
+      ) => (r.kind === "http" && r.certificate ? [r.certificate] : [])),
+    ),
+  ].sort();
 }
 
 /**
@@ -92,28 +158,58 @@ export function usedCertificates(routes: GatewayRoute[]): string[] {
  * files are named by certificate and route. Throws when a route's
  * certificate wasn't handed over.
  */
-export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs: ApplyCert[], acmeHttp01: string | null = null, ssh: SshConfig | null = null, ports: EdgePort[] = []): string {
+export function renderConfig(
+  listen: ListenConfig,
+  routes: GatewayRoute[],
+  certs: ApplyCert[],
+  acmeHttp01: string | null = null,
+  ssh: SshConfig | null = null,
+  ports: EdgePort[] = [],
+): string {
   const have = new Set(certs.map((c) => c.name));
-  for (const n of usedCertificates(routes)) if (!have.has(n)) throw new Error(`certificate ${n} isn't issued (cert-${n} has no data)`);
+  for (const n of usedCertificates(routes)) {
+    if (!have.has(n)) {
+      throw new Error(`certificate ${n} isn't issued (cert-${n} has no data)`);
+    }
+  }
   const used = new Set(usedCertificates(routes));
   const cfg: Record<string, unknown> = {
-    listen: { http: listen.http ?? "", https: listen.https, status: listen.status },
-    certificates: [...used].map((n) => ({ name: n, certFile: `${GATEWAY_CERTS}/${n}.crt`, keyFile: `${GATEWAY_CERTS}/${n}.key` })),
-    routes: [...routes].sort((a, b) => a.name.localeCompare(b.name)).map((r) => {
-      const o: Record<string, unknown> = { name: r.name, hosts: r.hosts, kind: r.kind, upstream: r.upstream.replace(/\/$/, "") };
-      if (r.httpUpstream) o.httpUpstream = r.httpUpstream;
-      if (r.kind === "http") o.certificate = r.certificate;
-      if (r.upstreamCA) o.upstreamCA = `${GATEWAY_UPSTREAM_CAS}/${r.name}.pem`;
-      if (r.upstreamServerName) o.upstreamServerName = r.upstreamServerName;
-      if (r.holdSeconds != null) o.holdSeconds = r.holdSeconds;
-      return o;
-    }),
+    listen: {
+      http: listen.http ?? "",
+      https: listen.https,
+      status: listen.status,
+    },
+    certificates: [...used].map((n) => ({
+      name: n,
+      certFile: `${GATEWAY_CERTS}/${n}.crt`,
+      keyFile: `${GATEWAY_CERTS}/${n}.key`,
+    })),
+    routes: [...routes].sort((a, b) => a.name.localeCompare(b.name)).map(
+      (r) => {
+        const o: Record<string, unknown> = {
+          name: r.name,
+          hosts: r.hosts,
+          kind: r.kind,
+          upstream: r.upstream.replace(/\/$/, ""),
+        };
+        if (r.httpUpstream) o.httpUpstream = r.httpUpstream;
+        if (r.kind === "http") o.certificate = r.certificate;
+        if (r.upstreamCA) {
+          o.upstreamCA = `${GATEWAY_UPSTREAM_CAS}/${r.name}.pem`;
+        }
+        if (r.upstreamServerName) o.upstreamServerName = r.upstreamServerName;
+        if (r.holdSeconds != null) o.holdSeconds = r.holdSeconds;
+        return o;
+      },
+    ),
   };
   // Only when set: an edge on an older nox-gateway refuses fields it doesn't know.
   if (acmeHttp01) cfg.acme = { http01: acmeHttp01 };
   if (ports.length) {
     // Published TCP/UDP ports, relayed to load balancers with PROXY v2 (they always parse it from the edges).
-    cfg.ports = [...ports].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol)).map((p) => ({
+    cfg.ports = [...ports].sort((a, b) =>
+      a.port - b.port || a.protocol.localeCompare(b.protocol)
+    ).map((p) => ({
       name: p.name,
       protocol: p.protocol,
       listen: `:${p.port}`,
@@ -127,7 +223,9 @@ export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs
       listen: ssh.listen,
       hostKey: GATEWAY_SSH_HOST_KEY,
       users: [...ssh.users].sort((a, b) => a.name.localeCompare(b.name)),
-      targets: [...ssh.targets].sort((a, b) => `${a.name}.${a.network}`.localeCompare(`${b.name}.${b.network}`)),
+      targets: [...ssh.targets].sort((a, b) =>
+        `${a.name}.${a.network}`.localeCompare(`${b.name}.${b.network}`)
+      ),
     };
   }
   return JSON.stringify(cfg, null, 2) + "\n";
@@ -135,8 +233,13 @@ export function renderConfig(listen: ListenConfig, routes: GatewayRoute[], certs
 
 /** The hash nox-gateway reports for a config file (sha256 of its bytes, first 16 hex). */
 export async function configHash(text: string): Promise<string> {
-  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  return [...h].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  const h = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+  );
+  return [...h].map((x) => x.toString(16).padStart(2, "0")).join("").slice(
+    0,
+    16,
+  );
 }
 
 /** The systemd unit: an unprivileged user that may bind low ports, nothing else. */
@@ -189,7 +292,9 @@ export const GatewayStatusSchema = z.object({
   loadedAt: z.string(),
   reloadError: z.string().optional(),
   restartNeeded: z.boolean(),
-  handoff: z.boolean().optional().describe("SIGUSR2 upgrades it in place without a gap (nox-gateway with handoff, under the notify unit)"),
+  handoff: z.boolean().optional().describe(
+    "SIGUSR2 upgrades it in place without a gap (nox-gateway with handoff, under the notify unit)",
+  ),
   routes: z.array(z.object({
     name: z.string(),
     kind: z.string(),
@@ -199,9 +304,18 @@ export const GatewayStatusSchema = z.object({
     total: z.number(),
     lastError: z.string().optional(),
     lastErrorAt: z.string().optional(),
-    lastOkAt: z.string().optional().describe("When the upstream last answered; a later success outdates lastError"),
+    lastOkAt: z.string().optional().describe(
+      "When the upstream last answered; a later success outdates lastError",
+    ),
   })),
-  certificates: z.array(z.object({ name: z.string(), dnsNames: z.array(z.string()).nullable(), issuer: z.string(), notAfter: z.string() })),
+  certificates: z.array(
+    z.object({
+      name: z.string(),
+      dnsNames: z.array(z.string()).nullable(),
+      issuer: z.string(),
+      notAfter: z.string(),
+    }),
+  ),
   ports: z.array(z.object({
     name: z.string(),
     protocol: z.string(),
@@ -215,6 +329,8 @@ export const GatewayStatusSchema = z.object({
     lastError: z.string().optional(),
     lastErrorAt: z.string().optional(),
     lastOkAt: z.string().optional(),
-  })).optional().describe("Published TCP/UDP ports (nox-gateway with listeners)"),
+  })).optional().describe(
+    "Published TCP/UDP ports (nox-gateway with listeners)",
+  ),
 }).passthrough();
 export type GatewayStatus = z.infer<typeof GatewayStatusSchema>;

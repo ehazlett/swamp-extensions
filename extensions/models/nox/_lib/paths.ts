@@ -72,7 +72,9 @@ export async function requireHypervisorHost(): Promise<void> {
     );
   }
   if (!(await kvmPresent())) {
-    throw new Error("/dev/kvm not found: this worker is not a usable hypervisor host");
+    throw new Error(
+      "/dev/kvm not found: this worker is not a usable hypervisor host",
+    );
   }
 }
 
@@ -80,6 +82,9 @@ export async function requireHypervisorHost(): Promise<void> {
  * True when /dev/kvm is a character device. Checked in a subprocess because
  * the swamp extension sandbox denies Deno direct access to device files.
  */
-export async function kvmPresent(runner: Runner = denoRunner): Promise<boolean> {
-  return (await runner.run("test", ["-c", "/dev/kvm"], { allowFailure: true })).code === 0;
+export async function kvmPresent(
+  runner: Runner = denoRunner,
+): Promise<boolean> {
+  return (await runner.run("test", ["-c", "/dev/kvm"], { allowFailure: true }))
+    .code === 0;
 }

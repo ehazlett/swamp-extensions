@@ -1,0 +1,108 @@
+id: a1119b72-6129-4004-85f3-2dc972eaef14
+name: "@ehazlett/nox/network-relink"
+description: >-
+  Move an overlay network onto its links' new names (bridge rz-<id> to ov-<id>,
+  WireGuard rzw-<id> to ovw-<id>) without restarting anything: every member
+  host applies, one at a time (each renames its links in place, its VMs stay
+  attached and keep the old names as altnames), the network's leases name the
+  new bridge, then each VM on the network names it in its spec (setBridge, no
+  restart). Every member is tried even when one fails, but any failed member
+  fails the run and leaves the leases and VM specs as they were (a VM must not
+  name a bridge its host may not have); likewise any VM whose spec can't be
+  changed fails the run. Idempotent: run it again once skipped or failed hosts
+  are back. A host whose kernel refuses altnames (before Linux 5.5) applies but
+  stays on rz-<id>/rzw-<id>, under its firewall for the old names
+  (fw.old-names.nft) and at boot too, with a warning; its VMs keep their old
+  specs (setBridge is refused there, which fails the run), and create-vm and
+  migrating a VM on ov-<id> there stop early. Upgrade its kernel and run this
+  again. A pre-5.5 host that rebooted under overlay 2026.12.01.1 came up on
+  ov-<id> without the old names: this moves its VMs onto ov-<id>. So does a
+  pre-5.5 host that joined after the rename (on ov-<id>, no rz-<id> altname): a
+  VM still naming rz-<id> can't migrate there until this has run.
+tags:
+  domain: overlay
+inputs:
+  type: object
+  required: [network]
+  properties:
+    network: { type: string, description: The overlay network's name }
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) to leave out, because they're offline; their VMs are left out too. Run this again when they're back
+writes: true
+jobs:
+  - name: members
+    description: Every member applies, one at a time, so only one host's VMs see the brief gap at once
+    concurrency: 1
+    # No allowFailure: the rest of the members still apply after one fails, but
+    # the job fails, so leases and vms (which need it to succeed) are skipped and
+    # the run reports failed.
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
+        concurrency: 1
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+  - name: leases
+    description: Every lease names the network's new bridge
+    dependsOn:
+      - job: members
+        condition: { type: succeeded }
+    steps:
+      - name: relink
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay"
+          behaviorName: ${{ "overlay-" + inputs.network }}
+          methodName: relink
+          globalArgs:
+            name: ${{ data.latest("overlay-" + inputs.network, "network").attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").attributes.dns }}
+  - name: vms
+    description: >-
+      Each VM on the network names the new bridge in its spec, on its host. The
+      names come from the lease's bridge's id (the network's name, or x-<hash>
+      for a long or dashed one): rz-<id> to ov-<id>. Leases of skipped hosts,
+      and leases with no VM, are left out.
+    # One VM at a time; a failure doesn't stop the rest, but it fails the run
+    # (no allowFailure).
+    concurrency: 1
+    dependsOn:
+      - job: leases
+        condition: { type: succeeded }
+    steps:
+      - name: bridge-${{ self.l.attributes.name }}
+        forEach:
+          item: l
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay" && name.startsWith("lease-") && attributes.network == "'' + inputs.network + ''"'').filter(x, x.attributes.?kind.orValue("attachment") == "attachment" && !(x.attributes.host in inputs.skipMembers) && data.latest(x.attributes.name, "vm") != null) }}'
+        concurrency: 1
+        target: ${{ self.l.attributes.host }}
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ self.l.attributes.name }}
+          methodName: setBridge
+          inputs:
+            from: ${{ "rz-" + self.l.attributes.bridge.substring(3, size(self.l.attributes.bridge)) }}
+            to: ${{ "ov-" + self.l.attributes.bridge.substring(3, size(self.l.attributes.bridge)) }}
+version: 1

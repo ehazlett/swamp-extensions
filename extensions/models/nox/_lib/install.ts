@@ -5,7 +5,12 @@
  * @module
  */
 import type { Artifact } from "./artifacts.ts";
-import { commandExists, durableRename, pathExists, type Runner } from "./exec.ts";
+import {
+  commandExists,
+  durableRename,
+  pathExists,
+  type Runner,
+} from "./exec.ts";
 
 /** Debian/Ubuntu package providing each tool nox shells out to. */
 export const DEBIAN_PACKAGES: Record<string, string> = {
@@ -50,7 +55,9 @@ export function isDebianFamily(osRelease: Record<string, string>): boolean {
 /** Packages to install for the given missing tools (deduplicated, sorted). */
 export function packagesFor(missingTools: string[]): string[] {
   const unknown = missingTools.filter((t) => !DEBIAN_PACKAGES[t]);
-  if (unknown.length) throw new Error(`no known package provides: ${unknown.join(", ")}`);
+  if (unknown.length) {
+    throw new Error(`no known package provides: ${unknown.join(", ")}`);
+  }
   return [...new Set(missingTools.map((t) => DEBIAN_PACKAGES[t]))].sort();
 }
 
@@ -58,25 +65,44 @@ export function packagesFor(missingTools: string[]): string[] {
  * Install packages for any missing `tools`. Returns the packages installed.
  * Only Debian-family hosts are supported; elsewhere it reports what is needed.
  */
-export async function ensurePackages(runner: Runner, tools: string[]): Promise<string[]> {
+export async function ensurePackages(
+  runner: Runner,
+  tools: string[],
+): Promise<string[]> {
   const missing: string[] = [];
   for (const t of tools) if (!(await commandExists(runner, t))) missing.push(t);
   if (missing.length === 0) return [];
-  const os = parseOsRelease((await runner.run("cat", ["/etc/os-release"], { allowFailure: true })).stdout);
+  const os = parseOsRelease(
+    (await runner.run("cat", ["/etc/os-release"], { allowFailure: true }))
+      .stdout,
+  );
   const pkgs = packagesFor(missing);
   if (!isDebianFamily(os)) {
     throw new Error(
-      `missing tools ${missing.join(", ")}; automatic install supports Debian/Ubuntu only — install: ${pkgs.join(" ")}`,
+      `missing tools ${
+        missing.join(", ")
+      }; automatic install supports Debian/Ubuntu only — install: ${
+        pkgs.join(" ")
+      }`,
     );
   }
   const env = { DEBIAN_FRONTEND: "noninteractive" };
   await runner.run("apt-get", ["update", "-qq"], { env });
-  await runner.run("apt-get", ["install", "-y", "-qq", "--no-install-recommends", ...pkgs], { env });
+  await runner.run("apt-get", [
+    "install",
+    "-y",
+    "-qq",
+    "--no-install-recommends",
+    ...pkgs,
+  ], { env });
   return pkgs;
 }
 
 /** SHA-256 of a file via `sha256sum`. */
-export async function fileSha256(runner: Runner, path: string): Promise<string> {
+export async function fileSha256(
+  runner: Runner,
+  path: string,
+): Promise<string> {
   return (await runner.run("sha256sum", [path])).stdout.split(/\s+/)[0];
 }
 
@@ -90,14 +116,23 @@ export async function ensureArtifact(
   dest: string,
   mode: number,
 ): Promise<boolean> {
-  if ((await pathExists(dest)) && (await fileSha256(runner, dest)) === art.sha256) return false;
-  await Deno.mkdir(dest.slice(0, dest.lastIndexOf("/")), { recursive: true, mode: 0o755 });
+  if (
+    (await pathExists(dest)) && (await fileSha256(runner, dest)) === art.sha256
+  ) return false;
+  await Deno.mkdir(dest.slice(0, dest.lastIndexOf("/")), {
+    recursive: true,
+    mode: 0o755,
+  });
   const tmp = `${dest}.partial`;
   await Deno.remove(tmp).catch(() => {});
   try {
     await runner.run("curl", ["-fsSL", "--retry", "3", "-o", tmp, art.url]);
     const got = await fileSha256(runner, tmp);
-    if (got !== art.sha256) throw new Error(`checksum mismatch for ${art.url}: expected ${art.sha256}, got ${got}`);
+    if (got !== art.sha256) {
+      throw new Error(
+        `checksum mismatch for ${art.url}: expected ${art.sha256}, got ${got}`,
+      );
+    }
     await Deno.chmod(tmp, mode);
     await durableRename(tmp, dest);
     return true;

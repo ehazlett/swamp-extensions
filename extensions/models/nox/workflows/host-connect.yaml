@@ -1,5 +1,5 @@
 id: f415e295-0194-4ab1-b3dd-33946b291626
-name: host-connect
+name: "@ehazlett/nox/host-connect"
 description: >-
   Record that a user started connecting a new host from the nox UI (Hosts →
   Connect). The UI mints the host's one-use enrollment token itself; this keeps

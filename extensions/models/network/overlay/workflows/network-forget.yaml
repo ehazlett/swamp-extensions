@@ -1,5 +1,5 @@
 id: 650bbd86-426e-4881-9fa3-076ec18aa7ff
-name: network-forget
+name: "@ehazlett/network/overlay/network-forget"
 description: >-
   Drop a host from an overlay network without its cooperation, for one that's
   gone or won't come back online (network-leave needs the host). Only its

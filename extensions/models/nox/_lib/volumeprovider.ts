@@ -73,6 +73,10 @@ export function volumeSerial(name: string): string {
   const s = `nv-${name}`;
   if (s.length <= 20) return s;
   let h = 0x811c9dc5;
-  for (const c of new TextEncoder().encode(name)) h = Math.imul(h ^ c, 0x01000193) >>> 0;
-  return `nv-${name.slice(0, 10)}-${h.toString(16).padStart(8, "0").slice(0, 6)}`;
+  for (const c of new TextEncoder().encode(name)) {
+    h = Math.imul(h ^ c, 0x01000193) >>> 0;
+  }
+  return `nv-${name.slice(0, 10)}-${
+    h.toString(16).padStart(8, "0").slice(0, 6)
+  }`;
 }

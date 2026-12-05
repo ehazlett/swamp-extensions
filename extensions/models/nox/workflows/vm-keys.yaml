@@ -1,5 +1,5 @@
 id: 7c1f4e2a-5b8d-4f3e-9a61-2d0c8e4b7f15
-name: vm-keys
+name: "@ehazlett/nox/vm-keys"
 description: >-
   Add or remove a labelled SSH public key on a VM's default user, or re-sync
   its keys. The host logs into the guest with the VM's console key (from the

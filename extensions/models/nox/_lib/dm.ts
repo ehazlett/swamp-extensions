@@ -27,7 +27,8 @@ async function dmsetup(runner: Runner, args: string[], allowFailure = false) {
 
 /** Whether dmsetup is on this host (volumes need it). */
 export async function haveDmsetup(runner: Runner): Promise<boolean> {
-  return (await runner.run("dmsetup", ["version"], { allowFailure: true })).code === 0;
+  return (await runner.run("dmsetup", ["version"], { allowFailure: true }))
+    .code === 0;
 }
 
 export async function dmExists(runner: Runner, name: string): Promise<boolean> {
@@ -35,20 +36,38 @@ export async function dmExists(runner: Runner, name: string): Promise<boolean> {
 }
 
 /** How many openers the mapping has (a VM using it is one). */
-export async function dmOpenCount(runner: Runner, name: string): Promise<number> {
-  const r = await dmsetup(runner, ["info", "-c", "--noheadings", "-o", "open", name], true);
+export async function dmOpenCount(
+  runner: Runner,
+  name: string,
+): Promise<number> {
+  const r = await dmsetup(runner, [
+    "info",
+    "-c",
+    "--noheadings",
+    "-o",
+    "open",
+    name,
+  ], true);
   return r.code === 0 ? Number(r.stdout.trim()) || 0 : 0;
 }
 
 /** A block device's size in 512-byte sectors. */
 export async function sectorsOf(runner: Runner, dev: string): Promise<number> {
-  const n = Number((await runner.run("blockdev", ["--getsz", dev])).stdout.trim());
-  if (!Number.isInteger(n) || n <= 0) throw new Error(`can't read the size of ${dev}`);
+  const n = Number(
+    (await runner.run("blockdev", ["--getsz", dev])).stdout.trim(),
+  );
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`can't read the size of ${dev}`);
+  }
   return n;
 }
 
 /** Map `name` linearly onto `dev`: created, or its table replaced (and resumed) under any opener. */
-export async function dmMapLinear(runner: Runner, name: string, dev: string): Promise<void> {
+export async function dmMapLinear(
+  runner: Runner,
+  name: string,
+  dev: string,
+): Promise<void> {
   const table = `0 ${await sectorsOf(runner, dev)} linear ${dev} 0`;
   if (!(await dmExists(runner, name))) {
     await dmsetup(runner, ["create", name, "--table", table]);
@@ -59,14 +78,27 @@ export async function dmMapLinear(runner: Runner, name: string, dev: string): Pr
 }
 
 /** A stand-in of `sectors` that reads zeros: what an incoming VM opens before its volume is here. */
-export async function dmCreateZero(runner: Runner, name: string, sectors: number): Promise<void> {
+export async function dmCreateZero(
+  runner: Runner,
+  name: string,
+  sectors: number,
+): Promise<void> {
   await dmsetup(runner, ["create", name, "--table", `0 ${sectors} zero`]);
 }
 
 /** Remove the mapping; `force` first swaps in an error table, letting go of the device under an opener. */
-export async function dmRemove(runner: Runner, name: string, force = false): Promise<void> {
+export async function dmRemove(
+  runner: Runner,
+  name: string,
+  force = false,
+): Promise<void> {
   if (!(await dmExists(runner, name))) return;
-  await dmsetup(runner, ["remove", ...(force ? ["--force"] : []), "--retry", name]);
+  await dmsetup(runner, [
+    "remove",
+    ...(force ? ["--force"] : []),
+    "--retry",
+    name,
+  ]);
 }
 
 /**
@@ -74,7 +106,10 @@ export async function dmRemove(runner: Runner, name: string, force = false): Pro
  * device is on this host (after a host reboot Strata brings it back; this
  * waits for it). One already there is left alone, held or not.
  */
-export function renderVolumesUp(vols: { serial: string; device?: string | null }[], waitSeconds = 300): string {
+export function renderVolumesUp(
+  vols: { serial: string; device?: string | null }[],
+  waitSeconds = 300,
+): string {
   const lines = vols.filter((v) => v.device).map((v) => {
     const n = dmName(v.serial);
     return [
@@ -84,5 +119,7 @@ export function renderVolumesUp(vols: { serial: string; device?: string | null }
       `}`,
     ].join("\n");
   });
-  return `#!/bin/sh\n# Managed by @ehazlett/nox: the VM's durable volumes, mapped before it starts.\nset -e\n${lines.join("\n")}\n`;
+  return `#!/bin/sh\n# Managed by @ehazlett/nox: the VM's durable volumes, mapped before it starts.\nset -e\n${
+    lines.join("\n")
+  }\n`;
 }

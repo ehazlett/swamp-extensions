@@ -1,5 +1,5 @@
 id: 1fb6b98e-6c43-4c9a-8b2f-5d2d3bf95940
-name: migrate-vm-nat
+name: "@ehazlett/nox/migrate-vm-nat"
 description: >-
   Live-migrate a running VM on its host's local NAT network to another host.
   It keeps running (memory, disks and processes move with it, no reboot), but
@@ -51,7 +51,10 @@ jobs:
         description: A lease there with the VM's MAC, and its address when it's free
         dependsOn:
           - step: network
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         target: ${{ inputs.to }}
         task:
           type: behavior

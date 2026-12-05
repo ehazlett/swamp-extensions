@@ -1,5 +1,5 @@
 id: 8b2e6d41-0c7f-4a93-b5e8-2f1d9c4a6e70
-name: console-agent
+name: "@ehazlett/nox/console-agent"
 description: >-
   Install (or update and re-enroll) nox-console-agent on one hypervisor host.
   The agent dials the nox UI and relays SSH to the host's VMs for the web

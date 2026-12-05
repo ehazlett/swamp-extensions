@@ -7,21 +7,58 @@
  */
 import { z } from "npm:zod@4";
 import { adoptMethod } from "./_lib/adopt.ts";
-import { denoRunner, pathExists, type Runner, writeIfChanged } from "./_lib/exec.ts";
-import { allocateIp, defaultGateway, inSubnet, ipToInt, macFor, parseCidr } from "./_lib/ipam.ts";
-import { installNetTemplate, NET_DROPIN, netUnitName, OLD_NET_DROPIN, renderNetDropIn } from "./_lib/netunit.ts";
-import { AbsPath, DEFAULT_DATA_DIR, layout, requireHypervisorHost, ResourceName } from "./_lib/paths.ts";
+import {
+  denoRunner,
+  pathExists,
+  type Runner,
+  writeIfChanged,
+} from "./_lib/exec.ts";
+import {
+  allocateIp,
+  defaultGateway,
+  inSubnet,
+  ipToInt,
+  macFor,
+  parseCidr,
+} from "./_lib/ipam.ts";
+import {
+  installNetTemplate,
+  NET_DROPIN,
+  netUnitName,
+  OLD_NET_DROPIN,
+  renderNetDropIn,
+} from "./_lib/netunit.ts";
+import {
+  AbsPath,
+  DEFAULT_DATA_DIR,
+  layout,
+  requireHypervisorHost,
+  ResourceName,
+} from "./_lib/paths.ts";
 import { Systemd } from "./_lib/systemd.ts";
 import { HOST_BIN, requireHost } from "./_lib/migrate.ts";
 
-const IfName = z.string().regex(/^[a-zA-Z0-9_-]{1,15}$/, "interface names are 1-15 chars [a-zA-Z0-9_-]");
+const IfName = z.string().regex(
+  /^[a-zA-Z0-9_-]{1,15}$/,
+  "interface names are 1-15 chars [a-zA-Z0-9_-]",
+);
 
 const GlobalArgsSchema = z.object({
-  bridge: IfName.default("nox0").describe("Linux bridge name to create (must not already exist unless managed by this network)"),
-  subnet: z.string().default("10.210.0.0/24").describe("IPv4 subnet in CIDR form"),
-  gateway: z.string().optional().describe("Bridge/gateway address; defaults to the first host address"),
-  nat: z.boolean().default(true).describe("Masquerade traffic leaving the subnet"),
-  nameservers: z.array(z.string()).default(["1.1.1.1", "9.9.9.9"]).describe("DNS servers handed to guests"),
+  bridge: IfName.default("nox0").describe(
+    "Linux bridge name to create (must not already exist unless managed by this network)",
+  ),
+  subnet: z.string().default("10.210.0.0/24").describe(
+    "IPv4 subnet in CIDR form",
+  ),
+  gateway: z.string().optional().describe(
+    "Bridge/gateway address; defaults to the first host address",
+  ),
+  nat: z.boolean().default(true).describe(
+    "Masquerade traffic leaving the subnet",
+  ),
+  nameservers: z.array(z.string()).default(["1.1.1.1", "9.9.9.9"]).describe(
+    "DNS servers handed to guests",
+  ),
   dataDir: AbsPath.default(DEFAULT_DATA_DIR),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
@@ -58,10 +95,17 @@ type Ctx = {
   globalArgs: GlobalArgs;
   definition: { name: string };
   logger: { info(msg: string, props?: Record<string, unknown>): void };
-  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  writeResource: (
+    spec: string,
+    name: string,
+    data: Record<string, unknown>,
+  ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   deleteResource: (name: string) => Promise<void>;
-  readModelData: (model: string, spec?: string) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
+  readModelData: (
+    model: string,
+    spec?: string,
+  ) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
   _runner?: Runner;
   _unitDir?: string;
   _hostBin?: string;
@@ -69,12 +113,21 @@ type Ctx = {
 
 const AllocateArgs = z.object({
   vm: ResourceName.describe("VM name the lease is for"),
-  ip: z.string().nullish().describe("Request a specific address (null/empty = next free)"),
-  preferIp: z.string().nullish().describe("Use this address if it's free here, else the next free one (a VM moving in keeps its address when it can)"),
-  mac: z.string().regex(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/).nullish().describe("Keep this MAC (a running VM moving in can't change its own)"),
+  ip: z.string().nullish().describe(
+    "Request a specific address (null/empty = next free)",
+  ),
+  preferIp: z.string().nullish().describe(
+    "Use this address if it's free here, else the next free one (a VM moving in keeps its address when it can)",
+  ),
+  mac: z.string().regex(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/).nullish().describe(
+    "Keep this MAC (a running VM moving in can't change its own)",
+  ),
 });
 const ReleaseArgs = z.object({ vm: ResourceName });
-const RenameArgs = z.object({ vm: ResourceName.describe("The VM's old name"), to: ResourceName.describe("Its new name") });
+const RenameArgs = z.object({
+  vm: ResourceName.describe("The VM's old name"),
+  to: ResourceName.describe("Its new name"),
+});
 const DeleteArgs = z.object({
   force: z.boolean().default(false).describe("Delete even if leases remain"),
 });
@@ -96,7 +149,9 @@ export interface NetConfig {
 export function resolveConfig(name: string, g: GlobalArgs): NetConfig {
   const cidr = parseCidr(g.subnet);
   const gateway = g.gateway ?? defaultGateway(cidr);
-  if (!inSubnet(cidr, gateway)) throw new Error(`gateway ${gateway} is not inside ${g.subnet}`);
+  if (!inSubnet(cidr, gateway)) {
+    throw new Error(`gateway ${gateway} is not inside ${g.subnet}`);
+  }
   return {
     name,
     bridge: g.bridge,
@@ -116,7 +171,10 @@ type NetworkData = z.infer<typeof NetworkSchema>;
  * Config for methods other than `ensure`: what `ensure` last applied (from
  * the network's own data), falling back to the definition's globals.
  */
-async function appliedConfig(ctx: Ctx, required: boolean): Promise<NetConfig | null> {
+async function appliedConfig(
+  ctx: Ctx,
+  required: boolean,
+): Promise<NetConfig | null> {
   const name = ResourceName.parse(ctx.definition.name);
   const stored = (await ctx.readResource("network")) as NetworkData | null;
   if (stored) {
@@ -132,7 +190,11 @@ async function appliedConfig(ctx: Ctx, required: boolean): Promise<NetConfig | n
       nftTable: `nox_${name.replaceAll("-", "_")}`,
     };
   }
-  if (required) throw new Error(`network ${name} has not been ensured yet; run \`ensure\` first`);
+  if (required) {
+    throw new Error(
+      `network ${name} has not been ensured yet; run \`ensure\` first`,
+    );
+  }
   return resolveConfig(name, ctx.globalArgs);
 }
 
@@ -140,22 +202,28 @@ async function appliedConfig(ctx: Ctx, required: boolean): Promise<NetConfig | n
  * The gateway's MAC: the same on every host with this subnet and gateway, so a
  * VM that live-migrates keeps a valid ARP entry for its gateway.
  */
-export function gatewayMac(c: Pick<NetConfig, "subnet" | "gateway">): Promise<string> {
+export function gatewayMac(
+  c: Pick<NetConfig, "subnet" | "gateway">,
+): Promise<string> {
   return macFor(`nox-gateway/${c.subnet}/${c.gateway}`);
 }
 
 /** Render `nat.json`, what `nox-host nat up|down|check` applies. */
 export function renderNatJson(c: NetConfig, mac?: string): string {
-  return JSON.stringify({
-    version: 1,
-    name: c.name,
-    bridge: c.bridge,
-    ...(mac ? { mac } : {}),
-    address: `${c.gateway}/${c.prefix}`,
-    nat: c.nat,
-    nftFile: `${c.dir}/nat.nft`,
-    nftTable: c.nftTable,
-  }, null, 2) + "\n";
+  return JSON.stringify(
+    {
+      version: 1,
+      name: c.name,
+      bridge: c.bridge,
+      ...(mac ? { mac } : {}),
+      address: `${c.gateway}/${c.prefix}`,
+      nat: c.nat,
+      nftFile: `${c.dir}/nat.nft`,
+      nftTable: c.nftTable,
+    },
+    null,
+    2,
+  ) + "\n";
 }
 
 /** The nat commands a host's nox-host must offer before a network's unit uses it. */
@@ -196,28 +264,45 @@ function parseCidrLoose(s: string): { start: number; end: number } {
 /** Refuse a bridge name or subnet already used by something else on the host. */
 async function checkConflicts(runner: Runner, c: NetConfig): Promise<void> {
   // nat.json, or up.sh from before nox-host: this network made the bridge.
-  const managed = (await pathExists(`${c.dir}/nat.json`)) || (await pathExists(`${c.dir}/up.sh`));
-  const link = await runner.run("ip", ["-j", "link", "show", "dev", c.bridge], { allowFailure: true });
+  const managed = (await pathExists(`${c.dir}/nat.json`)) ||
+    (await pathExists(`${c.dir}/up.sh`));
+  const link = await runner.run("ip", ["-j", "link", "show", "dev", c.bridge], {
+    allowFailure: true,
+  });
   if (link.code === 0 && !managed) {
-    throw new Error(`interface ${c.bridge} already exists and is not managed by network ${c.name}`);
+    throw new Error(
+      `interface ${c.bridge} already exists and is not managed by network ${c.name}`,
+    );
   }
-  const routes = JSON.parse((await runner.run("ip", ["-j", "-4", "route", "show"])).stdout || "[]") as Array<
+  const routes = JSON.parse(
+    (await runner.run("ip", ["-j", "-4", "route", "show"])).stdout || "[]",
+  ) as Array<
     { dst: string; dev?: string }
   >;
   for (const r of routes) {
     if (r.dst === "default" || r.dev === c.bridge) continue;
     if (overlaps(r.dst, c.subnet)) {
-      throw new Error(`subnet ${c.subnet} overlaps existing route ${r.dst} on ${r.dev ?? "?"}`);
+      throw new Error(
+        `subnet ${c.subnet} overlaps existing route ${r.dst} on ${
+          r.dev ?? "?"
+        }`,
+      );
     }
   }
 }
 
 async function readLeases(ctx: Ctx): Promise<Lease[]> {
   const recs = await ctx.readModelData(ctx.definition.name, "lease");
-  return recs.map((r) => r.attributes as Lease).filter((l) => l && typeof l.ip === "string");
+  return recs.map((r) => r.attributes as Lease).filter((l) =>
+    l && typeof l.ip === "string"
+  );
 }
 
-async function snapshot(ctx: Ctx, c: NetConfig, runner: Runner): Promise<Record<string, unknown>> {
+async function snapshot(
+  ctx: Ctx,
+  c: NetConfig,
+  runner: Runner,
+): Promise<Record<string, unknown>> {
   const s = await new Systemd(runner, ctx._unitDir).show(netUnitName(c.name));
   return {
     name: c.name,
@@ -243,42 +328,50 @@ export const behavior = {
   upgrades: [
     {
       toVersion: "2026.11.04.1",
-      description: "Changes up to this version only added arguments with defaults; no migration needed",
+      description:
+        "Changes up to this version only added arguments with defaults; no migration needed",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.05.1",
-      description: "allocate takes preferIp and mac (for VMs migrating in); arguments unchanged",
+      description:
+        "allocate takes preferIp and mac (for VMs migrating in); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.05.2",
-      description: "The gateway bridge gets the same MAC on every host with the subnet (migrated VMs keep their ARP entry); arguments unchanged",
+      description:
+        "The gateway bridge gets the same MAC on every host with the subnet (migrated VMs keep their ARP entry); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.05.3",
-      description: "ensure re-runs up.sh in place on a running network instead of restarting its unit (which deleted the bridge and cut VMs off); arguments unchanged",
+      description:
+        "ensure re-runs up.sh in place on a running network instead of restarting its unit (which deleted the bridge and cut VMs off); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.07.1",
-      description: "Where nox-host can apply NAT networks (nox-host caps), the unit calls `nox-host nat up|down` with nat.json instead of up.sh/down.sh; arguments unchanged",
+      description:
+        "Where nox-host can apply NAT networks (nox-host caps), the unit calls `nox-host nat up|down` with nat.json instead of up.sh/down.sh; arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.08.1",
-      description: "nox-host only: ensure and delete need it; the unit's drop-in is 10-nox-host.conf (ensure removes the old 10-scripts.conf, up.sh and down.sh); arguments unchanged",
+      description:
+        "nox-host only: ensure and delete need it; the unit's drop-in is 10-nox-host.conf (ensure removes the old 10-scripts.conf, up.sh and down.sh); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.10.2",
-      description: "rename: a VM's lease moves to its new name (same address and MAC); arguments and data unchanged",
+      description:
+        "rename: a VM's lease moves to its new name (same address and MAC); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
       toVersion: "2026.11.12.1",
-      description: "Renamed from @ehazlett/nox/network; adopt (type migration) added; arguments and data unchanged",
+      description:
+        "Renamed from @ehazlett/nox/network; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -300,34 +393,52 @@ export const behavior = {
   methods: {
     adopt: adoptMethod,
     ensure: {
-      description: "Create/refresh the bridge, gateway address and NAT; enable it at boot (idempotent)",
+      description:
+        "Create/refresh the bridge, gateway address and NAT; enable it at boot (idempotent)",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
-        const c = resolveConfig(ResourceName.parse(ctx.definition.name), ctx.globalArgs);
+        const c = resolveConfig(
+          ResourceName.parse(ctx.definition.name),
+          ctx.globalArgs,
+        );
         await checkConflicts(runner, c);
         await Deno.mkdir(c.dir, { recursive: true });
         let changed = false;
-        changed = (await writeIfChanged(`${c.dir}/nat.nft`, renderNft(c))) || changed;
-        changed = (await writeIfChanged(`${c.dir}/nat.json`, renderNatJson(c, await gatewayMac(c)))) || changed;
+        changed = (await writeIfChanged(`${c.dir}/nat.nft`, renderNft(c))) ||
+          changed;
+        changed = (await writeIfChanged(
+          `${c.dir}/nat.json`,
+          renderNatJson(c, await gatewayMac(c)),
+        )) || changed;
         const host = ctx._hostBin ?? HOST_BIN;
         await requireHost(runner, "nat", HOST_NAT_COMMANDS, host);
         const sd = new Systemd(runner, ctx._unitDir);
         const unit = netUnitName(c.name);
         const t = await installNetTemplate(runner, ctx._unitDir);
-        const d = await sd.writeUnit(`${unit}.d/${NET_DROPIN}`, renderNetDropIn(c.dir, host));
+        const d = await sd.writeUnit(
+          `${unit}.d/${NET_DROPIN}`,
+          renderNetDropIn(c.dir, host),
+        );
         // A network from before nox-host: its scripts drop-in and scripts go.
         const old = await sd.removeUnitPath(`${unit}.d/${OLD_NET_DROPIN}`);
         if (t || d || old) await sd.daemonReload();
-        for (const f of ["up.sh", "down.sh"]) await Deno.remove(`${c.dir}/${f}`).catch(() => {});
+        for (const f of ["up.sh", "down.sh"]) {
+          await Deno.remove(`${c.dir}/${f}`).catch(() => {});
+        }
         await sd.systemctl("enable", "--quiet", unit);
         // Never restart a running network's unit: its stop (down) deletes the bridge, which cuts
         // every VM on it off (their taps lose their master). up only adds what's missing, so a
         // changed config (or the unit moving to nox-host) is applied by running it again in place.
-        const active = (await runner.run("systemctl", ["is-active", "--quiet", unit], { allowFailure: true })).code === 0;
+        const active =
+          (await runner.run("systemctl", ["is-active", "--quiet", unit], {
+            allowFailure: true,
+          })).code === 0;
         if (!active) await sd.systemctl("start", unit);
-        else if (changed || t || d || old) await runner.run(host, ["nat", "up", `${c.dir}/nat.json`]);
+        else if (changed || t || d || old) {
+          await runner.run(host, ["nat", "up", `${c.dir}/nat.json`]);
+        }
         ctx.logger.info("Network {name}: {bridge} {gw}/{prefix} nat={nat}", {
           name: c.name,
           bridge: c.bridge,
@@ -335,11 +446,20 @@ export const behavior = {
           prefix: c.prefix,
           nat: c.nat,
         });
-        return { dataHandles: [await ctx.writeResource("network", "network", await snapshot(ctx, c, runner))] };
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "network",
+              "network",
+              await snapshot(ctx, c, runner),
+            ),
+          ],
+        };
       },
     },
     allocate: {
-      description: "Allocate (or return the existing) IP and MAC lease for a VM",
+      description:
+        "Allocate (or return the existing) IP and MAC lease for a VM",
       arguments: AllocateArgs,
       execute: async (args: z.infer<typeof AllocateArgs>, ctx: Ctx) => {
         const c = (await appliedConfig(ctx, true))!;
@@ -347,19 +467,32 @@ export const behavior = {
         const existing = (await ctx.readResource(leaseName)) as Lease | null;
         if (existing) {
           if (args.ip && args.ip !== existing.ip) {
-            throw new Error(`${args.vm} already holds ${existing.ip} on ${c.name}; release it first`);
+            throw new Error(
+              `${args.vm} already holds ${existing.ip} on ${c.name}; release it first`,
+            );
           }
-          return { dataHandles: [await ctx.writeResource("lease", leaseName, existing)] };
+          return {
+            dataHandles: [
+              await ctx.writeResource("lease", leaseName, existing),
+            ],
+          };
         }
         const cidr = parseCidr(c.subnet);
         const leases = await readLeases(ctx);
         const used = [c.gateway, ...leases.map((l) => l.ip)];
         let ip: string;
         if (args.ip) {
-          if (!inSubnet(cidr, args.ip)) throw new Error(`${args.ip} is not a host address in ${c.subnet}`);
-          if (used.includes(args.ip)) throw new Error(`${args.ip} is already in use on ${c.name}`);
+          if (!inSubnet(cidr, args.ip)) {
+            throw new Error(`${args.ip} is not a host address in ${c.subnet}`);
+          }
+          if (used.includes(args.ip)) {
+            throw new Error(`${args.ip} is already in use on ${c.name}`);
+          }
           ip = args.ip;
-        } else if (args.preferIp && inSubnet(cidr, args.preferIp) && !used.includes(args.preferIp)) {
+        } else if (
+          args.preferIp && inSubnet(cidr, args.preferIp) &&
+          !used.includes(args.preferIp)
+        ) {
           ip = args.preferIp;
         } else {
           ip = allocateIp(cidr, used);
@@ -375,12 +508,20 @@ export const behavior = {
           nameservers: c.nameservers,
           allocatedAt: new Date().toISOString(),
         };
-        ctx.logger.info("Leased {ip} ({mac}) on {net} to {vm}", { ip, mac: lease.mac, net: c.name, vm: args.vm });
-        return { dataHandles: [await ctx.writeResource("lease", leaseName, lease)] };
+        ctx.logger.info("Leased {ip} ({mac}) on {net} to {vm}", {
+          ip,
+          mac: lease.mac,
+          net: c.name,
+          vm: args.vm,
+        });
+        return {
+          dataHandles: [await ctx.writeResource("lease", leaseName, lease)],
+        };
       },
     },
     rename: {
-      description: "A VM was renamed: its lease moves to the new name, keeping its address and MAC. Done already: a no-op.",
+      description:
+        "A VM was renamed: its lease moves to the new name, keeping its address and MAC. Done already: a no-op.",
       arguments: RenameArgs,
       execute: async (args: z.infer<typeof RenameArgs>, ctx: Ctx) => {
         const l = (await ctx.readResource(`lease-${args.vm}`)) as Lease | null;
@@ -389,10 +530,22 @@ export const behavior = {
           if (there) return { dataHandles: [] };
           throw new Error(`${args.vm} has no lease on ${ctx.definition.name}`);
         }
-        if (there) throw new Error(`${args.to} already has a lease on ${ctx.definition.name}`);
-        const h = await ctx.writeResource("lease", `lease-${args.to}`, { ...l, vm: args.to });
+        if (there) {
+          throw new Error(
+            `${args.to} already has a lease on ${ctx.definition.name}`,
+          );
+        }
+        const h = await ctx.writeResource("lease", `lease-${args.to}`, {
+          ...l,
+          vm: args.to,
+        });
         await ctx.deleteResource(`lease-${args.vm}`);
-        ctx.logger.info("{ip} ({mac}): {from} -> {to}", { ip: l.ip, mac: l.mac, from: args.vm, to: args.to });
+        ctx.logger.info("{ip} ({mac}): {from} -> {to}", {
+          ip: l.ip,
+          mac: l.mac,
+          from: args.vm,
+          to: args.to,
+        });
         return { dataHandles: [h] };
       },
     },
@@ -412,11 +565,20 @@ export const behavior = {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
         const c = (await appliedConfig(ctx, true))!;
-        return { dataHandles: [await ctx.writeResource("network", "network", await snapshot(ctx, c, runner))] };
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "network",
+              "network",
+              await snapshot(ctx, c, runner),
+            ),
+          ],
+        };
       },
     },
     delete: {
-      description: "Tear down the bridge and NAT and remove boot persistence. Refuses while leases exist unless force.",
+      description:
+        "Tear down the bridge and NAT and remove boot persistence. Refuses while leases exist unless force.",
       arguments: DeleteArgs,
       execute: async (args: z.infer<typeof DeleteArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -425,7 +587,9 @@ export const behavior = {
         const leases = await readLeases(ctx);
         if (leases.length && !args.force) {
           throw new Error(
-            `network ${c.name} still has leases for: ${leases.map((l) => l.vm).join(", ")}; delete those VMs or pass force`,
+            `network ${c.name} still has leases for: ${
+              leases.map((l) => l.vm).join(", ")
+            }; delete those VMs or pass force`,
           );
         }
         const sd = new Systemd(runner, ctx._unitDir);
@@ -434,8 +598,17 @@ export const behavior = {
         if (st.loadState !== "not-found") {
           await sd.systemctl("disable", "--now", "--quiet", unit);
         } else if (await pathExists(`${c.dir}/nat.json`)) {
-          await requireHost(runner, "nat", HOST_NAT_COMMANDS, ctx._hostBin ?? HOST_BIN);
-          await runner.run(ctx._hostBin ?? HOST_BIN, ["nat", "down", `${c.dir}/nat.json`]);
+          await requireHost(
+            runner,
+            "nat",
+            HOST_NAT_COMMANDS,
+            ctx._hostBin ?? HOST_BIN,
+          );
+          await runner.run(ctx._hostBin ?? HOST_BIN, [
+            "nat",
+            "down",
+            `${c.dir}/nat.json`,
+          ]);
         }
         if (await sd.removeUnitPath(`${unit}.d`)) await sd.daemonReload();
         await Deno.remove(c.dir, { recursive: true }).catch(() => {});
@@ -451,4 +624,3 @@ export const behavior = {
     },
   },
 };
-

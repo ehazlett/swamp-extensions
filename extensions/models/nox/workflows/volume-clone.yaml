@@ -1,5 +1,5 @@
 id: 251b1c88-1038-4d81-a28d-b8c5258e726c
-name: volume-clone
+name: "@ehazlett/nox/volume-clone"
 description: >-
   Make a new durable volume from a snapshot of another (no data is copied; the
   new one doesn't depend on the snapshot afterwards). It isn't on any host
@@ -11,7 +11,11 @@ inputs:
   required: [name, provider, snapshot, to]
   properties:
     name: { type: string, description: "The volume's name" }
-    provider: { type: string, enum: [strata], description: The volume's provider }
+    provider: {
+      type: string,
+      enum: [strata],
+      description: The volume's provider,
+    }
     strata:
       type: object
       default: {}
@@ -37,9 +41,9 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
           inputs:
             snapshot: ${{ inputs.snapshot }}
             name: ${{ inputs.to }}
@@ -59,7 +63,7 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
 version: 1

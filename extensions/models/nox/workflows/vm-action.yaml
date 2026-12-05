@@ -1,5 +1,5 @@
 id: 10d873c2-2551-4b7e-8b9d-033bcec13569
-name: vm-action
+name: "@ehazlett/nox/vm-action"
 description: >-
   Run one lifecycle action on an existing VM: start, stop, restart, reboot,
   pause, resume or sync. Only the step matching `action` runs; the rest are
@@ -34,7 +34,11 @@ inputs:
       type: object
       default: {}
       description: "Strata settings from Admin → Volumes: url, caCert, prefix, source, class, extentKib"
-    instance: { type: string, default: "", description: "The host's Strata instance (ins_…)" }
+    instance: {
+      type: string,
+      default: "",
+      description: "The host's Strata instance (ins_…)",
+    }
 writes: true
 jobs:
   - name: volumes-start
@@ -56,9 +60,9 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
           inputs:
             host: ${{ inputs.host }}
             instance: ${{ inputs.instance }}
@@ -89,7 +93,10 @@ jobs:
         # a volume that didn't map must keep the VM from starting without it.
         dependsOn:
           - step: map-volumes
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -194,7 +201,7 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
 version: 1

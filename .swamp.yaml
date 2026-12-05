@@ -1,4 +1,4 @@
-swampVersion: 20261117.233659.0
+swampVersion: 20261205.124514.0
 initializedAt: "2026-11-11T13:23:26.356Z"
 repoId: 2491a526-25d5-46c5-8382-3695b80b63b9
 tools:
@@ -6,4 +6,4 @@ tools:
   - codex
 defaultVault: default
 gitignoreManaged: true
-upgradedAt: "2026-11-22T03:31:08.726Z"
+upgradedAt: "2026-12-05T13:24:18.084Z"

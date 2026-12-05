@@ -1,5 +1,5 @@
 id: 8513acff-d745-4946-a087-65e550f2038d
-name: image-distribute
+name: "@ehazlett/nox/image-distribute"
 description: >-
   Copy a base image from a host that has it to other hosts of the same
   architecture, over nox-migrate's disk stream (TLS, holes skipped), checked
@@ -70,7 +70,10 @@ jobs:
     description: The targets whose receiver started in this run (a failed one is left out)
     dependsOn:
       - job: receive
-        condition: { type: or, conditions: [{ type: succeeded }, { type: failed }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: failed }],
+        }
     steps:
       - name: send
         description: On the source, send the image to every waiting target, a few at a time
@@ -90,7 +93,10 @@ jobs:
     description: Every target whose receiver started, whether or not its send went through (a copy that didn't arrive whole is removed)
     dependsOn:
       - job: send
-        condition: { type: or, conditions: [{ type: succeeded }, { type: failed }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: failed }],
+        }
     steps:
       - name: finish-${{ self.w }}
         description: On each target, check the copy against the digest and put it in place

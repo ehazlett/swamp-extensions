@@ -24,7 +24,8 @@ export interface CertInfo {
 }
 
 /** A DNS name a certificate may carry: lowercase labels, optionally `*.` first. */
-export const DNS_NAME = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+export const DNS_NAME =
+  /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 function serial(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));
@@ -33,7 +34,10 @@ function serial(): string {
 }
 
 async function keyPem(k: CryptoKey): Promise<string> {
-  return x509.PemConverter.encode(await crypto.subtle.exportKey("pkcs8", k), "PRIVATE KEY");
+  return x509.PemConverter.encode(
+    await crypto.subtle.exportKey("pkcs8", k),
+    "PRIVATE KEY",
+  );
 }
 
 async function importKey(pem: string): Promise<CryptoKey> {
@@ -53,7 +57,9 @@ export async function certInfo(pem: string): Promise<CertInfo> {
   const san = c.getExtension(x509.SubjectAlternativeNameExtension);
   return {
     subject: c.subject,
-    dnsNames: san ? san.names.items.filter((n) => n.type === "dns").map((n) => n.value) : [],
+    dnsNames: san
+      ? san.names.items.filter((n) => n.type === "dns").map((n) => n.value)
+      : [],
     serial: c.serialNumber,
     notBefore: c.notBefore.toISOString(),
     notAfter: c.notAfter.toISOString(),
@@ -62,8 +68,14 @@ export async function certInfo(pem: string): Promise<CertInfo> {
 }
 
 /** A new self-signed CA that may sign server certificates only (path length 0). */
-export async function createCA(commonName: string, days: number): Promise<{ certificate: string; key: string }> {
-  const keys = await crypto.subtle.generateKey(ALG, true, ["sign", "verify"]) as CryptoKeyPair;
+export async function createCA(
+  commonName: string,
+  days: number,
+): Promise<{ certificate: string; key: string }> {
+  const keys = await crypto.subtle.generateKey(ALG, true, [
+    "sign",
+    "verify",
+  ]) as CryptoKeyPair;
   const now = Date.now();
   const cert = await x509.X509CertificateGenerator.createSelfSigned({
     serialNumber: serial(),
@@ -74,11 +86,17 @@ export async function createCA(commonName: string, days: number): Promise<{ cert
     signingAlgorithm: ALG,
     extensions: [
       new x509.BasicConstraintsExtension(true, 0, true),
-      new x509.KeyUsagesExtension(x509.KeyUsageFlags.keyCertSign | x509.KeyUsageFlags.cRLSign, true),
+      new x509.KeyUsagesExtension(
+        x509.KeyUsageFlags.keyCertSign | x509.KeyUsageFlags.cRLSign,
+        true,
+      ),
       await x509.SubjectKeyIdentifierExtension.create(keys.publicKey),
     ],
   });
-  return { certificate: cert.toString("pem") + "\n", key: await keyPem(keys.privateKey) + "\n" };
+  return {
+    certificate: cert.toString("pem") + "\n",
+    key: await keyPem(keys.privateKey) + "\n",
+  };
 }
 
 /** A server certificate for names, signed by the CA; its chain is the leaf then the CA. */
@@ -87,13 +105,22 @@ export async function issue(
   names: string[],
   days: number,
 ): Promise<{ chain: string; key: string }> {
-  if (names.length === 0) throw new Error("a certificate needs at least one name");
-  for (const n of names) if (!DNS_NAME.test(n)) throw new Error(`bad DNS name ${n}`);
+  if (names.length === 0) {
+    throw new Error("a certificate needs at least one name");
+  }
+  for (const n of names) {
+    if (!DNS_NAME.test(n)) throw new Error(`bad DNS name ${n}`);
+  }
   const caCert = new x509.X509Certificate(ca.certificate);
   const signingKey = await importKey(ca.key);
-  const keys = await crypto.subtle.generateKey(ALG, true, ["sign", "verify"]) as CryptoKeyPair;
+  const keys = await crypto.subtle.generateKey(ALG, true, [
+    "sign",
+    "verify",
+  ]) as CryptoKeyPair;
   const now = Date.now();
-  const notAfter = new Date(Math.min(now + days * DAY, caCert.notAfter.getTime()));
+  const notAfter = new Date(
+    Math.min(now + days * DAY, caCert.notAfter.getTime()),
+  );
   const leaf = await x509.X509CertificateGenerator.create({
     serialNumber: serial(),
     subject: [{ CN: [names[0]] }],
@@ -107,13 +134,20 @@ export async function issue(
       new x509.BasicConstraintsExtension(false, undefined, true),
       new x509.KeyUsagesExtension(x509.KeyUsageFlags.digitalSignature, true),
       new x509.ExtendedKeyUsageExtension([x509.ExtendedKeyUsage.serverAuth]),
-      new x509.SubjectAlternativeNameExtension(names.map((value) => ({ type: "dns" as const, value }))),
+      new x509.SubjectAlternativeNameExtension(
+        names.map((value) => ({ type: "dns" as const, value })),
+      ),
       await x509.AuthorityKeyIdentifierExtension.create(caCert),
       await x509.SubjectKeyIdentifierExtension.create(keys.publicKey),
     ],
   });
-  if (!(await leaf.verify({ publicKey: caCert.publicKey }))) throw new Error("the CA key doesn't match the CA certificate");
-  return { chain: leaf.toString("pem") + "\n" + caCert.toString("pem") + "\n", key: await keyPem(keys.privateKey) + "\n" };
+  if (!(await leaf.verify({ publicKey: caCert.publicKey }))) {
+    throw new Error("the CA key doesn't match the CA certificate");
+  }
+  return {
+    chain: leaf.toString("pem") + "\n" + caCert.toString("pem") + "\n",
+    key: await keyPem(keys.privateKey) + "\n",
+  };
 }
 
 /**
@@ -121,7 +155,12 @@ export async function issue(
  * issuer, or less than a third of its lifetime left.
  */
 export function needsRenewal(
-  cur: { dnsNames: string[]; notBefore: string; notAfter: string; issuerFingerprint: string } | null,
+  cur: {
+    dnsNames: string[];
+    notBefore: string;
+    notAfter: string;
+    issuerFingerprint: string;
+  } | null,
   names: string[],
   issuerFingerprint: string,
   now = Date.now(),

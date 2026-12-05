@@ -1,5 +1,5 @@
 id: 86452094-59f2-4a60-8000-4a3ea83dd371
-name: network-create
+name: "@ehazlett/network/overlay/network-create"
 description: >-
   Create (or update) an overlay network: a named network with a DNS domain and
   a subnet that spans hosts over WireGuard. What's attached to it (e.g. VMs)
@@ -17,7 +17,7 @@ inputs:
   properties:
     name:
       type: string
-      description: "Network name: a DNS label, 1-63 lowercase letters, digits and dashes (bridge rz-<name>, or rz-x-<hash> for a name longer than 11 or with dashes)"
+      description: "Network name: a DNS label, 1-63 lowercase letters, digits and dashes (bridge ov-<name>, or ov-x-<hash> for a name longer than 11 or with dashes)"
     domain:
       type: string
       description: DNS domain; attachments resolve as <name>.<domain>
@@ -62,7 +62,10 @@ jobs:
   - name: create
     dependsOn:
       - job: check
-        condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: network
         task:

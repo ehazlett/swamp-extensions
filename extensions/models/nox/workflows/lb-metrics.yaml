@@ -1,5 +1,5 @@
 id: 68b9d64c-2c2c-46a1-b731-1a0c5527a4d6
-name: lb-metrics
+name: "@ehazlett/nox/lb-metrics"
 description: >-
   Read one load balancer's last 24 h of traffic history from nox-gateway in
   its VM (requests, status codes, latency and top clients per bucket) and
@@ -12,9 +12,21 @@ inputs:
   required: [name]
   properties:
     name: { type: string, description: The load balancer }
-    step: { type: integer, default: 5, description: "Minutes per bucket: 1, 5, 15 or 60" }
-    top: { type: integer, default: 10, description: "Clients per ranking in each bucket, 1-10" }
-    since: { type: string, default: "", description: "RFC 3339 start; empty for the last 24 h" }
+    step: {
+      type: integer,
+      default: 5,
+      description: "Minutes per bucket: 1, 5, 15 or 60",
+    }
+    top: {
+      type: integer,
+      default: 10,
+      description: "Clients per ranking in each bucket, 1-10",
+    }
+    since: {
+      type: string,
+      default: "",
+      description: "RFC 3339 start; empty for the last 24 h",
+    }
 writes: true
 jobs:
   - name: metrics

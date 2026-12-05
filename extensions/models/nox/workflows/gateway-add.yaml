@@ -1,5 +1,5 @@
 id: f2a66ce2-7fe8-4f5d-bda5-68866e8e8abb
-name: gateway-add
+name: "@ehazlett/nox/gateway-add"
 description: >-
   Make a host an edge: install nox-gateway (its own unprivileged user, allowed
   to bind low ports) with these listen addresses, then serve the current route
@@ -11,19 +11,37 @@ inputs:
   required: [host]
   properties:
     host: { type: string, description: Worker name of the edge host }
-    http: { type: string, default: ":80", description: Plain HTTP listen address (redirects and passthrough); empty for none }
+    http: {
+      type: string,
+      default: ":80",
+      description: Plain HTTP listen address (redirects and passthrough); empty for none,
+    }
     https: { type: string, default: ":443", description: TLS listen address }
-    status: { type: string, default: "127.0.0.1:7491", description: Loopback address for nox-gateway status }
-    upgrade: { type: boolean, default: false, description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses) }
+    status: {
+      type: string,
+      default: "127.0.0.1:7491",
+      description: Loopback address for nox-gateway status,
+    }
+    upgrade: {
+      type: boolean,
+      default: false,
+      description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses),
+    }
     edgeNetworks:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, host: { type: string } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
       description: "Edges to give an address on an overlay network first (a route's upstream is on it): [{network, host}]"
     networkRules:
       type: array
       default: []
-      items: { type: object, properties: { network: { type: string }, rules: { type: array } } }
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
       description: "Overlay networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array
@@ -57,7 +75,7 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: gateway-apply
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             host: ${{ inputs.host }}

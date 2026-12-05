@@ -1,5 +1,5 @@
 id: 06f8992b-485c-41b8-9be9-b5032ff122ac
-name: migrate-vm-nat-offline
+name: "@ehazlett/nox/migrate-vm-nat-offline"
 description: >-
   Move a VM on its host's local NAT network to another host while it's
   stopped, for what can't move running: nested virtualization on, or hosts
@@ -56,7 +56,10 @@ jobs:
         description: A lease there with the VM's MAC, and its address when it's free
         dependsOn:
           - step: network
-            condition: { type: or, conditions: [{ type: succeeded }, { type: skipped }] }
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         target: ${{ inputs.to }}
         task:
           type: behavior

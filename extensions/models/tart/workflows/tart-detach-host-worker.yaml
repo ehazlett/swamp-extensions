@@ -14,7 +14,7 @@ inputs:
   properties:
     host:
       type: string
-      description: The Mac's host behavior name (its record names the Mac's worker)
+      description: The Mac's host behavior name (its record names the Mac's worker; none = run locally)
     id:
       type: string
       description: The worker's id on the Mac
@@ -33,14 +33,6 @@ jobs:
           message: >-
             Detaching worker ${{ inputs.id }} stops it; run again with confirm=true
           severity: high
-      - name: has-worker
-        task:
-          type: assert
-          expr: >-
-            data.latest(inputs.host, "host").?attributes.?worker.orValue("") != ""
-          message: >-
-            No host record of ${{ inputs.host }} names the Mac's worker; set its worker argument and run sync
-          severity: high
       - name: has-id
         task:
           type: assert
@@ -50,7 +42,11 @@ jobs:
           severity: high
   - name: detach
     writes: true
-    target: ${{ data.latest(inputs.host, "host").attributes.worker }}
+    # The worker the host record names, else "": an empty target runs
+    # locally, on the machine running the workflow.
+    target: >-
+      ${{ data.latest(inputs.host, "host").?attributes.?worker.orValue("") == null ? ""
+        : data.latest(inputs.host, "host").?attributes.?worker.orValue("") }}
     affinity: true
     dependsOn:
       - job: check

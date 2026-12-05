@@ -44,7 +44,10 @@ ExecStop=${hostBin} nat down ${dir}/nat.json
 }
 
 /** Install the network template unit (idempotent). Returns true if changed. */
-export async function installNetTemplate(runner: Runner, unitDir?: string): Promise<boolean> {
+export async function installNetTemplate(
+  runner: Runner,
+  unitDir?: string,
+): Promise<boolean> {
   const sd = new Systemd(runner, unitDir);
   return await sd.writeUnit(NET_TEMPLATE, NET_TEMPLATE_UNIT);
 }

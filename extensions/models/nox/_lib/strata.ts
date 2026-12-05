@@ -27,9 +27,19 @@ export interface StrataVolume {
   labels: Record<string, string>;
   node_volume: string | null;
   source: string;
-  spec: { size_bytes: number; extent_kib?: number; origin: string; [k: string]: unknown };
+  spec: {
+    size_bytes: number;
+    extent_kib?: number;
+    origin: string;
+    [k: string]: unknown;
+  };
   volume_id: string | null;
-  placement?: { state: string; instance: string | null; instance_name?: string | null; attachment?: Record<string, unknown> | null } | null;
+  placement?: {
+    state: string;
+    instance: string | null;
+    instance_name?: string | null;
+    attachment?: Record<string, unknown> | null;
+  } | null;
 }
 
 /** A snapshot (ADR 0034), as the console lists it. */
@@ -45,7 +55,17 @@ export interface StrataSnapshot {
 export interface NodeAttachment {
   metadata: { id: string; name: string; generation: number };
   spec: { volume: string; state: string; [k: string]: unknown };
-  status: { phase: string; reason?: string; device?: { path?: string; ublk_id?: number; in_use?: boolean }; conditions?: { type: string; status: string; reason?: string; message?: string }[] };
+  status: {
+    phase: string;
+    reason?: string;
+    device?: { path?: string; ublk_id?: number; in_use?: boolean };
+    conditions?: {
+      type: string;
+      status: string;
+      reason?: string;
+      message?: string;
+    }[];
+  };
 }
 
 export interface NodeOperation {
@@ -60,22 +80,45 @@ export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 export class StrataConsole {
   private readonly fetcher: Fetch;
 
-  constructor(private readonly url: string, private readonly token: string, opts: { caCert?: string; fetch?: Fetch } = {}) {
+  constructor(
+    private readonly url: string,
+    private readonly token: string,
+    opts: { caCert?: string; fetch?: Fetch } = {},
+  ) {
     if (opts.fetch) this.fetcher = opts.fetch;
     else if (opts.caCert) {
       const client = Deno.createHttpClient({ caCerts: [opts.caCert] });
-      this.fetcher = (input, init) => fetch(input, { ...init, client } as RequestInit);
+      this.fetcher = (input, init) =>
+        fetch(input, { ...init, client } as RequestInit);
     } else this.fetcher = (input, init) => fetch(input, init);
   }
 
-  async call<T = Record<string, unknown>>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  async call<T = Record<string, unknown>>(
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<T> {
     const r = await this.raw(method, path, body, headers);
-    if (r.status >= 300) throw new StrataError(r.status, String(r.body.code ?? "error"), String(r.body.detail ?? r.body.title ?? ""));
+    if (r.status >= 300) {
+      throw new StrataError(
+        r.status,
+        String(r.body.code ?? "error"),
+        String(r.body.detail ?? r.body.title ?? ""),
+      );
+    }
     return r.body as T;
   }
 
   /** Status, body and headers, whatever the status. */
-  async raw(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }> {
+  async raw(
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<
+    { status: number; body: Record<string, unknown>; headers: Headers }
+  > {
     const r = await this.fetcher(`${this.url.replace(/\/+$/, "")}${path}`, {
       method,
       headers: {
@@ -98,14 +141,34 @@ export class StrataConsole {
   }
 
   /** A node's API, through the console's proxy (the console holds the node's token). */
-  async node<T = Record<string, unknown>>(instance: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
-    return await this.call<T>(method, `/api/v1/instances/${encodeURIComponent(instance)}/proxy/${path.replace(/^\/+/, "")}`, body, headers);
+  async node<T = Record<string, unknown>>(
+    instance: string,
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<T> {
+    return await this.call<T>(
+      method,
+      `/api/v1/instances/${encodeURIComponent(instance)}/proxy/${
+        path.replace(/^\/+/, "")
+      }`,
+      body,
+      headers,
+    );
   }
 
   /** The node's attachment by reference (an id or name:NAME); null when it has none. */
-  async attachment(instance: string, ref: string): Promise<NodeAttachment | null> {
+  async attachment(
+    instance: string,
+    ref: string,
+  ): Promise<NodeAttachment | null> {
     try {
-      return await this.node<NodeAttachment>(instance, "GET", `attachments/${ref}`);
+      return await this.node<NodeAttachment>(
+        instance,
+        "GET",
+        `attachments/${ref}`,
+      );
     } catch (err) {
       if (err instanceof StrataError && err.status === 404) return null;
       throw err;
@@ -113,17 +176,42 @@ export class StrataConsole {
   }
 
   /** Set an attachment's desired state (running, stopped, released), keeping the rest of its spec. */
-  async setAttachmentState(instance: string, a: NodeAttachment, state: "running" | "stopped" | "released", extra: Record<string, unknown> = {}): Promise<NodeAttachment> {
-    return await this.node<NodeAttachment>(instance, "PUT", `attachments/${a.metadata.id}/spec`, { ...a.spec, state, ...extra }, { "If-Match": `"${a.metadata.generation}"` });
+  async setAttachmentState(
+    instance: string,
+    a: NodeAttachment,
+    state: "running" | "stopped" | "released",
+    extra: Record<string, unknown> = {},
+  ): Promise<NodeAttachment> {
+    return await this.node<NodeAttachment>(
+      instance,
+      "PUT",
+      `attachments/${a.metadata.id}/spec`,
+      { ...a.spec, state, ...extra },
+      { "If-Match": `"${a.metadata.generation}"` },
+    );
   }
 
-  async attach(v: StrataVolume, req: { instance: string; name: string; class?: string | null }): Promise<{ ok: boolean; code: string | null; detail: string | null; steps: { key: string; state: string; detail: string }[] }> {
-    return await this.call("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/attach`, {
-      instance: req.instance,
-      name: req.name,
-      state: "running",
-      ...(req.class ? { class: req.class } : {}),
-    });
+  async attach(
+    v: StrataVolume,
+    req: { instance: string; name: string; class?: string | null },
+  ): Promise<
+    {
+      ok: boolean;
+      code: string | null;
+      detail: string | null;
+      steps: { key: string; state: string; detail: string }[];
+    }
+  > {
+    return await this.call(
+      "POST",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}/attach`,
+      {
+        instance: req.instance,
+        name: req.name,
+        state: "running",
+        ...(req.class ? { class: req.class } : {}),
+      },
+    );
   }
 
   /** Console volumes with these labels (key=value, all must match). */
@@ -131,70 +219,144 @@ export class StrataConsole {
     const q = Object.entries(labels).map(([k, v]) => `${k}=${v}`).join(",");
     const out: StrataVolume[] = [];
     for (let offset = 0;; offset += 500) {
-      const r = await this.call<{ items: StrataVolume[]; total: number }>("GET", `/api/v1/volumes?label=${encodeURIComponent(q)}&limit=500&offset=${offset}&sort=name`);
+      const r = await this.call<{ items: StrataVolume[]; total: number }>(
+        "GET",
+        `/api/v1/volumes?label=${
+          encodeURIComponent(q)
+        }&limit=500&offset=${offset}&sort=name`,
+      );
       out.push(...r.items);
       if (offset + r.items.length >= r.total || !r.items.length) return out;
     }
   }
 
-  async get(id: string): Promise<{ volume: StrataVolume; live: Record<string, unknown> | null }> {
+  async get(
+    id: string,
+  ): Promise<{ volume: StrataVolume; live: Record<string, unknown> | null }> {
     return await this.call("GET", `/api/v1/volumes/${encodeURIComponent(id)}`);
   }
 
-  async create(req: { name: string; source: string; labels: Record<string, string>; sizeBytes: number; extentKib: number }): Promise<StrataVolume> {
+  async create(
+    req: {
+      name: string;
+      source: string;
+      labels: Record<string, string>;
+      sizeBytes: number;
+      extentKib: number;
+    },
+  ): Promise<StrataVolume> {
     return await this.call<StrataVolume>("POST", "/api/v1/volumes", {
       name: req.name,
       source: req.source,
       labels: req.labels,
-      spec: { origin: "new", size_bytes: req.sizeBytes, extent_kib: req.extentKib },
+      spec: {
+        origin: "new",
+        size_bytes: req.sizeBytes,
+        extent_kib: req.extentKib,
+      },
     });
   }
 
   async grow(v: StrataVolume, sizeBytes: number): Promise<StrataVolume> {
-    return await this.call<StrataVolume>("PUT", `/api/v1/volumes/${encodeURIComponent(v.id)}`, { size_bytes: sizeBytes }, { "If-Match": `"${v.generation}"` });
+    return await this.call<StrataVolume>(
+      "PUT",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}`,
+      { size_bytes: sizeBytes },
+      { "If-Match": `"${v.generation}"` },
+    );
   }
 
-  async move(v: StrataVolume, req: { instance: string; name: string; class?: string | null }): Promise<{ ok: boolean; code: string | null; detail: string | null; device?: string | null; steps: { key: string; state: string; detail: string }[] }> {
-    return await this.call("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/move`, {
-      instance: req.instance,
-      name: req.name,
-      when_in_use: "refuse",
-      ...(req.class ? { class: req.class } : {}),
-    });
+  async move(
+    v: StrataVolume,
+    req: { instance: string; name: string; class?: string | null },
+  ): Promise<
+    {
+      ok: boolean;
+      code: string | null;
+      detail: string | null;
+      device?: string | null;
+      steps: { key: string; state: string; detail: string }[];
+    }
+  > {
+    return await this.call(
+      "POST",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}/move`,
+      {
+        instance: req.instance,
+        name: req.name,
+        when_in_use: "refuse",
+        ...(req.class ? { class: req.class } : {}),
+      },
+    );
   }
 
   async snapshots(v: StrataVolume): Promise<StrataSnapshot[]> {
-    return (await this.call<{ items: StrataSnapshot[] }>("GET", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots`)).items ?? [];
+    return (await this.call<{ items: StrataSnapshot[] }>(
+      "GET",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots`,
+    )).items ?? [];
   }
 
   async snapshot(v: StrataVolume, name: string): Promise<StrataSnapshot> {
-    return (await this.call<{ snapshot: StrataSnapshot }>("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots`, { name })).snapshot;
+    return (await this.call<{ snapshot: StrataSnapshot }>(
+      "POST",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots`,
+      { name },
+    )).snapshot;
   }
 
   async deleteSnapshot(v: StrataVolume, id: string): Promise<void> {
-    await this.call("DELETE", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots/${id}`);
+    await this.call(
+      "DELETE",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots/${id}`,
+    );
   }
 
   /** A new, unplaced console volume from a snapshot, labelled (a clone starts with none). */
-  async clone(v: StrataVolume, snapshot: string, name: string, labels: Record<string, string>): Promise<StrataVolume> {
-    const c = await this.call<StrataVolume>("POST", `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots/${snapshot}/clone`, { name });
-    await this.call("PATCH", `/api/v1/volumes/${encodeURIComponent(c.id)}/labels`, { set: labels });
+  async clone(
+    v: StrataVolume,
+    snapshot: string,
+    name: string,
+    labels: Record<string, string>,
+  ): Promise<StrataVolume> {
+    const c = await this.call<StrataVolume>(
+      "POST",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots/${snapshot}/clone`,
+      { name },
+    );
+    await this.call(
+      "PATCH",
+      `/api/v1/volumes/${encodeURIComponent(c.id)}/labels`,
+      { set: labels },
+    );
     return (await this.get(c.id)).volume;
   }
 
   async remove(v: StrataVolume): Promise<void> {
-    await this.call("DELETE", `/api/v1/volumes/${encodeURIComponent(v.id)}`, undefined, { "If-Match": `"${v.generation}"` });
+    await this.call(
+      "DELETE",
+      `/api/v1/volumes/${encodeURIComponent(v.id)}`,
+      undefined,
+      { "If-Match": `"${v.generation}"` },
+    );
   }
 }
 
 /** Labels nox puts on its Strata volumes; `nox/prefix` keeps two nox installs on one console apart. */
-export function noxLabels(prefix: string, volume: string): Record<string, string> {
+export function noxLabels(
+  prefix: string,
+  volume: string,
+): Record<string, string> {
   return { "nox/prefix": prefix, "nox/volume": volume };
 }
 
 /** The console volume's name: a DNS label, `<prefix>-<volume>`. */
 export function strataName(prefix: string, volume: string): string {
   const n = `${prefix}-${volume}`;
-  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(n)) throw new Error(`${n}: the Strata volume name must be a DNS label of at most 63 characters`);
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(n)) {
+    throw new Error(
+      `${n}: the Strata volume name must be a DNS label of at most 63 characters`,
+    );
+  }
   return n;
 }

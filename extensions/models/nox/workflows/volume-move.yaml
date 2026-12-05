@@ -1,5 +1,5 @@
 id: 08fa5d43-2832-408b-b40a-89c19a18f4eb
-name: volume-move
+name: "@ehazlett/nox/volume-move"
 description: >-
   Move a VM's durable volumes to another host, keeping them attached to the
   VM: nox runs it inside a live migration's pause, once the source has let go
@@ -16,7 +16,10 @@ inputs:
       description: The volumes' names
     vm: { type: string, description: The VM they stay attached to }
     host: { type: string, description: Worker name of the host they move to }
-    instance: { type: string, description: "That host's Strata instance (ins_…)" }
+    instance: {
+      type: string,
+      description: "That host's Strata instance (ins_…)",
+    }
     strata:
       type: object
       default: {}
@@ -42,9 +45,9 @@ jobs:
             token: ${{ vault.get("nox-providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: '${{ has(inputs.strata.source) ? inputs.strata.source : null }}'
+            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: '${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}'
+            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
           inputs:
             host: ${{ inputs.host }}
             instance: ${{ inputs.instance }}

@@ -34,7 +34,10 @@ export async function agentSetIp(
 }
 
 /** Read one '\n'-terminated line (bounded). */
-async function readLine(conn: Deno.Conn, max = 16384): Promise<{ line: string; rest: Uint8Array }> {
+async function readLine(
+  conn: Deno.Conn,
+  max = 16384,
+): Promise<{ line: string; rest: Uint8Array }> {
   let buf = new Uint8Array(0);
   const chunk = new Uint8Array(4096);
   for (;;) {
@@ -45,7 +48,12 @@ async function readLine(conn: Deno.Conn, max = 16384): Promise<{ line: string; r
     next.set(chunk.subarray(0, n), buf.length);
     buf = next;
     const nl = buf.indexOf(10);
-    if (nl >= 0) return { line: new TextDecoder().decode(buf.subarray(0, nl)), rest: buf.slice(nl + 1) };
+    if (nl >= 0) {
+      return {
+        line: new TextDecoder().decode(buf.subarray(0, nl)),
+        rest: buf.slice(nl + 1),
+      };
+    }
     if (buf.length > max) throw new Error("line too long");
   }
 }
@@ -69,15 +77,22 @@ export async function agentRequest(
   try {
     await conn.write(new TextEncoder().encode(`CONNECT ${AGENT_VSOCK_PORT}\n`));
     const hs = await readLine(conn);
-    if (!hs.line.startsWith("OK ")) throw new Error(`vsock handshake: ${hs.line}`);
+    if (!hs.line.startsWith("OK ")) {
+      throw new Error(`vsock handshake: ${hs.line}`);
+    }
     await conn.write(new TextEncoder().encode(JSON.stringify(req) + "\n"));
     if (body) {
-      for (let off = 0; off < body.length;) off += await conn.write(body.subarray(off));
+      for (let off = 0; off < body.length;) {
+        off += await conn.write(body.subarray(off));
+      }
     }
     const r = await readLine(conn);
     return JSON.parse(r.line) as AgentReply;
   } catch (err) {
-    if (err instanceof Deno.errors.BadResource || err instanceof Deno.errors.Interrupted) {
+    if (
+      err instanceof Deno.errors.BadResource ||
+      err instanceof Deno.errors.Interrupted
+    ) {
       throw new Error("nox-agent did not answer in time");
     }
     throw err;
@@ -93,7 +108,12 @@ export async function agentRequest(
  * Read a small file in the guest (nox-agent's get, as root). Null when it doesn't exist;
  * throws when the agent can't (too old for get, not answering, the file too big).
  */
-export async function agentGetFile(socket: string, path: string, maxSize = 65536, timeoutMs = 5_000): Promise<string | null> {
+export async function agentGetFile(
+  socket: string,
+  path: string,
+  maxSize = 65536,
+  timeoutMs = 5_000,
+): Promise<string | null> {
   const conn = await Deno.connect({ transport: "unix", path: socket });
   const timer = setTimeout(() => {
     try {
@@ -103,8 +123,14 @@ export async function agentGetFile(socket: string, path: string, maxSize = 65536
   try {
     await conn.write(new TextEncoder().encode(`CONNECT ${AGENT_VSOCK_PORT}\n`));
     const hs = await readLine(conn);
-    if (!hs.line.startsWith("OK ")) throw new Error(`vsock handshake: ${hs.line}`);
-    await conn.write(new TextEncoder().encode(JSON.stringify({ op: "get", path, maxSize }) + "\n"));
+    if (!hs.line.startsWith("OK ")) {
+      throw new Error(`vsock handshake: ${hs.line}`);
+    }
+    await conn.write(
+      new TextEncoder().encode(
+        JSON.stringify({ op: "get", path, maxSize }) + "\n",
+      ),
+    );
     const r = await readLine(conn);
     const reply = JSON.parse(r.line) as AgentReply & { size?: number };
     if (!reply.ok) {
@@ -124,7 +150,10 @@ export async function agentGetFile(socket: string, path: string, maxSize = 65536
     }
     return new TextDecoder().decode(buf.subarray(0, size));
   } catch (err) {
-    if (err instanceof Deno.errors.BadResource || err instanceof Deno.errors.Interrupted) throw new Error("nox-agent did not answer in time");
+    if (
+      err instanceof Deno.errors.BadResource ||
+      err instanceof Deno.errors.Interrupted
+    ) throw new Error("nox-agent did not answer in time");
     throw err;
   } finally {
     clearTimeout(timer);
@@ -135,7 +164,12 @@ export async function agentGetFile(socket: string, path: string, maxSize = 65536
 }
 
 /** nox-agent's frame types (guest/nox-agent/proto): [type u8][length u32 big-endian][payload]. */
-export const FRAME = { data: 0x00, exit: 0x02, ping: 0x03, stderr: 0x04 } as const;
+export const FRAME = {
+  data: 0x00,
+  exit: 0x02,
+  ping: 0x03,
+  stderr: 0x04,
+} as const;
 /** The largest frame payload nox-agent sends. */
 const MAX_FRAME = 1 << 20;
 /** How much of an exec's stderr is kept. */
@@ -172,7 +206,11 @@ export interface ExecOptions {
  * the host's end of vsock doesn't close when the guest reboots, so the
  * deadline is always finite.
  */
-export async function agentExec(socket: string, argv: string[], opts: ExecOptions): Promise<ExecResult> {
+export async function agentExec(
+  socket: string,
+  argv: string[],
+  opts: ExecOptions,
+): Promise<ExecResult> {
   const deadlineMs = opts.deadlineMs ?? opts.timeoutSeconds * 1000 + 30_000;
   const what = argv.slice(0, 2).map((a) => a.split("/").pop()).join(" ");
   const conn = await Deno.connect({ transport: "unix", path: socket });
@@ -186,17 +224,29 @@ export async function agentExec(socket: string, argv: string[], opts: ExecOption
   try {
     await conn.write(new TextEncoder().encode(`CONNECT ${AGENT_VSOCK_PORT}\n`));
     const hs = await readLine(conn);
-    if (!hs.line.startsWith("OK ")) throw new Error(`vsock handshake: ${hs.line}`);
-    const req = { op: "exec", argv, ...(opts.timeoutSeconds > 0 ? { timeout: opts.timeoutSeconds } : {}) };
+    if (!hs.line.startsWith("OK ")) {
+      throw new Error(`vsock handshake: ${hs.line}`);
+    }
+    const req = {
+      op: "exec",
+      argv,
+      ...(opts.timeoutSeconds > 0 ? { timeout: opts.timeoutSeconds } : {}),
+    };
     await conn.write(new TextEncoder().encode(JSON.stringify(req) + "\n"));
     const r = await readLine(conn);
     let reply: AgentReply;
     try {
       reply = JSON.parse(r.line) as AgentReply;
     } catch {
-      throw new Error(`nox-agent's reply to exec isn't JSON: ${r.line.slice(0, 200)}`);
+      throw new Error(
+        `nox-agent's reply to exec isn't JSON: ${r.line.slice(0, 200)}`,
+      );
     }
-    if (!reply.ok) throw new Error(`nox-agent refused to run ${what}: ${reply.error ?? "no reason given"}`);
+    if (!reply.ok) {
+      throw new Error(
+        `nox-agent refused to run ${what}: ${reply.error ?? "no reason given"}`,
+      );
+    }
 
     // Frames follow; the bytes already read past the reply line are the first of them.
     let buf = new Uint8Array(Math.max(64 << 10, r.rest.length));
@@ -225,16 +275,31 @@ export async function agentExec(socket: string, argv: string[], opts: ExecOption
     const err: Uint8Array[] = [];
     let errLen = 0;
     for (;;) {
-      if (!(await need(5))) throw new Error(`nox-agent closed the connection before ${what} finished`);
+      if (!(await need(5))) {
+        throw new Error(
+          `nox-agent closed the connection before ${what} finished`,
+        );
+      }
       const type = buf[start];
-      const len = new DataView(buf.buffer, buf.byteOffset + start + 1, 4).getUint32(0);
-      if (len > MAX_FRAME) throw new Error(`nox-agent sent a frame too large (${len} bytes)`);
-      if (!(await need(5 + len))) throw new Error(`nox-agent closed the connection before ${what} finished`);
+      const len = new DataView(buf.buffer, buf.byteOffset + start + 1, 4)
+        .getUint32(0);
+      if (len > MAX_FRAME) {
+        throw new Error(`nox-agent sent a frame too large (${len} bytes)`);
+      }
+      if (!(await need(5 + len))) {
+        throw new Error(
+          `nox-agent closed the connection before ${what} finished`,
+        );
+      }
       const payload = buf.slice(start + 5, start + 5 + len);
       start += 5 + len;
       if (type === FRAME.data) {
         outLen += len;
-        if (outLen > opts.maxStdout) throw new Error(`${what}'s output is too large (over ${opts.maxStdout} bytes)`);
+        if (outLen > opts.maxStdout) {
+          throw new Error(
+            `${what}'s output is too large (over ${opts.maxStdout} bytes)`,
+          );
+        }
         out.push(payload);
       } else if (type === FRAME.stderr) {
         if (errLen < MAX_STDERR) {
@@ -243,7 +308,12 @@ export async function agentExec(socket: string, argv: string[], opts: ExecOption
           errLen += keep.length;
         }
       } else if (type === FRAME.exit) {
-        let ex: { code?: number; signal?: string; timedOut?: boolean; error?: string };
+        let ex: {
+          code?: number;
+          signal?: string;
+          timedOut?: boolean;
+          error?: string;
+        };
         try {
           ex = JSON.parse(new TextDecoder().decode(payload));
         } catch {
@@ -261,8 +331,17 @@ export async function agentExec(socket: string, argv: string[], opts: ExecOption
       // Pings (and frame types this doesn't know) carry nothing to keep.
     }
   } catch (e) {
-    if (expired) throw new Error(`nox-agent didn't finish ${what} in ${Math.round(deadlineMs / 100) / 10} s`);
-    if (e instanceof Deno.errors.BadResource || e instanceof Deno.errors.Interrupted) throw new Error("nox-agent did not answer in time");
+    if (expired) {
+      throw new Error(
+        `nox-agent didn't finish ${what} in ${
+          Math.round(deadlineMs / 100) / 10
+        } s`,
+      );
+    }
+    if (
+      e instanceof Deno.errors.BadResource ||
+      e instanceof Deno.errors.Interrupted
+    ) throw new Error("nox-agent did not answer in time");
     throw e;
   } finally {
     clearTimeout(timer);
@@ -283,15 +362,39 @@ function concat(parts: Uint8Array[], len: number): Uint8Array {
 }
 
 /** Write a file in the guest atomically through nox-agent's put (its directory must exist). */
-export async function agentPutFile(socket: string, path: string, content: string, opts: { mode: number; owner?: string }, timeoutMs = 10_000): Promise<void> {
+export async function agentPutFile(
+  socket: string,
+  path: string,
+  content: string,
+  opts: { mode: number; owner?: string },
+  timeoutMs = 10_000,
+): Promise<void> {
   const body = new TextEncoder().encode(content);
-  const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", body)), (b) => b.toString(16).padStart(2, "0")).join("");
-  const r = await agentRequest(socket, { op: "put", path, size: body.length, sha256: sha, mode: opts.mode, ...(opts.owner ? { owner: opts.owner } : {}) }, timeoutMs, body);
+  const sha = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", body)),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+  const r = await agentRequest(
+    socket,
+    {
+      op: "put",
+      path,
+      size: body.length,
+      sha256: sha,
+      mode: opts.mode,
+      ...(opts.owner ? { owner: opts.owner } : {}),
+    },
+    timeoutMs,
+    body,
+  );
   if (!r.ok) throw new Error(`put ${path}: ${r.error ?? "failed"}`);
 }
 
 /** A guest user's home, from the guest's /etc/passwd through nox-agent (null: no such user). */
-export async function agentHomeOf(socket: string, user: string): Promise<string | null> {
+export async function agentHomeOf(
+  socket: string,
+  user: string,
+): Promise<string | null> {
   if (user === "root") return "/root";
   const passwd = (await agentGetFile(socket, "/etc/passwd", 1 << 20)) ?? "";
   for (const line of passwd.split("\n")) {
@@ -302,7 +405,11 @@ export async function agentHomeOf(socket: string, user: string): Promise<string 
 }
 
 /** Ask nox-agent to run an action (sync, reboot, poweroff, trim); true when it accepted. */
-export async function agentRun(socket: string, cmd: "sync" | "reboot" | "poweroff" | "trim", timeoutMs?: number): Promise<AgentReply> {
+export async function agentRun(
+  socket: string,
+  cmd: "sync" | "reboot" | "poweroff" | "trim",
+  timeoutMs?: number,
+): Promise<AgentReply> {
   return await agentRequest(socket, { op: "run", cmd }, timeoutMs);
 }
 
@@ -349,15 +456,27 @@ export async function agentCheckAndStage(
   }
   if (bin && want && want !== hello.sha256 && want !== staged) {
     try {
-      const r = await agentRequest(socket, { op: "stage", size: bin.length, sha256: want }, 120_000, bin);
+      const r = await agentRequest(
+        socket,
+        { op: "stage", size: bin.length, sha256: want },
+        120_000,
+        bin,
+      );
       if (r.ok) {
         staged = want;
-        log("Staged nox-agent update {sha} (applies at the guest's next boot)", { sha: want.slice(0, 12) });
+        log(
+          "Staged nox-agent update {sha} (applies at the guest's next boot)",
+          { sha: want.slice(0, 12) },
+        );
       } else {
-        log("nox-agent refused the update: {err}", { err: r.error ?? "unknown" });
+        log("nox-agent refused the update: {err}", {
+          err: r.error ?? "unknown",
+        });
       }
     } catch (err) {
-      log("Couldn't stage the nox-agent update: {err}", { err: String((err as Error).message ?? err) });
+      log("Couldn't stage the nox-agent update: {err}", {
+        err: String((err as Error).message ?? err),
+      });
     }
   }
   return {

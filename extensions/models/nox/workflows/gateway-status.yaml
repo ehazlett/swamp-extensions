@@ -1,5 +1,5 @@
 id: 561957e4-40c2-41da-a82e-d403ecbff40b
-name: gateway-status
+name: "@ehazlett/nox/gateway-status"
 description: >-
   Record every edge's state (or one's), every 5 minutes: running or not, the
   config it serves, each route's connections and last error, and certificate
@@ -11,7 +11,11 @@ trigger:
 inputs:
   type: object
   properties:
-    host: { type: string, default: "", description: Only this edge (a worker name); empty for every installed edge }
+    host: {
+      type: string,
+      default: "",
+      description: Only this edge (a worker name); empty for every installed edge,
+    }
 writes: true
 jobs:
   - name: status

@@ -1,5 +1,5 @@
 id: 62d07f77-4a3a-4ea1-8cf4-c81622a1ef9f
-name: host-add
+name: "@ehazlett/nox/host-add"
 description: >-
   Set up a newly connected hypervisor host (one the nox UI's Add host
   bootstrapped): data dirs and OS packages, then the newest cloud-hypervisor

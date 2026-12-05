@@ -1,5 +1,5 @@
 id: 0f757edf-a16f-429f-ac14-0cecba9a1395
-name: network-rules
+name: "@ehazlett/network/overlay/network-rules"
 description: >-
   Replace an overlay network's allow rules, then apply them on every member
   host. Traffic between attachments is denied unless a rule allows it. A rule is

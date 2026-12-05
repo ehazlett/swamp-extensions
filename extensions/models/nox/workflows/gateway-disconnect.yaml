@@ -1,5 +1,5 @@
 id: 6b0d2f3e-8a41-4c6e-9d57-1f2e3a4b5c6d
-name: gateway-disconnect
+name: "@ehazlett/nox/gateway-disconnect"
 description: >-
   Take a machine that was connected as an edge out of nox: remove nox-gateway,
   then nox-bootstrap leave (a few seconds later; it stops the worker), and

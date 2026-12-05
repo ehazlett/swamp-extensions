@@ -10,9 +10,23 @@ import { ChClient } from "./chapi.ts";
 import { fingerprintOfLine } from "./sshkey.ts";
 import { renderAuthorizedKeys } from "./authkeys.ts";
 import { DEFAULT_CH_VERSION, DEFAULT_FW_TAG } from "./artifacts.ts";
-import { type ProcessStatus, type Supervisor, type SupervisorHandle, SupervisorHandleSchema } from "./supervisor/mod.ts";
+import {
+  type ProcessStatus,
+  type Supervisor,
+  type SupervisorHandle,
+  SupervisorHandleSchema,
+} from "./supervisor/mod.ts";
 
-export const VmState = z.enum(["created", "starting", "running", "paused", "stopping", "stopped", "failed", "absent"]);
+export const VmState = z.enum([
+  "created",
+  "starting",
+  "running",
+  "paused",
+  "stopping",
+  "stopped",
+  "failed",
+  "absent",
+]);
 
 export const VmSchema = z.object({
   name: z.string(),
@@ -23,33 +37,64 @@ export const VmSchema = z.object({
   pid: z.number().nullable(),
   supervisor: SupervisorHandleSchema,
   autostart: z.boolean(),
-  nested: z.boolean().optional().describe("Nested virtualization is on (the guest can run KVM)"),
+  nested: z.boolean().optional().describe(
+    "Nested virtualization is on (the guest can run KVM)",
+  ),
   vcpus: z.number(),
   memoryMb: z.number(),
   vmDir: z.string(),
   apiSocket: z.string(),
-  vsockSocket: z.string().nullable().describe("Host unix socket for the VM's vsock (nox-agent); null for configs from before vsock"),
+  vsockSocket: z.string().nullable().describe(
+    "Host unix socket for the VM's vsock (nox-agent); null for configs from before vsock",
+  ),
   agent: z.object({
     version: z.string(),
     sha256: z.string(),
-    staged: z.string().nullable().describe("Update staged for the agent's next start (the guest's next boot)"),
+    staged: z.string().nullable().describe(
+      "Update staged for the agent's next start (the guest's next boot)",
+    ),
     current: z.boolean().describe("Running the host's build"),
-  }).nullable().optional().describe("nox-agent in the guest, as of the last sync (null: none answering)"),
+  }).nullable().optional().describe(
+    "nox-agent in the guest, as of the last sync (null: none answering)",
+  ),
   consoleLog: z.string(),
-  disks: z.array(z.object({ path: z.string(), serial: z.string(), readonly: z.boolean() })),
-  rootDisk: z.object({ sizeBytes: z.number(), allocatedBytes: z.number() }).nullable().optional()
-    .describe("The root disk file as of this sync: its size and the space it takes (guest TRIM frees it)"),
-  volumes: z.array(z.object({ name: z.string(), path: z.string(), serial: z.string() })).optional()
-    .describe("Durable volumes attached to it (their block devices on this host)"),
-  nics: z.array(z.object({ tap: z.string(), bridge: z.string(), mac: z.string(), ip: z.string().nullable() })),
+  disks: z.array(
+    z.object({ path: z.string(), serial: z.string(), readonly: z.boolean() }),
+  ),
+  rootDisk: z.object({ sizeBytes: z.number(), allocatedBytes: z.number() })
+    .nullable().optional()
+    .describe(
+      "The root disk file as of this sync: its size and the space it takes (guest TRIM frees it)",
+    ),
+  volumes: z.array(
+    z.object({ name: z.string(), path: z.string(), serial: z.string() }),
+  ).optional()
+    .describe(
+      "Durable volumes attached to it (their block devices on this host)",
+    ),
+  nics: z.array(
+    z.object({
+      tap: z.string(),
+      bridge: z.string(),
+      mac: z.string(),
+      ip: z.string().nullable(),
+    }),
+  ),
   ip: z.string().nullable(),
   configHash: z.string(),
   launchedConfigHash: z.string().nullable(),
   restartRequired: z.boolean(),
-  chVersion: z.string().nullable().describe("cloud-hypervisor version in the applied config (null for an override binary)"),
-  firmwareTag: z.string().nullable().describe("Firmware build in the applied config (null for an override)"),
-  consoleKey: z.object({ publicKey: z.string(), fingerprint: z.string() }).nullable()
-    .describe("Public half of the VM's console key (the private half is in the consoleKey resource)"),
+  chVersion: z.string().nullable().describe(
+    "cloud-hypervisor version in the applied config (null for an override binary)",
+  ),
+  firmwareTag: z.string().nullable().describe(
+    "Firmware build in the applied config (null for an override)",
+  ),
+  consoleKey: z.object({ publicKey: z.string(), fingerprint: z.string() })
+    .nullable()
+    .describe(
+      "Public half of the VM's console key (the private half is in the consoleKey resource)",
+    ),
   lastError: z.string().nullable(),
   syncedAt: z.string(),
 });
@@ -69,8 +114,12 @@ export const UserKeySchema = z.object({
 });
 
 export const KeysSchema = z.object({
-  keys: z.array(UserKeySchema).describe("User SSH keys nox keeps in the guest's authorized_keys"),
-  loginUser: z.string().nullable().describe("Guest user whose authorized_keys nox manages"),
+  keys: z.array(UserKeySchema).describe(
+    "User SSH keys nox keeps in the guest's authorized_keys",
+  ),
+  loginUser: z.string().nullable().describe(
+    "Guest user whose authorized_keys nox manages",
+  ),
   status: z.enum(["in-sync", "pending", "error"]).describe(
     "pending: not applied yet (VM not running); error: the last attempt failed (see lastError)",
   ),
@@ -78,8 +127,12 @@ export const KeysSchema = z.object({
   appliedHash: z.string().nullable(),
   appliedAt: z.string().nullable(),
   checkedAt: z.string().nullable(),
-  driftFixedAt: z.string().nullable().describe("Last time the guest's managed section had been changed by hand and was put back"),
-  unmanagedKeys: z.number().describe("Keys in authorized_keys outside nox's section (left alone)"),
+  driftFixedAt: z.string().nullable().describe(
+    "Last time the guest's managed section had been changed by hand and was put back",
+  ),
+  unmanagedKeys: z.number().describe(
+    "Keys in authorized_keys outside nox's section (left alone)",
+  ),
   lastError: z.string().nullable(),
 });
 export type KeysData = z.infer<typeof KeysSchema>;
@@ -87,12 +140,21 @@ export type UserKey = z.infer<typeof UserKeySchema>;
 
 async function sha256(s: string): Promise<string> {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  return Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 /** Hash of what the guest's managed section should hold. Exported for tests. */
-export async function keysHash(consolePub: string, keys: { label: string; publicKey: string }[]): Promise<string> {
-  return (await sha256(JSON.stringify([consolePub.trim(), ...keys.map((k) => [k.label, k.publicKey])]))).slice(0, 16);
+export async function keysHash(
+  consolePub: string,
+  keys: { label: string; publicKey: string }[],
+): Promise<string> {
+  return (await sha256(
+    JSON.stringify([
+      consolePub.trim(),
+      ...keys.map((k) => [k.label, k.publicKey]),
+    ]),
+  )).slice(0, 16);
 }
 
 /** How long a running VM's applied keys go before the guest is checked again. */
@@ -114,7 +176,8 @@ export async function keysDue(
   if (!k.success) return true;
   const age = k.data.checkedAt ? now - Date.parse(k.data.checkedAt) : Infinity;
   const desired = await keysHash(consolePub, k.data.keys);
-  return !(k.data.status === "in-sync" && k.data.appliedHash === desired && age < maxAgeMinutes * 60_000);
+  return !(k.data.status === "in-sync" && k.data.appliedHash === desired &&
+    age < maxAgeMinutes * 60_000);
 }
 
 /**
@@ -138,19 +201,34 @@ export async function keysDueByChange(
   const desired = await keysHash(consolePub, k.data.keys);
   const age = k.data.checkedAt ? now - Date.parse(k.data.checkedAt) : Infinity;
   const hourly = age >= KEYS_RECHECK_MINUTES * 60_000;
-  if (k.data.status === "error") return k.data.desiredHash !== desired || hourly;
-  if (k.data.status !== "in-sync" || k.data.appliedHash !== desired) return true;
+  if (k.data.status === "error") {
+    return k.data.desiredHash !== desired || hourly;
+  }
+  if (k.data.status !== "in-sync" || k.data.appliedHash !== desired) {
+    return true;
+  }
   if (!k.data.loginUser) return hourly;
   const current = await readGuest(k.data.loginUser).catch(() => undefined);
   if (current === undefined) return hourly;
-  return (await renderAuthorizedKeys(current ?? "", consolePub, k.data.keys)) !== (current ?? "");
+  return (await renderAuthorizedKeys(
+    current ?? "",
+    consolePub,
+    k.data.keys,
+  )) !== (current ?? "");
 }
 
 /** Combine supervisor and VMM state into a single VM state. */
-export function deriveState(ps: ProcessStatus, vmmState: string | null): VmData["state"] {
+export function deriveState(
+  ps: ProcessStatus,
+  vmmState: string | null,
+): VmData["state"] {
   switch (ps.state) {
     case "running":
-      return vmmState === "Paused" ? "paused" : vmmState === "Running" ? "running" : "starting";
+      return vmmState === "Paused"
+        ? "paused"
+        : vmmState === "Running"
+        ? "running"
+        : "starting";
     case "starting":
       return "starting";
     case "stopping":
@@ -175,14 +253,18 @@ export async function readText(path: string): Promise<string | null> {
 /** The worker named by the spec saved in this host's VM dir, if any. */
 export async function specWorker(dir: string): Promise<string | undefined> {
   try {
-    const w = (JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)) as { worker?: unknown }).worker;
+    const w = (JSON.parse(await Deno.readTextFile(`${dir}/${SPEC_FILE}`)) as {
+      worker?: unknown;
+    }).worker;
     return typeof w === "string" && w ? w : undefined;
   } catch {
     return undefined;
   }
 }
 
-export async function readConsolePub(dir: string): Promise<VmData["consoleKey"]> {
+export async function readConsolePub(
+  dir: string,
+): Promise<VmData["consoleKey"]> {
   const publicKey = await readText(`${dir}/${CONSOLE_PUB}`);
   if (!publicKey) return null;
   const fingerprint = await fingerprintOfLine(publicKey);
@@ -207,7 +289,9 @@ export interface ObserveVm {
 
 /** The VM as this host sees it now (its process, VMM, config and files). Agent info is the caller's. */
 /** A disk file's size and the space it takes on the host (null if it isn't there). */
-async function fileUsage(path: string | undefined): Promise<{ sizeBytes: number; allocatedBytes: number } | null> {
+async function fileUsage(
+  path: string | undefined,
+): Promise<{ sizeBytes: number; allocatedBytes: number } | null> {
   if (!path) return null;
   try {
     const st = await Deno.stat(path);
@@ -232,9 +316,16 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
   const launchedConfigHash = await readText(`${dir}/launched.hash`);
   let lastError: string | null = prev?.lastError ?? null;
   if (state === "failed") {
-    const tail = (await sup.logs(h, 20)).trim().split("\n").slice(-20).join("\n");
-    const hv = (await readText(`${dir}/hypervisor.log`))?.split("\n").slice(-10).join("\n") ?? "";
-    lastError = `${ps.detail ?? "failed"} (exit ${ps.exitCode ?? "?"})\n${hv}\n${tail}`.trim().slice(0, 4000);
+    const tail = (await sup.logs(h, 20)).trim().split("\n").slice(-20).join(
+      "\n",
+    );
+    const hv =
+      (await readText(`${dir}/hypervisor.log`))?.split("\n").slice(-10).join(
+        "\n",
+      ) ?? "";
+    lastError = `${ps.detail ?? "failed"} (exit ${
+      ps.exitCode ?? "?"
+    })\n${hv}\n${tail}`.trim().slice(0, 4000);
   } else if (state === "running") {
     lastError = null;
   }
@@ -255,7 +346,8 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
   return {
     name,
     host: Deno.hostname(),
-    worker: (await specWorker(dir)) ?? o.worker ?? prev?.worker ?? Deno.hostname(),
+    worker: (await specWorker(dir)) ?? o.worker ?? prev?.worker ??
+      Deno.hostname(),
     state,
     vmmState,
     pid: ps.pid ?? null,
@@ -267,7 +359,10 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     vmDir: dir,
     apiSocket: `${dir}/api.sock`,
     // The command the VM launches with (launch.json; run.sh before nox-host) says if it has nox-agent's vsock.
-    vsockSocket: ((await readText(`${dir}/launch.json`)) ?? (await readText(`${dir}/run.sh`)))?.includes("--vsock") ? `${dir}/vsock.sock` : null,
+    vsockSocket: ((await readText(`${dir}/launch.json`)) ??
+        (await readText(`${dir}/run.sh`)))?.includes("--vsock")
+      ? `${dir}/vsock.sock`
+      : null,
     consoleLog: `${dir}/console.log`,
     disks: cfg?.disks ?? [],
     rootDisk: await fileUsage(cfg?.disks?.find((d) => !d.readonly)?.path),
@@ -276,10 +371,15 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     ip: nics.find((n) => n.ip)?.ip ?? null,
     configHash,
     launchedConfigHash,
-    restartRequired: state === "running" && launchedConfigHash !== null && launchedConfigHash !== configHash,
+    restartRequired: state === "running" && launchedConfigHash !== null &&
+      launchedConfigHash !== configHash,
     // Configs written before versions were recorded ran the default build.
-    chVersion: cfg ? (cfg.chVersion === undefined ? DEFAULT_CH_VERSION : cfg.chVersion) : null,
-    firmwareTag: cfg ? (cfg.firmwareTag === undefined ? DEFAULT_FW_TAG : cfg.firmwareTag) : null,
+    chVersion: cfg
+      ? (cfg.chVersion === undefined ? DEFAULT_CH_VERSION : cfg.chVersion)
+      : null,
+    firmwareTag: cfg
+      ? (cfg.firmwareTag === undefined ? DEFAULT_FW_TAG : cfg.firmwareTag)
+      : null,
     consoleKey: await readConsolePub(dir),
     lastError,
     syncedAt: new Date().toISOString(),
