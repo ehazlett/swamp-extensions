@@ -32,6 +32,33 @@ export const CLOUD_HYPERVISOR: Record<
   Record<Arch, { vmm: Artifact; remote: Artifact }>
 > = {
   // Checksums are the SHA-256 digests GitHub publishes for each release asset.
+  // v55.0 needs a 6.8 or newer host kernel: see CH_MIN_KERNEL.
+  "v55.0": {
+    x86_64: {
+      vmm: {
+        url: `${CH_BASE}/v55.0/cloud-hypervisor-static`,
+        sha256:
+          "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
+      },
+      remote: {
+        url: `${CH_BASE}/v55.0/ch-remote-static`,
+        sha256:
+          "2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69",
+      },
+    },
+    aarch64: {
+      vmm: {
+        url: `${CH_BASE}/v55.0/cloud-hypervisor-static-aarch64`,
+        sha256:
+          "446de7552dacc83bc86d1137e7ffa7c2d204cdda4850eac4f2d2666d63c0f697",
+      },
+      remote: {
+        url: `${CH_BASE}/v55.0/ch-remote-static-aarch64`,
+        sha256:
+          "b637ca7ecba7e1cbe020926a1137504ad59ff7936f005fe593a9d0353e8583fb",
+      },
+    },
+  },
   "v54.0": {
     x86_64: {
       vmm: {
@@ -105,10 +132,93 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** Newest cloud-hypervisor nox has pinned: what `host.upgrade` installs. */
+/**
+ * Newest cloud-hypervisor nox has pinned. What `host.upgrade` installs is
+ * `chComponent(kernel, selected).target`: this, unless the host's kernel is
+ * too old for it.
+ */
 export const LATEST_CH_VERSION = Object.keys(CLOUD_HYPERVISOR).sort(
   compareVersions,
 ).pop()!;
+
+/**
+ * The oldest host kernel ("major.minor") a pinned cloud-hypervisor release
+ * supports, for the releases that name one. A release not listed runs on any
+ * kernel nox supports. v55.0 dropped support for kernels older than 6.8
+ * (cloud-hypervisor #9106).
+ */
+export const CH_MIN_KERNEL: Record<string, string> = {
+  "v55.0": "6.8",
+};
+
+/**
+ * A pinned release the host's kernel is too old for: the release, the oldest
+ * kernel it supports, and the host's kernel release string as given.
+ */
+export type KernelGate = { version: string; minKernel: string; kernel: string };
+
+/** The leading major.minor of a kernel release string, as integers; null if it has none. */
+function kernelVersion(release: string): [number, number] | null {
+  const m = /^(\d+)\.(\d+)/.exec(release);
+  return m ? [Number.parseInt(m[1], 10), Number.parseInt(m[2], 10)] : null;
+}
+
+/**
+ * Whether `kernel` (a release string such as "6.8.0-151-generic") can run
+ * cloud-hypervisor `version`. Major and minor compare as integers (6.10 is
+ * newer than 6.8). A kernel string without a leading major.minor counts as too
+ * old for any release that names a minimum.
+ */
+export function kernelSupports(kernel: string, version: string): boolean {
+  const min = CH_MIN_KERNEL[version];
+  if (!min) return true;
+  const have = kernelVersion(kernel);
+  const need = kernelVersion(min)!;
+  if (!have) return false;
+  return have[0] !== need[0] ? have[0] > need[0] : have[1] >= need[1];
+}
+
+/**
+ * The cloud-hypervisor decision for a host: the one place that applies the
+ * kernel gate, for both host facts and `host.upgrade`.
+ *
+ * - `latest`: the newest pin this kernel can run.
+ * - `target`: what `host.upgrade` selects, the newer of `latest` and
+ *   `selected` (never a downgrade).
+ * - `updateAvailable`: `target` is newer than `selected`.
+ * - `heldBack`: the newest pin, when this kernel is too old for it.
+ * - `unsupported`: the selected version, when this kernel is too old for it.
+ */
+export function chComponent(kernel: string, selected: string): {
+  latest: string;
+  target: string;
+  updateAvailable: boolean;
+  heldBack?: KernelGate;
+  unsupported?: KernelGate;
+} {
+  const gate = (version: string): KernelGate => ({
+    version,
+    minKernel: CH_MIN_KERNEL[version],
+    kernel,
+  });
+  const runnable = Object.keys(CLOUD_HYPERVISOR)
+    .filter((v) => kernelSupports(kernel, v))
+    .sort(compareVersions);
+  // DEFAULT_CH_VERSION names no minimum, so a pin is always runnable.
+  const latest = runnable.at(-1) ?? DEFAULT_CH_VERSION;
+  const target = compareVersions(latest, selected) >= 0 ? latest : selected;
+  return {
+    latest,
+    target,
+    updateAvailable: compareVersions(target, selected) > 0,
+    ...(kernelSupports(kernel, LATEST_CH_VERSION)
+      ? {}
+      : { heldBack: gate(LATEST_CH_VERSION) }),
+    ...(kernelSupports(kernel, selected)
+      ? {}
+      : { unsupported: gate(selected) }),
+  };
+}
 
 const FW_URL = (tag: string, file: string) =>
   `https://github.com/cloud-hypervisor/edk2/releases/download/${tag}/${file}`;
