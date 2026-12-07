@@ -48,16 +48,15 @@ import {
 } from "./_lib/paths.ts";
 import {
   ARTIFACT_ROOT,
+  chComponent,
   chPaths,
   CLOUD_HYPERVISOR,
-  compareVersions,
   DEFAULT_CH_VERSION,
   DEFAULT_FW_TAG,
   FIRMWARE_RELEASES,
   firmwarePath,
   hostArch,
   installedVersions,
-  LATEST_CH_VERSION,
   LATEST_FW_TAG,
 } from "./_lib/artifacts.ts";
 import {
@@ -167,6 +166,15 @@ export function cpuInfo(
   return { model, flags: [...new Set(flags)].sort() };
 }
 
+/** A pinned cloud-hypervisor release this host's kernel is too old for. */
+const KernelGateSchema = z.object({
+  version: z.string(),
+  minKernel: z.string().describe(
+    "Oldest host kernel (major.minor) it supports",
+  ),
+  kernel: z.string().describe("This host's kernel release"),
+});
+
 const HostSchema = z.object({
   hostname: z.string(),
   kernel: z.string(),
@@ -241,10 +249,16 @@ const HostSchema = z.object({
         "Version new and re-applied VM configs use",
       ),
       latest: z.string().describe(
-        "Newest version nox has pinned (what upgrade installs)",
+        "Newest pinned version this host's kernel can run (what upgrade installs)",
       ),
       installed: z.array(z.string()),
       updateAvailable: z.boolean(),
+      heldBack: KernelGateSchema.optional().describe(
+        "The newest pinned version, when this host's kernel is too old for it (the host stays on latest)",
+      ),
+      unsupported: KernelGateSchema.optional().describe(
+        "The selected version, when this host's kernel is too old for it (its VMs run an unsupported VMM)",
+      ),
     }),
     firmware: z.object({
       selected: z.string(),
@@ -329,6 +343,8 @@ type Ctx = {
   queryData: (predicate: string) => Promise<unknown[]>;
   _runner?: Runner;
   _supervisor?: Supervisor;
+  /** The host's kernel release, for tests; Deno.osRelease() otherwise. */
+  _kernel?: string;
 };
 
 /** A VM as recorded in data, before checking the host. */
@@ -489,6 +505,12 @@ export function healthIssues(h: Omit<HostData, "health">): string[] {
   if (!h.capabilities.cloudHypervisor.usable) {
     issues.push("cloud-hypervisor not usable; run host.install");
   }
+  const unsupported = h.components.cloudHypervisor.unsupported;
+  if (unsupported) {
+    issues.push(
+      `cloud-hypervisor ${unsupported.version} needs host kernel ${unsupported.minKernel} or newer; this host runs ${unsupported.kernel}`,
+    );
+  }
   if (
     h.storage.totalBytes > 0 && h.storage.freeBytes / h.storage.totalBytes < 0.1
   ) {
@@ -538,6 +560,7 @@ export function healthIssues(h: Omit<HostData, "health">): string[] {
 export async function collectHost(
   runner: Runner,
   g: GlobalArgs,
+  kernel: string,
   vms: HostData["vms"],
   orphans: HostData["orphans"] = [],
   cfg?: HostConfig,
@@ -599,12 +622,13 @@ export async function collectHost(
     ? await detectReflink(runner, settings.storageDir)
     : false;
   const chInstalled = await installedVersions("cloud-hypervisor");
+  const ch = chComponent(kernel, settings.cloudHypervisorVersion);
   const fwInstalled = await installedVersions("firmware");
 
   const active = vms.filter((v) => ACTIVE.has(v.state));
   const host: Omit<HostData, "health"> = {
     hostname: Deno.hostname(),
-    kernel: Deno.osRelease(),
+    kernel,
     arch: Deno.build.arch,
     cpus: navigator.hardwareConcurrency,
     // Read with cat, like the other facts here (the worker may not let the extension read /proc).
@@ -638,11 +662,11 @@ export async function collectHost(
     components: {
       cloudHypervisor: {
         selected: settings.cloudHypervisorVersion,
-        latest: LATEST_CH_VERSION,
+        latest: ch.latest,
         installed: chInstalled,
-        updateAvailable:
-          compareVersions(LATEST_CH_VERSION, settings.cloudHypervisorVersion) >
-            0,
+        updateAvailable: ch.updateAvailable,
+        ...(ch.heldBack ? { heldBack: ch.heldBack } : {}),
+        ...(ch.unsupported ? { unsupported: ch.unsupported } : {}),
       },
       firmware: {
         selected: settings.firmwareTag,
@@ -906,7 +930,13 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
     layout(ctx.globalArgs.dataDir).vms,
     await placedVms(ctx, Deno.hostname()),
   );
-  const data = await collectHost(runner, ctx.globalArgs, vms, orphans);
+  const data = await collectHost(
+    runner,
+    ctx.globalArgs,
+    ctx._kernel ?? Deno.osRelease(),
+    vms,
+    orphans,
+  );
   for (const issue of data.health.issues) {
     ctx.logger.info("Issue: {issue}", { issue });
   }
@@ -1039,7 +1069,13 @@ async function check(ctx: Ctx) {
   const rz = await overlayDue(ctx, runner, worker);
   const lbs = await lbsDueHere(ctx, observed);
   const data = {
-    ...(await collectHost(runner, ctx.globalArgs, vms, orphans)),
+    ...(await collectHost(
+      runner,
+      ctx.globalArgs,
+      ctx._kernel ?? Deno.osRelease(),
+      vms,
+      orphans,
+    )),
     keysDue: keysDueList.sort(),
     overlayDue: rz,
     lbsDue: lbs,
@@ -1165,7 +1201,7 @@ export async function unitsOnScripts(
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.11.17.2",
+  version: "2026.12.07.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1323,6 +1359,12 @@ export const behavior = {
         "Host data reports nested KVM support (capabilities.nested); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.07.1",
+      description:
+        "cloud-hypervisor v55.0 needs a 6.8+ host kernel: components.cloudHypervisor.latest is now the newest pin this host's kernel can run (what upgrade installs), and host data reports heldBack (the newest pin, when the kernel is too old for it) and unsupported (the selected version, when the kernel is too old for it, also a health issue); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -1393,36 +1435,50 @@ export const behavior = {
     },
     upgrade: {
       description:
-        "Install the newest cloud-hypervisor and firmware nox has pinned (next to the current ones) and select them for new and re-applied VM configs. Running VMs keep their binary until restarted.",
+        "Install the newest cloud-hypervisor this host's kernel can run and the newest firmware nox has pinned (next to the current ones) and select them for new and re-applied VM configs. Never selects an older cloud-hypervisor. Running VMs keep their binary until restarted.",
       arguments: UpgradeArgs,
       execute: async (args: UpgradeArgs, ctx: Ctx) => {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
         const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+        const kernel = ctx._kernel ?? Deno.osRelease();
+        const ch = chComponent(kernel, cfg.cloudHypervisorVersion);
+        if (ch.heldBack) {
+          ctx.logger.info(
+            "Held back: cloud-hypervisor {version} needs host kernel {minKernel} or newer; this host runs {kernel}",
+            { ...ch.heldBack },
+          );
+        }
+        if (ch.unsupported) {
+          ctx.logger.info(
+            "Unsupported: the selected cloud-hypervisor {version} needs host kernel {minKernel} or newer; this host runs {kernel}",
+            { ...ch.unsupported },
+          );
+        }
         const changed = await provision(ctx, runner, {
           packages: args.packages,
           cloudHypervisor: true,
         }, {
-          ch: LATEST_CH_VERSION,
+          ch: ch.target,
           fw: LATEST_FW_TAG,
         });
         ctx.logger.info("Installed: {changed}", {
           changed: changed.join("; ") || "nothing (already present)",
         });
         if (
-          cfg.cloudHypervisorVersion !== LATEST_CH_VERSION ||
+          ch.target !== cfg.cloudHypervisorVersion ||
           cfg.firmwareTag !== LATEST_FW_TAG
         ) {
           await writeHostConfig(ctx.globalArgs.dataDir, {
             ...cfg,
-            cloudHypervisorVersion: LATEST_CH_VERSION,
+            cloudHypervisorVersion: ch.target,
             firmwareTag: LATEST_FW_TAG,
           });
           ctx.logger.info(
             "Selected cloud-hypervisor {from} -> {to}, firmware {ffrom} -> {fto}",
             {
               from: cfg.cloudHypervisorVersion,
-              to: LATEST_CH_VERSION,
+              to: ch.target,
               ffrom: cfg.firmwareTag,
               fto: LATEST_FW_TAG,
             },
@@ -1430,7 +1486,7 @@ export const behavior = {
         } else {
           ctx.logger.info(
             "Already on the latest: cloud-hypervisor {ch}, firmware {fw}",
-            { ch: LATEST_CH_VERSION, fw: LATEST_FW_TAG },
+            { ch: ch.target, fw: LATEST_FW_TAG },
           );
         }
         return await run(ctx, null);
