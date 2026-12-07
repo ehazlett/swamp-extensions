@@ -28,7 +28,13 @@ import { tapName } from "./_lib/ipam.ts";
 import type { Runner } from "./_lib/exec.ts";
 import type { Supervisor } from "./_lib/supervisor/types.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
-import { checkVms, healthIssues, inUse, isDrift } from "./host.ts";
+import {
+  behavior as hostBehavior,
+  checkVms,
+  healthIssues,
+  inUse,
+  isDrift,
+} from "./host.ts";
 import {
   renderDropIn,
   renderLaunch,
@@ -36,10 +42,12 @@ import {
 } from "./_lib/supervisor/systemd.ts";
 import { denoRunner } from "./_lib/exec.ts";
 import {
+  chComponent,
   CLOUD_HYPERVISOR,
   compareVersions,
   DEFAULT_CH_VERSION,
   DEFAULT_FW_TAG,
+  FIRMWARE_RELEASES,
   LATEST_CH_VERSION,
 } from "./_lib/artifacts.ts";
 import {
@@ -516,6 +524,39 @@ Deno.test("host: health issues", () => {
   assert(bad[1].includes("VM a"));
   assertEquals(bad[2], "VM c: SSH keys not applied: ssh exited 255");
   assert(bad[3].includes("orphaned VM unit b"));
+
+  // The kernel gate: the selected version on a kernel too old for it is one
+  // issue; a held-back newer pin alone is none (the host runs a supported version).
+  const gate = { version: "v55.0", minKernel: "6.8", kernel: "6.1.0-28-amd64" };
+  const withCh = (extra: Record<string, unknown>) => ({
+    ...base,
+    components: {
+      ...base.components,
+      cloudHypervisor: { ...base.components.cloudHypervisor, ...extra },
+    },
+  });
+  assertEquals(healthIssues(withCh({ unsupported: gate })), [
+    "cloud-hypervisor v55.0 needs host kernel 6.8 or newer; this host runs 6.1.0-28-amd64",
+  ]);
+  assertEquals(
+    healthIssues(withCh({ heldBack: gate, unsupported: gate })).length,
+    1,
+  );
+  assertEquals(healthIssues(withCh({ heldBack: gate })), []);
+
+  // Host data parses with and without heldBack/unsupported.
+  const schema = hostBehavior.resources.host.schema;
+  const health = { ok: true, issues: [] as string[] };
+  schema.parse({ ...base, health });
+  const both = schema.parse({
+    ...withCh({ heldBack: gate, unsupported: gate }),
+    health,
+  });
+  assertEquals(both.components.cloudHypervisor.heldBack, gate);
+  assertEquals(both.components.cloudHypervisor.unsupported, gate);
+  assertThrows(() =>
+    schema.parse({ ...withCh({ heldBack: { version: "v55.0" } }), health })
+  );
 });
 
 Deno.test("systemd: list finds per-VM drop-ins", async () => {
@@ -593,6 +634,93 @@ Deno.test("artifacts: versions order numerically and latest is the newest pin", 
     Object.keys(CLOUD_HYPERVISOR).sort(compareVersions).at(-1),
   );
   assert(CLOUD_HYPERVISOR[DEFAULT_CH_VERSION], "the default stays installable");
+});
+
+Deno.test("artifacts: v55.0 is pinned and the newest; the default and older pins stay", () => {
+  const base =
+    "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/";
+  const v55 = CLOUD_HYPERVISOR["v55.0"];
+  assertEquals(
+    [v55.x86_64.vmm, v55.x86_64.remote, v55.aarch64.vmm, v55.aarch64.remote],
+    [
+      {
+        url: `${base}cloud-hypervisor-static`,
+        sha256:
+          "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
+      },
+      {
+        url: `${base}ch-remote-static`,
+        sha256:
+          "2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69",
+      },
+      {
+        url: `${base}cloud-hypervisor-static-aarch64`,
+        sha256:
+          "446de7552dacc83bc86d1137e7ffa7c2d204cdda4850eac4f2d2666d63c0f697",
+      },
+      {
+        url: `${base}ch-remote-static-aarch64`,
+        sha256:
+          "b637ca7ecba7e1cbe020926a1137504ad59ff7936f005fe593a9d0353e8583fb",
+      },
+    ],
+  );
+  assertEquals(LATEST_CH_VERSION, "v55.0");
+  assertEquals(DEFAULT_CH_VERSION, "v52.0");
+  assertEquals(Object.keys(CLOUD_HYPERVISOR).sort(compareVersions), [
+    "v52.0",
+    "v54.0",
+    "v55.0",
+  ]);
+  assertEquals(Object.keys(FIRMWARE_RELEASES), ["ch-97eeb7b09"]);
+});
+
+Deno.test("artifacts: chComponent gates v55.0 on a 6.8+ kernel and never downgrades", () => {
+  // Two-digit minors and 10.x fail a float or string comparison of major.minor.
+  const newEnough = [
+    "10.0.0",
+    "7.0.0-42-generic",
+    "6.12.48+deb13-amd64",
+    "6.10.3-amd64",
+    "6.9.0",
+    "6.8.0-151-generic",
+  ];
+  for (const kernel of newEnough) {
+    for (const selected of ["v52.0", "v54.0", "v55.0"]) {
+      assertEquals(
+        chComponent(kernel, selected),
+        {
+          latest: "v55.0",
+          target: "v55.0",
+          updateAvailable: selected !== "v55.0",
+        },
+        `${kernel} with ${selected}`,
+      );
+    }
+  }
+  const tooOld = ["6.7.12-amd64", "6.1.0-28-amd64", "", "garbage", "6", "6.x"];
+  for (const kernel of tooOld) {
+    const heldBack = { version: "v55.0", minKernel: "6.8", kernel };
+    assertEquals(chComponent(kernel, "v54.0"), {
+      latest: "v54.0",
+      target: "v54.0",
+      updateAvailable: false,
+      heldBack,
+    }, `${kernel} with v54.0`);
+    assertEquals(chComponent(kernel, "v52.0"), {
+      latest: "v54.0",
+      target: "v54.0",
+      updateAvailable: true,
+      heldBack,
+    }, `${kernel} with v52.0`);
+    assertEquals(chComponent(kernel, "v55.0"), {
+      latest: "v54.0",
+      target: "v55.0",
+      updateAvailable: false,
+      heldBack,
+      unsupported: heldBack,
+    }, `${kernel} with v55.0`);
+  }
 });
 
 Deno.test("hostconfig: storage paths are vetted", () => {
@@ -692,6 +820,20 @@ Deno.test("vm: launch plan uses the host's selected build", async () => {
   );
   assertEquals(b.command[b.command.indexOf("--cpus") + 1], `boot=${g.vcpus}`);
   assert(n.hash !== b.hash);
+  // v55.0 launches its own binary, with none of the options v55.0 removed.
+  const v55 = await buildPlan("a", g, "a-1", "x86_64", {
+    ch: "v55.0",
+    fw: DEFAULT_FW_TAG,
+  });
+  assertEquals(
+    v55.command[0],
+    "/opt/nox/cloud-hypervisor/v55.0/cloud-hypervisor",
+  );
+  assertEquals(v55.chVersion, "v55.0");
+  assert(!v55.command.includes("--platform"), v55.command.join(" "));
+  const memory = v55.command[v55.command.indexOf("--memory") + 1] ?? "";
+  assert(!/(^|,)file=/.test(memory), memory);
+  assert(!v55.command.some((a) => a.includes("virtio_id")));
 });
 
 Deno.test("vm: stop scripts press ACPI, flush disks, and stay out of the config hash", async () => {
