@@ -1,16 +1,20 @@
 /**
- * Every workflow of nox, volume/strata and network/overlay carries its
+ * Every workflow of nox, vm, volume/strata and network/overlay carries its
  * package's name (the collective `swamp extension push` requires), and every
  * nested workflow call names a workflow one of those packages defines. The e2e
- * suites ship in nox until the split, under their final names: the vm family's
- * own under `@ehazlett/vm/e2e-`, the ones across packages under
- * `@ehazlett/e2e/`. volume/strata's workflows keep their `@ehazlett/nox/volume-`
- * names until the split's final rename (swamp-extens-10).
+ * suites ship under their final names: vm's own under `@ehazlett/vm/e2e-`,
+ * the ones across packages (in nox until the split) under `@ehazlett/e2e/`.
+ * Workflows that moved out of nox (vm's, volume/strata's) keep their
+ * `@ehazlett/nox/` names until the split's final rename (swamp-extens-10);
+ * new ones (vm's NAT-only create-vm, delete-vm, rename-vm and vm-action, which
+ * nox's wrap) start with their final `@ehazlett/vm/` names.
  */
 
 const DIRS: [string[], string][] = [
   [["@ehazlett/nox/"], "./workflows/"],
-  [["@ehazlett/vm/e2e-", "@ehazlett/e2e/"], "./workflows/e2e/"],
+  [["@ehazlett/e2e/"], "./workflows/e2e/"],
+  [["@ehazlett/nox/", "@ehazlett/vm/"], "../vm/workflows/"],
+  [["@ehazlett/vm/e2e-"], "../vm/workflows/e2e/"],
   [["@ehazlett/nox/volume-"], "../volume/strata/workflows/"],
   [["@ehazlett/network/overlay/"], "../network/overlay/workflows/"],
 ];

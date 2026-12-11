@@ -1,0 +1,261 @@
+id: cb252fa0-1bae-41b8-bebd-c436dae55322
+name: "@ehazlett/vm/create-vm"
+description: >-
+  Create and boot a cloud-hypervisor VM on one host: prepare the host, get the
+  base image (copied from another host with image-distribute when imageSource
+  is given, else pulled from its URL), ensure the NAT network and lease an
+  address on it (or take `nic` from another network provider, with network
+  ""), clone the root volume, write the VM config and start it. Every step is
+  idempotent, so re-running converges.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, host]
+  properties:
+    name:
+      type: string
+      description: VM name (lowercase, digits, '-')
+    host:
+      type: string
+      description: Worker name of the hypervisor host to place the VM on
+    vcpus:
+      type: integer
+      default: 2
+    memoryMb:
+      type: integer
+      default: 2048
+    diskGb:
+      type: integer
+      default: 20
+    image:
+      type: string
+      default: ubuntu-24-04
+      description: Image name; stored per host as <image>-<host>
+    imageUrls:
+      type: object
+      description: Image URL per host architecture; the image step picks the one matching the host
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img
+    sha256s:
+      type: object
+      default: {}
+      description: Expected SHA-256 of each architecture's download, checked when the image is pulled
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+    imageDigest:
+      type: string
+      default: ""
+      description: The image's digest (rawSha256 of its raw file) for this host's architecture; when set, the host's image must have it (a copy without it is replaced)
+    imageSource:
+      type: string
+      default: ""
+      description: Copy the image from this worker (image-distribute) instead of pulling it from imageUrls, when this host doesn't have imageDigest
+    network:
+      type: string
+      default: lan
+      description: NAT network name; stored per host as <network>-<host>. Empty = the VM's address comes from another network provider, given as nic
+    nic:
+      type: object
+      default: {}
+      description: With network "", the VM's NIC as that provider leased it (the fields @ehazlett/vm/network's allocate returns, e.g. mac, ip, bridge)
+    bridge:
+      type: string
+      default: nox0
+    subnet:
+      type: string
+      default: 10.210.0.0/24
+    ip:
+      type: string
+      default: ""
+      description: Request a specific address (empty = next free)
+    nested:
+      type: boolean
+      default: false
+      description: Turn on nested virtualization (the host's KVM must have nested on)
+    loginUser:
+      type: string
+      default: ""
+      description: The image's default user (gets the SSH keys); empty = found on first key sync
+    sshAuthorizedKeys:
+      type: array
+      items: { type: string }
+      default: []
+target: ${{ inputs.host }}
+writes: true
+jobs:
+  - name: image
+    description: Copy the image here from imageSource first, when given and this host doesn't have imageDigest
+    steps:
+      - name: copy
+        guard: '${{ inputs.imageSource == "" || inputs.imageSource == inputs.host || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/")) }}'
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/image-distribute"
+          inputs:
+            image: ${{ inputs.image }}
+            from: ${{ inputs.imageSource }}
+            to: ${{ [inputs.host] }}
+  - name: provision
+    dependsOn:
+      - job: image
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
+    affinity: true
+    description: All steps run on the chosen host's worker
+    steps:
+      - name: host
+        description: Prepare the host (dirs, OS packages, its selected cloud-hypervisor + firmware); skipped when its data shows it ready, so creates don't queue on the host's lock
+        guard: '${{ data.latest("host-" + inputs.host, "host").?attributes.?ready.orValue(false) == true && data.latest("host-" + inputs.host, "host").?attributes.?capabilities.?cloudHypervisor.?usable.orValue(false) == true }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: nested-check
+        description: With nested, refuse before anything is made unless the host's data shows nested KVM (x86_64, kvm_intel/kvm_amd nested=Y)
+        guard: ${{ !inputs.nested }}
+        dependsOn:
+          - step: host
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").?attributes.?capabilities.?nested.orValue(false) == true
+          message: >-
+            ${{ inputs.host }} can't give ${{ inputs.name }} nested virtualization: its host data doesn't show nested KVM
+            (capabilities.nested). It needs x86_64 with kvm_intel/kvm_amd's nested parameter on (e.g. options kvm_intel nested=1
+            in /etc/modprobe.d, then reload the module); sync the host after, or pick a host that has it
+      - name: image
+        description: Pull and convert the base image (skipped when it was copied here, or its data shows it present under the host's storage path with imageDigest, or without one from these URLs, so creates don't queue on the image's lock)
+        guard: '${{ (inputs.imageSource != "" && inputs.imageSource != inputs.host) || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/") && (inputs.imageDigest != "" ? data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest : data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch in inputs.imageUrls && inputs.imageUrls[data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch] == data.latest(inputs.image + "-" + inputs.host, "image").attributes.sourceUrl)) }}'
+        dependsOn:
+          - step: nested-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ inputs.image + "-" + inputs.host }}
+          methodName: pull
+          globalArgs:
+            urls: ${{ inputs.imageUrls }}
+            sha256s: ${{ inputs.sha256s }}
+            # The host's storage path (host.configure): images and disks live together, so clones can reflink.
+            dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
+      - name: network
+        description: Ensure the bridge, gateway and NAT exist (NAT network only)
+        dependsOn:
+          - step: nested-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        guard: ${{ inputs.network == "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: ensure
+          globalArgs:
+            bridge: ${{ inputs.bridge }}
+            subnet: ${{ inputs.subnet }}
+      - name: lease
+        description: Lease an IP and MAC for the VM (NAT network)
+        dependsOn:
+          - step: network
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        guard: ${{ inputs.network == "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: allocate
+          inputs:
+            vm: ${{ inputs.name }}
+            ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
+      - name: image-check
+        description: With imageDigest, the host's image must have it (a pull from a URL whose file changed upstream doesn't)
+        dependsOn:
+          - step: image
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            inputs.imageDigest == "" || data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest
+          message: >-
+            ${{ inputs.image }} on ${{ inputs.host }} isn't the catalog's image (digest ${{ inputs.imageDigest }}); copy it from a host that has it (imageSource)
+      - name: volume
+        description: Clone the root volume from the base image
+        dependsOn:
+          - step: image-check
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/disk"
+          behaviorName: ${{ inputs.name + "-root" }}
+          methodName: create
+          globalArgs:
+            sizeGb: ${{ inputs.diskGb }}
+            # From the image step when it pulled in this run (its record doesn't exist when globalArgs resolve); where
+            # the copy job put it when it copied it (the same: the path under the host's storage); else the record.
+            image: '${{ has(steps.image) && steps.image.status == "succeeded" ? steps.image.outputs.path : has(steps.copy) && steps.copy.status == "succeeded" ? data.latest("host-" + inputs.host, "host").attributes.storageDir + "/images/" + inputs.image + "-" + inputs.host + ".raw" : data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?path.orValue("") }}'
+            dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
+      - name: vm-create
+        description: Write VM config, cloud-init seed and systemd unit
+        dependsOn:
+          - step: volume
+            condition: { type: succeeded }
+          - step: lease
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: create
+          globalArgs:
+            worker: ${{ inputs.host }}
+            loginUser: '${{ inputs.loginUser == "" ? null : inputs.loginUser }}'
+            vcpus: ${{ inputs.vcpus }}
+            memoryMb: ${{ inputs.memoryMb }}
+            nested: ${{ inputs.nested }}
+            disks:
+              - path: ${{ steps.volume.outputs.path }}
+            nics:
+              - '${{ inputs.network == "" ? inputs.nic : steps.lease.outputs }}'
+            cloudInit:
+              sshAuthorizedKeys: ${{ inputs.sshAuthorizedKeys }}
+      - name: vm-start
+        description: Boot the VM and wait for it to report Running
+        dependsOn:
+          - step: vm-create
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+version: 1

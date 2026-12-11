@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.11.2
+version: 2026.12.11.3
 license: AGPL-3.0-only
-description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
+description: "Nox's fleet layer over @ehazlett/vm: host enrollment, VMs on overlay networks and with Strata volumes, the gateway (edge, routes, domains) and load balancers."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -11,12 +11,6 @@ additionalFiles:
   - LICENSE.md
   - COPYING.txt
 behaviors:
-  - host.ts
-  - image.ts
-  - volume-local.ts
-  - network.ts
-  - cloud-hypervisor.ts
-  - ssh-key.ts
   - enrollment.ts
   - gateway-routes.ts
   - gateway-domains.ts
@@ -51,31 +45,17 @@ workflows:
   - workflows/lb-rename.yaml
   - workflows/lb-update.yaml
   - workflows/host-connect.yaml
-  - workflows/host-configure.yaml
   - workflows/host-remove.yaml
   - workflows/host-update.yaml
-  - workflows/host-upgrade.yaml
-  - workflows/image-delete.yaml
-  - workflows/image-distribute.yaml
-  - workflows/image-import.yaml
   - workflows/migrate-vm.yaml
-  - workflows/migrate-vm-nat.yaml
-  - workflows/migrate-vm-nat-offline.yaml
   - workflows/migrate-vm-offline.yaml
-  - workflows/nat-network-apply.yaml
   - workflows/network-relink.yaml
   - workflows/network-resize.yaml
   - workflows/rename-vm.yaml
-  - workflows/ssh-key.yaml
   - workflows/type-migrate.yaml
   - workflows/vm-action.yaml
-  - workflows/vm-keys.yaml
-  - workflows/vm-resize.yaml
   - workflows/volume-attach.yaml
   - workflows/volume-detach.yaml
-  - workflows/e2e/preflight.yaml
-  - workflows/e2e/teardown.yaml
-  - workflows/e2e/vm-lifecycle.yaml
   - workflows/e2e/e2e-teardown.yaml
   - workflows/e2e/volume-strata.yaml
   - workflows/e2e/gateway.yaml
@@ -83,6 +63,7 @@ workflows:
   - workflows/e2e/lb.yaml
   - workflows/e2e/sweep.yaml
 dependencies:
+  - "@ehazlett/vm"
   - "@ehazlett/pki"
   - "@ehazlett/volume/strata"
   - "@ehazlett/network/overlay"

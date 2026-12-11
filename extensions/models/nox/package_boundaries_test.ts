@@ -3,7 +3,7 @@
  * splits into, and imports only files of its own package, of a package it
  * depends on, or of the shared host helpers (`extensions/models/_lib/host/`,
  * which every package bundles and which import only each other). The table
- * follows the target layout in swamp-extens-2. pki and volume/strata have
+ * follows the target layout in swamp-extens-2. pki, volume/strata and vm have
  * their own directories; the rest still live in nox/ until they move too.
  */
 
@@ -14,7 +14,7 @@ import { parse } from "jsr:@std/yaml@1.0.10";
 const SHARED = "_lib/host/";
 
 /** The directories the family's packages live in, each read whole. */
-const PACKAGE_DIRS = ["nox/", "pki/", "volume/strata/"];
+const PACKAGE_DIRS = ["nox/", "pki/", "volume/strata/", "vm/"];
 
 type Package = { deps: string[]; files: string[] };
 
@@ -45,42 +45,44 @@ export const PACKAGES: Record<string, Package> = {
   vm: {
     deps: [],
     files: [
-      "nox/host.ts",
-      "nox/host_cpu_test.ts",
-      "nox/image.ts",
-      "nox/image_test.ts",
-      "nox/volume-local.ts",
-      "nox/network.ts",
-      "nox/ssh-key.ts",
-      "nox/cloud-hypervisor.ts",
-      "nox/_lib/artifacts.ts",
-      "nox/_lib/authkeys.ts",
-      "nox/_lib/authkeys_test.ts",
-      "nox/_lib/chapi.ts",
-      "nox/_lib/cloudinit.ts",
-      "nox/_lib/consoleagent.ts",
-      "nox/_lib/disk.ts",
-      "nox/_lib/dm.ts",
-      "nox/_lib/fakeagent_testing.ts",
-      "nox/_lib/guestgateway.ts",
-      "nox/_lib/guestssh.ts",
-      "nox/_lib/hostconfig.ts",
-      "nox/_lib/hostwatch.ts",
-      "nox/_lib/hostwatch_test.ts",
-      "nox/_lib/install.ts",
-      "nox/_lib/install_test.ts",
-      "nox/_lib/ipam.ts",
-      "nox/_lib/keysdue_test.ts",
-      "nox/_lib/lib_test.ts",
-      "nox/_lib/migrate.ts",
-      "nox/_lib/migrate_test.ts",
-      "nox/_lib/netunit.ts",
-      "nox/_lib/noxagent.ts",
-      "nox/_lib/noxagent_exec_test.ts",
-      "nox/_lib/vmstatus.ts",
-      "nox/_lib/supervisor/mod.ts",
-      "nox/_lib/supervisor/systemd.ts",
-      "nox/_lib/supervisor/types.ts",
+      "vm/cloud-hypervisor.ts",
+      "vm/host.ts",
+      "vm/image.ts",
+      "vm/network.ts",
+      "vm/ssh-key.ts",
+      "vm/volume-local.ts",
+      "vm/_lib/artifacts.ts",
+      "vm/_lib/authkeys.ts",
+      "vm/_lib/authkeys_test.ts",
+      "vm/_lib/chapi.ts",
+      "vm/_lib/cloudinit.ts",
+      "vm/_lib/consoleagent.ts",
+      "vm/_lib/disk.ts",
+      "vm/_lib/dm.ts",
+      "vm/_lib/fakeagent_testing.ts",
+      "vm/_lib/guestgateway.ts",
+      "vm/_lib/guestssh.ts",
+      "vm/_lib/hostconfig.ts",
+      "vm/_lib/hostwatch.ts",
+      "vm/_lib/hostwatch_test.ts",
+      "vm/_lib/install.ts",
+      "vm/_lib/install_test.ts",
+      "vm/_lib/ipam.ts",
+      "vm/_lib/keysdue_test.ts",
+      "vm/_lib/lib_test.ts",
+      "vm/_lib/migrate.ts",
+      "vm/_lib/migrate_test.ts",
+      "vm/_lib/netunit.ts",
+      "vm/_lib/noxagent.ts",
+      "vm/_lib/noxagent_exec_test.ts",
+      "vm/_lib/supervisor/mod.ts",
+      "vm/_lib/supervisor/systemd.ts",
+      "vm/_lib/supervisor/types.ts",
+      "vm/_lib/vmstatus.ts",
+      "vm/behaviors_test.ts",
+      "vm/host_cpu_test.ts",
+      "vm/image_test.ts",
+      "vm/nested_workflow_test.ts",
     ],
   },
   gateway: {
@@ -112,10 +114,10 @@ export const PACKAGES: Record<string, Package> = {
       "nox/behaviors_test.ts",
       "nox/workflow_names_test.ts",
       "nox/e2e_workflows_test.ts",
-      "nox/nested_workflow_test.ts",
       "nox/relink_workflow_test.ts",
       "nox/stayed_host_workflow_test.ts",
       "nox/package_boundaries_test.ts",
+      "nox/wrapper_workflow_test.ts",
     ],
   },
 };

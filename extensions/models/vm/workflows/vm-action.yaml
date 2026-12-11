@@ -1,0 +1,143 @@
+id: 24cd56c0-9856-4161-9e17-09d2af697e08
+name: "@ehazlett/vm/vm-action"
+description: >-
+  Run one lifecycle action on an existing VM: start, stop, restart, reboot,
+  pause, resume or sync. Only the step matching `action` runs; the rest are
+  skipped by their guards. With volumes, a start maps each volume's device in
+  first (from its `vol-<name>` behavior's `volume` data) and a stop lets go of
+  them after; starting and stopping the devices is their provider's (the
+  caller's) part. Runs on the VM's host.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, host, action]
+  properties:
+    name:
+      type: string
+      description: VM name
+    host:
+      type: string
+      description: Worker name of the host the VM runs on (the VM's `worker` data)
+    action:
+      type: string
+      enum: [start, stop, restart, reboot, pause, resume, sync, console]
+    force:
+      type: boolean
+      default: false
+      description: For stop/restart, skip the ACPI shutdown and stop the VMM immediately
+    volumes:
+      type: array
+      items: { type: string }
+      default: []
+      description: The VM's durable volumes; each device's path is in its vol-<name> behavior's volume data (the caller starts the devices before a start and stops them after a stop)
+target: ${{ inputs.host }}
+writes: true
+jobs:
+  - name: action
+    affinity: true
+    steps:
+      - name: map-volumes
+        description: Map each volume in from its device here (it may differ from the last start)
+        guard: '${{ inputs.action != "start" || size(inputs.volumes) == 0 }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: mapVolumes
+          inputs:
+            volumes: '${{ inputs.volumes.map(v, {"name": v, "device": data.latest("vol-" + v, "volume").attributes.device}) }}'
+      - name: start
+        description: Boot the VM and wait for it to report Running
+        guard: ${{ inputs.action != "start" }}
+        # Skipped too: map-volumes is guarded off for a VM without volumes. Not completed:
+        # a volume that didn't map must keep the VM from starting without it.
+        dependsOn:
+          - step: map-volumes
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: start
+      - name: stop
+        description: ACPI shutdown; a guest that doesn't power off in time (or force) is synced over SSH, then stopped
+        guard: ${{ inputs.action != "stop" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: stop
+          inputs:
+            force: ${{ inputs.force }}
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+      - name: unmap-volumes
+        description: Let go of the volumes' devices here, so their provider can stop them
+        guard: '${{ inputs.action != "stop" || size(inputs.volumes) == 0 }}'
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: unmapVolumes
+      - name: restart
+        description: Stop then start; applies config changes from update/resize
+        guard: ${{ inputs.action != "restart" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: restart
+          inputs:
+            force: ${{ inputs.force }}
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+      - name: reboot
+        description: Sync the guest over SSH, then reset it via the VMM
+        guard: ${{ inputs.action != "reboot" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: reboot
+          inputs:
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+      - name: pause
+        description: Pause the vCPUs
+        guard: ${{ inputs.action != "pause" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: pause
+      - name: resume
+        description: Resume the vCPUs
+        guard: ${{ inputs.action != "resume" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: resume
+      - name: console
+        description: Capture the serial console and supervisor log tail (the VM's boot log) as file data
+        guard: ${{ inputs.action != "console" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: console
+          inputs:
+            lines: 1000
+      - name: sync
+        description: Refresh the VM's recorded state
+        guard: ${{ inputs.action != "sync" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: sync
+version: 1

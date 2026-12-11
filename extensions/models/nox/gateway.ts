@@ -319,6 +319,7 @@ async function journalTail(runner: Runner): Promise<string> {
   ).slice(-6).join("; ");
 }
 
+/** The `@ehazlett/gateway/edge` behavior: nox-gateway on one edge host. */
 export const behavior = {
   type: "@ehazlett/gateway/edge",
   version: "2026.11.12.1",

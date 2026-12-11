@@ -1,9 +1,11 @@
 id: 9750eaa5-5a29-428b-a38e-1bf3dff20abe
 name: "@ehazlett/nox/delete-vm"
 description: >-
-  Stop and delete a VM created by create-vm, then delete its root volume and
-  release its network lease. Idempotent: missing pieces are skipped. The
-  network and base image are shared and left in place.
+  Stop and delete a VM created by create-vm: @ehazlett/vm/delete-vm deletes
+  the VM and its root volume and releases its NAT lease; on an overlay network
+  this then releases its address there and drops it from every member.
+  Idempotent: missing pieces are skipped. The network and base image are
+  shared and left in place.
 tags:
   domain: vm
 inputs:
@@ -36,47 +38,22 @@ target: ${{ inputs.host }}
 writes: true
 jobs:
   - name: teardown
-    # Co-locate this job's steps on the VM's host (job-level, so the overlay job's
-    # per-member targets aren't pinned to it).
     affinity: true
     steps:
-      - name: vm-delete
-        description: ACPI shutdown (then hard stop) and remove the unit and runtime dir
+      - name: vm
+        description: The VM, its root volume and its NAT lease (@ehazlett/vm/delete-vm)
         task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: delete
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/delete-vm"
           inputs:
-            force: true
-      - name: volume-delete
-        description: Delete the root volume file
-        dependsOn:
-          - step: vm-delete
-            condition: { type: succeeded }
-        guard: ${{ inputs.keepVolume == true }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/disk"
-          behaviorName: ${{ inputs.name + "-root" }}
-          methodName: delete
-      - name: lease-release
-        description: Release the VM's IP/MAC lease (local network)
-        dependsOn:
-          - step: vm-delete
-            condition: { type: succeeded }
-        guard: ${{ inputs.overlay != "" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/network"
-          behaviorName: ${{ inputs.network + "-" + inputs.host }}
-          methodName: release
-          inputs:
-            vm: ${{ inputs.name }}
+            name: ${{ inputs.name }}
+            host: ${{ inputs.host }}
+            network: '${{ inputs.overlay == "" ? inputs.network : "" }}'
+            keepVolume: ${{ inputs.keepVolume }}
       - name: ovlease-release
         description: Release the VM's address on the overlay network
         dependsOn:
-          - step: vm-delete
+          - step: vm
             condition: { type: succeeded }
         guard: ${{ inputs.overlay == "" }}
         task:

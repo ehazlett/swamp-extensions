@@ -1,11 +1,11 @@
 id: e1132433-dbd4-466d-a01a-ecb42ed00178
 name: "@ehazlett/nox/create-vm"
 description: >-
-  Create and boot a cloud-hypervisor VM on one host: prepare the host, get the
-  base image (copied from another host with image-distribute when imageSource
-  is given, else pulled from its URL), ensure the NAT network, lease an address, clone the root volume,
-  write the VM config and start it. Every step is idempotent, so re-running
-  converges.
+  Create and boot a cloud-hypervisor VM on one host, on the host's NAT network
+  or on an overlay network: @ehazlett/vm/create-vm does the VM (host, image,
+  NAT lease, root volume, config, boot); on an overlay network this leases the
+  VM's address there first, and brings every member in line after. Every step
+  is idempotent, so re-running converges.
 tags:
   domain: vm
 inputs:
@@ -98,121 +98,32 @@ inputs:
 target: ${{ inputs.host }}
 writes: true
 jobs:
-  - name: image
-    description: Copy the image here from imageSource first, when given and this host doesn't have imageDigest
-    steps:
-      - name: copy
-        guard: '${{ inputs.imageSource == "" || inputs.imageSource == inputs.host || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/")) }}'
-        task:
-          type: workflow
-          workflowIdOrName: "@ehazlett/nox/image-distribute"
-          inputs:
-            image: ${{ inputs.image }}
-            from: ${{ inputs.imageSource }}
-            to: ${{ [inputs.host] }}
   - name: provision
-    dependsOn:
-      - job: image
-        condition: {
-          type: or,
-          conditions: [{ type: succeeded }, { type: skipped }],
-        }
-    # Co-locate this job's steps on the VM's host (job-level, so the overlay job's
-    # per-member targets aren't pinned to it).
     affinity: true
-    description: All steps run on the chosen host's worker
     steps:
-      - name: host
-        description: Prepare the host (dirs, OS packages, its selected cloud-hypervisor + firmware); skipped when its data shows it ready, so creates don't queue on the host's lock
-        guard: '${{ data.latest("host-" + inputs.host, "host").?attributes.?ready.orValue(false) == true && data.latest("host-" + inputs.host, "host").?attributes.?capabilities.?cloudHypervisor.?usable.orValue(false) == true }}'
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/host"
-          behaviorName: ${{ "host-" + inputs.host }}
-          methodName: install
-          globalArgs:
-            worker: ${{ inputs.host }}
       - name: nested-check
-        description: With nested, refuse before anything is made unless the host's data shows nested KVM (x86_64, kvm_intel/kvm_amd nested=Y)
-        guard: ${{ !inputs.nested }}
-        dependsOn:
-          - step: host
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
+        description: >-
+          With nested on an overlay network, refuse before the lease when the host's data shows no nested KVM
+          (@ehazlett/vm/create-vm checks again once the host is prepared; a host with no data yet passes here)
+        guard: ${{ !inputs.nested || inputs.overlay == "" }}
         task:
           type: assert
           expr: >-
+            data.latest("host-" + inputs.host, "host") == null ||
             data.latest("host-" + inputs.host, "host").?attributes.?capabilities.?nested.orValue(false) == true
           message: >-
             ${{ inputs.host }} can't give ${{ inputs.name }} nested virtualization: its host data doesn't show nested KVM
             (capabilities.nested). It needs x86_64 with kvm_intel/kvm_amd's nested parameter on (e.g. options kvm_intel nested=1
             in /etc/modprobe.d, then reload the module); sync the host after, or pick a host that has it
-      - name: image
-        description: Pull and convert the base image (skipped when it was copied here, or its data shows it present under the host's storage path with imageDigest, or without one from these URLs, so creates don't queue on the image's lock)
-        guard: '${{ (inputs.imageSource != "" && inputs.imageSource != inputs.host) || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/") && (inputs.imageDigest != "" ? data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest : data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch in inputs.imageUrls && inputs.imageUrls[data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch] == data.latest(inputs.image + "-" + inputs.host, "image").attributes.sourceUrl)) }}'
-        dependsOn:
-          - step: nested-check
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/image"
-          behaviorName: ${{ inputs.image + "-" + inputs.host }}
-          methodName: pull
-          globalArgs:
-            urls: ${{ inputs.imageUrls }}
-            sha256s: ${{ inputs.sha256s }}
-            # The host's storage path (host.configure): images and disks live together, so clones can reflink.
-            dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
-      - name: network
-        description: Ensure the bridge, gateway and NAT exist (local network only)
-        dependsOn:
-          - step: nested-check
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
-        guard: ${{ inputs.overlay != "" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/network"
-          behaviorName: ${{ inputs.network + "-" + inputs.host }}
-          methodName: ensure
-          globalArgs:
-            bridge: ${{ inputs.bridge }}
-            subnet: ${{ inputs.subnet }}
-      - name: lease
-        description: Lease an IP and MAC for the VM (local network)
-        dependsOn:
-          - step: network
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
-        guard: ${{ inputs.overlay != "" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/network"
-          behaviorName: ${{ inputs.network + "-" + inputs.host }}
-          methodName: allocate
-          inputs:
-            vm: ${{ inputs.name }}
-            ip: '${{ inputs.ip == "" ? null : inputs.ip }}'
       - name: ovlease
         description: Lease the VM's address on the overlay network (kept on any host)
-        # After network (skipped on an overlay network), not host: steps start a level at a time, and
-        # this puts the lease in the same level as the volume clone, so they run side by side.
+        guard: ${{ inputs.overlay == "" }}
         dependsOn:
-          - step: network
+          - step: nested-check
             condition: {
               type: or,
               conditions: [{ type: succeeded }, { type: skipped }],
             }
-        guard: ${{ inputs.overlay == "" }}
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
@@ -268,47 +179,10 @@ jobs:
           message: >-
             ${{ inputs.host }} doesn't have overlay ${{ inputs.overlay }}'s bridge for the VM: its kernel refuses altnames
             (Linux 5.5+ has them), so it stays on its old link names (rz-). Upgrade its kernel and apply it (network-relink), then
-            create ${{ inputs.name }} again, or run delete-vm with overlay to release the lease and root volume this run made
-      - name: image-check
-        description: With imageDigest, the host's image must have it (a pull from a URL whose file changed upstream doesn't)
+            create ${{ inputs.name }} again, or run delete-vm with overlay to release the lease this run made
+      - name: vm
+        description: The VM itself (@ehazlett/vm/create-vm), on the NAT network or with the overlay lease as its NIC
         dependsOn:
-          - step: image
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
-        task:
-          type: assert
-          expr: >-
-            inputs.imageDigest == "" || data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest
-          message: >-
-            ${{ inputs.image }} on ${{ inputs.host }} isn't the catalog's image (digest ${{ inputs.imageDigest }}); copy it from a host that has it (imageSource)
-      - name: volume
-        description: Clone the root volume from the base image
-        dependsOn:
-          - step: image-check
-            condition: { type: succeeded }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/disk"
-          behaviorName: ${{ inputs.name + "-root" }}
-          methodName: create
-          globalArgs:
-            sizeGb: ${{ inputs.diskGb }}
-            # From the image step when it pulled in this run (its record doesn't exist when globalArgs resolve); where
-            # the copy job put it when it copied it (the same: the path under the host's storage); else the record.
-            image: '${{ has(steps.image) && steps.image.status == "succeeded" ? steps.image.outputs.path : has(steps.copy) && steps.copy.status == "succeeded" ? data.latest("host-" + inputs.host, "host").attributes.storageDir + "/images/" + inputs.image + "-" + inputs.host + ".raw" : data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?path.orValue("") }}'
-            dataDir: ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}
-      - name: vm-create
-        description: Write VM config, cloud-init seed and systemd unit
-        dependsOn:
-          - step: volume
-            condition: { type: succeeded }
-          - step: lease
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
           - step: ovlease
             condition: {
               type: or,
@@ -325,32 +199,27 @@ jobs:
               conditions: [{ type: succeeded }, { type: skipped }],
             }
         task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: create
-          globalArgs:
-            worker: ${{ inputs.host }}
-            loginUser: '${{ inputs.loginUser == "" ? null : inputs.loginUser }}'
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/create-vm"
+          inputs:
+            name: ${{ inputs.name }}
+            host: ${{ inputs.host }}
             vcpus: ${{ inputs.vcpus }}
             memoryMb: ${{ inputs.memoryMb }}
+            diskGb: ${{ inputs.diskGb }}
+            image: ${{ inputs.image }}
+            imageUrls: ${{ inputs.imageUrls }}
+            sha256s: ${{ inputs.sha256s }}
+            imageDigest: ${{ inputs.imageDigest }}
+            imageSource: ${{ inputs.imageSource }}
+            network: '${{ inputs.overlay == "" ? inputs.network : "" }}'
+            nic: '${{ inputs.overlay == "" ? {} : steps.ovlease.outputs }}'
+            bridge: ${{ inputs.bridge }}
+            subnet: ${{ inputs.subnet }}
+            ip: ${{ inputs.ip }}
             nested: ${{ inputs.nested }}
-            disks:
-              - path: ${{ steps.volume.outputs.path }}
-            nics:
-              - '${{ inputs.overlay == "" ? steps.lease.outputs : steps.ovlease.outputs }}'
-            cloudInit:
-              sshAuthorizedKeys: ${{ inputs.sshAuthorizedKeys }}
-      - name: vm-start
-        description: Boot the VM and wait for it to report Running
-        dependsOn:
-          - step: vm-create
-            condition: { type: succeeded }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: start
+            loginUser: ${{ inputs.loginUser }}
+            sshAuthorizedKeys: ${{ inputs.sshAuthorizedKeys }}
   - name: overlay
     description: On an overlay network, bring every member in line (routes, WireGuard peers, DNS and tags now include the VM)
     dependsOn:

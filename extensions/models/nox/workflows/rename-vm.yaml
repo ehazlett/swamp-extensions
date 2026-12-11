@@ -1,9 +1,10 @@
 id: 0bb45563-75c1-4b85-b74c-31a8438c323d
 name: "@ehazlett/nox/rename-vm"
 description: >-
-  Rename a stopped VM on its host: its unit, dir and root disk take the new
-  name, its network lease moves to it (same address and MAC) with the rules
-  that named it, its durable volumes record it, and the old name's data goes.
+  Rename a stopped VM on its host: @ehazlett/vm/rename-vm gives its unit, dir,
+  root disk and NAT lease the new name; on an overlay network its lease there
+  moves to it (same address and MAC) with the rules that named it; its durable
+  volumes record it, and the old name's data goes.
   The guest's hostname follows at its next boot; its identity (instance-id,
   keys, SSH host key) stays. Members' apply then updates DNS.
 tags:
@@ -63,66 +64,20 @@ jobs:
     affinity: true
     steps:
       - name: vm
-        description: The new name's behavior takes over the stopped VM (unit, dir, root disk), with its keys
+        description: The VM, its root disk and NAT lease take the new name (@ehazlett/vm/rename-vm); the old name's data stays until forget
         task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.to }}
-          methodName: renameFrom
-          # The new definition's arguments (the host's spec.json carries the rest).
-          globalArgs:
-            worker: ${{ inputs.host }}
-            vcpus: ${{ data.latest(inputs.name, "vm").attributes.vcpus }}
-            memoryMb: ${{ data.latest(inputs.name, "vm").attributes.memoryMb }}
-            loginUser: '${{ data.latest(inputs.name, "keys") == null ? null : data.latest(inputs.name, "keys").attributes.loginUser }}'
-            disks:
-              - path: ${{ inputs.rootDiskTo }}
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/rename-vm"
           inputs:
-            from: ${{ inputs.name }}
-            disks:
-              - from: ${{ inputs.rootDisk }}
-                to: ${{ inputs.rootDiskTo }}
-            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
-            consoleKeyCreatedAt: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.createdAt }}'
-            keys: '${{ data.latest(inputs.name, "keys") == null ? dyn(null) : dyn(data.latest(inputs.name, "keys").attributes) }}'
-      - name: root
-        description: Record the root disk under the new name's volume
-        dependsOn:
-          - step: vm
-            condition: { type: succeeded }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/disk"
-          behaviorName: ${{ inputs.to + "-root" }}
-          methodName: sync
-          globalArgs:
-            sizeGb: ${{ inputs.rootSizeGb }}
-            image: ${{ data.latest(inputs.name + "-root", "volume").attributes.sourceImage }}
-            dataDir: ${{ inputs.rootDataDir }}
-      - name: root-forget
-        description: The old name's volume record goes (its file moved)
-        dependsOn:
-          - step: root
-            condition: { type: succeeded }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/disk"
-          behaviorName: ${{ inputs.name + "-root" }}
-          methodName: forget
-      - name: lease
-        description: Its lease on the host's local network moves to the new name
-        dependsOn:
-          - step: vm
-            condition: { type: succeeded }
-        guard: ${{ inputs.overlay != "" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/network"
-          behaviorName: ${{ inputs.network + "-" + inputs.host }}
-          methodName: rename
-          inputs:
-            vm: ${{ inputs.name }}
+            name: ${{ inputs.name }}
             to: ${{ inputs.to }}
+            host: ${{ inputs.host }}
+            network: '${{ inputs.overlay == "" ? inputs.network : "" }}'
+            rootDisk: ${{ inputs.rootDisk }}
+            rootDiskTo: ${{ inputs.rootDiskTo }}
+            rootDataDir: ${{ inputs.rootDataDir }}
+            rootSizeGb: ${{ inputs.rootSizeGb }}
+            cleanup: false
       - name: ovlease
         description: Its lease on the overlay network moves to the new name, with the rules naming it
         dependsOn:
@@ -150,13 +105,8 @@ jobs:
       - name: forget
         description: The old name's VM data goes
         dependsOn:
-          - step: root-forget
+          - step: vm
             condition: { type: succeeded }
-          - step: lease
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
           - step: ovlease
             condition: {
               type: or,

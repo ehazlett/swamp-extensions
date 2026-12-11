@@ -25,7 +25,10 @@ inputs:
       description: Only resources whose data hasn't changed for this long (0 = any age)
 jobs:
   - name: vms
-    description: Delete each VM with delete-vm on its own host (on the run's overlay network when its NIC is on an overlay bridge)
+    description: >-
+      Delete each VM with delete-vm on its own host, releasing its lease on the run's NAT network (a VM
+      on another provider's network, e.g. an overlay, is deleted without a NAT lease to release; that
+      provider's teardown runs before this one)
     steps:
       - name: delete-${{ self.v.modelName }}
         forEach:
@@ -35,12 +38,11 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          workflowIdOrName: "@ehazlett/vm/delete-vm"
           inputs:
             name: ${{ self.v.modelName }}
             host: ${{ self.v.attributes.worker }}
-            network: ${{ self.v.modelName.substring(0, 12) }}
-            overlay: '${{ size(self.v.attributes.nics) > 0 && (self.v.attributes.nics[0].bridge.startsWith("ov-") || self.v.attributes.nics[0].bridge.startsWith("rz-")) ? self.v.modelName.substring(0, 12) : "" }}'
+            network: '${{ size(self.v.attributes.nics) > 0 && (self.v.attributes.nics[0].bridge.startsWith("ov-") || self.v.attributes.nics[0].bridge.startsWith("rz-")) ? "" : self.v.modelName.substring(0, 12) }}'
   - name: disks
     description: >-
       Delete each root disk whose VM record is gone (a create that failed after the disk was cloned). A

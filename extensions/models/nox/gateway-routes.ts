@@ -168,6 +168,7 @@ const RenameArgs = z.object({
   ),
 });
 
+/** The `@ehazlett/gateway/routes` behavior: the route table every edge serves. */
 export const behavior = {
   type: "@ehazlett/gateway/routes",
   version: "2026.11.12.1",
