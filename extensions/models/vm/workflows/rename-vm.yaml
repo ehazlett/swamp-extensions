@@ -1,0 +1,127 @@
+id: ab1ef92e-957c-40c1-813f-ea0f1cf6af75
+name: "@ehazlett/vm/rename-vm"
+description: >-
+  Rename a stopped VM on its host: its unit, dir and root disk take the new
+  name, its NAT network lease moves to it (same address and MAC), and the old
+  name's data goes. The guest's hostname follows at its next boot; its
+  identity (instance-id, keys, SSH host key) stays.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, to, host, rootDisk, rootDiskTo, rootDataDir, rootSizeGb]
+  properties:
+    name:
+      type: string
+      description: The VM's name now
+    to:
+      type: string
+      description: Its new name (lowercase, digits, '-'); nothing may have it yet
+    host:
+      type: string
+      description: Worker name of the host the VM is on (the VM's `worker` data)
+    network:
+      type: string
+      default: lan
+      description: Its NAT network; its lease is in <network>-<host>. Empty = its address came from another network provider, whose lease the caller moves
+    rootDisk:
+      type: string
+      description: The root disk file now (<dataDir>/volumes/<name>-root.raw)
+    rootDiskTo:
+      type: string
+      description: The root disk file under the new name (<dataDir>/volumes/<to>-root.raw)
+    rootDataDir:
+      type: string
+      description: The root volume's data dir (<dataDir> of the paths above)
+    rootSizeGb:
+      type: integer
+      description: The root disk's size in GiB
+    cleanup:
+      type: boolean
+      default: true
+      description: Forget the old name's VM data at the end; a caller that moves more of the VM's records first passes false and runs renameCleanup on the old name after them
+writes: true
+vaults: [nox-vm-keys]
+jobs:
+  - name: rename
+    target: ${{ inputs.host }}
+    affinity: true
+    steps:
+      - name: vm
+        description: The new name's behavior takes over the stopped VM (unit, dir, root disk), with its keys
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.to }}
+          methodName: renameFrom
+          # The new definition's arguments (the host's spec.json carries the rest).
+          globalArgs:
+            worker: ${{ inputs.host }}
+            vcpus: ${{ data.latest(inputs.name, "vm").attributes.vcpus }}
+            memoryMb: ${{ data.latest(inputs.name, "vm").attributes.memoryMb }}
+            loginUser: '${{ data.latest(inputs.name, "keys") == null ? null : data.latest(inputs.name, "keys").attributes.loginUser }}'
+            disks:
+              - path: ${{ inputs.rootDiskTo }}
+          inputs:
+            from: ${{ inputs.name }}
+            disks:
+              - from: ${{ inputs.rootDisk }}
+                to: ${{ inputs.rootDiskTo }}
+            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
+            consoleKeyCreatedAt: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.createdAt }}'
+            keys: '${{ data.latest(inputs.name, "keys") == null ? dyn(null) : dyn(data.latest(inputs.name, "keys").attributes) }}'
+      - name: root
+        description: Record the root disk under the new name's volume
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/disk"
+          behaviorName: ${{ inputs.to + "-root" }}
+          methodName: sync
+          globalArgs:
+            sizeGb: ${{ inputs.rootSizeGb }}
+            image: ${{ data.latest(inputs.name + "-root", "volume").attributes.sourceImage }}
+            dataDir: ${{ inputs.rootDataDir }}
+      - name: root-forget
+        description: The old name's volume record goes (its file moved)
+        dependsOn:
+          - step: root
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/disk"
+          behaviorName: ${{ inputs.name + "-root" }}
+          methodName: forget
+      - name: lease
+        description: Its lease on the NAT network moves to the new name
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }
+        guard: ${{ inputs.network == "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: rename
+          inputs:
+            vm: ${{ inputs.name }}
+            to: ${{ inputs.to }}
+      - name: forget
+        description: The old name's VM data goes (unless the caller does it, cleanup false)
+        guard: ${{ !inputs.cleanup }}
+        dependsOn:
+          - step: root-forget
+            condition: { type: succeeded }
+          - step: lease
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: renameCleanup
+version: 1

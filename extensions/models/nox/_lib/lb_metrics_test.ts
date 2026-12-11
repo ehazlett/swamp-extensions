@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
 import { metricsArgv, metricsError, parseMetrics } from "./lb.ts";
-import { EXAMPLE_METRICS } from "./fakeagent_testing.ts";
+import { EXAMPLE_METRICS } from "../../vm/_lib/fakeagent_testing.ts";
 
 Deno.test("parseMetrics: reads the design doc's example document", () => {
   const d = parseMetrics(new TextEncoder().encode(EXAMPLE_METRICS));

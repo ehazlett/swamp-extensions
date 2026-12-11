@@ -110,9 +110,9 @@ Deno.test("create-vm: ovbridge passes on a host with the lease's bridge, fails o
 
 Deno.test("create-vm: the VM is written only after ovbridge", async () => {
   const wf = await read("create-vm.yaml");
-  const create = stepOf(wf, "provision", "vm-create");
+  const create = stepOf(wf, "provision", "vm");
   const dep = create.dependsOn?.find((d) => d.step === "ovbridge");
-  assert(dep, "vm-create needs ovbridge");
+  assert(dep, "the vm/create-vm call needs ovbridge");
   assertEquals(dep.condition, {
     type: "or",
     conditions: [{ type: "succeeded" }, { type: "skipped" }],

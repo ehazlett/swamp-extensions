@@ -1,0 +1,45 @@
+manifestVersion: 1
+name: "@ehazlett/vm"
+version: 2026.12.11.1
+license: AGPL-3.0-only
+description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+behaviors:
+  - host.ts
+  - image.ts
+  - volume-local.ts
+  - network.ts
+  - cloud-hypervisor.ts
+  - ssh-key.ts
+workflows:
+  - workflows/create-vm.yaml
+  - workflows/delete-vm.yaml
+  - workflows/rename-vm.yaml
+  - workflows/vm-action.yaml
+  - workflows/vm-resize.yaml
+  - workflows/vm-keys.yaml
+  - workflows/migrate-vm-nat.yaml
+  - workflows/migrate-vm-nat-offline.yaml
+  - workflows/image-import.yaml
+  - workflows/image-distribute.yaml
+  - workflows/image-delete.yaml
+  - workflows/nat-network-apply.yaml
+  - workflows/ssh-key.yaml
+  - workflows/host-configure.yaml
+  - workflows/host-upgrade.yaml
+  - workflows/e2e/preflight.yaml
+  - workflows/e2e/vm-lifecycle.yaml
+  - workflows/e2e/teardown.yaml
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - virtualization
+  - kvm
+  - cloud-hypervisor

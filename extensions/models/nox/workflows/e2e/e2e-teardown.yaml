@@ -60,12 +60,31 @@ jobs:
             vm: ${{ self.v.attributes.vm }}
             host: ${{ self.v.attributes.host }}
             strata: ${{ inputs.strata }}
-  - name: vms
-    description: The vm family (VMs, local networks, images), after the LBs and volumes let go of their VMs
+  - name: overlay-vms
+    description: Delete each VM on an overlay network (its NIC on an ov- or rz- bridge) with nox's delete-vm, which releases its overlay lease, so the overlay can go; vm/e2e-teardown deletes the rest
     dependsOn:
       - job: lbs
         condition: { type: always }
       - job: volumes-detach
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.v.modelName }}
+        forEach:
+          item: v
+          in: >-
+            ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && size(r.attributes.nics) > 0 && (r.attributes.nics[0].bridge.startsWith("ov-") || r.attributes.nics[0].bridge.startsWith("rz-")) && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: ${{ self.v.modelName }}
+            host: ${{ self.v.attributes.worker }}
+            overlay: ${{ self.v.modelName.substring(0, 12) }}
+  - name: vms
+    description: The vm family (VMs, local networks, images), after the LBs and volumes let go of their VMs and the overlay VMs are gone
+    dependsOn:
+      - job: overlay-vms
         condition: { type: always }
     steps:
       - name: vm

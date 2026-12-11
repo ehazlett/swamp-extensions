@@ -4,8 +4,9 @@ description: >-
   Run one lifecycle action on an existing VM: start, stop, restart, reboot,
   pause, resume or sync. Only the step matching `action` runs; the rest are
   skipped by their guards. A stop also stops the VM's durable volumes' devices
-  (after letting go of them on the host); a start starts them first and maps
-  them in. The VM steps run on its host; the volume steps on serve.
+  (after @ehazlett/vm/vm-action lets go of them on the host); a start starts
+  them first, and vm-action maps them in. The VM steps run on its host; the
+  volume steps on serve.
 tags:
   domain: vm
 inputs:
@@ -68,117 +69,23 @@ jobs:
             instance: ${{ inputs.instance }}
             vm: ${{ inputs.name }}
   - name: action
-    target: ${{ inputs.host }}
-    affinity: true
     # completed, not succeeded: an empty forEach above would skip this job. A volume that
-    # didn't start has no device, so map-volumes fails and the VM doesn't start.
+    # didn't start has no device, so vm-action's map-volumes fails and the VM doesn't start.
     dependsOn:
       - job: volumes-start
         condition: { type: completed }
     steps:
-      - name: map-volumes
-        description: Map each volume in from its device here (it may differ from the last start)
-        guard: '${{ inputs.action != "start" || size(inputs.volumes) == 0 }}'
+      - name: vm
+        description: The action on the VM (@ehazlett/vm/vm-action), with its volumes mapped in or let go of
         task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: mapVolumes
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/vm-action"
           inputs:
-            volumes: '${{ inputs.volumes.map(v, {"name": v, "device": data.latest("vol-" + v, "volume").attributes.device}) }}'
-      - name: start
-        description: Boot the VM and wait for it to report Running
-        guard: ${{ inputs.action != "start" }}
-        # Skipped too: map-volumes is guarded off for a VM without volumes. Not completed:
-        # a volume that didn't map must keep the VM from starting without it.
-        dependsOn:
-          - step: map-volumes
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: start
-      - name: stop
-        description: ACPI shutdown; a guest that doesn't power off in time (or force) is synced over SSH, then stopped
-        guard: ${{ inputs.action != "stop" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: stop
-          inputs:
+            name: ${{ inputs.name }}
+            host: ${{ inputs.host }}
+            action: ${{ inputs.action }}
             force: ${{ inputs.force }}
-            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
-      - name: unmap-volumes
-        description: Let go of the volumes' devices here, so their provider can stop them
-        guard: '${{ inputs.action != "stop" || size(inputs.volumes) == 0 }}'
-        dependsOn:
-          - step: stop
-            condition: { type: succeeded }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: unmapVolumes
-      - name: restart
-        description: Stop then start; applies config changes from update/resize
-        guard: ${{ inputs.action != "restart" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: restart
-          inputs:
-            force: ${{ inputs.force }}
-            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
-      - name: reboot
-        description: Sync the guest over SSH, then reset it via the VMM
-        guard: ${{ inputs.action != "reboot" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: reboot
-          inputs:
-            consoleKey: '${{ data.latest(inputs.name, "consoleKey") == null ? null : data.latest(inputs.name, "consoleKey").attributes.privateKey }}'
-      - name: pause
-        description: Pause the vCPUs
-        guard: ${{ inputs.action != "pause" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: pause
-      - name: resume
-        description: Resume the vCPUs
-        guard: ${{ inputs.action != "resume" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: resume
-      - name: console
-        description: Capture the serial console and supervisor log tail (the VM's boot log) as file data
-        guard: ${{ inputs.action != "console" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: console
-          inputs:
-            lines: 1000
-      - name: sync
-        description: Refresh the VM's recorded state
-        guard: ${{ inputs.action != "sync" }}
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: sync
+            volumes: ${{ inputs.volumes }}
   - name: volumes-stop
     description: After a stop, stop each volume's device on the VM's host (Strata, on serve)
     dependsOn:

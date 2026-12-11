@@ -1,0 +1,66 @@
+id: a8ac58a0-ab22-4fff-bfe8-992160eb5a8f
+name: "@ehazlett/vm/delete-vm"
+description: >-
+  Stop and delete a VM created by @ehazlett/vm/create-vm, then delete its root
+  volume and release its NAT network lease. Idempotent: missing pieces are
+  skipped. The network and base image are shared and left in place.
+tags:
+  domain: vm
+inputs:
+  type: object
+  required: [name, host]
+  properties:
+    name:
+      type: string
+      description: VM name
+    host:
+      type: string
+      description: Worker name of the host the VM runs on (see the VM's `host` data)
+    network:
+      type: string
+      default: lan
+      description: The NAT network the VM's lease is on (<network>-<host>); empty = its address came from another network provider, whose lease the caller releases
+    keepVolume:
+      type: boolean
+      default: false
+      description: Keep the root volume file (a truthy guard skips its step)
+target: ${{ inputs.host }}
+writes: true
+jobs:
+  - name: teardown
+    affinity: true
+    steps:
+      - name: vm-delete
+        description: ACPI shutdown (then hard stop) and remove the unit and runtime dir
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: delete
+          inputs:
+            force: true
+      - name: volume-delete
+        description: Delete the root volume file
+        dependsOn:
+          - step: vm-delete
+            condition: { type: succeeded }
+        guard: ${{ inputs.keepVolume == true }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/disk"
+          behaviorName: ${{ inputs.name + "-root" }}
+          methodName: delete
+      - name: lease-release
+        description: Release the VM's IP/MAC lease (NAT network)
+        dependsOn:
+          - step: vm-delete
+            condition: { type: succeeded }
+        guard: ${{ inputs.network == "" }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ inputs.network + "-" + inputs.host }}
+          methodName: release
+          inputs:
+            vm: ${{ inputs.name }}
+version: 1

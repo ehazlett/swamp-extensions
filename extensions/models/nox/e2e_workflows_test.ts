@@ -38,16 +38,23 @@ type Workflow = {
   jobs: Job[];
 };
 
-const DIR = new URL("./workflows/e2e/", import.meta.url);
+/** The suites of nox (across packages) and of vm (its own), by file name. */
+const DIRS = [
+  new URL("./workflows/e2e/", import.meta.url),
+  new URL("../vm/workflows/e2e/", import.meta.url),
+];
 
 async function all(): Promise<Map<string, Workflow>> {
   const out = new Map<string, Workflow>();
-  for await (const e of Deno.readDir(DIR)) {
-    if (!e.isFile || !e.name.endsWith(".yaml")) continue;
-    out.set(
-      e.name,
-      parse(await Deno.readTextFile(new URL(e.name, DIR))) as Workflow,
-    );
+  for (const dir of DIRS) {
+    for await (const e of Deno.readDir(dir)) {
+      if (!e.isFile || !e.name.endsWith(".yaml")) continue;
+      if (out.has(e.name)) throw new Error(`two suites named ${e.name}`);
+      out.set(
+        e.name,
+        parse(await Deno.readTextFile(new URL(e.name, dir))) as Workflow,
+      );
+    }
   }
   return out;
 }
@@ -299,22 +306,54 @@ Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and ima
   );
 });
 
-Deno.test("e2e teardown: a VM on an overlay bridge is deleted with the run's overlay network", async () => {
-  const wf = (await all()).get("teardown.yaml")!;
-  const s = wf.jobs.find((j) => j.name === "vms")!.steps[0];
-  const ov = expressions(
-    (s.task as unknown as { inputs: { overlay: string } }).inputs.overlay,
-  )[0];
+Deno.test("e2e teardown: nox deletes the VMs on an overlay bridge (with their overlay lease); vm's teardown deletes the rest, releasing only NAT leases", async () => {
+  const wfs = await all();
+  const VM = "@ehazlett/vm/cloud-hypervisor";
+  const vm = (name: string, bridge: string | null) =>
+    rec(VM, name, "2026-12-11T01:00:00.000Z", {
+      worker: "t1",
+      nics: bridge ? [{ bridge }] : [],
+    });
+  const data = new DataNs([
+    vm("e2e-aaaaaaaa-a", "ov-x-1234"),
+    vm("e2e-aaaaaaaa-b", "rz-x"),
+    vm("e2e-aaaaaaaa-c", "e2aaaaaaaa"),
+    vm("e2e-aaaaaaaa-d", null),
+  ]);
   const e = env();
+  const ctx = {
+    data,
+    inputs: { prefix: "e2e-aaaaaaaa", olderThanHours: 0 },
+    run: { startedAt: START },
+  };
+  const outer = wfs.get("e2e-teardown.yaml")!;
+  const picked = (e.evaluate(forEachIn(outer, "overlay-vms"), ctx) as {
+    modelName: string;
+  }[]).map((r) => r.modelName);
+  assertEquals(picked, ["e2e-aaaaaaaa-a", "e2e-aaaaaaaa-b"]);
+  const ovStep = outer.jobs.find((j) => j.name === "overlay-vms")!.steps[0];
+  assertEquals(ovStep.task.workflowIdOrName, "@ehazlett/nox/delete-vm");
+  assertEquals(
+    outer.jobs.find((j) => j.name === "vms")!.dependsOn?.map((d) => d.job),
+    ["overlay-vms"],
+  );
+
+  const inner = wfs.get("teardown.yaml")!;
+  const s = inner.jobs.find((j) => j.name === "vms")!.steps[0];
+  assertEquals(s.task.workflowIdOrName, "@ehazlett/vm/delete-vm");
+  const task = s.task as unknown as { inputs: Record<string, string> };
+  assert(!("overlay" in task.inputs), "vm's delete-vm has no overlay input");
+  const net = expressions(task.inputs.network)[0];
   const v = (bridge: string | null) => ({
     v: {
       modelName: "e2e-aaaaaaaa-a",
       attributes: { nics: bridge ? [{ bridge }] : [] },
     },
   });
-  assertEquals(e.evaluate(ov, { self: v("ov-x-1234") }), "e2e-aaaaaaaa");
-  assertEquals(e.evaluate(ov, { self: v("e2aaaaaaaa") }), "");
-  assertEquals(e.evaluate(ov, { self: v(null) }), "");
+  assertEquals(e.evaluate(net, { self: v("ov-x-1234") }), "");
+  assertEquals(e.evaluate(net, { self: v("rz-x") }), "");
+  assertEquals(e.evaluate(net, { self: v("e2aaaaaaaa") }), "e2e-aaaaaaaa");
+  assertEquals(e.evaluate(net, { self: v(null) }), "e2e-aaaaaaaa");
 });
 
 Deno.test("e2e gateway: refused when this serve has an edge that isn't a connected e2e worker", async () => {

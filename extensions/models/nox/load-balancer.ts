@@ -28,7 +28,7 @@ import {
   fetchGateway,
   GATEWAY_BINARY,
 } from "../_lib/host/components.ts";
-import { agentExec, agentRequest } from "./_lib/noxagent.ts";
+import { agentExec, agentRequest } from "../vm/_lib/noxagent.ts";
 import { configHash } from "./_lib/gateway.ts";
 import {
   compile,
@@ -298,6 +298,7 @@ const ApplyArgs = VmArgs.extend({
   ),
 });
 
+/** The `@ehazlett/lb/balancer` behavior: one load balancer and its VM. */
 export const behavior = {
   type: "@ehazlett/lb/balancer",
   version: "2026.11.15.1",

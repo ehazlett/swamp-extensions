@@ -22,6 +22,10 @@ inputs:
     natNetwork:
       type: string
       description: The local network's name, without the host (e.g. lan for lan-<host>)
+    endpoint:
+      type: string
+      default: ""
+      description: An address of the target the source can reach (e.g. its overlay member endpoint; any port is dropped); empty = the target's address on its route to the source
 writes: true
 vaults: [nox-vm-keys]
 jobs:
@@ -85,7 +89,7 @@ jobs:
             offline: true
             export: ${{ steps.export.outputs.export }}
             worker: ${{ inputs.to }}
-            endpoint: '${{ size(data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')) > 0 ? data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + inputs.to + ''"'')[0].attributes.endpoint : null }}'
+            endpoint: '${{ inputs.endpoint == "" ? null : inputs.endpoint }}'
             targetNics:
               - ${{ steps.lease.outputs }}
       - name: precopy

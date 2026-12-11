@@ -9,6 +9,7 @@
 import { z } from "npm:zod@4";
 import { ResourceName } from "../_lib/host/paths.ts";
 
+/** One change to a host's enrollment: what happened, when and by whom. */
 const Event = z.object({
   at: z.string(),
   event: z.enum(["requested", "joined", "updated", "removed"]),
@@ -16,6 +17,7 @@ const Event = z.object({
   detail: z.string().nullable(),
 });
 
+/** The enrollment record: where the host stands and how it got there. */
 const EnrollmentSchema = z.object({
   host: z.string(),
   status: z.enum(["requested", "joined", "removed"]),
@@ -32,6 +34,7 @@ const EnrollmentSchema = z.object({
     "Every request, join, update and removal, oldest first (the last 50)",
   ),
 });
+/** An enrollment record, as stored. */
 type Enrollment = z.infer<typeof EnrollmentSchema>;
 
 type Ctx = {
@@ -108,6 +111,7 @@ async function record(
   };
 }
 
+/** The `@ehazlett/nox/enrollment` behavior: a host's enrollment record (data only, on serve). */
 export const behavior = {
   type: "@ehazlett/nox/enrollment",
   version: "2026.11.05.1",

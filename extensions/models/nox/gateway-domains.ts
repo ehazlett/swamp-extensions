@@ -41,6 +41,7 @@ const DomainsSchema = z.object({
   ),
 });
 type Domains = z.infer<typeof DomainsSchema>;
+/** One custom domain, as stored. */
 type Domain = z.infer<typeof DomainSchema>;
 
 type Ctx = {
@@ -140,6 +141,7 @@ const ReleaseArgs = z.object({
   ),
 });
 
+/** The `@ehazlett/gateway/domains` behavior: custom domains for routes, and their certificates. */
 export const behavior = {
   type: "@ehazlett/gateway/domains",
   version: "2026.11.12.1",
