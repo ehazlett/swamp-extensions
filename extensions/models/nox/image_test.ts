@@ -14,10 +14,10 @@ import {
   pathExists,
   type Runner,
   type RunOptions,
-} from "./_lib/exec.ts";
+} from "../_lib/host/exec.ts";
 import { MIGRATE_BIN } from "./_lib/migrate.ts";
 import { hostArch } from "./_lib/artifacts.ts";
-import { kvmPresent } from "./_lib/paths.ts";
+import { kvmPresent } from "../_lib/host/paths.ts";
 
 // The methods refuse to run off a KVM host; their tests only run where there's one.
 const kvm = Deno.build.os === "linux" && await kvmPresent();

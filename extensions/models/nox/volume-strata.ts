@@ -11,8 +11,8 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
-import { ResourceName } from "./_lib/paths.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
+import { ResourceName } from "../_lib/host/paths.ts";
 import {
   type DurableVolume,
   DurableVolumeSchema,

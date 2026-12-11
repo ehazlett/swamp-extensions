@@ -3,8 +3,8 @@
  *
  * @module
  */
-import type { Runner } from "./exec.ts";
-import { durableRename, fsyncDir, pathExists } from "./exec.ts";
+import type { Runner } from "../../_lib/host/exec.ts";
+import { durableRename, fsyncDir, pathExists } from "../../_lib/host/exec.ts";
 
 /** Size information for a sparse file. */
 export interface FileUsage {

@@ -15,7 +15,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
 import {
   denoRunner,
   pathExists,
@@ -23,12 +23,15 @@ import {
   sleep,
   writeFileAtomic,
   writeIfChanged,
-} from "./_lib/exec.ts";
-import { Systemd } from "./_lib/systemd.ts";
-import { agentSource, fetchGateway } from "./_lib/consoleagent.ts";
+} from "../_lib/host/exec.ts";
+import { Systemd } from "../_lib/host/systemd.ts";
 import { certInfo } from "./_lib/pki.ts";
-import { EdgePortSchema } from "./_lib/lb.ts";
-import { HOST_BIN } from "./_lib/migrate.ts";
+import { EdgePortSchema } from "./_lib/edgeports.ts";
+import {
+  agentSource,
+  fetchGateway,
+  HOST_BIN,
+} from "../_lib/host/components.ts";
 import {
   type ApplyCert,
   ApplyCertSchema,

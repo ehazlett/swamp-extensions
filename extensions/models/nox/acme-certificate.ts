@@ -14,10 +14,9 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
-import { denoRunner, type Runner } from "./_lib/exec.ts";
-import { certInfo } from "./_lib/pki.ts";
-import { GATEWAY_VAULT } from "./_lib/gateway.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
+import { denoRunner, type Runner } from "../_lib/host/exec.ts";
+import { certInfo, GATEWAY_VAULT } from "./_lib/pki.ts";
 
 const HOST =
   /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;

@@ -4,7 +4,7 @@
  *
  * @module
  */
-import type { Runner } from "../exec.ts";
+import type { Runner } from "../../../_lib/host/exec.ts";
 import { SystemdSupervisor } from "./systemd.ts";
 import type { Supervisor, SupervisorKind } from "./types.ts";
 

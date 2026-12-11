@@ -16,13 +16,18 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
-import { denoRunner, pathExists, type Runner, sleep } from "./_lib/exec.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
+import {
+  denoRunner,
+  pathExists,
+  type Runner,
+  sleep,
+} from "../_lib/host/exec.ts";
 import {
   agentSource,
   fetchGateway,
   GATEWAY_BINARY,
-} from "./_lib/consoleagent.ts";
+} from "../_lib/host/components.ts";
 import { agentExec, agentRequest } from "./_lib/noxagent.ts";
 import { configHash } from "./_lib/gateway.ts";
 import {

@@ -6,12 +6,13 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { pathExists, type Runner } from "./exec.ts";
+import { pathExists, type Runner } from "../../_lib/host/exec.ts";
+import { HOST_BIN } from "../../_lib/host/components.ts";
+
+export { HOST_BIN };
 
 /** nox-migrate on every host (installed with the console agent). */
 export const MIGRATE_BIN = "/opt/nox/nox-migrate/nox-migrate";
-/** nox-host: applies this host's networks and runs the steps around a VM's cloud-hypervisor (installed by nox-bootstrap). */
-export const HOST_BIN = "/opt/nox/nox-host/nox-host";
 
 /**
  * Does this host's nox-host offer all of an area's commands (`nox-host caps`)?

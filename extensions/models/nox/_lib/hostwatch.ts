@@ -11,7 +11,7 @@
  *
  * @module
  */
-import type { LbGatewayStatus } from "./lb.ts";
+import type { LbGatewayStatus } from "./guestgateway.ts";
 
 /** An overlay member record, as much of it as the check reads. */
 export interface MemberLike {

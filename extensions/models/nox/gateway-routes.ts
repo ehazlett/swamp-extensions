@@ -7,21 +7,21 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
 import {
   GATEWAY_VAULT,
   type GatewayRoute,
   RouteSchema,
   SshConfigSchema,
 } from "./_lib/gateway.ts";
-import { generateSshKeypair } from "./_lib/sshkey.ts";
+import { generateSshKeypair } from "../_lib/host/sshkey.ts";
 import {
   type EdgePort,
   EdgePortSchema,
   LbName,
   ListenerSpecSchema,
   publishedPorts,
-} from "./_lib/lb.ts";
+} from "./_lib/edgeports.ts";
 
 const PortsSchema = z.object({
   ports: z.array(EdgePortSchema),

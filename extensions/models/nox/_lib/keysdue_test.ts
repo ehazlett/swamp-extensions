@@ -1,6 +1,6 @@
 import { assertEquals } from "jsr:@std/assert@1.0.19";
 import { parsePublicKey, renderAuthorizedKeys } from "./authkeys.ts";
-import { generateSshKeypair } from "./sshkey.ts";
+import { generateSshKeypair } from "../../_lib/host/sshkey.ts";
 import { keysDueByChange, keysHash } from "./vmstatus.ts";
 
 const now = Date.parse("2026-11-14T12:00:00Z");

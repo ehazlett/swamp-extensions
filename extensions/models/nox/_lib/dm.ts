@@ -8,7 +8,7 @@
  *
  * @module
  */
-import type { Runner } from "./exec.ts";
+import type { Runner } from "../../_lib/host/exec.ts";
 
 export const DM_DIR = "/dev/mapper";
 

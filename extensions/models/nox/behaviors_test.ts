@@ -24,9 +24,9 @@ import {
   rhizomeNic,
   sameBridge,
 } from "./cloud-hypervisor.ts";
-import { kvmPresent } from "./_lib/paths.ts";
+import { kvmPresent } from "../_lib/host/paths.ts";
 import { tapName } from "./_lib/ipam.ts";
-import type { Runner } from "./_lib/exec.ts";
+import type { Runner } from "../_lib/host/exec.ts";
 import type { Supervisor } from "./_lib/supervisor/types.ts";
 import { renderNetworkConfig, renderUserData } from "./_lib/cloudinit.ts";
 import {
@@ -41,7 +41,7 @@ import {
   renderLaunch,
   SystemdSupervisor,
 } from "./_lib/supervisor/systemd.ts";
-import { denoRunner } from "./_lib/exec.ts";
+import { denoRunner } from "../_lib/host/exec.ts";
 import {
   chComponent,
   CLOUD_HYPERVISOR,

@@ -21,9 +21,9 @@ import {
   VmSchema,
 } from "./_lib/vmstatus.ts";
 export { deriveState, keysHash } from "./_lib/vmstatus.ts";
-import { worthWriting } from "./_lib/worthwriting.ts";
+import { worthWriting } from "../_lib/host/worthwriting.ts";
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
 import {
   dmCreateZero,
   dmExists,
@@ -42,7 +42,7 @@ import {
   type Runner,
   sleep,
   writeIfChanged,
-} from "./_lib/exec.ts";
+} from "../_lib/host/exec.ts";
 import { ChClient } from "./_lib/chapi.ts";
 import {
   buildSeedIso,
@@ -53,7 +53,7 @@ import {
   renderUserData,
 } from "./_lib/cloudinit.ts";
 import { tapName } from "./_lib/ipam.ts";
-import { fingerprintOfLine, generateSshKeypair } from "./_lib/sshkey.ts";
+import { fingerprintOfLine, generateSshKeypair } from "../_lib/host/sshkey.ts";
 import {
   LABEL_RE,
   parsePublicKey,
@@ -75,7 +75,7 @@ import {
   nestedKvm,
   requireHypervisorHost,
   ResourceName,
-} from "./_lib/paths.ts";
+} from "../_lib/host/paths.ts";
 import {
   chPaths,
   DEFAULT_CH_VERSION,

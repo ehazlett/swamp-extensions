@@ -7,7 +7,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { ResourceName } from "./_lib/paths.ts";
+import { ResourceName } from "../_lib/host/paths.ts";
 
 const Event = z.object({
   at: z.string(),

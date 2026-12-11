@@ -8,8 +8,8 @@
  */
 import { z } from "npm:zod@4";
 import { DEFAULT_CH_VERSION, DEFAULT_FW_TAG } from "./artifacts.ts";
-import { writeFileAtomic } from "./exec.ts";
-import { AbsPath, layout } from "./paths.ts";
+import { writeFileAtomic } from "../../_lib/host/exec.ts";
+import { AbsPath, layout } from "../../_lib/host/paths.ts";
 
 /** Allowed oversubscription ratios (CPU, memory). */
 export const RATIO_LIMITS = {

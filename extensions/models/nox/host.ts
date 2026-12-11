@@ -19,7 +19,7 @@ import {
   agentGetFile,
   agentHomeOf,
 } from "./_lib/noxagent.ts";
-import { worthWriting } from "./_lib/worthwriting.ts";
+import { worthWriting } from "../_lib/host/worthwriting.ts";
 import {
   type LbStateLike,
   lbStatusChanged,
@@ -28,17 +28,17 @@ import {
   parseLinks,
   parseWgAllDump,
 } from "./_lib/hostwatch.ts";
-import { gatewayStatus } from "./_lib/lb.ts";
+import { gatewayStatus } from "./_lib/guestgateway.ts";
 import { INCOMING_MARKER, MIGRATE_DIR } from "./_lib/migrate.ts";
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
 import {
   commandExists,
   denoRunner,
   pathExists,
   type Runner,
   writeIfChanged,
-} from "./_lib/exec.ts";
+} from "../_lib/host/exec.ts";
 import {
   AbsPath,
   DEFAULT_DATA_DIR,
@@ -46,7 +46,7 @@ import {
   layout,
   nestedKvm,
   requireHypervisorHost,
-} from "./_lib/paths.ts";
+} from "../_lib/host/paths.ts";
 import {
   ARTIFACT_ROOT,
   chComponent,

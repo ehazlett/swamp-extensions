@@ -8,7 +8,7 @@ import {
   splitSection,
   unmanagedKeys,
 } from "./authkeys.ts";
-import { generateSshKeypair } from "./sshkey.ts";
+import { generateSshKeypair } from "../../_lib/host/sshkey.ts";
 import { sshArgs } from "./guestssh.ts";
 import { initialKeys, keysHash } from "../cloud-hypervisor.ts";
 

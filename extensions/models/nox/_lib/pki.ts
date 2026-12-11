@@ -9,6 +9,13 @@ import * as x509 from "npm:@peculiar/x509@2.2.0";
 
 x509.cryptoProvider.set(crypto);
 
+/**
+ * The vault pki's behaviors keep private keys in (CAs, certificates). The
+ * gateway family keeps its own secrets there too, so it is named for the
+ * gateway.
+ */
+export const GATEWAY_VAULT = "nox-gateway";
+
 const ALG = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
 const DAY = 86_400_000;
 

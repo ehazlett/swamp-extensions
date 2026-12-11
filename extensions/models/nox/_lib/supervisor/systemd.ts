@@ -6,9 +6,9 @@
  *
  * @module
  */
-import type { Runner } from "../exec.ts";
-import { writeIfChanged } from "../exec.ts";
-import { Systemd } from "../systemd.ts";
+import type { Runner } from "../../../_lib/host/exec.ts";
+import { writeIfChanged } from "../../../_lib/host/exec.ts";
+import { Systemd } from "../../../_lib/host/systemd.ts";
 import { HOST_BIN, requireHost } from "../migrate.ts";
 import type {
   LaunchSpec,

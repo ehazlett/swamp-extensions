@@ -10,7 +10,7 @@ import {
   durableRename,
   pathExists,
   type Runner,
-} from "./exec.ts";
+} from "../../_lib/host/exec.ts";
 
 /** Debian/Ubuntu package providing each tool nox shells out to. */
 export const DEBIAN_PACKAGES: Record<string, string> = {
