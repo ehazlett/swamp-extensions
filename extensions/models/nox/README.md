@@ -200,6 +200,13 @@ deno task check:nox
 deno task test:nox
 ```
 
+nox is splitting into `@ehazlett/pki`, `@ehazlett/volume/strata`,
+`@ehazlett/vm`, `@ehazlett/gateway`, `@ehazlett/lb` and a thin `@ehazlett/nox`.
+`package_boundaries_test.ts` lists each file's package and fails when a file
+imports from a package its own doesn't depend on. Host-side helpers they all
+need live in `extensions/models/_lib/host/`. A new file goes in the test's
+table.
+
 ## License
 
 AGPL-3.0-only. See `LICENSE.md` and `COPYING.txt`.

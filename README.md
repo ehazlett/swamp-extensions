@@ -31,6 +31,7 @@ extensions/models/
   _lib/command.ts        bounded, shell-free command runner for node/*
   _lib/privilege.ts      sudo -n escalation from trusted system paths
   _lib/node.ts           a node's name (macOS: scutil, never DHCP)
+  _lib/host/             host-side helpers every nox-family package bundles
   probe/system/          one package: manifest.yaml, source, tests, README
 ```
 
