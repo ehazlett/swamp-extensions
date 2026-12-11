@@ -132,11 +132,28 @@ jobs:
           methodName: install
           globalArgs:
             worker: ${{ inputs.host }}
+      - name: nested-check
+        description: With nested, refuse before anything is made unless the host's data shows nested KVM (x86_64, kvm_intel/kvm_amd nested=Y)
+        guard: ${{ !inputs.nested }}
+        dependsOn:
+          - step: host
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").?attributes.?capabilities.?nested.orValue(false) == true
+          message: >-
+            ${{ inputs.host }} can't give ${{ inputs.name }} nested virtualization: its host data doesn't show nested KVM
+            (capabilities.nested). It needs x86_64 with kvm_intel/kvm_amd's nested parameter on (e.g. options kvm_intel nested=1
+            in /etc/modprobe.d, then reload the module); sync the host after, or pick a host that has it
       - name: image
         description: Pull and convert the base image (skipped when it was copied here, or its data shows it present under the host's storage path with imageDigest, or without one from these URLs, so creates don't queue on the image's lock)
         guard: '${{ (inputs.imageSource != "" && inputs.imageSource != inputs.host) || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/") && (inputs.imageDigest != "" ? data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest : data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch in inputs.imageUrls && inputs.imageUrls[data.latest(inputs.image + "-" + inputs.host, "image").attributes.arch] == data.latest(inputs.image + "-" + inputs.host, "image").attributes.sourceUrl)) }}'
         dependsOn:
-          - step: host
+          - step: nested-check
             condition: {
               type: or,
               conditions: [{ type: succeeded }, { type: skipped }],
@@ -154,7 +171,7 @@ jobs:
       - name: network
         description: Ensure the bridge, gateway and NAT exist (local network only)
         dependsOn:
-          - step: host
+          - step: nested-check
             condition: {
               type: or,
               conditions: [{ type: succeeded }, { type: skipped }],

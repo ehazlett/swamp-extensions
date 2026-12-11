@@ -44,6 +44,7 @@ import {
   DEFAULT_DATA_DIR,
   kvmPresent,
   layout,
+  nestedKvm,
   requireHypervisorHost,
 } from "./_lib/paths.ts";
 import {
@@ -131,24 +132,6 @@ export const REQUIRED_TOOLS = [
 const VM_TYPES = ["@ehazlett/vm/cloud-hypervisor"];
 
 /** The first CPU's model and feature flags, from /proc/cpuinfo's text (undefined without flags). */
-/**
- * KVM's nested virtualization is on: the loaded kvm_intel or kvm_amd module's `nested` parameter
- * is Y or 1. Only x86_64: cloud-hypervisor can't turn it on for a guest elsewhere. Read with cat,
- * like /proc/cpuinfo (the worker may not let the extension read /sys).
- */
-export async function nestedKvm(runner: Runner): Promise<boolean> {
-  if (Deno.build.arch !== "x86_64") return false;
-  for (const mod of ["kvm_intel", "kvm_amd"]) {
-    const r = await runner.run(
-      "cat",
-      [`/sys/module/${mod}/parameters/nested`],
-      { allowFailure: true },
-    );
-    if (r.code === 0 && /^(y|1)$/i.test(r.stdout.trim())) return true;
-  }
-  return false;
-}
-
 export function cpuInfo(
   text: string,
 ): { model: string; flags: string[] } | undefined {

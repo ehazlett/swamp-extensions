@@ -38,6 +38,19 @@ memory without restating disks, NICs and cloud-init. (A workflow step's
 seed ISOs and cloned disks are flushed to disk before they are renamed into
 place, so a host crash never leaves them empty.
 
+## Nested virtualization
+
+`nested: true` (create-vm's `nested` input, or `resize` with `nested: "on"`)
+launches the VM with `--cpus nested=on`, so the guest sees vmx/svm and has
+`/dev/kvm` for its own VMs. It is kept in `spec.json` through `resize` and
+`reapply`. The host must be x86_64 with kvm_intel/kvm_amd's `nested` parameter
+on; `@ehazlett/vm/host` `sync` reports it as `capabilities.nested`. create-vm
+stops before it makes anything on a host whose data lacks it. The VM's methods
+also refuse to turn it on there (create, update, resize, migrateIn). aarch64 is
+refused until its nested support is tested. cloud-hypervisor before v54 passes
+vmx/svm through by default, so on those builds a VM with `nested: false` still
+sees them when the host's KVM has nested on.
+
 VMs run as `nox-vm@<vm>.service` and networks as `nox-net@<net>.service`, so
 both survive host reboots without swamp. NAT rules go in a separate nftables
 table per network (`nox_<net>`), so other rulesets are left alone.
