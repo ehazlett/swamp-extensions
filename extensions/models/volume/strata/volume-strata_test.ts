@@ -686,3 +686,16 @@ Deno.test("volume/strata: renameVm records the VM's new name (a stopped VM's vol
     "isn't attached to db-1",
   );
 });
+
+Deno.test("volume/strata: the type name and version existing data was written under, and an upgrade chain that ends there", () => {
+  assertEquals(behavior.type, "@ehazlett/volume/strata");
+  assertEquals(behavior.version, "2026.11.12.1");
+  const ups = behavior.upgrades.map((u) => u.toVersion);
+  assert(ups.length > 0);
+  assertEquals(ups.at(-1), behavior.version);
+  assertEquals(
+    ups,
+    [...ups].sort((x, y) => x.localeCompare(y, undefined, { numeric: true })),
+  );
+  assert("adopt" in behavior.methods);
+});

@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: "@ehazlett/pki"
+version: 2026.12.11.1
+license: AGPL-3.0-only
+description: "Certificates kept in swamp: a private CA whose key never leaves the vault, server certificates it signs and renews when due, and ACME (HTTP-01) certificates through lego."
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+behaviors:
+  - certificate-authority.ts
+  - certificate.ts
+  - acme-certificate.ts
+dependencies:
+  - "@zts/lego-certificate"
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - pki
+  - tls
+  - certificates
+  - acme

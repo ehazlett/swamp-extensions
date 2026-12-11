@@ -47,6 +47,7 @@ const CreateCAArgs = z.object({
 
 const nameOf = (def: string) => ResourceName.parse(def).replace(/^ca-/, "");
 
+/** `@ehazlett/pki/ca`: a CA whose key is made in swamp and kept in the nox-gateway vault. */
 export const behavior = {
   type: "@ehazlett/pki/ca",
   version: "2026.11.12.1",

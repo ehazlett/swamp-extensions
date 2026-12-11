@@ -135,6 +135,7 @@ export function legoArgs(
   return args;
 }
 
+/** `@ehazlett/pki/acme`: a certificate from an ACME server through HTTP-01, with lego's state kept in swamp. */
 export const behavior = {
   type: "@ehazlett/pki/acme",
   version: "2026.11.12.1",

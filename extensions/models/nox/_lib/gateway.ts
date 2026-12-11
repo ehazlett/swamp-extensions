@@ -6,7 +6,7 @@
  */
 import { z } from "npm:zod@4";
 import type { EdgePort } from "./edgeports.ts";
-import { DNS_NAME, GATEWAY_VAULT } from "./pki.ts";
+import { DNS_NAME, GATEWAY_VAULT } from "../../pki/_lib/pki.ts";
 
 export { GATEWAY_VAULT };
 

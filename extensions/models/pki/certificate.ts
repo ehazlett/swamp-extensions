@@ -63,6 +63,7 @@ const IssueArgs = z.object({
 const nameOf = (def: string, prefix: string) =>
   ResourceName.parse(def).replace(new RegExp(`^${prefix}-`), "");
 
+/** `@ehazlett/pki/certificate`: a server certificate signed by a `@ehazlett/pki/ca`, renewed when due. */
 export const behavior = {
   type: "@ehazlett/pki/certificate",
   version: "2026.11.12.1",
