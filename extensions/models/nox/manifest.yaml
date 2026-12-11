@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.11.1
+version: 2026.12.11.2
 license: AGPL-3.0-only
 description: "VM provisioning primitives for Linux KVM hosts: host facts, base images, sparse raw volumes, NAT bridge networks with IP leases, and cloud-hypervisor VMs under a pluggable process supervisor."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -14,18 +14,14 @@ behaviors:
   - host.ts
   - image.ts
   - volume-local.ts
-  - volume-strata.ts
   - network.ts
   - cloud-hypervisor.ts
   - ssh-key.ts
   - enrollment.ts
-  - certificate-authority.ts
-  - certificate.ts
   - gateway-routes.ts
   - gateway-domains.ts
   - gateway.ts
   - load-balancer.ts
-  - acme-certificate.ts
 workflows:
   - workflows/check-hosts.yaml
   - workflows/console-agent.yaml
@@ -76,14 +72,7 @@ workflows:
   - workflows/vm-keys.yaml
   - workflows/vm-resize.yaml
   - workflows/volume-attach.yaml
-  - workflows/volume-clone.yaml
-  - workflows/volume-create.yaml
-  - workflows/volume-delete.yaml
   - workflows/volume-detach.yaml
-  - workflows/volume-move.yaml
-  - workflows/volume-resize.yaml
-  - workflows/volume-snapshot.yaml
-  - workflows/volume-sync.yaml
   - workflows/e2e/preflight.yaml
   - workflows/e2e/teardown.yaml
   - workflows/e2e/vm-lifecycle.yaml
@@ -94,6 +83,8 @@ workflows:
   - workflows/e2e/lb.yaml
   - workflows/e2e/sweep.yaml
 dependencies:
+  - "@ehazlett/pki"
+  - "@ehazlett/volume/strata"
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 platforms:

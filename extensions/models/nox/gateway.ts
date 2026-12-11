@@ -25,7 +25,7 @@ import {
   writeIfChanged,
 } from "../_lib/host/exec.ts";
 import { Systemd } from "../_lib/host/systemd.ts";
-import { certInfo } from "./_lib/pki.ts";
+import { certInfo } from "../pki/_lib/pki.ts";
 import { EdgePortSchema } from "./_lib/edgeports.ts";
 import {
   agentSource,

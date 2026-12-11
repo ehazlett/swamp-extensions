@@ -1,0 +1,29 @@
+manifestVersion: 1
+name: "@ehazlett/volume/strata"
+version: 2026.12.11.1
+license: AGPL-3.0-only
+description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+behaviors:
+  - volume-strata.ts
+workflows:
+  - workflows/volume-create.yaml
+  - workflows/volume-resize.yaml
+  - workflows/volume-snapshot.yaml
+  - workflows/volume-clone.yaml
+  - workflows/volume-move.yaml
+  - workflows/volume-sync.yaml
+  - workflows/volume-delete.yaml
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - storage
+  - volumes
+  - strata

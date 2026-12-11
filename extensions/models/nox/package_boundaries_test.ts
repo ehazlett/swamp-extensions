@@ -3,12 +3,18 @@
  * splits into, and imports only files of its own package, of a package it
  * depends on, or of the shared host helpers (`extensions/models/_lib/host/`,
  * which every package bundles and which import only each other). The table
- * follows the target layout in swamp-extens-2; files move into their
- * packages' own directories later, and this test moves with them.
+ * follows the target layout in swamp-extens-2. pki and volume/strata have
+ * their own directories; the rest still live in nox/ until they move too.
  */
+
+import { assertEquals } from "jsr:@std/assert@1.0.19";
+import { parse } from "jsr:@std/yaml@1.0.10";
 
 /** Paths relative to `extensions/models/`. */
 const SHARED = "_lib/host/";
+
+/** The directories the family's packages live in, each read whole. */
+const PACKAGE_DIRS = ["nox/", "pki/", "volume/strata/"];
 
 type Package = { deps: string[]; files: string[] };
 
@@ -16,19 +22,24 @@ export const PACKAGES: Record<string, Package> = {
   pki: {
     deps: [],
     files: [
-      "nox/certificate.ts",
-      "nox/certificate-authority.ts",
-      "nox/acme-certificate.ts",
-      "nox/_lib/pki.ts",
+      "pki/certificate.ts",
+      "pki/certificate-authority.ts",
+      "pki/acme-certificate.ts",
+      "pki/pki_test.ts",
+      "pki/certificate-authority_test.ts",
+      "pki/certificate_test.ts",
+      "pki/acme-certificate_test.ts",
+      "pki/fake_testing.ts",
+      "pki/_lib/pki.ts",
     ],
   },
   "volume/strata": {
     deps: [],
     files: [
-      "nox/volume-strata.ts",
-      "nox/volume_strata_test.ts",
-      "nox/_lib/strata.ts",
-      "nox/_lib/volumeprovider.ts",
+      "volume/strata/volume-strata.ts",
+      "volume/strata/volume-strata_test.ts",
+      "volume/strata/_lib/strata.ts",
+      "volume/strata/_lib/volumeprovider.ts",
     ],
   },
   vm: {
@@ -185,13 +196,30 @@ async function walk(
 Deno.test("package boundaries: every file is in a package and imports only its own, its dependencies' and the shared helpers", async () => {
   const root = new URL("../", import.meta.url);
   const files = new Map<string, string[]>();
-  await walk(root, "nox/", files);
+  for (const dir of PACKAGE_DIRS) await walk(root, dir, files);
   await walk(root, SHARED, files);
   if (![...files.keys()].some((f) => f.startsWith(SHARED))) {
     throw new Error(`no files read from ${SHARED}`);
   }
   const p = crossings(files, PACKAGES);
   if (p.length) throw new Error(p.join("\n"));
+});
+
+Deno.test("package boundaries: a package in its own directory ships exactly its behaviors", async () => {
+  const root = new URL("../", import.meta.url);
+  for (const dir of PACKAGE_DIRS.filter((d) => d !== "nox/")) {
+    const name = dir.slice(0, -1);
+    const want = PACKAGES[name].files
+      .filter((f) => f.startsWith(dir))
+      .map((f) => f.slice(dir.length))
+      .filter((f) => !f.includes("/") && !/_test(ing)?\.ts$/.test(f))
+      .sort();
+    const manifest = parse(
+      await Deno.readTextFile(new URL(`${dir}manifest.yaml`, root)),
+    ) as { name: string; behaviors: string[] };
+    assertEquals(manifest.name, `@ehazlett/${name}`);
+    assertEquals([...manifest.behaviors].sort(), want, dir);
+  }
 });
 
 Deno.test("package boundaries: an upward, sideways, shared-to-package or unowned import is reported", () => {

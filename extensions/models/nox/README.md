@@ -14,9 +14,11 @@ anywhere else.
 | `@ehazlett/vm/host`             | One host: data dirs, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `sync`                                                                                                  |
 | `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                   | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`                             |
 | `@ehazlett/vm/disk`             | A VM disk as a sparse raw file, cloned from an image or blank                                                                              | `create`, `resize`, `compact`, `sync`, `delete`                                                                    |
-| `@ehazlett/volume/strata`       | A durable volume on Strata, attached to a VM on any host it reaches                                                                        | `create`, `resize`, `attach`, `bind`, `unbind`, `sync`, `snapshot`, `deleteSnapshot`, `clone`, `delete`            |
 | `@ehazlett/vm/network`          | A Linux bridge (default `nox0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                           | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                  |
 | `@ehazlett/vm/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process                                                                   | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
+
+Durable volumes on Strata come from `@ehazlett/volume/strata` and the gateway's
+certificates from `@ehazlett/pki`, both dependencies of nox.
 
 ## Host layout
 
@@ -202,10 +204,12 @@ deno task test:nox
 
 nox is splitting into `@ehazlett/pki`, `@ehazlett/volume/strata`,
 `@ehazlett/vm`, `@ehazlett/gateway`, `@ehazlett/lb` and a thin `@ehazlett/nox`.
-`package_boundaries_test.ts` lists each file's package and fails when a file
-imports from a package its own doesn't depend on. Host-side helpers they all
-need live in `extensions/models/_lib/host/`. A new file goes in the test's
-table.
+pki (`extensions/models/pki/`) and volume/strata
+(`extensions/models/volume/strata/`) are their own packages already; nox
+declares them as dependencies. `package_boundaries_test.ts` lists each file's
+package and fails when a file imports from a package its own doesn't depend on.
+Host-side helpers they all need live in `extensions/models/_lib/host/`. A new
+file goes in the test's table.
 
 ## License
 

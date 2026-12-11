@@ -11,8 +11,8 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "../_lib/host/adopt.ts";
-import { ResourceName } from "../_lib/host/paths.ts";
+import { adoptMethod } from "../../_lib/host/adopt.ts";
+import { ResourceName } from "../../_lib/host/paths.ts";
 import {
   type DurableVolume,
   DurableVolumeSchema,
@@ -258,6 +258,7 @@ async function purgeDone(
   }
 }
 
+/** What Strata volumes can do, by the volume contract's capabilities (`_lib/volumeprovider.ts`). */
 export const STRATA_CAPABILITIES: ProviderCapabilities = {
   moveBetweenHosts: true,
   snapshots: true,
