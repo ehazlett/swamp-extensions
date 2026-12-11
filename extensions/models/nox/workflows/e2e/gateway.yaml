@@ -1,0 +1,173 @@
+id: 70c9a51a-5f33-41a5-a545-3c8d3e2ac89a
+name: "@ehazlett/e2e/gateway"
+description: >-
+  e2e: the pki and gateway packages on one test host: make a CA (gateway-ca),
+  make the host an edge (gateway-add, on test ports), add an http route whose
+  certificate the CA issues (gateway-route), check the edge serves it
+  (gateway-status), remove it (gateway-route-remove), then stop being an edge
+  (gateway-remove). Refused when the host is already an edge, or when this
+  serve has an edge that isn't a test worker: gateway-apply pushes the route
+  table to every edge. Every resource is named <prefix>-...; the CA and its
+  certificate stay as data (no delete method). Needs the nox-gateway vault.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    https:
+      type: string
+      default: ":8443"
+      description: The test edge's TLS listen address (not :443, so a host's own services keep it)
+    status:
+      type: string
+      default: 127.0.0.1:7491
+      description: The test edge's loopback status address
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources and the edge in place for debugging
+jobs:
+  - name: preflight
+    steps:
+      - name: preflight
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+            minMemoryMb: 512
+            minDiskGb: 2
+      - name: noedge
+        description: The suite owns the edge it makes, and its routes reach test edges only
+        task:
+          type: assert
+          expr: >-
+            size(data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true && e.modelName == "gateway-" + inputs.host)) == 0 &&
+            cel.bind(e2e, workers.connected().filter(w, w.attributes.?labels.?e2e.orValue("") == "vm").map(w, w.attributes.name),
+              size(data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true && !(e.attributes.worker in e2e)))) == 0
+          message: >-
+            refused: '${{ inputs.host == "" ? "this machine" : inputs.host }} is already an edge, or this serve has an edge'
+            that isn't a connected e2e=vm worker
+            (${{ data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true).map(e, e.attributes.worker).join(", ") }});
+            gateway-apply would push the suite's routes to it
+  - name: pki
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: ca
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/gateway-ca"
+          inputs:
+            name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            commonName: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + " e2e CA" }}'
+            validityDays: 30
+      - name: edge
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/gateway-add"
+          inputs:
+            host: ${{ inputs.host }}
+            http: ""
+            https: ${{ inputs.https }}
+            status: ${{ inputs.status }}
+  - name: route
+    dependsOn:
+      - job: pki
+        condition: { type: succeeded }
+    steps:
+      - name: route
+        description: An http route; the CA issues its certificate (cert-<route>)
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/gateway-route"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web" }}'
+            hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
+            kind: http
+            upstream: http://127.0.0.1:9
+            ca: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: status
+        dependsOn:
+          - step: route
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/gateway-status"
+          inputs:
+            host: ${{ inputs.host }}
+      - name: served
+        dependsOn:
+          - step: status
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("cert-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web", "certificate").attributes.issuer == "ca-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.active == true &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.status != null &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.status.?reloadError.orValue("") == "" &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.status.routes.exists(r, r.name == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web")
+          message: >-
+            the edge should run, have loaded its config without error, and serve the route with the certificate the
+            run's CA issued
+  - name: unroute
+    dependsOn:
+      - job: route
+        condition: { type: succeeded }
+    steps:
+      - name: remove
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/gateway-route-remove"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web" }}'
+      - name: removed
+        dependsOn:
+          - step: remove
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            !data.latest("gateway-routes", "routes").attributes.routes.exists(r, r.name == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web")
+          message: gateway-route-remove left the route in the table
+  - name: teardown
+    description: Remove the run's routes, then the edge the suite made, passed or not (skipped with keep)
+    dependsOn:
+      - job: unroute
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: edge-remove
+        description: Only an edge this run made (the noedge check passed) and only once its routes are gone
+        dependsOn:
+          - step: teardown
+            condition: { type: always }
+        guard: '${{ inputs.keep == true || !has(steps.noedge) || steps.noedge.status != "succeeded" || data.latest("gateway-" + inputs.host, "gateway") == null }}'
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/gateway-remove"
+          inputs:
+            host: ${{ inputs.host }}
+version: 1

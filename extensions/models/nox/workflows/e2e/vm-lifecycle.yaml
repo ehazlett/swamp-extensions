@@ -1,0 +1,210 @@
+id: dbd7d88d-5d64-41f8-bedd-63d7b079cb59
+name: "@ehazlett/vm/e2e-lifecycle"
+description: >-
+  e2e: one VM's whole life on one test host, through nox's own workflows, on a
+  NAT network of its own: preflight, image import, create, resize (with a
+  restart), stop, start, delete. Every resource is named <prefix>-... (prefix
+  e2e-<8 characters of the run id> unless given), and the teardown job removes
+  that prefix's resources whether the suite passed or not. An empty host runs
+  on this machine (local mode, local: true, a local swamp only); it creates a
+  bridge, nftables table and systemd units named after the prefix.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    subnet:
+      type: string
+      default: 10.231.0.0/24
+      description: The suite's NAT network; must not overlap the host's other networks (one run per host at a time)
+    imageUrls:
+      type: object
+      description: Base image per architecture (a small cloud image keeps the import quick)
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources in place for debugging (delete them later with e2e-teardown and the prefix)
+jobs:
+  - name: preflight
+    steps:
+      - name: preflight
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+  - name: import
+    description: Import the base image on the host (image-import, the host as its own seed)
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: import
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/image-import"
+          inputs:
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            urls: ${{ inputs.imageUrls }}
+            seeds: '${{ [{"host": inputs.host}] }}'
+  - name: create
+    dependsOn:
+      - job: import
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        description: create-vm on a NAT network of the run's own (network and bridge named after the prefix)
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            bridge: '${{ "e2" + (inputs.prefix == "" ? run.id.substring(0, 8) : inputs.prefix.substring(4)) }}'
+            subnet: ${{ inputs.subnet }}
+      - name: running
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "running" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.ip != null
+          message: the VM isn't running with an address after create-vm
+  - name: resize
+    dependsOn:
+      - job: create
+        condition: { type: succeeded }
+    steps:
+      - name: resize
+        description: Grow vCPUs, memory and the root disk, restarting to apply
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/vm-resize"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            vcpus: 2
+            memoryMb: 1536
+            diskGb: 10
+            restart: true
+      - name: resized
+        dependsOn:
+          - step: resize
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.vcpus == 2 &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.memoryMb == 1536 &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.restartRequired == false &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "running" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm-root", "volume").attributes.sizeBytes >= 10737418240
+          message: >-
+            after vm-resize the VM should run with 2 vCPUs, 1536 MiB and a 10 GiB root disk, no restart pending
+  - name: stop
+    dependsOn:
+      - job: resize
+        condition: { type: succeeded }
+    steps:
+      - name: stop
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/vm-action"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            action: stop
+      - name: stopped
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "stopped"'
+          message: the VM isn't stopped after vm-action stop
+  - name: start
+    dependsOn:
+      - job: stop
+        condition: { type: succeeded }
+    steps:
+      - name: start
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/vm-action"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            action: start
+      - name: started
+        dependsOn:
+          - step: start
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "running"'
+          message: the VM isn't running after vm-action start
+  - name: delete
+    dependsOn:
+      - job: start
+        condition: { type: succeeded }
+    steps:
+      - name: delete
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: deleted
+        dependsOn:
+          - step: delete
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm") == null &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm-root", "volume") == null
+          message: delete-vm left the VM's record or its root disk's
+  - name: teardown
+    description: Remove the run's resources, passed or not (skipped with keep)
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-teardown"
+          inputs:
+            prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+version: 1

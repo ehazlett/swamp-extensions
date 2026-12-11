@@ -102,6 +102,95 @@ The VMM process is owned by a pluggable supervisor (`supervisor: systemd` is the
 only one so far). The handle is stored in the VM's data, so a VM keeps the
 supervisor it was created with even if the default changes.
 
+## End-to-end tests
+
+The e2e suites are swamp workflows that drive nox's own workflows against real
+hosts and assert on the data they leave. They never create their test hosts.
+
+| Workflow                      | What it covers                                                                                               | Hosts                  |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------- |
+| `@ehazlett/vm/e2e-preflight`  | One host is fit: `vm/host sync`, `/dev/kvm`, nested KVM, memory, disk, tools, nox-host                       | 1                      |
+| `@ehazlett/vm/e2e-lifecycle`  | Image import, create on a NAT network, resize, stop, start, delete                                           | 1                      |
+| `@ehazlett/e2e/volume-strata` | Strata volume create, attach, detach, delete (skipped without `strata.url`)                                  | 1                      |
+| `@ehazlett/e2e/gateway`       | A CA, an edge on test ports, an http route with a CA-issued certificate, removal                             | 1                      |
+| `@ehazlett/e2e/lb`            | An overlay network, two backend VMs, an LB in front of them, both backends healthy                           | 1                      |
+| `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                                    | 2 (skipped with fewer) |
+| `@ehazlett/vm/e2e-teardown`   | Deletes the vm family's resources under a prefix (VMs, NAT networks, images)                                 | -                      |
+| `@ehazlett/e2e/teardown`      | Deletes every package's resources under a prefix (LBs, Strata volumes, routes, overlays, then the vm family) | -                      |
+| `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then orphan check on test hosts        | -                      |
+
+The names are final: the suites of one package ship with it after the split
+(`@ehazlett/vm/...`), the ones that cross packages go to a test-only
+`@ehazlett/e2e` package, so production packages don't depend on gateway, lb or
+overlay. Until then all of them ship here, in `workflows/e2e/`.
+
+### Test hosts: the `e2e: vm` label
+
+A test host is a nox host (nox-host, nox-migrate and nox-gateway come with
+nox-bootstrap) with nested KVM, running a swamp worker labelled `e2e=vm`.
+Someone brings it up out of band, for example as a big VM on Nox. The operator
+binds the label to the worker's token and reserves the key on the serve, so only
+such a token can carry it:
+
+```sh
+swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
+# serve.yaml: reserved-worker-labels: [e2e]   (needs a serve restart)
+```
+
+- **Fleet hosts never get test work.** Every step a suite places itself requires
+  `e2e: vm` along with the host's name, so a fleet host (which can't carry the
+  reserved label) can't take it: the preflight fails within its `queueTimeout`
+  instead. The nested nox workflows then run only on hosts that passed it.
+- **Test workers never get fleet work.** Run the suites through a serve that
+  doesn't run the nox fleet (for this repo, glyph's project serve). nox's
+  scheduled `check-hosts` and `gateway-status` work through every host and edge
+  record on their serve, and `gateway-apply` pushes routes to every edge, so a
+  test host must not share a serve with fleet hosts. `@ehazlett/e2e/gateway`
+  refuses to run when the serve has an edge that isn't a connected `e2e=vm`
+  worker.
+
+### Running
+
+1. `swamp worker list --json`, and keep the workers whose labels have `e2e: vm`.
+2. Pass them as the suites' host inputs: `host` for one-host suites, `hostA` and
+   `hostB` for `two-host`. Every suite runs `e2e-preflight` first, so an unfit
+   host fails in seconds.
+3. With none, run locally: an empty host input means no placement, so the steps
+   run on this machine (swamp's rule for an unplaced step). Only from a local
+   swamp (never through a serve: there an empty host runs on the orchestrator),
+   only on Linux with `/dev/kvm` and nested KVM, with `local: true`. Local mode
+   changes the machine: it creates a bridge (`e2<8 characters>`), an nftables
+   table, `nox-vm@e2e-*` / `nox-net@e2e-*` units and files under nox's data
+   directory, all named after the run's prefix and removed by its teardown. The
+   machine must be a nox host itself (preflight checks for nox-host).
+
+```sh
+swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input host=e2e-1
+swamp workflow run '@ehazlett/e2e/two-host' --input hostA=e2e-1 --input hostB=e2e-2
+swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input local=true   # local swamp only
+```
+
+### Isolation and cleanup
+
+Every resource a run makes is named `<prefix>-...`, with prefix
+`e2e-<first 8 characters of the run id>` (or the `prefix` input). Each suite's
+last job, `teardown`, depends on the job before it with `condition: always`, so
+it runs after a failure too (swamp runs an `always` dependent whatever the
+earlier jobs did, and the run still reports the failure). It finds the prefix's
+resources from their data and deletes only those. A cancelled run
+(`swamp workflow cancel`, `--timeout`) stops without its teardown, and so does a
+crashed orchestrator: `@ehazlett/e2e/sweep` removes what such runs left.
+`keep: true` skips the teardown for debugging; delete the run's resources later
+with `@ehazlett/e2e/teardown` and its prefix.
+
+Left in place by design: the gateway suite's CA and certificate (data on serve,
+no delete method) and the LB's Alpine image (`alpine-3-23`, removed by the lb
+suite's own teardown, not by the sweep). The sweep's orphan check reports an
+`e2e-` VM unit or directory a host has without VM data; remove those by hand.
+
+The suites take one run per host at a time: the NAT and overlay subnets and the
+WireGuard ports are inputs with fixed defaults.
+
 ## Development
 
 From the repository root:

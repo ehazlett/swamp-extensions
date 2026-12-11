@@ -1,0 +1,273 @@
+id: 66f2b61f-f1cc-4393-976d-d1b8d3b8fd69
+name: "@ehazlett/e2e/two-host"
+description: >-
+  e2e across two test hosts: an image imported on one and copied to the other
+  (image-import with image-distribute), an overlay network both join, a VM on
+  each host on it, a live migration of the first VM to the second host and an
+  offline migration back, then delete. With fewer than two hosts (local mode
+  has one) the suite is skipped and says why; it never creates hosts. Every
+  resource is named <prefix>-..., and the teardown job removes that prefix's
+  resources whether the suite passed or not.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    hostA:
+      type: string
+      default: ""
+      description: Worker name of the first test host (labelled e2e=vm)
+    hostB:
+      type: string
+      default: ""
+      description: Worker name of the second test host (labelled e2e=vm), same architecture as hostA
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    subnet:
+      type: string
+      default: 10.233.0.0/24
+      description: The suite's overlay network; must not overlap the hosts' other networks
+    port:
+      type: integer
+      default: 51833
+      description: The overlay network's WireGuard UDP port; must be free on both hosts
+    imageUrls:
+      type: object
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources in place for debugging (delete them later with e2e/teardown and the prefix)
+jobs:
+  - name: hosts
+    steps:
+      - name: needs-two-hosts
+        description: Skip the suite (the run still passes) without two distinct hosts
+        allowFailure: true
+        task:
+          type: assert
+          expr: inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB
+          message: "skipped: this suite needs two e2e hosts (hostA and hostB, labelled e2e=vm); local mode has one"
+  - name: preflight
+    dependsOn:
+      - job: hosts
+        condition: { type: succeeded }
+    steps:
+      - name: preflight-a
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.hostA }}
+            migration: true
+      - name: preflight-b
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.hostB }}
+            migration: true
+  - name: setup
+    description: The image on both hosts (pulled on A, copied to B) and the overlay network both join
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: image
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/image-import"
+          inputs:
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            urls: ${{ inputs.imageUrls }}
+            seeds: '${{ [{"host": inputs.hostA, "to": [inputs.hostB]}] }}'
+      - name: overlay
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-create"
+          inputs:
+            name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            domain: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal" }}'
+            subnet: ${{ inputs.subnet }}
+            port: ${{ inputs.port }}
+      - name: join-a
+        dependsOn:
+          - step: overlay
+            condition: { type: succeeded }
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-join"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            host: ${{ inputs.hostA }}
+      - name: join-b
+        dependsOn:
+          - step: join-a
+            condition: { type: succeeded }
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-join"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            host: ${{ inputs.hostB }}
+      - name: copied
+        dependsOn:
+          - step: image
+            condition: { type: succeeded }
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img-" + inputs.hostB, "image").?attributes.?present.orValue(false) == true &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img-" + inputs.hostB, "image").attributes.rawSha256 ==
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img-" + inputs.hostA, "image").attributes.rawSha256
+          message: image-import didn't copy the image to hostB with hostA's digest
+  - name: vms
+    description: A VM on each host, on the overlay network
+    dependsOn:
+      - job: setup
+        condition: { type: succeeded }
+    steps:
+      - name: vm-a
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a" }}'
+            host: ${{ inputs.hostA }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: vm-b
+        dependsOn:
+          - step: vm-a
+            condition: { type: succeeded }
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b" }}'
+            host: ${{ inputs.hostB }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: running
+        dependsOn:
+          - step: vm-b
+            condition: { type: succeeded }
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a", "vm").attributes.state == "running" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b", "vm").attributes.state == "running" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a", "vm").attributes.worker == inputs.hostA &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b", "vm").attributes.worker == inputs.hostB &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a", "vm").attributes.nics[0].bridge ==
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b", "vm").attributes.nics[0].bridge
+          message: both VMs should run, one on each host, on the overlay network's bridge
+  - name: migrate-live
+    dependsOn:
+      - job: vms
+        condition: { type: succeeded }
+    steps:
+      - name: migrate
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/migrate-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a" }}'
+            from: ${{ inputs.hostA }}
+            to: ${{ inputs.hostB }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: moved
+        dependsOn:
+          - step: migrate
+            condition: { type: succeeded }
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a", "vm").attributes.worker == inputs.hostB &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a", "vm").attributes.state == "running"
+          message: after migrate-vm the first VM should run on hostB
+  - name: migrate-offline
+    dependsOn:
+      - job: migrate-live
+        condition: { type: succeeded }
+    steps:
+      - name: migrate
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/migrate-vm-offline"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a" }}'
+            from: ${{ inputs.hostB }}
+            to: ${{ inputs.hostA }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: back
+        dependsOn:
+          - step: migrate
+            condition: { type: succeeded }
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a", "vm").attributes.worker == inputs.hostA &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a", "vm").attributes.state == "running"
+          message: after migrate-vm-offline the first VM should run on hostA again
+  - name: delete
+    dependsOn:
+      - job: migrate-offline
+        condition: { type: succeeded }
+    steps:
+      - name: delete-${{ self.s }}
+        forEach:
+          item: s
+          in: '${{ ["a", "b"] }}'
+        guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-" + self.s }}'
+            host: '${{ self.s == "a" ? inputs.hostA : inputs.hostB }}'
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+  - name: teardown
+    description: Remove the run's resources, passed or not (skipped with keep or without two hosts)
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true || !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+version: 1

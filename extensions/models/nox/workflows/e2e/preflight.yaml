@@ -1,0 +1,128 @@
+id: 7e7276a3-eebf-4f2a-a6eb-8eb22f74ae8a
+name: "@ehazlett/vm/e2e-preflight"
+description: >-
+  Check that one e2e test host is fit before a suite changes anything on it:
+  refresh its facts (vm/host sync) on the worker labelled e2e: vm, then assert
+  /dev/kvm, nested KVM, free memory and disk, the tools nox needs and nox-host
+  (and nox-migrate, when asked). A worker without the label, or an offline
+  one, fails within queueTimeout. An empty host is local mode: the steps run
+  on this machine, and only with local: true.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode, a local swamp only)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty). Only with a local swamp; through a serve, an empty host runs on the orchestrator
+    minMemoryMb:
+      type: integer
+      default: 4096
+      description: Memory the host must have available
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space the host's VM storage must have
+    nested:
+      type: boolean
+      default: true
+      description: Require nested KVM on the host (test hosts are VMs, so their VMs are nested)
+    migration:
+      type: boolean
+      default: false
+      description: Require nox-migrate (the two-host suite)
+jobs:
+  - name: mode
+    steps:
+      - name: local-mode
+        description: An empty host runs every step on this machine; refuse it unless the caller said local
+        task:
+          type: assert
+          expr: inputs.host != "" || inputs.local == true
+          message: >-
+            host is empty, which runs every step on this machine (local mode). Pass a worker labelled e2e=vm,
+            or local: true from a local swamp on a Linux machine with nested KVM. Never through a serve: there
+            an empty host runs on the orchestrator.
+  - name: facts
+    dependsOn:
+      - job: mode
+        condition: { type: succeeded }
+    steps:
+      - name: sync
+        description: Refresh the host's facts on its worker; only a worker labelled e2e=vm takes it (local mode drops the label)
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        queueTimeout: 30
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+  - name: fit
+    description: Each check is its own step, so the run says every way the host is unfit at once
+    dependsOn:
+      - job: facts
+        condition: { type: succeeded }
+    steps:
+      - name: kvm
+        task:
+          type: assert
+          expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.kvm == true
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }} has no usable /dev/kvm
+      - name: nested
+        guard: ${{ inputs.nested == false }}
+        task:
+          type: assert
+          expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?nested.orValue(false) == true
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }}'s KVM has nested virtualization off
+            (kvm_intel/kvm_amd nested=1); its test VMs need it
+      - name: memory
+        task:
+          type: assert
+          expr: data.latest("host-" + inputs.host, "host").attributes.memoryAvailableBytes >= inputs.minMemoryMb * 1048576
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }} has
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.memoryAvailableBytes / 1048576) }} MiB
+            available, below minMemoryMb ${{ string(inputs.minMemoryMb) }}
+      - name: disk
+        task:
+          type: assert
+          expr: data.latest("host-" + inputs.host, "host").attributes.storage.freeBytes >= inputs.minDiskGb * 1073741824
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }} has
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.storage.freeBytes / 1073741824) }} GiB
+            free under ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}, below minDiskGb
+            ${{ string(inputs.minDiskGb) }}
+      - name: tools
+        task:
+          type: assert
+          expr: size(data.latest("host-" + inputs.host, "host").attributes.missingTools) == 0
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }} is missing
+            ${{ data.latest("host-" + inputs.host, "host").attributes.missingTools.join(", ") }}
+      - name: nox-host
+        task:
+          type: assert
+          expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?version.orValue(null) != null
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }} has no nox-host
+            (/opt/nox/nox-host/nox-host); bring the test host up as a nox host first (its components come with
+            nox-bootstrap)
+      - name: nox-migrate
+        guard: ${{ inputs.migration == false }}
+        task:
+          type: assert
+          expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?migration.?version.orValue(null) != null
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }} has no nox-migrate (live migration)
+version: 1
