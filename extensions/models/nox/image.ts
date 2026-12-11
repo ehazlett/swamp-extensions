@@ -13,14 +13,14 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
 import {
   denoRunner,
   durableRename,
   pathExists,
   type Runner,
   sleep,
-} from "./_lib/exec.ts";
+} from "../_lib/host/exec.ts";
 import {
   cloneSparse,
   createBlank,
@@ -34,7 +34,7 @@ import {
   layout,
   requireHypervisorHost,
   ResourceName,
-} from "./_lib/paths.ts";
+} from "../_lib/host/paths.ts";
 import { hostArch } from "./_lib/artifacts.ts";
 import {
   MIGRATE_BIN,

@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { durableRename, type Runner } from "./exec.ts";
+import { durableRename, type Runner } from "../../_lib/host/exec.ts";
 
 /** One guest NIC as cloud-init should configure it. */
 export interface GuestNic {

@@ -5,12 +5,9 @@
  *
  * @module
  */
-import { z } from "npm:zod@4";
+import { Arch, hostArch } from "../../_lib/host/components.ts";
 
-/** CPU architectures nox supports (Deno.build.arch values). */
-export const Arch = z.enum(["x86_64", "aarch64"]);
-/** Supported CPU architecture. */
-export type Arch = z.infer<typeof Arch>;
+export { Arch, hostArch };
 
 /** Root for nox-installed artifacts. */
 export const ARTIFACT_ROOT = "/opt/nox";
@@ -252,15 +249,6 @@ export const LATEST_FW_TAG = Object.keys(FIRMWARE_RELEASES).pop()!;
 /** The default firmware per architecture (kept for callers that predate tags). */
 export const FIRMWARE: Record<Arch, Artifact & { file: string }> =
   FIRMWARE_RELEASES[DEFAULT_FW_TAG];
-
-/** The architecture this process runs on; throws if unsupported. */
-export function hostArch(): Arch {
-  const parsed = Arch.safeParse(Deno.build.arch);
-  if (!parsed.success) {
-    throw new Error(`unsupported architecture: ${Deno.build.arch}`);
-  }
-  return parsed.data;
-}
 
 /** Install paths for a cloud-hypervisor version. */
 export function chPaths(

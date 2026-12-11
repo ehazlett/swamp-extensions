@@ -5,11 +5,10 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import type { EdgePort } from "./lb.ts";
-import { DNS_NAME } from "./pki.ts";
+import type { EdgePort } from "./edgeports.ts";
+import { DNS_NAME, GATEWAY_VAULT } from "./pki.ts";
 
-/** Vault for the gateway's private keys (CA and certificates). */
-export const GATEWAY_VAULT = "nox-gateway";
+export { GATEWAY_VAULT };
 
 export const GATEWAY_BIN = "/opt/nox/nox-gateway/nox-gateway";
 export const GATEWAY_ETC = "/etc/nox/gateway";

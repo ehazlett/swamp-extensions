@@ -7,7 +7,7 @@
  */
 import { z } from "npm:zod@4";
 import { ChClient } from "./chapi.ts";
-import { fingerprintOfLine } from "./sshkey.ts";
+import { fingerprintOfLine } from "../../_lib/host/sshkey.ts";
 import { renderAuthorizedKeys } from "./authkeys.ts";
 import { DEFAULT_CH_VERSION, DEFAULT_FW_TAG } from "./artifacts.ts";
 import {

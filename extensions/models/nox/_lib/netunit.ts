@@ -4,8 +4,8 @@
  *
  * @module
  */
-import { Systemd } from "./systemd.ts";
-import type { Runner } from "./exec.ts";
+import { Systemd } from "../../_lib/host/systemd.ts";
+import type { Runner } from "../../_lib/host/exec.ts";
 
 /** Template unit name. */
 export const NET_TEMPLATE = "nox-net@.service";

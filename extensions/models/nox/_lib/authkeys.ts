@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { fingerprintOfLine } from "./sshkey.ts";
+import { fingerprintOfLine } from "../../_lib/host/sshkey.ts";
 
 export const BEGIN =
   "# --- nox managed keys: edits between these markers are replaced ---";

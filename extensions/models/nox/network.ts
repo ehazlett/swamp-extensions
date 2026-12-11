@@ -6,13 +6,13 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
 import {
   denoRunner,
   pathExists,
   type Runner,
   writeIfChanged,
-} from "./_lib/exec.ts";
+} from "../_lib/host/exec.ts";
 import {
   allocateIp,
   defaultGateway,
@@ -34,8 +34,8 @@ import {
   layout,
   requireHypervisorHost,
   ResourceName,
-} from "./_lib/paths.ts";
-import { Systemd } from "./_lib/systemd.ts";
+} from "../_lib/host/paths.ts";
+import { Systemd } from "../_lib/host/systemd.ts";
 import { HOST_BIN, requireHost } from "./_lib/migrate.ts";
 
 const IfName = z.string().regex(

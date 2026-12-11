@@ -9,7 +9,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
 import {
   domainCertificate,
   DOMAINS_RESOURCE,

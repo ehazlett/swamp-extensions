@@ -7,17 +7,35 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { agentRequest } from "./noxagent.ts";
+import {
+  gatewayStatus,
+  type LbGatewayStatus,
+  LbGatewayStatusSchema,
+} from "./guestgateway.ts";
+import {
+  type EdgePort,
+  EdgePortSchema,
+  LbName,
+  type ListenerSpec,
+  ListenerSpecSchema,
+  Name,
+  PUBLIC_PORTS,
+  publishedPorts,
+} from "./edgeports.ts";
 
-/** LB names become VM names (lb-<name>) and edge route names. */
-export const LbName = z.string().regex(
-  /^[a-z][a-z0-9-]{0,29}$/,
-  "1-30 lowercase letters, digits and dashes, starting with a letter",
-);
-const Name = z.string().regex(
-  /^[a-z0-9][a-z0-9-]{0,62}$/,
-  "lowercase letters, digits and dashes",
-);
+export {
+  type EdgePort,
+  EdgePortSchema,
+  gatewayStatus,
+  type LbGatewayStatus,
+  LbGatewayStatusSchema,
+  LbName,
+  type ListenerSpec,
+  ListenerSpecSchema,
+  PUBLIC_PORTS,
+  publishedPorts,
+};
+
 const Selector = z.string().regex(
   /^(tag:)?[a-z0-9][a-z0-9-]{0,30}$|^vm:[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/,
   "a tag (web), tag:web or vm:<name>",
@@ -53,32 +71,6 @@ export const PoolSpecSchema = z.object({
   }),
 });
 export type PoolSpec = z.infer<typeof PoolSpecSchema>;
-
-/** The edges' published port pool (TCP and UDP). */
-export const PUBLIC_PORTS = { min: 28000, max: 32678 };
-
-export const ListenerSpecSchema = z.object({
-  name: Name,
-  protocol: z.enum(["tcp", "udp"]),
-  port: z.number().int().min(1).max(65535).describe(
-    "The port on the LB (VMs on the network reach it at lb-<name>:<port>)",
-  ),
-  pool: Name,
-  publish: z.boolean().default(false).describe(
-    "Also reachable through the edges, on publicPort",
-  ),
-  publicPort: z.number().int().min(PUBLIC_PORTS.min).max(PUBLIC_PORTS.max)
-    .nullish().describe(
-      "The edges' port for it (nox-ui picks one and keeps it)",
-    ),
-  proxyProtocol: z.boolean().default(false).describe(
-    "Send backends a PROXY v2 header with the client's address (they must parse it)",
-  ),
-  idleSeconds: z.number().int().min(1).max(86400).nullish().describe(
-    "udp: a flow ends after this long without a datagram (default 30)",
-  ),
-});
-export type ListenerSpec = z.infer<typeof ListenerSpecSchema>;
 
 export const RouteSpecSchema = z.object({
   name: Name,
@@ -292,93 +284,6 @@ export function compile(spec: LbSpec, leases: LeaseLike[]): Compiled {
       : {}),
   };
   return { config: JSON.stringify(cfg, null, 2) + "\n", pools };
-}
-
-/**
- * The edges' published ports for an LB at `address`: one per published
- * listener, named <protocol>-<publicPort> (stable when the LB is renamed),
- * relayed to the listener with PROXY v2.
- */
-export function publishedPorts(
-  spec: Pick<LbSpec, "name" | "listeners">,
-  address: string,
-): EdgePort[] {
-  return spec.listeners.filter((l) => l.publish && l.publicPort != null).map((
-    l,
-  ) => ({
-    name: `${l.protocol}-${l.publicPort}`,
-    lb: spec.name,
-    listener: l.name,
-    protocol: l.protocol,
-    port: l.publicPort!,
-    upstream: `${address}:${l.port}`,
-    ...(l.protocol === "udp" && l.idleSeconds
-      ? { idleSeconds: l.idleSeconds }
-      : {}),
-  })).sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
-}
-
-export const EdgePortSchema = z.object({
-  name: z.string().regex(/^(tcp|udp)-\d{5}$/),
-  lb: LbName,
-  listener: Name,
-  protocol: z.enum(["tcp", "udp"]),
-  port: z.number().int().min(PUBLIC_PORTS.min).max(PUBLIC_PORTS.max),
-  upstream: z.string().regex(/^[0-9.]+:\d{1,5}$/),
-  idleSeconds: z.number().int().min(1).max(86400).nullish(),
-});
-export type EdgePort = z.infer<typeof EdgePortSchema>;
-
-/** What `nox-gateway status` says in an LB VM (the parts recorded). */
-export const LbGatewayStatusSchema = z.object({
-  version: z.string(),
-  role: z.string(),
-  config: z.string(),
-  loadedAt: z.string(),
-  reloadError: z.string().optional(),
-  pools: z.array(z.object({
-    name: z.string(),
-    total: z.number(),
-    backends: z.array(z.object({
-      address: z.string(),
-      healthy: z.boolean(),
-      active: z.number(),
-      total: z.number(),
-      lastError: z.string().optional(),
-      lastErrorAt: z.string().optional(),
-      checkedAt: z.string().optional(),
-    })),
-  })),
-  listeners: z.array(z.object({
-    name: z.string(),
-    protocol: z.string(),
-    listen: z.string(),
-    pool: z.string(),
-    active: z.number(),
-    total: z.number(),
-    bytesIn: z.number(),
-    bytesOut: z.number(),
-    error: z.string().optional(),
-  })).optional(),
-}).passthrough();
-export type LbGatewayStatus = z.infer<typeof LbGatewayStatusSchema>;
-
-/** The LB VM's nox-gateway status over its nox-agent (null: no answer, or one this can't read). */
-export async function gatewayStatus(
-  socket: string,
-): Promise<LbGatewayStatus | null> {
-  const r = await agentRequest(
-    socket,
-    { op: "gateway", kind: "status" },
-    10_000,
-  ).catch(() => null);
-  if (!r?.ok || !r.output) return null;
-  try {
-    const s = LbGatewayStatusSchema.safeParse(JSON.parse(r.output));
-    return s.success ? s.data : null;
-  } catch {
-    return null;
-  }
 }
 
 // ---- Metrics history: nox-gateway's `metrics` command (GET /metrics on the status port)

@@ -7,10 +7,9 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
-import { ResourceName } from "./_lib/paths.ts";
-import { certInfo, createCA } from "./_lib/pki.ts";
-import { GATEWAY_VAULT } from "./_lib/gateway.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
+import { ResourceName } from "../_lib/host/paths.ts";
+import { certInfo, createCA, GATEWAY_VAULT } from "./_lib/pki.ts";
 
 type Ctx = {
   definition: { name: string };

@@ -22,10 +22,10 @@ import {
   TRIM_SETUP,
 } from "./cloudinit.ts";
 import { ChClient, type ChTransport, parseHttpResponse } from "./chapi.ts";
-import { parseShow } from "./systemd.ts";
+import { parseShow } from "../../_lib/host/systemd.ts";
 import { renderDropIn, unitName } from "./supervisor/systemd.ts";
 import { createBlank, grow, usage } from "./disk.ts";
-import { shQuote } from "./exec.ts";
+import { shQuote } from "../../_lib/host/exec.ts";
 
 const enc = new TextEncoder();
 
@@ -202,7 +202,9 @@ Deno.test("disk: blank files are sparse, grow refuses to shrink", async () => {
 });
 
 Deno.test("console keys are ed25519 in OpenSSH format and ssh-keygen accepts them", async () => {
-  const { generateSshKeypair, fingerprintOfLine } = await import("./sshkey.ts");
+  const { generateSshKeypair, fingerprintOfLine } = await import(
+    "../../_lib/host/sshkey.ts"
+  );
   const k = await generateSshKeypair("nox-console@vm1");
   assertEquals(k.publicKey.split(" ")[0], "ssh-ed25519");
   assertEquals(k.publicKey.split(" ")[2], "nox-console@vm1");
@@ -414,7 +416,7 @@ Deno.test("migrate: progress lines read the way the UI parses them", async () =>
 });
 
 Deno.test("worthWriting: on change (volatile fields aside), or after the heartbeat", async () => {
-  const { worthWriting } = await import("./worthwriting.ts");
+  const { worthWriting } = await import("../../_lib/host/worthwriting.ts");
   const now = Date.parse("2026-11-08T18:00:00Z");
   const prev = {
     state: "running",

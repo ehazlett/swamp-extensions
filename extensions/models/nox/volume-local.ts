@@ -7,8 +7,8 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "./_lib/adopt.ts";
-import { denoRunner, pathExists, type Runner } from "./_lib/exec.ts";
+import { adoptMethod } from "../_lib/host/adopt.ts";
+import { denoRunner, pathExists, type Runner } from "../_lib/host/exec.ts";
 import {
   cloneSparse,
   createBlank,
@@ -24,7 +24,7 @@ import {
   layout,
   requireHypervisorHost,
   ResourceName,
-} from "./_lib/paths.ts";
+} from "../_lib/host/paths.ts";
 
 const GlobalArgsSchema = z.object({
   sizeGb: z.number().int().min(1).nullish().describe(

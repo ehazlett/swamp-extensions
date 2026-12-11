@@ -5,12 +5,24 @@
  *
  * @module
  */
-import { pathExists, type Runner, writeFileAtomic } from "./exec.ts";
-import { hostArch } from "./artifacts.ts";
-import { HOST_BIN, MIGRATE_BIN } from "./migrate.ts";
+import {
+  pathExists,
+  type Runner,
+  writeFileAtomic,
+} from "../../_lib/host/exec.ts";
+import {
+  AGENT_ETC,
+  agentSource,
+  fetchGateway,
+  GATEWAY_BINARY,
+  HOST_BIN,
+  hostArch,
+} from "../../_lib/host/components.ts";
+import { MIGRATE_BIN } from "./migrate.ts";
+
+export { AGENT_ETC, agentSource, fetchGateway, GATEWAY_BINARY };
 
 export const AGENT_BIN = "/usr/local/bin/nox-console-agent";
-export const AGENT_ETC = "/etc/nox-console-agent";
 export const AGENT_STATE = "/var/lib/nox-console-agent";
 export const AGENT_UNIT = "nox-console-agent.service";
 /** The host's copy of nox-agent (the in-guest agent) for this host's architecture; new VMs get it at first boot. */
@@ -209,61 +221,4 @@ export async function agentActive(runner: Runner): Promise<boolean> {
     allowFailure: true,
   });
   return r.stdout.trim() === "active";
-}
-
-/** Where nox-gateway's binary goes (with the host's other nox components). */
-export const GATEWAY_BINARY = "/opt/nox/nox-gateway/nox-gateway";
-
-/**
- * Download nox-gateway from a nox UI (the one the console agent uses) and put
- * it in place. Returns a line for the log; never throws for a UI that doesn't
- * serve it.
- */
-export async function fetchGateway(
-  runner: Runner,
-  url: string,
-  caFile: string | null,
-): Promise<string> {
-  await Deno.mkdir(GATEWAY_BINARY.replace(/\/[^/]+$/, ""), {
-    recursive: true,
-    mode: 0o755,
-  });
-  const tmp = `${GATEWAY_BINARY}.download`;
-  const r = await runner.run("curl", [
-    "-fsSL",
-    "--retry",
-    "3",
-    ...(caFile ? ["--cacert", caFile] : []),
-    "-o",
-    tmp,
-    `${url}/api/v1/agent/download/gateway/${hostArch()}`,
-  ], { allowFailure: true });
-  if (r.code !== 0) {
-    await Deno.remove(tmp).catch(() => {});
-    return `nox-gateway not available from ${url} (${
-      r.stderr.trim().slice(0, 120)
-    })`;
-  }
-  await Deno.chmod(tmp, 0o755);
-  await Deno.rename(tmp, GATEWAY_BINARY);
-  return `${GATEWAY_BINARY} (${hostArch()})`;
-}
-
-/** The nox UI URL and CA file the console agent was installed with, if it's here. */
-export async function agentSource(): Promise<
-  { url: string; caFile: string | null } | null
-> {
-  try {
-    const c = JSON.parse(await Deno.readTextFile(`${AGENT_ETC}/config.json`));
-    if (typeof c.url !== "string") return null;
-    let caFile: string | null = `${AGENT_ETC}/ca.crt`;
-    try {
-      await Deno.stat(caFile);
-    } catch {
-      caFile = null;
-    }
-    return { url: c.url, caFile };
-  } catch {
-    return null;
-  }
 }

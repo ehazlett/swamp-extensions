@@ -1,7 +1,7 @@
 import { assertEquals } from "jsr:@std/assert@1.0.19";
 import { cpuInfo } from "./host.ts";
-import { nestedKvm } from "./_lib/paths.ts";
-import type { Runner } from "./_lib/exec.ts";
+import { nestedKvm } from "../_lib/host/paths.ts";
+import type { Runner } from "../_lib/host/exec.ts";
 
 Deno.test("cpuInfo: the first CPU's model and flags (x86) or Features (arm64)", () => {
   const x86 =
