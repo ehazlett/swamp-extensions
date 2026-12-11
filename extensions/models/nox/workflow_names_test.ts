@@ -1,20 +1,28 @@
 /**
  * Every workflow of nox and network/overlay carries its package's name (the
  * collective `swamp extension push` requires), and every nested workflow call
- * names a workflow one of the two packages defines.
+ * names a workflow one of the two packages defines. The e2e suites ship in nox
+ * until the split, under their final names: the vm family's own under
+ * `@ehazlett/vm/e2e-`, the ones across packages under `@ehazlett/e2e/`.
  */
 
-const DIRS: Record<string, string> = {
-  "@ehazlett/nox/": "./workflows/",
-  "@ehazlett/network/overlay/": "../network/overlay/workflows/",
-};
+const DIRS: [string[], string][] = [
+  [["@ehazlett/nox/"], "./workflows/"],
+  [["@ehazlett/vm/e2e-", "@ehazlett/e2e/"], "./workflows/e2e/"],
+  [["@ehazlett/network/overlay/"], "../network/overlay/workflows/"],
+];
 
-type Workflow = { file: string; prefix: string; name: string; calls: string[] };
+type Workflow = {
+  file: string;
+  prefix: string | string[];
+  name: string;
+  calls: string[];
+};
 
 /** Reads a workflow's name and nested calls, as written (quotes kept). */
 export function parseWorkflow(
   file: string,
-  prefix: string,
+  prefix: string | string[],
   text: string,
 ): Workflow {
   const name = text.match(/^name:[ \t]*(.*)$/m)?.[1].trim() ?? "";
@@ -32,8 +40,12 @@ export function problems(workflows: Workflow[]): string[] {
   for (const w of workflows) {
     const n = quoted(w.name);
     if (n === null) out.push(`${w.file}: name ${w.name} is not double-quoted`);
-    else if (!n.startsWith(w.prefix)) {
-      out.push(`${w.file}: name ${n} does not start with ${w.prefix}`);
+    else if (![w.prefix].flat().some((p) => n.startsWith(p))) {
+      out.push(
+        `${w.file}: name ${n} does not start with ${
+          [w.prefix].flat().join(" or ")
+        }`,
+      );
     } else if (defined.has(n)) {
       out.push(`${w.file}: name ${n} is defined twice`);
     } else defined.add(n);
@@ -53,7 +65,7 @@ export function problems(workflows: Workflow[]): string[] {
 
 async function load(): Promise<Workflow[]> {
   const out: Workflow[] = [];
-  for (const [prefix, rel] of Object.entries(DIRS)) {
+  for (const [prefix, rel] of DIRS) {
     const dir = new URL(rel, import.meta.url);
     for await (const e of Deno.readDir(dir)) {
       if (!e.isFile || !e.name.endsWith(".yaml")) continue;
@@ -71,12 +83,11 @@ async function load(): Promise<Workflow[]> {
 
 Deno.test("workflow names: every workflow carries its package, every nested call resolves", async () => {
   const all = await load();
-  if (all.filter((w) => w.prefix === "@ehazlett/nox/").length === 0) {
-    throw new Error("no nox workflows read");
+  for (const [prefix, rel] of DIRS) {
+    if (all.filter((w) => w.prefix === prefix).length === 0) {
+      throw new Error(`no workflows read from ${rel}`);
+    }
   }
-  if (
-    all.filter((w) => w.prefix === "@ehazlett/network/overlay/").length === 0
-  ) throw new Error("no overlay workflows read");
   const p = problems(all);
   if (p.length) throw new Error(p.join("\n"));
 });

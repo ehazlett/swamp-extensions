@@ -1,0 +1,81 @@
+id: f2419aa7-d3b9-4bfc-8d78-8854eafa11c2
+name: "@ehazlett/e2e/sweep"
+description: >-
+  Delete every e2e resource (named e2e-...) whose data hasn't changed for
+  olderThanHours: what a cancelled or crashed suite run left, since a
+  cancelled run doesn't reach its teardown job. Runs e2e/teardown with prefix
+  e2e-, then refreshes each test host's facts and fails if a host still has an
+  e2e VM unit or directory with no VM data (an orphan nox can't delete by
+  name; the message says where). Test hosts are the connected workers
+  labelled e2e=vm unless hosts is given; local: true adds this machine.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    olderThanHours:
+      type: integer
+      minimum: 1
+      default: 6
+      description: Only resources whose data hasn't changed for this long, so running suites keep theirs
+    hosts:
+      type: array
+      items: { type: string, minLength: 1 }
+      default: []
+      description: Test hosts to check for orphans (empty = every connected worker labelled e2e=vm)
+    local:
+      type: boolean
+      default: false
+      description: Also check this machine (local mode); only with a local swamp
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings (url, ...), to delete Strata volumes too"
+jobs:
+  - name: teardown
+    steps:
+      - name: teardown
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: e2e-
+            olderThanHours: ${{ inputs.olderThanHours }}
+            strata: ${{ inputs.strata }}
+  - name: hosts
+    description: Refresh each test host's facts (VMs, orphaned units and dirs)
+    dependsOn:
+      - job: teardown
+        condition: { type: always }
+    steps:
+      - name: 'sync-${{ self.h == "" ? "local" : self.h }}'
+        forEach:
+          item: h
+          in: '${{ (size(inputs.hosts) > 0 ? inputs.hosts : workers.connected().filter(w, w.attributes.?labels.?e2e.orValue("") == "vm").map(w, w.attributes.name)) + (inputs.local ? [""] : []) }}'
+        target: ${{ self.h }}
+        labels:
+          e2e: '${{ self.h == "" ? "" : "vm" }}'
+        queueTimeout: 60
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + self.h }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ self.h }}
+  - name: orphans
+    dependsOn:
+      - job: hosts
+        condition: { type: always }
+    steps:
+      - name: none
+        task:
+          type: assert
+          expr: >-
+            data.query('modelType == "@ehazlett/vm/host" && name == "host"').all(h, !h.attributes.?orphans.orValue([]).exists(o, o.name.startsWith("e2e-")))
+          message: >-
+            e2e VMs with no VM data are left on test hosts:
+            ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"').filter(h, h.attributes.?orphans.orValue([]).exists(o, o.name.startsWith("e2e-"))).map(h, h.modelName.substring(5) + ": " + h.attributes.orphans.filter(o, o.name.startsWith("e2e-")).map(o, o.kind + " " + o.name).join(", ")).join("; ") }}.
+            Remove each on its host by hand (systemctl disable --now nox-vm@<name>, then its directory under the VM dir)
+version: 1

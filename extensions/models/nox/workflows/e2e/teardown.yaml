@@ -1,0 +1,129 @@
+id: 0f51b505-0f29-4b84-8692-a84502726050
+name: "@ehazlett/vm/e2e-teardown"
+description: >-
+  Delete the e2e resources of the vm family whose names start with prefix: VMs
+  (delete-vm, with their root disks and leases), then the local networks, then
+  the base images, then check that none is left. Every e2e resource is named
+  <prefix>-... with prefix e2e-<8 characters>, so a run's own prefix removes
+  only that run's resources; prefix e2e- with olderThanHours is the sweep.
+  Resources are found from their data, so a run that never got far leaves
+  nothing to do.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  required: [prefix]
+  properties:
+    prefix:
+      type: string
+      pattern: "^e2e-([a-z0-9]{8})?$"
+      description: A run's prefix (e2e-<8 characters>), or e2e- for every run's
+    olderThanHours:
+      type: integer
+      minimum: 0
+      default: 0
+      description: Only resources whose data hasn't changed for this long (0 = any age)
+jobs:
+  - name: vms
+    description: Delete each VM with delete-vm on its own host (on the run's overlay network when its NIC is on an overlay bridge)
+    steps:
+      - name: delete-${{ self.v.modelName }}
+        forEach:
+          item: v
+          in: >-
+            ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: ${{ self.v.modelName }}
+            host: ${{ self.v.attributes.worker }}
+            network: ${{ self.v.modelName.substring(0, 12) }}
+            overlay: '${{ size(self.v.attributes.nics) > 0 && (self.v.attributes.nics[0].bridge.startsWith("ov-") || self.v.attributes.nics[0].bridge.startsWith("rz-")) ? self.v.modelName.substring(0, 12) : "" }}'
+  - name: disks
+    description: >-
+      Delete each root disk whose VM record is gone (a create that failed after the disk was cloned). A
+      disk has no host in its data, so it is deleted on the run's host (from its image and network
+      names); a run on more than one host leaves it to the verify job
+    dependsOn:
+      - job: vms
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.d.modelName }}
+        forEach:
+          item: d
+          in: >-
+            ${{ cel.bind(vms, data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && lifecycle != "deleted"').map(v, v.modelName), data.query('modelType == "@ehazlett/vm/disk" && name == "volume" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-.*-root$") && !(r.modelName.substring(0, r.modelName.size() - 5) in vms) && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) }}
+        guard: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") == "?" }}'
+        target: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") }}'
+        labels:
+          e2e: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") == "" ? "" : "vm" }}'
+        queueTimeout: 120
+        allowFailure: true
+        writes: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/disk"
+          behaviorName: ${{ self.d.modelName }}
+          methodName: delete
+  - name: networks
+    description: Delete each local network (bridge, NAT, unit) on its host, with any leases left
+    dependsOn:
+      - job: disks
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.n.modelName }}
+        forEach:
+          item: n
+          in: >-
+            ${{ data.query('modelType == "@ehazlett/vm/network" && name == "network" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        # <prefix>-<host>: the host is the rest of the name (empty in local mode)
+        target: ${{ self.n.modelName.substring(13) }}
+        labels:
+          e2e: '${{ self.n.modelName.substring(13) == "" ? "" : "vm" }}'
+        queueTimeout: 120
+        allowFailure: true
+        writes: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/network"
+          behaviorName: ${{ self.n.modelName }}
+          methodName: delete
+          inputs:
+            force: true
+  - name: images
+    description: Delete each base image (<prefix>-img-<host>) from its host
+    dependsOn:
+      - job: disks
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.i.modelName }}
+        forEach:
+          item: i
+          in: >-
+            ${{ data.query('modelType == "@ehazlett/vm/image" && name == "image" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-img-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/image-delete"
+          inputs:
+            image: ${{ self.i.modelName.substring(0, 16) }}
+            hosts: ${{ [self.i.modelName.substring(17)] }}
+  - name: verify
+    description: Nothing of the vm family is left under the prefix (a root disk left here lost its VM's record; delete it on its host by hand)
+    dependsOn:
+      - job: networks
+        condition: { type: always }
+      - job: images
+        condition: { type: always }
+    steps:
+      - name: none-left
+        task:
+          type: assert
+          expr: >-
+            size(data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm") || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0
+          message: >-
+            e2e resources are left under ${{ inputs.prefix }}:
+            ${{ data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm") || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, r.modelType + " " + r.modelName).join(", ") }}
+version: 1

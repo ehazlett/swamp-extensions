@@ -1,0 +1,199 @@
+id: f0820a57-9e12-4781-8a62-396c6689ad0c
+name: "@ehazlett/e2e/volume-strata"
+description: >-
+  e2e: a Strata durable volume on a VM on one test host: create, attach (hot
+  plug into the running VM), detach, delete, through nox's volume workflows.
+  Skipped, saying why, when no Strata is given (strata.url and the host's
+  instance). Every resource is named <prefix>-..., and the teardown job
+  removes that prefix's resources whether the suite passed or not. Needs the
+  nox-providers vault's strata-token.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings (url, caCert, prefix, source, class, extentKib); without url the suite is skipped"
+    instance:
+      type: string
+      default: ""
+      description: The test host's Strata instance (ins_…)
+    subnet:
+      type: string
+      default: 10.232.0.0/24
+      description: The suite's NAT network; must not overlap the host's other networks
+    imageUrls:
+      type: object
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources in place for debugging (delete them later with e2e/teardown and the prefix)
+jobs:
+  - name: strata
+    steps:
+      - name: needs-strata
+        description: Skip the suite (the run still passes) when no Strata is given
+        allowFailure: true
+        task:
+          type: assert
+          expr: has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != ""
+          message: "skipped: no Strata reachable (pass strata.url and the test host's instance)"
+  - name: preflight
+    dependsOn:
+      - job: strata
+        condition: { type: succeeded }
+    steps:
+      - name: preflight
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+  - name: setup
+    description: A VM for the volume, and the volume
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: vm
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            bridge: '${{ "e2" + (inputs.prefix == "" ? run.id.substring(0, 8) : inputs.prefix.substring(4)) }}'
+            subnet: ${{ inputs.subnet }}
+      - name: volume
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/volume-create"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
+            provider: strata
+            strata: ${{ inputs.strata }}
+            sizeGb: 1
+  - name: attach
+    dependsOn:
+      - job: setup
+        condition: { type: succeeded }
+    steps:
+      - name: attach
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/volume-attach"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
+            provider: strata
+            vm: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            strata: ${{ inputs.strata }}
+            instance: ${{ inputs.instance }}
+      - name: attached
+        dependsOn:
+          - step: attach
+            condition: { type: succeeded }
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: assert
+          expr: >-
+            data.latest("vol-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol", "volume").attributes.vm == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.volumes.exists(v, v.name == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol")
+          message: after volume-attach the volume should record the VM, and the VM the volume
+  - name: detach
+    dependsOn:
+      - job: attach
+        condition: { type: succeeded }
+    steps:
+      - name: detach
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/volume-detach"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
+            provider: strata
+            vm: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            strata: ${{ inputs.strata }}
+      - name: detached
+        dependsOn:
+          - step: detach
+            condition: { type: succeeded }
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: assert
+          expr: >-
+            data.latest("vol-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol", "volume").attributes.vm == null &&
+            !data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.volumes.exists(v, v.name == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol")
+          message: after volume-detach neither the volume nor the VM should record the other
+  - name: delete
+    dependsOn:
+      - job: detach
+        condition: { type: succeeded }
+    steps:
+      - name: delete
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/volume-delete"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
+            provider: strata
+            strata: ${{ inputs.strata }}
+      - name: deleted
+        dependsOn:
+          - step: delete
+            condition: { type: succeeded }
+        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: assert
+          expr: 'data.latest("vol-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol", "volume") == null'
+          message: volume-delete left the volume's record
+  - name: teardown
+    description: Remove the run's resources, passed or not (skipped with keep)
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true || !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            strata: ${{ inputs.strata }}
+version: 1

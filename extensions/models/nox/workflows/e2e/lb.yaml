@@ -1,0 +1,228 @@
+id: e5ac9ca6-d22e-4043-a3e5-d106ad16c709
+name: "@ehazlett/e2e/lb"
+description: >-
+  e2e: a load balancer in front of two VMs on one test host: an overlay
+  network the host joins, two backend VMs tagged with the run's prefix, an LB
+  (lb-create, its Alpine VM and nox-gateway) with a TCP listener to the
+  backends' SSH port, its status (both backends healthy), then lb-delete.
+  Every resource is named <prefix>-..., and the teardown job removes that
+  prefix's resources (and the LB's Alpine image on the host) whether the
+  suite passed or not.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    subnet:
+      type: string
+      default: 10.234.0.0/24
+      description: The suite's overlay network; must not overlap the host's other networks
+    port:
+      type: integer
+      default: 51834
+      description: The overlay network's WireGuard UDP port; must be free on the host
+    imageUrls:
+      type: object
+      description: The backends' image per architecture
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    lbImageUrls:
+      type: object
+      description: The LB VM's Alpine image per architecture (nox-ui's catalog)
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-x86_64-uefi-cloudinit-r0.qcow2
+        aarch64: https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-aarch64-uefi-cloudinit-r0.qcow2
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources in place for debugging (delete them later with e2e/teardown and the prefix)
+jobs:
+  - name: preflight
+    steps:
+      - name: preflight
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+  - name: network
+    description: An overlay network of the run's own, joined by the host
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-create"
+          inputs:
+            name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            domain: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal" }}'
+            subnet: ${{ inputs.subnet }}
+            port: ${{ inputs.port }}
+      - name: join
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-join"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            host: ${{ inputs.host }}
+  - name: backends
+    description: Two VMs on the network, tagged with the prefix (the pool selects the tag)
+    dependsOn:
+      - job: network
+        condition: { type: succeeded }
+    steps:
+      - name: web1
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web1" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            tags: '${{ [inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix] }}'
+      - name: web2
+        dependsOn:
+          - step: web1
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web2" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            tags: '${{ [inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix] }}'
+  - name: lb
+    dependsOn:
+      - job: backends
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        description: The LB, with a TCP listener (port 2222) to the backends' SSH; the network lets the LB reach them
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/lb-create"
+          inputs:
+            name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            host: ${{ inputs.host }}
+            imageUrls: ${{ inputs.lbImageUrls }}
+            pools: '${{ [{"name": "ssh", "select": inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix, "port": 22}] }}'
+            routes: []
+            listeners: '${{ [{"name": "ssh", "protocol": "tcp", "port": 2222, "pool": "ssh", "publish": false}] }}'
+            networkRules: '${{ [{"network": inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix, "rules": [{"from": "lb", "to": inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix, "ports": "tcp 22"}]}] }}'
+      - name: status
+        description: Read the LB's status on its host (the backends' health checks have run while the LB booted)
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/lb/balancer"
+          behaviorName: '${{ "loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+          methodName: status
+          inputs:
+            vsockSocket: '${{ data.latest("lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "vm").attributes.vsockSocket }}'
+            worker: '${{ data.latest("lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "vm").attributes.worker }}'
+      - name: healthy
+        dependsOn:
+          - step: status
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.serving == true &&
+            size(data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.pools[0].backends) == 2 &&
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.pools[0].backends.all(b, b.healthy == true) &&
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.listeners.all(l, l.error == null)
+          message: >-
+            the LB should serve its config with both backends healthy and its listener up:
+            ${{ data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").?attributes.?pools.orValue([]).map(p, p.backends.map(b, b.vm + "=" + string(b.healthy) + (b.lastError == null ? "" : " (" + b.lastError + ")")).join(", ")).join("; ") }}
+  - name: delete
+    dependsOn:
+      - job: lb
+        condition: { type: succeeded }
+    steps:
+      - name: delete
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/lb-delete"
+          inputs:
+            name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: deleted
+        dependsOn:
+          - step: delete
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "spec") == null &&
+            data.latest("lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "vm") == null
+          message: lb-delete left the LB's spec or its VM
+  - name: teardown
+    description: Remove the run's resources, passed or not (skipped with keep)
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: lb-image
+        description: lb-create's Alpine image (alpine-3-23, shared by name, not prefixed); a test host keeps no other LBs
+        dependsOn:
+          - step: teardown
+            condition: { type: always }
+        guard: ${{ inputs.keep == true || data.latest("alpine-3-23-" + inputs.host, "image") == null }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/image-delete"
+          inputs:
+            image: alpine-3-23
+            hosts: ${{ [inputs.host] }}
+version: 1

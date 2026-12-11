@@ -84,6 +84,15 @@ workflows:
   - workflows/volume-resize.yaml
   - workflows/volume-snapshot.yaml
   - workflows/volume-sync.yaml
+  - workflows/e2e/preflight.yaml
+  - workflows/e2e/teardown.yaml
+  - workflows/e2e/vm-lifecycle.yaml
+  - workflows/e2e/e2e-teardown.yaml
+  - workflows/e2e/volume-strata.yaml
+  - workflows/e2e/gateway.yaml
+  - workflows/e2e/two-host.yaml
+  - workflows/e2e/lb.yaml
+  - workflows/e2e/sweep.yaml
 dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
