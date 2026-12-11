@@ -17,6 +17,7 @@ import {
   deriveState,
   incomingSpec,
   linkMaster,
+  nestedRefusal,
   overlayId,
   renamedSpec,
   resizedSpec,
@@ -320,6 +321,35 @@ Deno.test("vm: resize keeps disks, NICs and cloud-init from the saved spec", () 
     false,
   );
   assertThrows(() => resizedSpec({ ...spec, vcpus: 0 }, {}));
+});
+
+Deno.test("vm: nested survives spec.json, so resize and reapply keep it", () => {
+  const spec = {
+    worker: "hv-1",
+    disks: [{ path: "/var/lib/nox/volumes/a-root.raw" }],
+    nics: [],
+    nested: true,
+  };
+  // What applyConfig writes to spec.json, read back as resize/reapply read it.
+  const saved = JSON.parse(JSON.stringify(resizedSpec(spec, {})));
+  assertEquals(saved.nested, true);
+  assertEquals(resizedSpec(saved, { vcpus: 8, memoryMb: 8192 }).nested, true);
+  assertEquals(resizedSpec(saved, { nested: null }).nested, true);
+  // Without the field (VMs saved before it existed), it is off.
+  const { nested: _, ...old } = spec;
+  assertEquals(resizedSpec(old, {}).nested, false);
+});
+
+Deno.test("vm: nested is refused on aarch64 and on a host whose KVM has nested off", () => {
+  assertEquals(nestedRefusal("x86_64", true), null);
+  const off = nestedRefusal("x86_64", false);
+  assert(off?.includes("nested=N"), off ?? "");
+  assert(off?.includes("capabilities.nested"), off ?? "");
+  // aarch64 is refused whatever its KVM reports.
+  for (const hostNested of [true, false]) {
+    const arm = nestedRefusal("aarch64", hostNested);
+    assert(arm?.includes("x86_64 only"), arm ?? "");
+  }
 });
 
 Deno.test("vm: a rename moves the root disk, names the leases and the hostname; a custom hostname and other disks stay", () => {
@@ -1828,12 +1858,19 @@ async function fakeVm(o: { running: boolean; overlay?: string }) {
   const links = new Set<string>();
   const taps = new Map<string, string>();
   const calls: string[][] = [];
+  // kvm_intel's nested parameter, as the host's KVM reports it.
+  const kvmNested = { value: "N" };
   const runner: Runner = {
     run: (cmd, args) => {
       calls.push([cmd, ...args]);
       const ok = (stdout = "") =>
         Promise.resolve({ code: 0, stdout, stderr: "" });
       const no = () => Promise.resolve({ code: 1, stdout: "", stderr: "" });
+      if (cmd === "cat" && args[0]?.startsWith("/sys/module/kvm_")) {
+        return args[0] === "/sys/module/kvm_intel/parameters/nested"
+          ? ok(kvmNested.value + "\n")
+          : no();
+      }
       if (cmd === "genisoimage") {
         return Deno.writeTextFile(args[args.indexOf("-output") + 1], "iso")
           .then(() => ok());
@@ -1941,9 +1978,11 @@ async function fakeVm(o: { running: boolean; overlay?: string }) {
   const spec = async () =>
     JSON.parse(await read("spec.json")) as {
       nics: { bridge: string; prefix?: number }[];
+      nested?: boolean;
     };
   return {
     dir,
+    kvmNested,
     vmDir,
     links,
     bridges,
@@ -1955,6 +1994,12 @@ async function fakeVm(o: { running: boolean; overlay?: string }) {
     vm,
     spec,
     run: (method: string, args: unknown) => m[method].execute(args, ctx),
+    /** Runs a method with these definition arguments changed. */
+    runWith: (method: string, g: Partial<typeof globalArgs>) =>
+      m[method].execute({}, {
+        ...ctx,
+        globalArgs: { ...ctx.globalArgs, ...g },
+      }),
     [Symbol.asyncDispose]: () => Deno.remove(dir, { recursive: true }),
   };
 }
@@ -2130,5 +2175,72 @@ Deno.test({
       await v.run("setBridge", { from: "rz-apps", to: "ov-apps" });
       assertEquals((await v.vm()).restartRequired, true);
     }
+  },
+});
+
+// nestedRefusal answers for x86_64 hosts; the methods use the host's own arch.
+const x86Kvm = kvm && Deno.build.arch === "x86_64";
+
+Deno.test({
+  name:
+    "vm resize: nested on is refused on a host whose KVM has nested off, and nothing changes",
+  ignore: !x86Kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    const hash = await v.read("config.hash");
+    await assertRejects(
+      () => v.run("resize", { nested: "on" }),
+      Error,
+      "nested=N",
+    );
+    assertEquals((await v.spec()).nested, false);
+    assertEquals(await v.read("config.hash"), hash);
+  },
+});
+
+Deno.test({
+  name:
+    "vm resize: nested on, on a host with nested KVM, is in the VM's config and spec.json (buildPlan turns it into --cpus nested=on)",
+  ignore: !x86Kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    v.kvmNested.value = "Y";
+    await v.run("resize", { nested: "on" });
+    assertEquals((await v.spec()).nested, true);
+    assertEquals(JSON.parse(await v.read("vm-config.json")).nested, true);
+    // A later resize of something else keeps it.
+    await v.run("resize", { vcpus: 4 });
+    assertEquals((await v.spec()).nested, true);
+  },
+});
+
+Deno.test({
+  name:
+    "vm reapply: a VM already nested here only warns when the host's KVM turns nested off",
+  ignore: !x86Kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    v.kvmNested.value = "Y";
+    await v.run("resize", { nested: "on" });
+    v.kvmNested.value = "N";
+    await v.run("reapply", {});
+    assertEquals((await v.spec()).nested, true);
+  },
+});
+
+Deno.test({
+  name:
+    "vm create: nested on a host whose KVM has nested off is refused before the VM's directory is made",
+  ignore: !x86Kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    // A second VM on the same host, defined with nested on.
+    await Deno.remove(v.vmDir, { recursive: true });
+    await assertRejects(
+      () => v.runWith("create", { nested: true }),
+      Error,
+      "nested=N",
+    );
+    await assertRejects(() => Deno.stat(v.vmDir), Deno.errors.NotFound);
   },
 });

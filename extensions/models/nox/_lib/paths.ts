@@ -88,3 +88,22 @@ export async function kvmPresent(
   return (await runner.run("test", ["-c", "/dev/kvm"], { allowFailure: true }))
     .code === 0;
 }
+
+/**
+ * KVM's nested virtualization is on: the loaded kvm_intel or kvm_amd module's `nested` parameter
+ * is Y or 1. Only x86_64: cloud-hypervisor's aarch64 nested (a guest EL2) is untested with nox, so
+ * an aarch64 host never reports it. Read with cat, like /proc/cpuinfo (the worker may not let the
+ * extension read /sys).
+ */
+export async function nestedKvm(runner: Runner): Promise<boolean> {
+  if (Deno.build.arch !== "x86_64") return false;
+  for (const mod of ["kvm_intel", "kvm_amd"]) {
+    const r = await runner.run(
+      "cat",
+      [`/sys/module/${mod}/parameters/nested`],
+      { allowFailure: true },
+    );
+    if (r.code === 0 && /^(y|1)$/i.test(r.stdout.trim())) return true;
+  }
+  return false;
+}

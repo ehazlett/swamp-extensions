@@ -72,6 +72,7 @@ import {
   AbsPath,
   DEFAULT_DATA_DIR,
   layout,
+  nestedKvm,
   requireHypervisorHost,
   ResourceName,
 } from "./_lib/paths.ts";
@@ -880,6 +881,50 @@ async function hashNow(
   return instanceId ? (await planOf(name, g, dir, instanceId)).plan.hash : null;
 }
 
+/**
+ * Why a VM can't have nested virtualization on this host (null: it can). cloud-hypervisor's
+ * `--cpus nested=on` passes vmx/svm through only when the host's kvm_intel/kvm_amd has nested=Y;
+ * without it the guest boots with no /dev/kvm, so nox refuses instead. aarch64 is refused until
+ * its nested support (a guest EL2) is tested.
+ */
+export function nestedRefusal(
+  arch: "x86_64" | "aarch64",
+  hostNested: boolean,
+): string | null {
+  if (arch !== "x86_64") {
+    return "nested virtualization is x86_64 only for now (aarch64's isn't supported by nox yet)";
+  }
+  if (!hostNested) {
+    return "this host's KVM has nested virtualization off (kvm_intel/kvm_amd nested=N): turn it on (e.g. `options kvm_intel nested=1` in /etc/modprobe.d, then reload the module) and sync the host, or pick a host whose data shows capabilities.nested";
+  }
+  return null;
+}
+
+/**
+ * Refuse `nested` on a host that can't give it. A VM already configured here with nested on only
+ * gets a warning (the host's module was changed under it), so reapply and update still work.
+ */
+async function checkNested(
+  ctx: Ctx,
+  g: GlobalArgs,
+  dir: string,
+  runner: Runner,
+): Promise<void> {
+  if (!g.nested) return;
+  const why = nestedRefusal(hostArch(), await nestedKvm(runner));
+  if (!why) return;
+  const here = await readText(`${dir}/vm-config.json`);
+  let had = false;
+  try {
+    had = here ? JSON.parse(here)?.nested === true : false;
+  } catch { /* unreadable: treat as new */ }
+  if (!had) throw new Error(`VM ${vmName(ctx)}: ${why}`);
+  ctx.logger.warning("VM {name} has nested on, but {why}", {
+    name: vmName(ctx),
+    why,
+  });
+}
+
 /** `quiet`: the caller brings the running VM in line itself (setPrefix), so no "restart" warning. */
 async function applyConfig(
   ctx: Ctx,
@@ -905,6 +950,7 @@ async function applyConfig(
     }
   }
   const dir = layout(g.dataDir).vmDir(name);
+  await checkNested(ctx, g, dir, runner);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
   await Deno.remove(`${layout(g.dataDir).vms}/.moved/${name}`).catch(() => {});
   let instanceId = await readText(`${dir}/instance-id`);
@@ -1986,6 +2032,12 @@ async function migrateIn(
     volDir,
     targetNics: args.targetNics,
   });
+  if (spec.nested) {
+    const why = nestedRefusal(hostArch(), await nestedKvm(runner));
+    if (why) {
+      throw new Error(`${name} has nested virtualization on, but ${why}`);
+    }
+  }
   for (const n of spec.nics) {
     if (
       (await runner.run("ip", ["link", "show", "dev", n.bridge], {
@@ -3075,7 +3127,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.11.30.2",
+  version: "2026.12.11.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -3261,6 +3313,12 @@ export const behavior = {
         "Overlay bridges may be named ov-<id> (WireGuard ovw-<id>) as well as rz-<id>; setPrefix treats the two names as one bridge; adds setBridge (a NIC's bridge was renamed: no restart); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.11.1",
+      description:
+        "nested on a host that can't give it is refused up front by create, update, resize and migrateIn (aarch64, or KVM's nested=N; a VM already configured with nested on its host only warns); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -3365,11 +3423,6 @@ export const behavior = {
       arguments: ResizeArgs,
       execute: async (args: z.infer<typeof ResizeArgs>, ctx: Ctx) => {
         await requireHandle(ctx);
-        if (args.nested === "on" && Deno.build.arch !== "x86_64") {
-          throw new Error(
-            "nested virtualization is x86_64 only (cloud-hypervisor can't turn it on here)",
-          );
-        }
         const next = resizedSpec(await loadSpec(ctx), args);
         ctx.logger.info(
           "Modifying {name}: {vcpus} vCPU / {mem} MiB, nested virt {nested}",
