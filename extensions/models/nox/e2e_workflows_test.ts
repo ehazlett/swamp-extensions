@@ -369,3 +369,50 @@ Deno.test("e2e: skip gates (Strata, two hosts) say why and don't fail the run", 
     assert(expressions(td.guard!)[0].includes(g), `${f} teardown`);
   }
 });
+
+Deno.test("e2e teardown: a root disk whose VM record is gone is deleted on the run's only host, else left to verify", async () => {
+  const wf = (await all()).get("teardown.yaml")!;
+  const s = wf.jobs.find((j) => j.name === "disks")!.steps[0];
+  const VM = "@ehazlett/vm/cloud-hypervisor";
+  const DISK = "@ehazlett/vm/disk";
+  const IMG = "@ehazlett/vm/image";
+  const NET = "@ehazlett/vm/network";
+  const t = "2026-12-11T11:00:00.000Z";
+  const e = env();
+  const data = new DataNs([
+    rec(VM, "e2e-aaaaaaaa-b", t),
+    rec(DISK, "e2e-aaaaaaaa-b-root", t),
+    rec(DISK, "e2e-aaaaaaaa-vm-root", t),
+    rec(DISK, "e2e-cccccccc-a-root", t),
+    rec(DISK, "web01-root", t),
+    rec(IMG, "e2e-aaaaaaaa-img-t1", t),
+    rec(NET, "e2e-aaaaaaaa-t1", t),
+    rec(IMG, "e2e-cccccccc-img-t1", t),
+    rec(IMG, "e2e-cccccccc-img-t2", t),
+  ]);
+  const ctx = (d: string) => ({
+    data,
+    inputs: { prefix: "e2e-", olderThanHours: 0 },
+    run: { startedAt: START },
+    self: { d: { modelName: d } },
+  });
+  const picked = (e.evaluate(
+    expressions(s.forEach!.in)[0],
+    ctx(""),
+  ) as { modelName: string }[]).map((r) => r.modelName);
+  // e2e-aaaaaaaa-b still has its VM: delete-vm deletes its disk.
+  assertEquals(picked, ["e2e-aaaaaaaa-vm-root", "e2e-cccccccc-a-root"]);
+  const target = (d: string) => e.evaluate(expressions(s.target!)[0], ctx(d));
+  const skip = (d: string) => e.evaluate(expressions(s.guard!)[0], ctx(d));
+  assertEquals(target("e2e-aaaaaaaa-vm-root"), "t1");
+  assertEquals(skip("e2e-aaaaaaaa-vm-root"), false);
+  assertEquals(skip("e2e-cccccccc-a-root"), true, "two hosts: which one?");
+  const local = new DataNs([rec(NET, "e2e-dddddddd-", t)]);
+  assertEquals(
+    e.evaluate(expressions(s.target!)[0], {
+      ...ctx("e2e-dddddddd-vm-root"),
+      data: local,
+    }),
+    "",
+  );
+});

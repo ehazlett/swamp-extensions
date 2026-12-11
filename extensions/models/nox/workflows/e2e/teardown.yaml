@@ -41,10 +41,36 @@ jobs:
             host: ${{ self.v.attributes.worker }}
             network: ${{ self.v.modelName.substring(0, 12) }}
             overlay: '${{ size(self.v.attributes.nics) > 0 && (self.v.attributes.nics[0].bridge.startsWith("ov-") || self.v.attributes.nics[0].bridge.startsWith("rz-")) ? self.v.modelName.substring(0, 12) : "" }}'
+  - name: disks
+    description: >-
+      Delete each root disk whose VM record is gone (a create that failed after the disk was cloned). A
+      disk has no host in its data, so it is deleted on the run's host (from its image and network
+      names); a run on more than one host leaves it to the verify job
+    dependsOn:
+      - job: vms
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.d.modelName }}
+        forEach:
+          item: d
+          in: >-
+            ${{ cel.bind(vms, data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && lifecycle != "deleted"').map(v, v.modelName), data.query('modelType == "@ehazlett/vm/disk" && name == "volume" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-.*-root$") && !(r.modelName.substring(0, r.modelName.size() - 5) in vms) && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) }}
+        guard: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") == "?" }}'
+        target: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") }}'
+        labels:
+          e2e: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") == "" ? "" : "vm" }}'
+        queueTimeout: 120
+        allowFailure: true
+        writes: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/disk"
+          behaviorName: ${{ self.d.modelName }}
+          methodName: delete
   - name: networks
     description: Delete each local network (bridge, NAT, unit) on its host, with any leases left
     dependsOn:
-      - job: vms
+      - job: disks
         condition: { type: always }
     steps:
       - name: delete-${{ self.n.modelName }}
@@ -69,7 +95,7 @@ jobs:
   - name: images
     description: Delete each base image (<prefix>-img-<host>) from its host
     dependsOn:
-      - job: vms
+      - job: disks
         condition: { type: always }
     steps:
       - name: delete-${{ self.i.modelName }}
