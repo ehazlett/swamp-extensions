@@ -3,8 +3,9 @@
  * splits into, and imports only files of its own package, of a package it
  * depends on, or of the shared host helpers (`extensions/models/_lib/host/`,
  * which every package bundles and which import only each other). The table
- * follows the target layout in swamp-extens-2. pki, volume/strata and vm have
- * their own directories; the rest still live in nox/ until they move too.
+ * follows the target layout in swamp-extens-2: every package has its own
+ * directory, and nox (the composition package) keeps only enrollment and the
+ * tests across packages.
  */
 
 import { assertEquals } from "jsr:@std/assert@1.0.19";
@@ -14,7 +15,14 @@ import { parse } from "jsr:@std/yaml@1.0.10";
 const SHARED = "_lib/host/";
 
 /** The directories the family's packages live in, each read whole. */
-const PACKAGE_DIRS = ["nox/", "pki/", "volume/strata/", "vm/"];
+const PACKAGE_DIRS = [
+  "nox/",
+  "pki/",
+  "volume/strata/",
+  "vm/",
+  "gateway/",
+  "lb/",
+];
 
 type Package = { deps: string[]; files: string[] };
 
@@ -88,23 +96,24 @@ export const PACKAGES: Record<string, Package> = {
   gateway: {
     deps: ["pki"],
     files: [
-      "nox/gateway.ts",
-      "nox/gateway-routes.ts",
-      "nox/gateway-domains.ts",
-      "nox/_lib/gateway.ts",
-      "nox/_lib/gateway_test.ts",
-      "nox/_lib/domains.ts",
-      "nox/_lib/domains_test.ts",
-      "nox/_lib/edgeports.ts",
+      "gateway/gateway.ts",
+      "gateway/gateway-routes.ts",
+      "gateway/gateway-domains.ts",
+      "gateway/_lib/gateway.ts",
+      "gateway/_lib/gateway_test.ts",
+      "gateway/_lib/domains.ts",
+      "gateway/_lib/domains_test.ts",
+      "gateway/_lib/edgeports.ts",
     ],
   },
   lb: {
     deps: ["gateway", "vm"],
     files: [
-      "nox/load-balancer.ts",
-      "nox/_lib/lb.ts",
-      "nox/_lib/lb_test.ts",
-      "nox/_lib/lb_metrics_test.ts",
+      "lb/load-balancer.ts",
+      "lb/behaviors_test.ts",
+      "lb/_lib/lb.ts",
+      "lb/_lib/lb_test.ts",
+      "lb/_lib/lb_metrics_test.ts",
     ],
   },
   nox: {
@@ -207,9 +216,9 @@ Deno.test("package boundaries: every file is in a package and imports only its o
   if (p.length) throw new Error(p.join("\n"));
 });
 
-Deno.test("package boundaries: a package in its own directory ships exactly its behaviors", async () => {
+Deno.test("package boundaries: every package ships exactly its behaviors (nox only enrollment)", async () => {
   const root = new URL("../", import.meta.url);
-  for (const dir of PACKAGE_DIRS.filter((d) => d !== "nox/")) {
+  for (const dir of PACKAGE_DIRS) {
     const name = dir.slice(0, -1);
     const want = PACKAGES[name].files
       .filter((f) => f.startsWith(dir))
@@ -222,6 +231,118 @@ Deno.test("package boundaries: a package in its own directory ships exactly its 
     assertEquals(manifest.name, `@ehazlett/${name}`);
     assertEquals([...manifest.behaviors].sort(), want, dir);
   }
+});
+
+/** The packages whose workflows are checked, the family's and overlay. */
+const MANIFEST_DIRS = [...PACKAGE_DIRS, "network/overlay/"];
+
+type Manifest = {
+  name: string;
+  behaviors: string[];
+  workflows?: string[];
+  dependencies?: string[];
+};
+
+/** The type a behavior file defines (`type: "…"`, or a constant it names). */
+export function typeOf(text: string): string | null {
+  const t = text.match(/^ {2}type: (?:"([^"]+)"|([A-Z_]+)),$/m);
+  if (!t) return null;
+  if (t[1]) return t[1];
+  return text.match(new RegExp(`const ${t[2]} = "([^"]+)"`))?.[1] ?? null;
+}
+
+/** The workflows and behavior types a workflow calls, as written. */
+export function callsOf(text: string): string[] {
+  const re = /^[ \t-]*(?:workflowIdOrName|behaviorType):[ \t]*"([^"]+)"/gm;
+  return [...new Set([...text.matchAll(re)].map((m) => m[1]))];
+}
+
+/** Every call from a package's workflows to a package it doesn't depend on. */
+export function undeclared(
+  manifests: Map<string, Manifest>,
+  owner: Map<string, string>,
+  calls: Map<string, { file: string; calls: string[] }[]>,
+): string[] {
+  const out: string[] = [];
+  for (const [pkg, m] of manifests) {
+    const allowed = new Set([pkg, ...(m.dependencies ?? [])]);
+    for (const { file, calls: cs } of calls.get(pkg) ?? []) {
+      for (const c of cs) {
+        const theirs = owner.get(c);
+        if (!theirs) {
+          if (c.startsWith("@ehazlett/")) {
+            out.push(`${file}: ${c} is defined by no package`);
+          }
+        } else if (!allowed.has(theirs)) {
+          out.push(
+            `${file} (${pkg}) calls ${c} of ${theirs}, not a dependency`,
+          );
+        }
+      }
+    }
+  }
+  return out.sort();
+}
+
+Deno.test("package boundaries: a package's workflows call only its own and its dependencies' workflows and types; its manifest lists what its code imports", async () => {
+  const root = new URL("../", import.meta.url);
+  const manifests = new Map<string, Manifest>();
+  const owner = new Map<string, string>();
+  const calls = new Map<string, { file: string; calls: string[] }[]>();
+  for (const dir of MANIFEST_DIRS) {
+    const m = parse(
+      await Deno.readTextFile(new URL(`${dir}manifest.yaml`, root)),
+    ) as Manifest;
+    manifests.set(m.name, m);
+    for (const b of m.behaviors) {
+      const t = typeOf(await Deno.readTextFile(new URL(`${dir}${b}`, root)));
+      if (!t) throw new Error(`${dir}${b}: no type found`);
+      owner.set(t, m.name);
+    }
+    const mine: { file: string; calls: string[] }[] = [];
+    for (const w of m.workflows ?? []) {
+      const text = await Deno.readTextFile(new URL(`${dir}${w}`, root));
+      const name = text.match(/^name:[ \t]*"([^"]+)"/m)?.[1];
+      if (!name) throw new Error(`${dir}${w}: no name`);
+      owner.set(name, m.name);
+      mine.push({ file: `${dir}${w}`, calls: callsOf(text) });
+    }
+    calls.set(m.name, mine);
+  }
+  const p = undeclared(manifests, owner, calls);
+  for (const [name, pkg] of Object.entries(PACKAGES)) {
+    const deps = manifests.get(`@ehazlett/${name}`)?.dependencies ?? [];
+    for (const d of pkg.deps) {
+      if (!deps.includes(`@ehazlett/${d}`)) {
+        p.push(`@ehazlett/${name}: imports ${d}, not in its dependencies`);
+      }
+    }
+  }
+  if (p.length) throw new Error(p.join("\n"));
+});
+
+Deno.test("package boundaries: a workflow call to a package that isn't a dependency is reported", () => {
+  const manifests = new Map<string, Manifest>([
+    ["@x/a", { name: "@x/a", behaviors: [], dependencies: [] }],
+    ["@x/b", { name: "@x/b", behaviors: [], dependencies: ["@x/a"] }],
+  ]);
+  const owner = new Map([["@x/a/w", "@x/a"], ["@x/b/t", "@x/b"]]);
+  const calls = new Map([
+    ["@x/a", [{ file: "a.yaml", calls: ["@x/b/t", "@ehazlett/gone"] }]],
+    ["@x/b", [{ file: "b.yaml", calls: ["@x/a/w", "@x/b/t", "@zts/ext"] }]],
+  ]);
+  assertEquals(undeclared(manifests, owner, calls), [
+    "a.yaml (@x/a) calls @x/b/t of @x/b, not a dependency",
+    "a.yaml: @ehazlett/gone is defined by no package",
+  ]);
+  assertEquals(
+    typeOf('const M = "@x/m";\nexport const behavior = {\n  type: M,\n};'),
+    "@x/m",
+  );
+  assertEquals(
+    callsOf('    - workflowIdOrName: "@x/a/w"\n      behaviorType: "@x/b/t"\n'),
+    ["@x/a/w", "@x/b/t"],
+  );
 });
 
 Deno.test("package boundaries: an upward, sideways, shared-to-package or unowned import is reported", () => {

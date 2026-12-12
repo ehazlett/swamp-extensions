@@ -12,6 +12,13 @@ directory; each is versioned, scored, and published on its own.
 | `@ehazlett/node/inventory`  | Read-only node inventory: OS, distro, kernel, CPU, memory, boot time           |
 | `@ehazlett/node/services`   | Status, start, stop, restart, enable, disable via systemd, OpenRC, launchd     |
 | `@ehazlett/node/packages`   | Survey and apply updates via apt, dnf, Homebrew, with confirm-guarded upgrades |
+| `@ehazlett/vm`              | VMs on Linux KVM hosts: hosts, images, disks, NAT networks, migration          |
+| `@ehazlett/network/overlay` | WireGuard overlay networks across hosts, with DNS and tag-based rules          |
+| `@ehazlett/volume/strata`   | Durable Strata block volumes, attached on any Strata node                      |
+| `@ehazlett/pki`             | A private CA, server certificates it renews, ACME certificates                 |
+| `@ehazlett/gateway`         | Edge gateways: nox-gateway on edges, one route table, managed domains          |
+| `@ehazlett/lb`              | Load balancers: a small overlay VM routing to health-checked pools             |
+| `@ehazlett/nox`             | The composition package: host enrollment and the fleet across the above        |
 
 ## Families
 
@@ -22,6 +29,11 @@ directory; each is versioned, scored, and published on its own.
 - **`node/*`** — what a node is and what can be done to it: inventory, services,
   packages. Inventory is read-only; the others change the node and guard
   anything disruptive behind an explicit `confirm`.
+- **The nox family** (`vm`, `network/overlay`, `volume/strata`, `pki`,
+  `gateway`, `lb`, `nox`): a fleet of VM hosts and edges run through swamp
+  workers. Each package works on its own. Dependencies only point down: `lb` →
+  `gateway`, `vm`, `network/overlay`; `gateway` → `pki`, `network/overlay`.
+  `nox` is the composition package that depends on all of them.
 
 ## Layout
 
@@ -32,6 +44,8 @@ extensions/models/
   _lib/privilege.ts      sudo -n escalation from trusted system paths
   _lib/node.ts           a node's name (macOS: scutil, never DHCP)
   _lib/host/             host-side helpers every nox-family package bundles
+  vm/ pki/ gateway/ lb/  nox-family packages (also network/overlay/,
+  volume/strata/, nox/)
   probe/system/          one package: manifest.yaml, source, tests, README
 ```
 

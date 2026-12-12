@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.11.3
+version: 2026.12.12.1
 license: AGPL-3.0-only
-description: "Nox's fleet layer over @ehazlett/vm: host enrollment, VMs on overlay networks and with Strata volumes, the gateway (edge, routes, domains) and load balancers."
+description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -12,38 +12,14 @@ additionalFiles:
   - COPYING.txt
 behaviors:
   - enrollment.ts
-  - gateway-routes.ts
-  - gateway-domains.ts
-  - gateway.ts
-  - load-balancer.ts
 workflows:
   - workflows/check-hosts.yaml
   - workflows/console-agent.yaml
   - workflows/create-vm.yaml
   - workflows/delete-vm.yaml
   - workflows/gateway-add.yaml
-  - workflows/gateway-apply.yaml
   - workflows/gateway-disconnect.yaml
-  - workflows/gateway-ca.yaml
-  - workflows/gateway-custom.yaml
-  - workflows/gateway-hostname.yaml
-  - workflows/gateway-domain.yaml
-  - workflows/gateway-domain-cert.yaml
-  - workflows/gateway-domain-remove.yaml
-  - workflows/gateway-remove.yaml
-  - workflows/gateway-renew.yaml
-  - workflows/gateway-route.yaml
-  - workflows/gateway-route-remove.yaml
-  - workflows/gateway-route-rename.yaml
-  - workflows/gateway-ssh.yaml
-  - workflows/gateway-status.yaml
   - workflows/host-add.yaml
-  - workflows/lb-apply.yaml
-  - workflows/lb-create.yaml
-  - workflows/lb-delete.yaml
-  - workflows/lb-metrics.yaml
-  - workflows/lb-rename.yaml
-  - workflows/lb-update.yaml
   - workflows/host-connect.yaml
   - workflows/host-remove.yaml
   - workflows/host-update.yaml
@@ -67,6 +43,8 @@ dependencies:
   - "@ehazlett/pki"
   - "@ehazlett/volume/strata"
   - "@ehazlett/network/overlay"
+  - "@ehazlett/gateway"
+  - "@ehazlett/lb"
   - "@zts/lego-certificate"
 platforms:
   - linux-x86_64

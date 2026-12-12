@@ -1,9 +1,11 @@
 id: f2a66ce2-7fe8-4f5d-bda5-68866e8e8abb
 name: "@ehazlett/nox/gateway-add"
 description: >-
-  Make a host an edge: install nox-gateway (its own unprivileged user, allowed
-  to bind low ports) with these listen addresses, then serve the current route
-  table. Re-running it with new addresses restarts the gateway on them.
+  Make a host an edge: @ehazlett/gateway/gateway-add installs nox-gateway (its
+  own unprivileged user, allowed to bind low ports) with these listen addresses
+  and serves the current route table; then the machine's nox enrollment records
+  that it joined as an edge. Re-running it with new addresses restarts the
+  gateway on them.
 tags:
   domain: gateway
 inputs:
@@ -51,40 +53,26 @@ inputs:
 writes: true
 vaults: [nox-gateway]
 jobs:
-  - name: install
+  - name: edge
     steps:
-      - name: install
-        target: ${{ inputs.host }}
+      - name: edge
+        description: Install nox-gateway on the host and serve the route table (@ehazlett/gateway/gateway-add)
         task:
-          type: behavior
-          behaviorType: "@ehazlett/gateway/edge"
-          behaviorName: ${{ "gateway-" + inputs.host }}
-          methodName: install
-          globalArgs:
-            worker: ${{ inputs.host }}
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-add"
           inputs:
-            http: '${{ inputs.http != "" ? inputs.http : null }}'
+            host: ${{ inputs.host }}
+            http: ${{ inputs.http }}
             https: ${{ inputs.https }}
             status: ${{ inputs.status }}
             upgrade: ${{ inputs.upgrade }}
-  - name: apply
-    dependsOn:
-      - job: install
-        condition: { type: succeeded }
-    steps:
-      - name: apply
-        task:
-          type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-apply"
-          inputs:
-            skipMembers: ${{ inputs.skipMembers }}
-            host: ${{ inputs.host }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
             networkRules: ${{ inputs.networkRules }}
+            skipMembers: ${{ inputs.skipMembers }}
   - name: joined
     description: Record in the machine's enrollment that it joined as an edge (machines connected from the UI have one)
     dependsOn:
-      - job: apply
+      - job: edge
         condition: { type: succeeded }
     steps:
       - name: joined

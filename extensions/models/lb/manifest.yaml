@@ -1,0 +1,31 @@
+manifestVersion: 1
+name: "@ehazlett/lb"
+version: 2026.12.12.1
+license: AGPL-3.0-only
+description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs nox-gateway with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+behaviors:
+  - load-balancer.ts
+workflows:
+  - workflows/lb-apply.yaml
+  - workflows/lb-create.yaml
+  - workflows/lb-delete.yaml
+  - workflows/lb-metrics.yaml
+  - workflows/lb-rename.yaml
+  - workflows/lb-update.yaml
+dependencies:
+  - "@ehazlett/gateway"
+  - "@ehazlett/vm"
+  - "@ehazlett/network/overlay"
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - load-balancer
+  - networking

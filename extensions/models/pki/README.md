@@ -2,8 +2,8 @@
 
 Certificates kept in swamp: a private CA, server certificates it signs, and
 certificates from an ACME server (Let's Encrypt) through HTTP-01. Keys are made
-in swamp and kept in a vault. nox's gateway uses these types for its edges'
-certificates, but they don't depend on nox.
+in swamp and kept in a vault. `@ehazlett/gateway` uses these types for its
+edges' certificates; pki depends on neither it nor nox.
 
 | Type                        | One per                                  | Methods                  |
 | --------------------------- | ---------------------------------------- | ------------------------ |

@@ -29,7 +29,7 @@ import {
   GATEWAY_BINARY,
 } from "../_lib/host/components.ts";
 import { agentExec, agentRequest } from "../vm/_lib/noxagent.ts";
-import { configHash } from "./_lib/gateway.ts";
+import { configHash } from "../gateway/_lib/gateway.ts";
 import {
   compile,
   gatewayStatus,
