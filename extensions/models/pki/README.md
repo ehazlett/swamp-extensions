@@ -5,11 +5,11 @@ certificates from an ACME server (Let's Encrypt) through HTTP-01. Keys are made
 in swamp and kept in a vault. `@ehazlett/gateway` uses these types for its
 edges' certificates; pki depends on nothing else in the family.
 
-| Type                        | One per                                  | Methods                  |
-| --------------------------- | ---------------------------------------- | ------------------------ |
-| `@ehazlett/pki/ca`          | CA (behavior `ca-<name>`, e.g. `ca-int`) | `create`, `adopt`        |
-| `@ehazlett/pki/certificate` | server certificate (`cert-<name>`)       | `issue`, `adopt`         |
-| `@ehazlett/pki/acme`        | ACME certificate (`host-<slug>`)         | `run`, `delete`, `adopt` |
+| Type                        | One per                                  | Methods                     |
+| --------------------------- | ---------------------------------------- | --------------------------- |
+| `@ehazlett/pki/ca`          | CA (behavior `ca-<name>`, e.g. `ca-int`) | `create`, `delete`, `adopt` |
+| `@ehazlett/pki/certificate` | server certificate (`cert-<name>`)       | `issue`, `delete`, `adopt`  |
+| `@ehazlett/pki/acme`        | ACME certificate (`host-<slug>`)         | `run`, `delete`, `adopt`    |
 
 - **`ca` `create`** makes the CA: ECDSA P-256, path length 0. It is refused when
   the CA exists, unless `replace` is set. Clients trust its certificate.
@@ -23,6 +23,16 @@ edges' certificates; pki depends on nothing else in the family.
   (its ACME account and the certificate): each run restores it into a fresh
   temporary directory, runs lego, saves what changed and deletes the directory.
   `delete` forgets the certificate and its lego account.
+- **`delete`** (all three) deletes the vault keys the record names, in every
+  version still kept, then the data. swamp's own resource delete leaves the
+  vault alone, so this is what keeps keys from piling up. A key copied by
+  `scripts/vault-rename.sh` into the other of `gateway` and `nox-gateway` goes
+  too. A key already gone is fine; any other vault error stops before the data
+  is touched, so the delete can be run again. **`ca` `delete`** is refused while
+  a certificate it issued exists (delete those first), unless `force`. Delete a
+  route or domain before the certificate it uses. Method reports (kept 30 days)
+  and the behavior's definition are left to swamp's retention, which removes the
+  definition once it has no data.
 - **`adopt`** writes another behavior's latest data as this one's, for a type
   migration (for example from the `@ehazlett/nox/*` types these replaced).
 

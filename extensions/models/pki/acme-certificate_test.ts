@@ -74,8 +74,14 @@ Deno.test("acme: run keeps lego's state in swamp and writes only when the certif
   assertEquals(f.writes(), 2);
   assertNotEquals(f.data.get("certificate")!.serial, first.serial);
 
+  assert(f.world.vault.size > 0);
   await run(acmeType, "delete", {}, f.ctx);
   assertEquals(f.data.get("certificate"), undefined);
+  assertEquals(
+    [...f.world.vault.keys()],
+    [],
+    "the key and lego's files stay in the vault",
+  );
 });
 
 Deno.test("acme: a failed lego run reports its last lines and writes nothing", async () => {

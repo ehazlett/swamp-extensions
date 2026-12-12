@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.12.4
+version: 2026.12.12.5
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -25,11 +25,15 @@ workflows:
   - workflows/e2e/overlay-vm-delete.yaml
 dependencies:
   - "@ehazlett/gateway"
+  - "@ehazlett/pki"
   - "@ehazlett/vm"
   - "@ehazlett/network/overlay"
   - "@ehazlett/e2e"
 releaseNotes: >-
-  Vaults renamed: lb's workflows use the gateway and vm-keys vaults (were
+  @ehazlett/lb/e2e-teardown deletes the run's certificates (once their route
+  is gone), then its CA, with their keys in the gateway vault (pki
+  2026.12.12.2's delete); verify fails when any is left. Earlier
+  (2026.12.12.4): vaults renamed: lb's workflows use the gateway and vm-keys vaults (were
   nox-gateway and nox-vm-keys) and allow the old names, so earlier records
   still resolve; see gateway's and vm's notes and scripts/vault-rename.sh.
   Docs no longer assume nox. Earlier (2026.12.12.3): the e2e suite

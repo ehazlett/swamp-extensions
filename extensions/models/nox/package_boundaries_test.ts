@@ -43,7 +43,9 @@ export const PACKAGES: Record<string, Package> = {
       "pki/certificate_test.ts",
       "pki/acme-certificate_test.ts",
       "pki/fake_testing.ts",
+      "pki/delete_test.ts",
       "pki/_lib/pki.ts",
+      "pki/_lib/forget.ts",
     ],
   },
   "volume/strata": {
@@ -120,7 +122,7 @@ export const PACKAGES: Record<string, Package> = {
     ],
   },
   lb: {
-    deps: ["gateway", "vm"],
+    deps: ["gateway", "vm", "pki"],
     files: [
       "lb/load-balancer.ts",
       "lb/behaviors_test.ts",

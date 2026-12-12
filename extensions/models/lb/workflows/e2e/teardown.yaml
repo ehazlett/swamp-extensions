@@ -5,8 +5,9 @@ description: >-
   load balancers (lb-delete), VMs on overlay networks (e2e-overlay-vm-delete,
   which releases their leases), the vm family (vm/e2e-teardown: VMs, local
   networks, images), gateway routes (gateway-route-remove) and overlay
-  networks (network-delete), then check that none is left. The CA and
-  certificates stay (data on serve with no delete method).
+  networks (network-delete), the run's certificates, then its CA (pki
+  delete: each key leaves the gateway vault with its data), then check that
+  none is left.
 tags:
   domain: e2e
 inputs:
@@ -86,6 +87,46 @@ jobs:
           workflowIdOrName: "@ehazlett/gateway/gateway-route-remove"
           inputs:
             name: ${{ self.c.modelName.substring(5) }}
+  - name: certificates
+    description: >-
+      Delete each certificate (cert-<prefix>-...: its key from the gateway vault, then its data) once
+      its route is gone; one whose route is still there is left for verify to report
+    dependsOn:
+      - job: routes
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.c.modelName }}
+        forEach:
+          item: c
+          in: >-
+            ${{ cel.bind(routes, data.latest("gateway-routes", "routes") == null ? [] : data.latest("gateway-routes", "routes").attributes.routes.map(x, x.name), data.query('modelType == "@ehazlett/pki/certificate" && name == "certificate" && lifecycle != "deleted"').filter(r, r.modelName.startsWith("cert-" + inputs.prefix) && r.modelName.matches("^cert-e2e-[a-z0-9]{8}-") && !(r.modelName.substring(5) in routes) && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) }}
+        allowFailure: true
+        writes: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/pki/certificate"
+          behaviorName: ${{ self.c.modelName }}
+          methodName: delete
+  - name: cas
+    description: >-
+      Delete each CA (ca-<prefix>: its key from the gateway vault, then its data) after its
+      certificates; a CA that still has one refuses, and verify says what is left
+    dependsOn:
+      - job: certificates
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.a.modelName }}
+        forEach:
+          item: a
+          in: >-
+            ${{ data.query('modelType == "@ehazlett/pki/ca" && name == "ca" && lifecycle != "deleted"').filter(r, r.modelName.startsWith("ca-" + inputs.prefix) && r.modelName.matches("^ca-e2e-[a-z0-9]{8}$") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        writes: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/pki/ca"
+          behaviorName: ${{ self.a.modelName }}
+          methodName: delete
   - name: overlays
     dependsOn:
       - job: vms
@@ -104,7 +145,7 @@ jobs:
             network: ${{ self.o.attributes.name }}
   - name: verify
     dependsOn:
-      - job: routes
+      - job: cas
         condition: { type: always }
       - job: overlays
         condition: { type: always }
@@ -124,4 +165,13 @@ jobs:
             lb suite resources are left under ${{ inputs.prefix }}:
             ${{ data.query('(modelType == "@ehazlett/lb/balancer" && name == "spec") || (modelType == "@ehazlett/network/overlay" && name == "network")').filter(r, r.lifecycle != "deleted" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}")).map(r, r.modelType + " " + r.attributes.name).join(", ") }}
             ${{ data.latest("gateway-routes", "routes") == null ? "" : data.latest("gateway-routes", "routes").attributes.routes.filter(x, x.name.startsWith(inputs.prefix) && x.name.matches("^e2e-[a-z0-9]{8}-")).map(x, "route " + x.name).join(", ") }}
+      - name: no-pki-left
+        task:
+          type: assert
+          expr: >-
+            size(data.query('(modelType == "@ehazlett/pki/certificate" && name == "certificate") || (modelType == "@ehazlett/pki/ca" && name == "ca")').filter(r, r.lifecycle != "deleted" && (r.modelName.startsWith("cert-" + inputs.prefix) || r.modelName.startsWith("ca-" + inputs.prefix)) && r.modelName.matches("^(cert-e2e-[a-z0-9]{8}-|ca-e2e-[a-z0-9]{8}$)") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0
+          message: >-
+            pki behaviors are left under ${{ inputs.prefix }}:
+            ${{ data.query('(modelType == "@ehazlett/pki/certificate" && name == "certificate") || (modelType == "@ehazlett/pki/ca" && name == "ca")').filter(r, r.lifecycle != "deleted" && (r.modelName.startsWith("cert-" + inputs.prefix) || r.modelName.startsWith("ca-" + inputs.prefix)) && r.modelName.matches("^(cert-e2e-[a-z0-9]{8}-|ca-e2e-[a-z0-9]{8}$)") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, r.modelName).join(", ") }}
+            (a certificate stays while its route does; a CA, while a certificate it issued does)
 version: 1

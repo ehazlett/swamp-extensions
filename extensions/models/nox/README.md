@@ -75,16 +75,16 @@ The suites that cross packages ship here until they get a test-only
 `@ehazlett/e2e` package. They run vm's `@ehazlett/vm/e2e-preflight` first; test
 hosts, the `e2e: vm` label, local mode and cleanup are as in vm's README.
 
-| Workflow                      | What it covers                                                                                                            | Hosts                  |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| `@ehazlett/e2e/volume-strata` | Strata volume create, attach, detach, delete (skipped without `strata.url`)                                               | 1                      |
-| `@ehazlett/e2e/gateway`       | A CA, an edge on test ports, an http route with a CA-issued certificate, removal                                          | 1                      |
-| `@ehazlett/e2e/lb`            | An overlay network, two backend VMs, an LB in front of them, both backends healthy                                        | 1                      |
-| `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                                                 | 2 (skipped with fewer) |
-| `@ehazlett/e2e/teardown`      | Deletes every package's resources under a prefix (LBs, Strata volumes, overlay VMs, then vm's teardown, routes, overlays) | -                      |
-| `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then orphan check on test hosts                     | -                      |
-| `@ehazlett/e2e/upgrade-setup` | With the pre-move release: the host back on nox's old names, a NAT guest (bridge nox0) and an overlay guest               | 1                      |
-| `@ehazlett/e2e/upgrade`       | With this release: a move made to fail part way is undone; the host moves under its running, answering guests             | 1                      |
+| Workflow                      | What it covers                                                                                                                               | Hosts                  |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `@ehazlett/e2e/volume-strata` | Strata volume create, attach, detach, delete (skipped without `strata.url`)                                                                  | 1                      |
+| `@ehazlett/e2e/gateway`       | A CA, an edge on test ports, an http route with a CA-issued certificate, removal                                                             | 1                      |
+| `@ehazlett/e2e/lb`            | An overlay network, two backend VMs, an LB in front of them, both backends healthy                                                           | 1                      |
+| `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                                                                    | 2 (skipped with fewer) |
+| `@ehazlett/e2e/teardown`      | Deletes every package's resources under a prefix (LBs, Strata volumes, overlay VMs, then vm's teardown, routes, overlays, certificates, CAs) | -                      |
+| `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then orphan check on test hosts                                        | -                      |
+| `@ehazlett/e2e/upgrade-setup` | With the pre-move release: the host back on nox's old names, a NAT guest (bridge nox0) and an overlay guest                                  | 1                      |
+| `@ehazlett/e2e/upgrade`       | With this release: a move made to fail part way is undone; the host moves under its running, answering guests                                | 1                      |
 
 ```sh
 swamp workflow run '@ehazlett/e2e/two-host' --input hostA=e2e-1 --input hostB=e2e-2

@@ -17,6 +17,7 @@ import {
   issue,
   needsRenewal,
 } from "./_lib/pki.ts";
+import { forget, type Vaults } from "./_lib/forget.ts";
 
 type Ctx = {
   definition: { name: string };
@@ -27,6 +28,9 @@ type Ctx = {
     data: Record<string, unknown>,
   ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  deleteResource: (name: string) => Promise<void>;
+  queryData: (predicate: string) => Promise<unknown[]>;
+  vaultService?: Vaults;
 };
 
 const CertificateSchema = z.object({
@@ -60,13 +64,15 @@ const IssueArgs = z.object({
   force: z.boolean().default(false).describe("Re-issue even when it isn't due"),
 });
 
+const TYPE = "@ehazlett/pki/certificate";
+
 const nameOf = (def: string, prefix: string) =>
   ResourceName.parse(def).replace(new RegExp(`^${prefix}-`), "");
 
 /** `@ehazlett/pki/certificate`: a server certificate signed by a `@ehazlett/pki/ca`, renewed when due. */
 export const behavior = {
-  type: "@ehazlett/pki/certificate",
-  version: "2026.11.12.1",
+  type: TYPE,
+  version: "2026.12.12.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -77,6 +83,12 @@ export const behavior = {
       toVersion: "2026.11.12.1",
       description:
         "Renamed from @ehazlett/nox/certificate; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "delete added (the key leaves the vault with its data); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -146,6 +158,15 @@ export const behavior = {
             ),
           ],
         };
+      },
+    },
+    delete: {
+      description:
+        "Delete the certificate: its key from the vault, then its data. A route or domain that uses it should go first.",
+      arguments: z.object({}),
+      execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        await forget(ctx, TYPE, "certificate");
+        return { dataHandles: [] };
       },
     },
   },

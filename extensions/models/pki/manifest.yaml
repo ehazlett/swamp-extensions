@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/pki"
-version: 2026.12.12.1
+version: 2026.12.12.2
 license: AGPL-3.0-only
 description: "Certificates kept in swamp: a private CA whose key never leaves the vault, server certificates it signs and renews when due, and ACME (HTTP-01) certificates through lego."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -15,7 +15,12 @@ behaviors:
   - certificate.ts
   - acme-certificate.ts
 releaseNotes: >-
-  Vaults renamed: new keys go to the gateway vault (was nox-gateway; create it
+  ca and certificate have a delete method: it deletes the keys the record's
+  versions name from their vault (and scripts/vault-rename.sh's copy in the
+  other of gateway/nox-gateway), then the data. A CA refuses while a
+  certificate it issued exists, unless force. acme's delete now removes its
+  key and lego's files from the vault too (it left them before). Earlier
+  (2026.12.12.1): vaults renamed: new keys go to the gateway vault (was nox-gateway; create it
   before upgrading, or run scripts/vault-rename.sh, which also copies the old
   keys). Keys stored before stay in nox-gateway and keep resolving. The CA's
   default common name is "gateway CA" (was "nox gateway CA"; existing CAs keep

@@ -9,9 +9,9 @@ Deno.test("pki: type names, versions and vault are the ones existing data was wr
   assertEquals(
     [caType, certType, acmeType].map((b) => [b.type, b.version]),
     [
-      ["@ehazlett/pki/ca", "2026.11.12.1"],
-      ["@ehazlett/pki/certificate", "2026.11.12.1"],
-      ["@ehazlett/pki/acme", "2026.11.12.1"],
+      ["@ehazlett/pki/ca", "2026.12.12.1"],
+      ["@ehazlett/pki/certificate", "2026.12.12.1"],
+      ["@ehazlett/pki/acme", "2026.12.12.1"],
     ],
   );
   assertEquals(GATEWAY_VAULT, "gateway");
@@ -21,6 +21,7 @@ Deno.test("pki: type names, versions and vault are the ones existing data was wr
   for (const b of [caType, certType, acmeType]) {
     assertEquals(b.upgrades.at(-1)!.toVersion, b.version, b.type);
     assert("adopt" in b.methods, `${b.type} has no adopt`);
+    assert("delete" in b.methods, `${b.type} has no delete`);
   }
 });
 
