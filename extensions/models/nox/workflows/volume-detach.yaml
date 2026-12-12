@@ -1,6 +1,8 @@
 id: 4cd2dfcb-39f0-44e0-8cf3-7798a6e3ba24
 name: "@ehazlett/nox/volume-detach"
 description: >-
+  nox's name for @ehazlett/volume/strata/volume-detach, which it runs with the
+  same inputs.
   Detach a durable volume from its VM: the VM lets go of it (unplugged while it
   runs; unmount it in the guest first) and the volume records no VM. Its device
   stays on the host, so attaching it again there is quick.
@@ -32,38 +34,15 @@ vaults: [nox-providers, nox-vm-keys]
 jobs:
   - name: detach
     steps:
-      - name: unplug
-        description: Take the device off the VM
-        guard: ${{ !inputs.unplug }}
-        target: ${{ inputs.host }}
+      - name: detach
         task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.vm }}
-          methodName: detachVolume
+          type: workflow
+          workflowIdOrName: "@ehazlett/volume/strata/volume-detach"
           inputs:
             name: ${{ inputs.name }}
-      - name: unbind
-        description: Record that no VM uses the volume
-        guard: '${{ inputs.provider != "strata" }}'
-        dependsOn:
-          - step: unplug
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/volume/strata"
-          behaviorName: ${{ "vol-" + inputs.name }}
-          methodName: unbind
-          globalArgs:
-            volume: ${{ inputs.name }}
-            url: ${{ inputs.strata.url }}
-            token: ${{ vault.get("nox-providers", "strata-token") }}
-            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
-            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
-            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
+            provider: ${{ inputs.provider }}
+            vm: ${{ inputs.vm }}
+            host: ${{ inputs.host }}
+            strata: ${{ inputs.strata }}
+            unplug: ${{ inputs.unplug }}
 version: 1

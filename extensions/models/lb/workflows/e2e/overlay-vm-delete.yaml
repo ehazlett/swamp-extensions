@@ -1,0 +1,70 @@
+id: 51e16888-c22c-4838-bfb3-573afae436c2
+name: "@ehazlett/lb/e2e-overlay-vm-delete"
+description: >-
+  For the lb suites: delete a VM on an overlay network without nox: vm's
+  delete-vm, then its overlay lease released, then every member applied.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  required: [name, host, overlay]
+  properties:
+    name: { type: string }
+    host: { type: string, description: Worker name of the VM's host }
+    overlay: { type: string, description: The overlay network }
+jobs:
+  - name: teardown
+    steps:
+      - name: vm
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/delete-vm"
+          inputs:
+            name: ${{ inputs.name }}
+            host: ${{ inputs.host }}
+            network: ""
+      - name: release
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay"
+          behaviorName: ${{ "overlay-" + inputs.overlay }}
+          methodName: release
+          globalArgs:
+            name: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.dns }}
+          inputs:
+            name: ${{ inputs.name }}
+  - name: members
+    description: Bring every member of the overlay network in line (routes, WireGuard peers, DNS, tags)
+    dependsOn:
+      - job: teardown
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
+        target: ${{ self.m.attributes.worker }}
+        labels:
+          e2e: vm
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.overlay + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.overlay }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1

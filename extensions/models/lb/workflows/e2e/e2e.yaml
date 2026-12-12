@@ -1,0 +1,391 @@
+id: ba8f5c45-fc2c-4c26-b282-372459608c22
+name: "@ehazlett/lb/e2e"
+description: >-
+  e2e: @ehazlett/pki, @ehazlett/gateway and @ehazlett/lb without nox, on one
+  test host that can't reach any nox server (e2e-nonox first; isolate blocks
+  noxUrls for the run). Gateway: a CA (gateway-ca), an edge on test ports
+  (gateway's own gateway-add), an http route with a CA-issued certificate,
+  its removal. LB: an overlay network the host joins, two backend VMs on it
+  (vm's create-vm with an overlay lease), an LB in front of them (lb-create)
+  with both backends healthy, then lb-delete. Every resource is named
+  <prefix>-..., and the teardown job removes them (and the edge and the LB's
+  Alpine image) whether the suite passed or not.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    noxUrls:
+      type: array
+      items: { type: string }
+      default: []
+      description: nox UI URLs the host must not reach
+    isolate:
+      type: boolean
+      default: false
+      description: Block the host's traffic to noxUrls for the run (released by teardown)
+    https:
+      type: string
+      default: ":8443"
+      description: The test edge's TLS listen address (not :443, so a host's own services keep it)
+    status:
+      type: string
+      default: 127.0.0.1:7491
+      description: The test edge's loopback status address
+    subnet:
+      type: string
+      default: 10.238.0.0/24
+      description: The suite's overlay network; must not overlap the host's other networks
+    port:
+      type: integer
+      default: 51838
+      description: The overlay network's WireGuard UDP port; must be free on the host
+    imageUrls:
+      type: object
+      description: The backends' image per architecture
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    lbImageUrls:
+      type: object
+      description: The LB VM's Alpine image per architecture
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-x86_64-uefi-cloudinit-r0.qcow2
+        aarch64: https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-aarch64-uefi-cloudinit-r0.qcow2
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space the host's VM storage must have (preflight)
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources and the edge in place for debugging (delete them later with lb/e2e-teardown and the prefix)
+jobs:
+  - name: nonox
+    steps:
+      - name: nonox
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-nonox"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+            noxUrls: ${{ inputs.noxUrls }}
+            isolate: ${{ inputs.isolate }}
+  - name: preflight
+    dependsOn:
+      - job: nonox
+        condition: { type: succeeded }
+    steps:
+      - name: preflight
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+            minDiskGb: ${{ inputs.minDiskGb }}
+      - name: noedge
+        description: The suite owns the edge it makes, and its routes reach test edges only
+        task:
+          type: assert
+          expr: >-
+            size(data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true && e.modelName == "gateway-" + inputs.host)) == 0 &&
+            cel.bind(e2e, workers.connected().filter(w, w.attributes.?labels.?e2e.orValue("") == "vm").map(w, w.attributes.name),
+              size(data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true && !(e.attributes.worker in e2e)))) == 0
+          message: >-
+            refused: '${{ inputs.host == "" ? "this machine" : inputs.host }} is already an edge, or this serve has an edge'
+            that isn't a connected e2e=vm worker
+            (${{ data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true).map(e, e.attributes.worker).join(", ") }});
+            gateway-apply would push the suite's routes to it
+  - name: pki
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: ca
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-ca"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            commonName: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + " e2e CA" }}'
+            validityDays: 30
+      - name: edge
+        description: gateway's own gateway-add (nox's adds its enrollment around it)
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-add"
+          inputs:
+            host: ${{ inputs.host }}
+            http: ""
+            https: ${{ inputs.https }}
+            status: ${{ inputs.status }}
+  - name: route
+    dependsOn:
+      - job: pki
+        condition: { type: succeeded }
+    steps:
+      - name: route
+        description: An http route; the CA issues its certificate (cert-<route>)
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-route"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web" }}'
+            hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
+            kind: http
+            upstream: http://127.0.0.1:9
+            ca: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: status
+        dependsOn:
+          - step: route
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-status"
+          inputs:
+            host: ${{ inputs.host }}
+      - name: served
+        dependsOn:
+          - step: status
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("cert-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web", "certificate").attributes.issuer == "ca-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.active == true &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.status != null &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.status.?reloadError.orValue("") == "" &&
+            data.latest("gateway-" + inputs.host, "gateway").attributes.status.routes.exists(r, r.name == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web")
+          message: >-
+            the edge should run, have loaded its config without error, and serve the route with the certificate the
+            run's CA issued
+  - name: unroute
+    dependsOn:
+      - job: route
+        condition: { type: succeeded }
+    steps:
+      - name: remove
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-route-remove"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web" }}'
+      - name: removed
+        dependsOn:
+          - step: remove
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            !data.latest("gateway-routes", "routes").attributes.routes.exists(r, r.name == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web")
+          message: gateway-route-remove left the route in the table
+  - name: network
+    description: An overlay network of the run's own, joined by the host
+    dependsOn:
+      - job: unroute
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-create"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            domain: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal" }}'
+            subnet: ${{ inputs.subnet }}
+            port: ${{ inputs.port }}
+      - name: join
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-join"
+          inputs:
+            network: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            host: ${{ inputs.host }}
+  - name: backends
+    description: Two VMs on the network, tagged with the prefix (the pool selects the tag)
+    dependsOn:
+      - job: network
+        condition: { type: succeeded }
+    steps:
+      - name: web1
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/lb/e2e-overlay-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web1" }}'
+            host: ${{ inputs.host }}
+            overlay: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            tags: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix)] }}'
+      - name: web2
+        dependsOn:
+          - step: web1
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/lb/e2e-overlay-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web2" }}'
+            host: ${{ inputs.host }}
+            overlay: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            tags: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix)] }}'
+      - name: running
+        dependsOn:
+          - step: web2
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web1", "vm").attributes.state == "running" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web2", "vm").attributes.state == "running"
+          message: both backends should run on the overlay network
+  - name: lb
+    dependsOn:
+      - job: backends
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        description: The LB, with a TCP listener (port 2222) to the backends' SSH; the network lets the LB reach them
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/lb/lb-create"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            network: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            host: ${{ inputs.host }}
+            imageUrls: ${{ inputs.lbImageUrls }}
+            pools: '${{ [{"name": "ssh", "select": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "port": 22}] }}'
+            routes: []
+            listeners: '${{ [{"name": "ssh", "protocol": "tcp", "port": 2222, "pool": "ssh", "publish": false}] }}'
+            networkRules: '${{ [{"network": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "rules": [{"from": "lb", "to": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "ports": "tcp 22"}]}] }}'
+      - name: status
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/lb/balancer"
+          behaviorName: '${{ "loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+          methodName: status
+          inputs:
+            vsockSocket: '${{ data.latest("lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "vm").attributes.vsockSocket }}'
+            worker: '${{ data.latest("lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "vm").attributes.worker }}'
+      - name: healthy
+        dependsOn:
+          - step: status
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.serving == true &&
+            size(data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.pools[0].backends) == 2 &&
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.pools[0].backends.all(b, b.healthy == true) &&
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").attributes.listeners.all(l, l.error == null)
+          message: >-
+            the LB should serve its config with both backends healthy and its listener up:
+            ${{ data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "state").?attributes.?pools.orValue([]).map(p, p.backends.map(b, b.vm + "=" + string(b.healthy) + (b.lastError == null ? "" : " (" + b.lastError + ")")).join(", ")).join("; ") }}
+  - name: delete
+    dependsOn:
+      - job: lb
+        condition: { type: succeeded }
+    steps:
+      - name: delete
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/lb/lb-delete"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            network: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: deleted
+        dependsOn:
+          - step: delete
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("loadbalancer-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "spec") == null &&
+            data.latest("lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "vm") == null
+          message: lb-delete left the LB's spec or its VM
+  - name: teardown
+    description: Remove the run's resources, then the edge the suite made and the LB's image, passed or not (skipped with keep); lift isolate's block
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/lb/e2e-teardown"
+          inputs:
+            prefix: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: edge-remove
+        description: Only an edge this run made (the noedge check passed) and only once its routes are gone
+        dependsOn:
+          - step: teardown
+            condition: { type: always }
+        guard: '${{ inputs.keep == true || !has(steps.noedge) || steps.noedge.status != "succeeded" || data.latest("gateway-" + inputs.host, "gateway") == null }}'
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-remove"
+          inputs:
+            host: ${{ inputs.host }}
+      - name: lb-image
+        description: lb-create's Alpine image (alpine-3-23, shared by name, not prefixed); a test host keeps no other LBs
+        dependsOn:
+          - step: teardown
+            condition: { type: always }
+        guard: ${{ inputs.keep == true || data.latest("alpine-3-23-" + inputs.host, "image") == null }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/image-delete"
+          inputs:
+            image: alpine-3-23
+            hosts: ${{ [inputs.host] }}
+      - name: release
+        guard: ${{ !inputs.isolate }}
+        dependsOn:
+          - step: edge-remove
+            condition: { type: always }
+          - step: lb-image
+            condition: { type: always }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: release
+version: 1

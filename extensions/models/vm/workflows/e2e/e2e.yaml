@@ -1,0 +1,372 @@
+id: b18dbdc7-4c6f-49ed-81c4-896e03bbf54a
+name: "@ehazlett/vm/e2e"
+description: >-
+  e2e: @ehazlett/vm alone, on a test host that can't reach any nox server
+  (checked first by e2e-nonox; isolate blocks noxUrls for the run). Host
+  install (helpers from the public release), image import, create on a NAT
+  network of the run's own, resize, then with hostB a live migration to it
+  and an offline migration back (migrate-vm-nat, -offline), then delete. Only
+  vm's workflows run (and @ehazlett/e2e/testhost's checks). Every resource is
+  named <prefix>-..., and the teardown job removes them whether the suite
+  passed or not. An empty host runs on this machine (local mode, local: true,
+  a local swamp only).
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    hostB:
+      type: string
+      default: ""
+      description: A second test host (labelled e2e=vm, same architecture) for the migrations; empty skips them
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    subnet:
+      type: string
+      default: 10.235.0.0/24
+      description: The suite's NAT network (on each host); must not overlap the hosts' other networks
+    noxUrls:
+      type: array
+      items: { type: string }
+      default: []
+      description: nox UI URLs the hosts must not reach
+    isolate:
+      type: boolean
+      default: false
+      description: Block the hosts' traffic to noxUrls for the run (released by teardown)
+    imageUrls:
+      type: object
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space each host's VM storage must have (preflight)
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources in place for debugging (delete them later with e2e-teardown and the prefix)
+jobs:
+  - name: nonox
+    steps:
+      - name: nonox
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-nonox"
+          inputs:
+            host: ${{ inputs.host }}
+            hostB: ${{ inputs.hostB }}
+            local: ${{ inputs.local }}
+            noxUrls: ${{ inputs.noxUrls }}
+            isolate: ${{ inputs.isolate }}
+  - name: install
+    description: vm's host install on each host, helpers from the public release (no nox involved)
+    dependsOn:
+      - job: nonox
+        condition: { type: succeeded }
+    steps:
+      - name: host
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            helperSource: default
+      - name: hostB
+        guard: ${{ inputs.hostB == "" }}
+        target: ${{ inputs.hostB }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.hostB }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.hostB }}
+          inputs:
+            helperSource: default
+      - name: align
+        description: With two hosts, both on the newest cloud-hypervisor and firmware their kernels run (upgrade never downgrades), so the migration preflight finds them matched
+        guard: ${{ inputs.hostB == "" }}
+        dependsOn:
+          - step: host
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: upgrade
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            helperSource: default
+      - name: alignb
+        description: With two hosts, both on the newest cloud-hypervisor and firmware their kernels run (upgrade never downgrades), so the migration preflight finds them matched
+        guard: ${{ inputs.hostB == "" }}
+        dependsOn:
+          - step: hostB
+            condition: { type: succeeded }
+        target: ${{ inputs.hostB }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.hostB }}
+          methodName: upgrade
+          globalArgs:
+            worker: ${{ inputs.hostB }}
+          inputs:
+            helperSource: default
+      - name: from-release
+        dependsOn:
+          - step: host
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.managedBy == null &&
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files.all(h,
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files[h] == "pinned") &&
+            data.latest("host-" + inputs.host, "host").attributes.layout.names == "vm"
+          message: >-
+            after install the host should be on vm's names with the pinned helpers from the public release:
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.components.?helpers.orValue({})) }}
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.?layout.orValue({})) }}
+  - name: preflight
+    dependsOn:
+      - job: install
+        condition: { type: succeeded }
+    steps:
+      - name: host
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+            migration: ${{ inputs.hostB != "" }}
+            minDiskGb: ${{ inputs.minDiskGb }}
+      - name: hostB
+        guard: ${{ inputs.hostB == "" }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.hostB }}
+            migration: true
+            minDiskGb: ${{ inputs.minDiskGb }}
+  - name: import
+    description: The base image on the host (copied to hostB too, when given)
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: import
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/image-import"
+          inputs:
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            urls: ${{ inputs.imageUrls }}
+            seeds: '${{ [{"host": inputs.host, "to": inputs.hostB == "" ? [] : [inputs.hostB]}] }}'
+  - name: create
+    dependsOn:
+      - job: import
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            network: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            bridge: '${{ "e2" + (inputs.prefix == "" ? run.id.substring(0, 8) : inputs.prefix.substring(4)) }}'
+            subnet: ${{ inputs.subnet }}
+      - name: running
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "running" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.ip != null
+          message: the VM isn't running with an address after create-vm
+  - name: resize
+    dependsOn:
+      - job: create
+        condition: { type: succeeded }
+    steps:
+      - name: resize
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/vm-resize"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            vcpus: 2
+            memoryMb: 1536
+            diskGb: 10
+            restart: true
+      - name: resized
+        dependsOn:
+          - step: resize
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.vcpus == 2 &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.memoryMb == 1536 &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "running" &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm-root", "volume").attributes.sizeBytes >= 10737418240
+          message: after vm-resize the VM should run with 2 vCPUs, 1536 MiB and a 10 GiB root disk
+  - name: migrate-live
+    description: To hostB with migrate-vm-nat (skipped without hostB)
+    dependsOn:
+      - job: resize
+        condition: { type: succeeded }
+    steps:
+      - name: migrate
+        guard: ${{ inputs.hostB == "" }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/migrate-vm-nat"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            from: ${{ inputs.host }}
+            to: ${{ inputs.hostB }}
+            natNetwork: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: moved
+        guard: ${{ inputs.hostB == "" }}
+        dependsOn:
+          - step: migrate
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.worker == inputs.hostB &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "running"
+          message: after migrate-vm-nat the VM should run on hostB
+  - name: migrate-offline
+    description: Back to the host with migrate-vm-nat-offline (skipped without hostB)
+    dependsOn:
+      - job: migrate-live
+        condition: { type: succeeded }
+    steps:
+      - name: migrate
+        guard: ${{ inputs.hostB == "" }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/migrate-vm-nat-offline"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            from: ${{ inputs.hostB }}
+            to: ${{ inputs.host }}
+            natNetwork: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: back
+        guard: ${{ inputs.hostB == "" }}
+        dependsOn:
+          - step: migrate
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.worker == inputs.host &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm").attributes.state == "running"
+          message: after migrate-vm-nat-offline the VM should run on the host again
+  - name: delete
+    dependsOn:
+      - job: migrate-offline
+        condition: { type: succeeded }
+    steps:
+      - name: delete
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/delete-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
+            host: ${{ inputs.host }}
+            network: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: deleted
+        dependsOn:
+          - step: delete
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm", "vm") == null &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm-root", "volume") == null
+          message: delete-vm left the VM's record or its root disk's
+  - name: teardown
+    description: Remove the run's resources, passed or not (skipped with keep), and lift isolate's block
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-teardown"
+          inputs:
+            prefix: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: release
+        guard: ${{ !inputs.isolate }}
+        dependsOn:
+          - step: teardown
+            condition: { type: always }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: release
+      - name: release-b
+        guard: ${{ !inputs.isolate || inputs.hostB == "" }}
+        dependsOn:
+          - step: teardown
+            condition: { type: always }
+        target: ${{ inputs.hostB }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.hostB }}
+          methodName: release
+version: 1

@@ -22,11 +22,16 @@ const PACKAGE_DIRS = [
   "vm/",
   "gateway/",
   "lb/",
+  "e2e/",
 ];
 
 type Package = { deps: string[]; files: string[] };
 
 export const PACKAGES: Record<string, Package> = {
+  e2e: {
+    deps: [],
+    files: ["e2e/testhost.ts", "e2e/testhost_test.ts"],
+  },
   pki: {
     deps: [],
     files: [

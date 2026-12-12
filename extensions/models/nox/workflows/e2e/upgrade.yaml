@@ -1,0 +1,385 @@
+id: 6e4747d8-f168-4a52-84a4-11b18beb8905
+name: "@ehazlett/e2e/upgrade"
+description: >-
+  Second half of the in-place upgrade e2e, run with the new release after
+  upgrade-setup ran with the old one (scripts/e2e-upgrade.sh runs both). With
+  both guests pinged from the host throughout and their VMM processes
+  recorded (@ehazlett/e2e/testhost watch): first a move made to fail part way
+  (breakMove: the NAT network's unit step fails after its bridge rename and
+  table swap) must fail and leave that network wholly on its old names; then
+  install moves the host, and sync and check must report vm's names with
+  nothing pending (the running guests staged); no ping may be lost and no
+  guest's VMM process may change. Then a restart moves the NAT guest onto
+  vm@. The teardown removes the run's resources whether it passed or not;
+  the host stays moved.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  required: [host, prefix]
+  properties:
+    host:
+      type: string
+      minLength: 1
+      description: Worker name of the test host (labelled e2e=vm); no local mode (the run spans two code versions)
+    prefix:
+      type: string
+      pattern: "^e2e-[a-z0-9]{8}$"
+      description: Name prefix of every resource; the same in upgrade-setup and upgrade (the driver script picks it)
+    failPartWay:
+      type: boolean
+      default: true
+      description: First make the move fail part way and check it is undone
+    maxLost:
+      type: integer
+      minimum: 0
+      default: 0
+      description: Pings (5 a second per guest) the move may lose
+    restart:
+      type: boolean
+      default: true
+      description: Afterwards stop and start the NAT guest, which moves it onto vm@
+    keep:
+      type: boolean
+      default: false
+      description: Leave the guests and networks in place (delete them later with e2e/teardown and the prefix)
+jobs:
+  - name: before
+    steps:
+      - name: sync
+        queueTimeout: 30
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: old
+        dependsOn:
+          - step: sync
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.layout.names == "nox" &&
+            data.latest("host-" + inputs.host, "host").attributes.layout.pending.exists(l, l.startsWith("network " + inputs.prefix + "-" + inputs.host + ": bridge nox0 → vm0"))
+          message: >-
+            the host should be on the old names with the NAT network still to move (run upgrade-setup with the old
+            release first): ${{ string(data.latest("host-" + inputs.host, "host").attributes.?layout.orValue({})) }}
+      - name: watch
+        dependsOn:
+          - step: old
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: watch
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            targets: >-
+              ${{ [{"name": inputs.prefix + "-nat", "ip": data.latest(inputs.prefix + "-nat", "vm").attributes.ip},
+              {"name": inputs.prefix + "-ov", "ip": data.latest(inputs.prefix + "-ov", "vm").attributes.ip}] }}
+            vms: '${{ [inputs.prefix + "-nat", inputs.prefix + "-ov"] }}'
+      - name: guests-up
+        dependsOn:
+          - step: watch
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "watch").attributes.pidsBefore.all(v,
+            data.latest("testhost-" + inputs.host, "watch").attributes.pidsBefore[v].pid > 0)
+          message: >-
+            both guests should run before the move:
+            ${{ string(data.latest("testhost-" + inputs.host, "watch").attributes.pidsBefore) }}
+  - name: fail
+    description: A move that fails part way is undone (skipped without failPartWay)
+    dependsOn:
+      - job: before
+        condition: { type: succeeded }
+    steps:
+      - name: break
+        guard: ${{ !inputs.failPartWay }}
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: breakMove
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            network: ${{ inputs.prefix + "-" + inputs.host }}
+      - name: breakinstall
+        guard: ${{ !inputs.failPartWay }}
+        allowFailure: true
+        dependsOn:
+          - step: break
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: unbreak
+        guard: ${{ !inputs.failPartWay }}
+        dependsOn:
+          - step: breakinstall
+            condition: { type: completed }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: unbreakMove
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            network: ${{ inputs.prefix + "-" + inputs.host }}
+      - name: refused
+        guard: ${{ !inputs.failPartWay }}
+        dependsOn:
+          - step: breakinstall
+            condition: { type: completed }
+        task:
+          type: assert
+          expr: steps.breakinstall.status == "failed"
+          message: the install with the network's unit path blocked should have failed
+      - name: resync
+        guard: ${{ !inputs.failPartWay }}
+        dependsOn:
+          - step: unbreak
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: undone
+        guard: ${{ !inputs.failPartWay }}
+        dependsOn:
+          - step: resync
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.layout.pending.exists(l,
+            l.startsWith("network " + inputs.prefix + "-" + inputs.host + ": bridge nox0 → vm0, nft table nox_") && l.contains(", unit nox-net@"))
+          message: >-
+            after the failed move the NAT network should be back on all its old names (bridge, table and unit):
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.?layout.orValue({})) }}
+  - name: move
+    dependsOn:
+      - job: fail
+        condition: { type: succeeded }
+    steps:
+      - name: install
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: check
+        dependsOn:
+          - step: install
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: check
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: sync
+        dependsOn:
+          - step: check
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: moved
+        dependsOn:
+          - step: sync
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.layout.names == "vm" &&
+            size(data.latest("host-" + inputs.host, "host").attributes.layout.pending) == 0 &&
+            data.latest("host-" + inputs.host, "host").attributes.layout.?staged.orValue([]).exists(v, v == inputs.prefix + "-nat") &&
+            data.latest("host-" + inputs.host, "host").attributes.layout.?staged.orValue([]).exists(v, v == inputs.prefix + "-ov")
+          message: >-
+            after install, sync and check should report vm's names, nothing pending, and both running guests staged
+            for their next start: ${{ string(data.latest("host-" + inputs.host, "host").attributes.?layout.orValue({})) }}
+  - name: after
+    dependsOn:
+      - job: move
+        condition: { type: succeeded }
+    steps:
+      - name: watchstop
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: watchStop
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: never-stopped
+        dependsOn:
+          - step: watchstop
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "watch").attributes.pidsUnchanged == true &&
+            data.latest("testhost-" + inputs.host, "watch").attributes.lostTotal <= inputs.maxLost &&
+            data.latest("testhost-" + inputs.host, "watch").attributes.results.all(r, r.received > 0)
+          message: >-
+            the guests should have kept their VMM processes and answered throughout:
+            ${{ string(data.latest("testhost-" + inputs.host, "watch").attributes.results) }}
+            before ${{ string(data.latest("testhost-" + inputs.host, "watch").attributes.pidsBefore) }}
+            after ${{ string(data.latest("testhost-" + inputs.host, "watch").attributes.pidsAfter) }}
+  - name: restart
+    description: Stop and start the NAT guest; it comes back on vm@ and is no longer staged (skipped without restart)
+    dependsOn:
+      - job: after
+        condition: { type: succeeded }
+    steps:
+      - name: stop
+        guard: ${{ !inputs.restart }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/vm-action"
+          inputs:
+            name: '${{ inputs.prefix + "-nat" }}'
+            host: ${{ inputs.host }}
+            action: stop
+      - name: start
+        guard: ${{ !inputs.restart }}
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/vm-action"
+          inputs:
+            name: '${{ inputs.prefix + "-nat" }}'
+            host: ${{ inputs.host }}
+            action: start
+      - name: sync
+        guard: ${{ !inputs.restart }}
+        dependsOn:
+          - step: start
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: on-vm-unit
+        guard: ${{ !inputs.restart }}
+        dependsOn:
+          - step: sync
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.layout.names == "vm" &&
+            size(data.latest("host-" + inputs.host, "host").attributes.layout.pending) == 0 &&
+            !data.latest("host-" + inputs.host, "host").attributes.layout.?staged.orValue([]).exists(v, v == inputs.prefix + "-nat") &&
+            data.latest(inputs.prefix + "-nat", "vm").attributes.state == "running"
+          message: >-
+            after its restart the NAT guest should run on vm@ (not staged any more):
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.?layout.orValue({})) }}
+  - name: teardown
+    description: Stop the pings and unblock the unit path if a step failed before, then remove the run's resources (skipped with keep)
+    dependsOn:
+      - job: restart
+        condition: { type: always }
+    steps:
+      - name: stopwatch
+        guard: ${{ !has(steps.watch) || steps.watch.status != "succeeded" || (has(steps.watchstop) && steps.watchstop.status == "succeeded") }}
+        allowFailure: true
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: watchStop
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: unblock
+        allowFailure: true
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: unbreakMove
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            network: ${{ inputs.prefix + "-" + inputs.host }}
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        dependsOn:
+          - step: stopwatch
+            condition: { type: always }
+          - step: unblock
+            condition: { type: always }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: ${{ inputs.prefix }}
+version: 1

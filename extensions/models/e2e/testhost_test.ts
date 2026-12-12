@@ -1,0 +1,244 @@
+import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
+import type { Runner } from "../_lib/host/exec.ts";
+import {
+  behavior,
+  BREAK_MARKER,
+  breakPath,
+  hostPort,
+  isolateRuleset,
+  pingSummary,
+  resetBlockers,
+  resetOldLayout,
+  samePids,
+} from "./testhost.ts";
+
+const linux = Deno.build.os === "linux";
+
+class FakeRunner implements Runner {
+  calls: string[] = [];
+  constructor(
+    private answer: (line: string) => { code: number; stdout: string } =
+      () => ({
+        code: 0,
+        stdout: "",
+      }),
+  ) {}
+  run(cmd: string, args: string[], opts: { stdin?: string } = {}) {
+    const line = [cmd, ...args].join(" ");
+    this.calls.push(opts.stdin ? `${line} <<${opts.stdin}` : line);
+    const a = this.answer(line);
+    return Promise.resolve({ code: a.code, stdout: a.stdout, stderr: "" });
+  }
+}
+
+function ctx(
+  root: string,
+  runner: Runner,
+  extra: Record<string, unknown> = {},
+) {
+  const store = new Map<string, Record<string, unknown>>();
+  return {
+    store,
+    c: {
+      globalArgs: {},
+      definition: { name: "testhost-h1" },
+      logger: { info() {} },
+      writeResource: (
+        _s: string,
+        name: string,
+        data: Record<string, unknown>,
+      ) => {
+        store.set(name, data);
+        return Promise.resolve({ name });
+      },
+      readResource: (name: string) => Promise.resolve(store.get(name) ?? null),
+      _runner: runner,
+      _root: root,
+      ...extra,
+    },
+  };
+}
+
+Deno.test("testhost: URLs to host and port", () => {
+  assertEquals(hostPort("https://cosmos.int:7444/x"), {
+    host: "cosmos.int",
+    port: 7444,
+  });
+  assertEquals(hostPort("https://nox.example"), {
+    host: "nox.example",
+    port: 443,
+  });
+  assertEquals(hostPort("http://10.0.0.1"), { host: "10.0.0.1", port: 80 });
+});
+
+Deno.test("testhost: ping summaries", () => {
+  assertEquals(
+    pingSummary(
+      "64 bytes from 10.0.0.2\n--- 10.0.0.2 ping statistics ---\n120 packets transmitted, 118 received, 1.6% packet loss, time 24000ms\n",
+    ),
+    { transmitted: 120, received: 118 },
+  );
+  assertEquals(pingSummary("64 bytes from 10.0.0.2"), null);
+});
+
+Deno.test("testhost: the same VMM processes, and only with every VM running", () => {
+  const a = { x: { pid: 10 }, y: { pid: 11 } };
+  assert(samePids(a, { x: { pid: 10 }, y: { pid: 11 } }));
+  assert(!samePids(a, { x: { pid: 10 }, y: { pid: 12 } }));
+  assert(!samePids({ x: { pid: 0 } }, { x: { pid: 0 } }));
+  assert(!samePids({}, {}));
+});
+
+Deno.test("testhost: the isolate ruleset replaces its own table whole", () => {
+  const r = isolateRuleset(["10.10.20.60", "10.10.20.61"]);
+  assert(
+    r.startsWith("table inet e2e_nonox {}\ndelete table inet e2e_nonox\n"),
+  );
+  assert(r.includes("ip daddr { 10.10.20.60, 10.10.20.61 } reject"));
+  assert(r.includes("hook output"));
+});
+
+Deno.test({
+  name:
+    "testhost: noxCheck says nox-free only without nox's agents and with no URL answering",
+  ignore: !linux,
+  fn: async () => {
+    const root = await Deno.makeTempDir();
+    const r = new FakeRunner(() => ({ code: 1, stdout: "" }));
+    const reach = new Set(["cosmos.int"]);
+    const { c, store } = ctx(root, r, {
+      _connect: (h: string) =>
+        Promise.resolve(reach.has(h) ? null : "connection refused"),
+    });
+    await behavior.methods.noxCheck.execute(
+      { urls: ["https://cosmos.int:7444"] },
+      c,
+    );
+    assertEquals(store.get("nox")?.noxFree, false);
+    reach.clear();
+    await behavior.methods.noxCheck.execute(
+      { urls: ["https://cosmos.int:7444"] },
+      c,
+    );
+    assertEquals(store.get("nox")?.noxFree, true);
+    await Deno.mkdir(`${root}/etc/nox-console-agent`, { recursive: true });
+    await behavior.methods.noxCheck.execute({ urls: [] }, c);
+    assertEquals(store.get("nox")?.consoleAgent, true);
+    assertEquals(store.get("nox")?.noxFree, false);
+    await Deno.remove(root, { recursive: true });
+  },
+});
+
+Deno.test({
+  name:
+    "testhost: isolate loads the table for the resolved addresses; release deletes it",
+  ignore: !linux,
+  fn: async () => {
+    const r = new FakeRunner();
+    const { c, store } = ctx("", r, {
+      _resolve: () => Promise.resolve(["10.10.20.60"]),
+    });
+    await behavior.methods.isolate.execute(
+      { urls: ["https://cosmos.int:7444"] },
+      c,
+    );
+    assert(r.calls[0].startsWith("nft -f - <<"));
+    assert(r.calls[0].includes("10.10.20.60"));
+    assertEquals(store.get("isolate")?.active, true);
+    await behavior.methods.release.execute({}, c);
+    assert(r.calls.includes("nft delete table inet e2e_nonox"));
+    assertEquals(store.get("isolate")?.active, false);
+  },
+});
+
+Deno.test({
+  name:
+    "testhost: breakMove puts its file where the network's new drop-in dir goes; unbreakMove removes only its own",
+  ignore: !linux,
+  fn: async () => {
+    const root = await Deno.makeTempDir();
+    await Deno.mkdir(`${root}/etc/systemd/system`, { recursive: true });
+    const { c } = ctx(root, new FakeRunner());
+    const p = `${root}${breakPath("e2e-abcdefgh")}`;
+    await behavior.methods.breakMove.execute({ network: "e2e-abcdefgh" }, c);
+    assertEquals(await Deno.readTextFile(p), BREAK_MARKER);
+    // Whatever writes the drop-in now fails.
+    await assertRejects(() => Deno.mkdir(p, { recursive: true }));
+    await assertRejects(() =>
+      behavior.methods.breakMove.execute({ network: "e2e-abcdefgh" }, c)
+    );
+    await behavior.methods.unbreakMove.execute({ network: "e2e-abcdefgh" }, c);
+    assertEquals(await Deno.lstat(p).catch(() => null), null);
+    await Deno.writeTextFile(p, "someone else's\n");
+    await assertRejects(() =>
+      behavior.methods.unbreakMove.execute({ network: "e2e-abcdefgh" }, c)
+    );
+    await Deno.remove(root, { recursive: true });
+  },
+});
+
+async function movedHost(root: string) {
+  await Deno.mkdir(`${root}/var/lib/vm/images`, { recursive: true });
+  await Deno.mkdir(`${root}/var/lib/vm/vms`, { recursive: true });
+  await Deno.mkdir(`${root}/opt/vm/nox-host`, { recursive: true });
+  await Deno.mkdir(`${root}/etc/sysctl.d`, { recursive: true });
+  await Deno.mkdir(`${root}/etc/systemd/system`, { recursive: true });
+  await Deno.symlink(`${root}/var/lib/vm`, `${root}/var/lib/nox`);
+  await Deno.symlink(`${root}/opt/vm`, `${root}/opt/nox`);
+  await Deno.writeTextFile(`${root}/etc/sysctl.d/90-vm.conf`, "x\n");
+  await Deno.writeTextFile(`${root}/etc/systemd/system/vm@.service`, "x\n");
+  await Deno.writeTextFile(
+    `${root}/var/lib/vm/host.json`,
+    JSON.stringify({ storageDir: "/var/lib/vm" }),
+  );
+}
+
+Deno.test({
+  name: "testhost: resetOldLayout refuses a host with VMs or networks",
+  ignore: !linux,
+  fn: async () => {
+    const root = await Deno.makeTempDir();
+    await movedHost(root);
+    await Deno.mkdir(`${root}/etc/systemd/system/nox-vm@a.service.d`);
+    await Deno.mkdir(`${root}/var/lib/vm/networks/lan`, { recursive: true });
+    assertEquals(await resetBlockers(root), [
+      "VM unit nox-vm@a.service.d",
+      "network dir /var/lib/vm/networks/lan",
+    ]);
+    const { c } = ctx(root, new FakeRunner());
+    await assertRejects(
+      () => behavior.methods.resetOldLayout.execute({}, c),
+      Error,
+      "not resetting",
+    );
+    await Deno.remove(root, { recursive: true });
+  },
+});
+
+Deno.test({
+  name:
+    "testhost: resetOldLayout puts an empty moved host back on its old names",
+  ignore: !linux,
+  fn: async () => {
+    const root = await Deno.makeTempDir();
+    await movedHost(root);
+    assertEquals(await resetBlockers(root), []);
+    const moved = await resetOldLayout(root);
+    assertEquals(moved, [
+      "/var/lib/vm → /var/lib/nox",
+      "/opt/vm → /opt/nox",
+      "/etc/sysctl.d/90-vm.conf → 90-nox.conf",
+      "host.json storageDir → /var/lib/nox",
+      "vm@.service removed",
+    ]);
+    assert((await Deno.lstat(`${root}/var/lib/nox`)).isDirectory);
+    assertEquals(
+      await Deno.lstat(`${root}/var/lib/vm`).catch(() => null),
+      null,
+    );
+    assert((await Deno.lstat(`${root}/opt/nox/nox-host`)).isDirectory);
+    // Again: nothing to do.
+    assertEquals(await resetOldLayout(root), []);
+    await Deno.remove(root, { recursive: true });
+  },
+});

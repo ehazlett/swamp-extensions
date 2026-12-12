@@ -31,7 +31,7 @@ fleet.
 | `create-vm`, `delete-vm`, `rename-vm`, `vm-action`       | vm's workflows with overlay networks and Strata volumes (below)              |
 | `migrate-vm`, `migrate-vm-offline`                       | Move an overlay VM to another host, live or while stopped                    |
 | `network-relink`, `network-resize`                       | Move an overlay network onto new link names; resize its subnet in place      |
-| `volume-attach`, `volume-detach`                         | Attach or detach a Strata volume on a VM                                     |
+| `volume-attach`, `volume-detach`                         | `@ehazlett/volume/strata`'s workflows of the same name, same inputs          |
 
 All are `@ehazlett/nox/<name>`.
 
@@ -44,15 +44,17 @@ move or release the VM's address there and bring every member in line, and pass
 vm's workflow `network: ""` (with the lease as `nic` on a create). With Strata
 volumes (`volumes`, `strata`) `vm-action` starts them before a start and stops
 them after a stop, and `rename-vm` records the new name on them. `migrate-vm`
-and `migrate-vm-offline` (overlay VMs), `network-relink`, `network-resize`,
-`volume-attach` and `volume-detach` stay here whole. The image, NAT network,
-key, resize, NAT migration and host-configure/upgrade workflows moved to vm, the
-Strata volume workflows to `@ehazlett/volume/strata`, and the gateway's and the
-load balancers' workflows to `@ehazlett/gateway` and `@ehazlett/lb`. Since
-2026.12.12.2 they carry those packages' names (`@ehazlett/nox/image-import` is
-now `@ehazlett/vm/image-import`, `@ehazlett/nox/gateway-route` is now
-`@ehazlett/gateway/gateway-route`, and so on; same short names, inputs and
-outputs). Update callers by name; past runs stay under the old names.
+and `migrate-vm-offline` (overlay VMs), `network-relink` and `network-resize`
+stay here whole; `volume-attach` and `volume-detach` moved to
+`@ehazlett/volume/strata` in nox 2026.12.12.4, and nox's names run them. The
+image, NAT network, key, resize, NAT migration and host-configure/upgrade
+workflows moved to vm, the Strata volume workflows to `@ehazlett/volume/strata`,
+and the gateway's and the load balancers' workflows to `@ehazlett/gateway` and
+`@ehazlett/lb`. Since 2026.12.12.2 they carry those packages' names
+(`@ehazlett/nox/image-import` is now `@ehazlett/vm/image-import`,
+`@ehazlett/nox/gateway-route` is now `@ehazlett/gateway/gateway-route`, and so
+on; same short names, inputs and outputs). Update callers by name; past runs
+stay under the old names.
 
 ## End-to-end tests
 
@@ -68,10 +70,37 @@ hosts, the `e2e: vm` label, local mode and cleanup are as in vm's README.
 | `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                                                 | 2 (skipped with fewer) |
 | `@ehazlett/e2e/teardown`      | Deletes every package's resources under a prefix (LBs, Strata volumes, overlay VMs, then vm's teardown, routes, overlays) | -                      |
 | `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then orphan check on test hosts                     | -                      |
+| `@ehazlett/e2e/upgrade-setup` | With the pre-move release: the host back on nox's old names, a NAT guest (bridge nox0) and an overlay guest               | 1                      |
+| `@ehazlett/e2e/upgrade`       | With this release: a move made to fail part way is undone; the host moves under its running, answering guests             | 1                      |
 
 ```sh
 swamp workflow run '@ehazlett/e2e/two-host' --input hostA=e2e-1 --input hostB=e2e-2
 ```
+
+### The in-place upgrade
+
+`upgrade-setup` and `upgrade` run on one test host with two releases:
+`upgrade-setup` with the last one before vm's own host-side names
+(swamp-extensions `2cc12e8`), `upgrade` with this one. A serve loads one version
+of each extension, so `scripts/e2e-upgrade.sh` switches the serve's repo in
+between: `stage-old` (2cc12e8's extensions plus this checkout's
+`@ehazlett/e2e`), `stage-new` (this checkout's), `restore`;
+`run --host <worker>` does all of it. The two runs share a `prefix` (`e2e-` and
+8 characters), which the caller picks.
+
+- `upgrade-setup` puts the host back on the old names first
+  (`@ehazlett/e2e/testhost resetOldLayout`, refused while it has any VM or
+  network), installs it with the old release and creates the guests.
+- `upgrade` pings both guests from the host throughout and records their VMM
+  processes (`testhost watch`). With `failPartWay` (default), a file where the
+  NAT network's new unit drop-in goes (`testhost breakMove`) makes the move fail
+  after the bridge rename and table swap: install must fail and the network must
+  be back on all its old names (the dirs moved before it stay moved, by design).
+  Then install moves the host, and `sync` and `check` must report
+  `layout.names: vm` with nothing pending and both guests in `layout.staged`; no
+  ping may be lost (`maxLost`, 0) and no VMM process may change. A stop and
+  start then moves the NAT guest onto `vm@`. The host stays moved; the next
+  `upgrade-setup` resets it.
 
 ## Development
 

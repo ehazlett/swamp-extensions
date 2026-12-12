@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.12.2
+version: 2026.12.12.3
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs nox-gateway with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -19,17 +19,25 @@ workflows:
   - workflows/lb-metrics.yaml
   - workflows/lb-rename.yaml
   - workflows/lb-update.yaml
+  - workflows/e2e/e2e.yaml
+  - workflows/e2e/teardown.yaml
+  - workflows/e2e/overlay-vm.yaml
+  - workflows/e2e/overlay-vm-delete.yaml
 dependencies:
   - "@ehazlett/gateway"
   - "@ehazlett/vm"
   - "@ehazlett/network/overlay"
+  - "@ehazlett/e2e"
 releaseNotes: >-
-  Workflows that came from @ehazlett/nox now carry this package's name:
-  @ehazlett/nox/<name> is @ehazlett/lb/<name>, same short name, inputs and
-  outputs. Renamed: lb-apply, lb-create, lb-delete, lb-metrics, lb-rename,
-  lb-update. Update callers by name (swamp workflow run, nested
-  workflowIdOrName, scripts, UIs); past runs keep the old names. Behaviors and
-  data are unchanged.
+  New e2e suite @ehazlett/lb/e2e: pki, gateway and lb without nox, on a test
+  host that can't reach nox (a CA, an edge from gateway's own gateway-add, a
+  route with a CA-issued certificate; an overlay network, two backend VMs, an
+  LB with both backends healthy), with its teardown
+  @ehazlett/lb/e2e-teardown and helpers @ehazlett/lb/e2e-overlay-vm and
+  e2e-overlay-vm-delete (a VM on an overlay network without nox). Depends on
+  @ehazlett/e2e for the suites' test hooks. Earlier: the workflows that came
+  from @ehazlett/nox carry this package's name (@ehazlett/nox/<name> is
+  @ehazlett/lb/<name>).
 platforms:
   - linux-x86_64
   - linux-aarch64

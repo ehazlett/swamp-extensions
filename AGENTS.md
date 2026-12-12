@@ -135,7 +135,30 @@ change to nox or a package split from it re-runs them. To run them:
    orchestrator), only on Linux with `/dev/kvm` and nested KVM, and only after
    the person agrees. Local mode changes this machine: a bridge, an nftables
    table and systemd units under the run's `e2e-` prefix, removed by the run's
-   teardown.
+   teardown. Local mode doesn't work yet (swamp-extens-15): with an empty host,
+   every per-host record name (`<image>-<host>`, `<network>-<host>`) ends in
+   `-`, and swamp refuses it. It also needs swamp to run as root, as a worker
+   does. Don't run it on the machine glyph runs on: a guest there starved glyph
+   of memory. Use a nested-KVM worker VM instead (e2e-host-03 is one).
+
+The standalone suites (`@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e`,
+`@ehazlett/lb/e2e`) need a host that can't reach nox: pass the nox UIs the test
+hosts could reach as `noxUrls` with `isolate: true` (e2e-host-01 is a VM on
+Nox and reaches its UI). With two `e2e: vm` workers, `hostB` adds the live and
+offline migrations; the suite first upgrades both hosts to the newest
+cloud-hypervisor their kernels run, since migration needs matched versions. On a
+small disk, lower each suite's `minDiskGb` (default 20). The in-place upgrade
+(`@ehazlett/e2e/upgrade-setup`, then `@ehazlett/e2e/upgrade`) needs the serve's
+repo switched between two releases: `scripts/e2e-upgrade.sh` (see nox's README,
+"The in-place upgrade").
+
+nox's `@ehazlett/e2e/two-host` migrates over nox's `migrate-vm`, which reads
+`migrate-signal-<vm>` from the `nox-providers` vault even without volumes (swamp
+resolves vault references before the CEL that would skip them; Nox's UI writes
+an `unused` placeholder for that reason). Before a run, pick its `prefix` and
+put the placeholder in the serve's repo:
+`echo unused | swamp vault put nox-providers migrate-signal-<prefix>-a` (with a
+local swamp in that repo), then reload the serve.
 
 After a cancelled or crashed run, run `@ehazlett/e2e/sweep`. When a suite fails,
 read its `@swamp/workflow-summary` report before re-running; `keep: true` leaves

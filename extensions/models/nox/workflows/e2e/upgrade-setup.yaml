@@ -1,0 +1,203 @@
+id: d93c6861-c7ed-461d-95ad-0e78e37da47a
+name: "@ehazlett/e2e/upgrade-setup"
+description: >-
+  First half of the in-place upgrade e2e, run with the last release before vm's
+  own host-side names (swamp-extensions 2cc12e8; scripts/e2e-upgrade.sh puts
+  it in place): the test host is put back on the old layout
+  (@ehazlett/e2e/testhost resetOldLayout, refused while it has VMs or
+  networks), installed by that release (/var/lib/nox, /opt/nox), and given two
+  guests: one on a NAT network with the old default bridge nox0, one on an
+  overlay network (nox's create-vm). @ehazlett/e2e/upgrade, run with the new
+  release, moves the host under them. A failed setup removes what it made.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  required: [host, prefix]
+  properties:
+    host:
+      type: string
+      minLength: 1
+      description: Worker name of the test host (labelled e2e=vm); no local mode (the run spans two code versions)
+    prefix:
+      type: string
+      pattern: "^e2e-[a-z0-9]{8}$"
+      description: Name prefix of every resource; the same in upgrade-setup and upgrade (the driver script picks it)
+    natSubnet:
+      type: string
+      default: 10.236.0.0/24
+      description: The NAT network (bridge nox0); must not overlap the host's other networks
+    overlaySubnet:
+      type: string
+      default: 10.237.0.0/24
+    port:
+      type: integer
+      default: 51837
+      description: The overlay network's WireGuard UDP port; must be free on the host
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space the host's VM storage must have (preflight)
+    imageUrls:
+      type: object
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+jobs:
+  - name: old-layout
+    description: The host back on the old names, then installed by the old release
+    steps:
+      - name: reset
+        queueTimeout: 30
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: resetOldLayout
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: install
+        dependsOn:
+          - step: reset
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            helperSource: default
+      - name: on-old-names
+        dependsOn:
+          - step: install
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.storageDir.startsWith("/var/lib/nox") &&
+            data.latest("host-" + inputs.host, "host").attributes.?layout.orValue(null) == null
+          message: >-
+            the old release's install should leave the host on /var/lib/nox (and report no layout, which came later):
+            storageDir ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}; is this the pre-move release?
+  - name: preflight
+    dependsOn:
+      - job: old-layout
+        condition: { type: succeeded }
+    steps:
+      - name: preflight
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            minDiskGb: ${{ inputs.minDiskGb }}
+  - name: guests
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: import
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/image-import"
+          inputs:
+            image: '${{ inputs.prefix + "-img" }}'
+            urls: ${{ inputs.imageUrls }}
+            seeds: '${{ [{"host": inputs.host}] }}'
+      - name: nat
+        description: A guest on a NAT network with the old default bridge (nox0)
+        dependsOn:
+          - step: import
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/create-vm"
+          inputs:
+            name: '${{ inputs.prefix + "-nat" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ inputs.prefix + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            network: ${{ inputs.prefix }}
+            bridge: nox0
+            subnet: ${{ inputs.natSubnet }}
+      - name: overlay
+        dependsOn:
+          - step: import
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-create"
+          inputs:
+            name: ${{ inputs.prefix }}
+            domain: '${{ inputs.prefix + ".e2e.internal" }}'
+            subnet: ${{ inputs.overlaySubnet }}
+            port: ${{ inputs.port }}
+      - name: join
+        dependsOn:
+          - step: overlay
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-join"
+          inputs:
+            network: ${{ inputs.prefix }}
+            host: ${{ inputs.host }}
+      - name: ov
+        description: A guest on the overlay network
+        dependsOn:
+          - step: join
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ inputs.prefix + "-ov" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ inputs.prefix + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: ${{ inputs.prefix }}
+      - name: running
+        dependsOn:
+          - step: nat
+            condition: { type: succeeded }
+          - step: ov
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest(inputs.prefix + "-nat", "vm").attributes.state == "running" &&
+            data.latest(inputs.prefix + "-ov", "vm").attributes.state == "running" &&
+            data.latest(inputs.prefix + "-nat", "vm").attributes.ip != null &&
+            data.latest(inputs.prefix + "-ov", "vm").attributes.ip != null
+          message: both guests should run with an address
+  - name: cleanup
+    description: Only after a failed setup, remove what it made (upgrade does it otherwise)
+    dependsOn:
+      - job: guests
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ has(steps.running) && steps.running.status == "succeeded" }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: ${{ inputs.prefix }}
+version: 1

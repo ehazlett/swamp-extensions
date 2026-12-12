@@ -192,12 +192,14 @@ vm's own suites drive its workflows against real hosts and assert on the data
 they leave. They never create their test hosts. The suites across packages
 (Strata, gateway, LB, overlay and two-host) ship with nox for now.
 
-| Workflow                     | What it covers                                                                                              | Hosts |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------- | ----- |
-| `@ehazlett/vm/e2e-preflight` | One host is fit: `vm/host sync`, `/dev/kvm`, nested KVM, memory, disk, tools                                | 1     |
-| `@ehazlett/vm/e2e-lifecycle` | Image import, create on a NAT network, resize, stop, start, delete                                          | 1     |
-| `@ehazlett/vm/e2e-helpers`   | Helpers without nox: a checksum mismatch is refused, install, upgrade; with `noxMirror`, the nox mirror too | 1     |
-| `@ehazlett/vm/e2e-teardown`  | Deletes the vm family's resources under a prefix (VMs, NAT networks, images)                                | -     |
+| Workflow                     | What it covers                                                                                               | Hosts |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------ | ----- |
+| `@ehazlett/vm/e2e-preflight` | One host is fit: `vm/host sync`, `/dev/kvm`, nested KVM, memory, disk, tools                                 | 1     |
+| `@ehazlett/vm/e2e-lifecycle` | Image import, create on a NAT network, resize, stop, start, delete                                           | 1     |
+| `@ehazlett/vm/e2e-helpers`   | Helpers without nox: a checksum mismatch is refused, install, upgrade; with `noxMirror`, the nox mirror too  | 1     |
+| `@ehazlett/vm/e2e-teardown`  | Deletes the vm family's resources under a prefix (VMs, NAT networks, images)                                 | -     |
+| `@ehazlett/vm/e2e`           | vm alone, no nox: host install, import, create, resize, live and offline migration (with `hostB`), delete    | 1–2   |
+| `@ehazlett/vm/e2e-nonox`     | The hosts can't reach nox (no nox-bootstrap or console agent, no `noxUrls` answering); `isolate` blocks them | 1–2   |
 
 ### Test hosts: the `e2e: vm` label
 
@@ -226,6 +228,24 @@ swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
   test host must not share a serve with fleet hosts. `@ehazlett/e2e/gateway`
   refuses to run when the serve has an edge that isn't a connected `e2e=vm`
   worker.
+
+### Without nox: the standalone suites
+
+`@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e` and `@ehazlett/lb/e2e` run
+their packages (and the ones they depend on) without nox. They call no
+`@ehazlett/nox/` workflow or type at any depth (nox's `e2e_workflows_test.ts`
+checks it), and their first step, `@ehazlett/vm/e2e-nonox`, checks on each test
+host (with `@ehazlett/e2e/testhost noxCheck`) that nox-bootstrap and nox's
+console agent are absent and that none of `noxUrls` accepts a connection. A test
+host that could reach a nox server (e.g. a VM on Nox, which reaches its UI) can
+still run them with `isolate: true`: the suite first blocks the host's traffic
+to `noxUrls`' addresses with an nft table (`inet e2e_nonox`) and its teardown
+removes it.
+
+```sh
+swamp workflow run '@ehazlett/vm/e2e' --input host=e2e-1 --input hostB=e2e-2 \
+  --input 'noxUrls=["https://nox.example.test:7444"]' --input isolate=true
+```
 
 ### Running
 
@@ -314,12 +334,16 @@ running:
 Each step is undone if it fails, and the next `install` carries on from there.
 Until a host has moved, everything keeps working on its old names. The host's
 data says which names it is on, from `sync` and `check`: `layout.names` (`vm`,
-`nox` or `partial`) and `layout.pending`, what `install` would still move.
-`dataDir` defaults to `/var/lib/vm` (`/var/lib/nox` on a host not moved yet); an
-explicit `dataDir` is kept as given. A bridge configured as `nox0` (the old
-default, which `create-vm` passed) means `vm0`. VM config hashes treat the old
-and new roots as one, so the move marks no VM "restart required". VMs whose spec
-names `nox0` keep finding the bridge through its altname.
+`nox` or `partial`), `layout.pending`, what `install` would still move, and
+`layout.staged` (2026.12.12.4), the running VMs still on `nox-vm@` with `vm@`
+ready to start them: `install` has nothing left to do for those, so they don't
+count as pending, and a host whose only remaining moves are staged VMs is on
+`vm`'s names. They move when they next start. `dataDir` defaults to
+`/var/lib/vm` (`/var/lib/nox` on a host not moved yet); an explicit `dataDir` is
+kept as given. A bridge configured as `nox0` (the old default, which `create-vm`
+passed) means `vm0`. VM config hashes treat the old and new roots as one, so the
+move marks no VM "restart required". VMs whose spec names `nox0` keep finding
+the bridge through its altname.
 
 ## Upgrading from `@ehazlett/nox`
 

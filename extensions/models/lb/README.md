@@ -58,6 +58,23 @@ same steps nox's `create-vm` and `delete-vm` take on an overlay network, and
 nox's `wrapper_workflow_test.ts` keeps the two in step. lb doesn't depend on
 nox.
 
+## End-to-end test
+
+`@ehazlett/lb/e2e` runs `@ehazlett/pki`, `@ehazlett/gateway` and this package
+without nox, on a test host that can't reach a nox server
+(`@ehazlett/vm/e2e-nonox` checks it first): a CA (`gateway-ca`), an edge on test
+ports (`@ehazlett/gateway/gateway-add`), an http route with a certificate the CA
+issued, the route's removal; then an overlay network the host joins, two backend
+VMs on it, an LB in front of them with both backends healthy, and `lb-delete`.
+`@ehazlett/lb/e2e-overlay-vm` and `e2e-overlay-vm-delete` make and delete a VM
+on an overlay network the way `lb-create` does; `@ehazlett/lb/e2e-teardown`
+removes a run's resources by prefix. Test hosts, local mode, `noxUrls`/`isolate`
+and cleanup are as in vm's README.
+
+```sh
+swamp workflow run '@ehazlett/lb/e2e' --input host=e2e-1
+```
+
 ## Requirements
 
 - Overlay networks from `@ehazlett/network/overlay`, with the LB VM's host and
