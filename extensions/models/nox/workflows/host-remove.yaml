@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: leave
         description: nox-bootstrap leave on the machine (skipped if it's offline)
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         queueTimeout: 60
         allowFailure: true
         task:

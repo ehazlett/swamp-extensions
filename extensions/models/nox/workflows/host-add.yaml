@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: install
         description: Data dirs and missing OS packages
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -36,7 +36,7 @@ jobs:
         dependsOn:
           - step: install
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"

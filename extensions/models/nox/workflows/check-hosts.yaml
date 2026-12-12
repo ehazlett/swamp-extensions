@@ -28,7 +28,7 @@ jobs:
         forEach:
           item: h
           in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
-        target: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
+        target: '${{ cel.bind(w, has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname, w == "local" ? "" : w) }}'
         # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
         # the run, and every VM's up/agent state behind it, for minutes.
         queueTimeout: 20
@@ -50,7 +50,7 @@ jobs:
           item: vm
           in: ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm"') }}
         guard: '${{ !(self.vm.attributes.name in data.latest("host-" + (has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host), "host").attributes.?keysDue.orValue([])) }}'
-        target: "${{ has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host }}"
+        target: '${{ cel.bind(w, has(self.vm.attributes.worker) ? self.vm.attributes.worker : self.vm.attributes.host, w == "local" ? "" : w) }}'
         queueTimeout: 120
         allowFailure: true
         task:
@@ -74,7 +74,7 @@ jobs:
           item: h
           in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
         guard: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + (has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname) + ''"'').size() == 0 }}'
-        target: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
+        target: '${{ cel.bind(w, has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname, w == "local" ? "" : w) }}'
         queueTimeout: 20
         allowFailure: true
         task:
@@ -96,7 +96,7 @@ jobs:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member"') }}
         guard: '${{ !(self.m.attributes.network in data.latest("overlay-watch-" + self.m.attributes.worker, "due").?attributes.?networks.orValue([])) }}'
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
         # the run, and every VM's up/agent state behind it, for minutes.
         queueTimeout: 20
@@ -121,7 +121,7 @@ jobs:
           item: h
           in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
         guard: '${{ !data.query(''modelType == "@ehazlett/lb/balancer" && name == "state"'').exists(l, self.h.attributes.vms.exists(v, v.name == l.attributes.vm)) }}'
-        target: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
+        target: '${{ cel.bind(w, has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname, w == "local" ? "" : w) }}'
         queueTimeout: 20
         allowFailure: true
         task:
@@ -143,7 +143,7 @@ jobs:
           item: l
           in: ${{ data.query('modelType == "@ehazlett/lb/balancer" && name == "state"') }}
         guard: '${{ !(self.l.attributes.name in data.latest("lb-watch-" + data.latest(self.l.attributes.vm, "vm").attributes.worker, "due").?attributes.?balancers.orValue([])) }}'
-        target: ${{ data.latest(self.l.attributes.vm, "vm").attributes.worker }}
+        target: '${{ cel.bind(w, data.latest(self.l.attributes.vm, "vm").attributes.worker, w == "local" ? "" : w) }}'
         queueTimeout: 20
         allowFailure: true
         task:

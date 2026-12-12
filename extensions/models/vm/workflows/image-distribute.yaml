@@ -33,7 +33,7 @@ jobs:
     steps:
       - name: export
         description: On the source, record what the targets need (path, size, digest, provenance, its address)
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/image"
@@ -53,7 +53,7 @@ jobs:
         forEach:
           item: w
           in: ${{ inputs.to.filter(w, w != inputs.from) }}
-        target: ${{ self.w }}
+        target: '${{ self.w == "local" ? "" : self.w }}'
         queueTimeout: 120
         task:
           type: behavior
@@ -77,7 +77,7 @@ jobs:
     steps:
       - name: send
         description: On the source, send the image to every waiting target, a few at a time
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/image"
@@ -103,7 +103,7 @@ jobs:
         forEach:
           item: w
           in: ${{ inputs.to.filter(w, w != inputs.from) }}
-        target: ${{ self.w }}
+        target: '${{ self.w == "local" ? "" : self.w }}'
         queueTimeout: 120
         # Skipped where this run's receiver never started (that host's receive step already failed).
         guard: '${{ data.latest(inputs.image + "-" + self.w, "transfer").?attributes.?run.orValue("") != run.id }}'

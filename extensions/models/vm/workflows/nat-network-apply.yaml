@@ -17,7 +17,7 @@ inputs:
       default: lan,
       description: The network's name without the host (lan for lan-<host>),
     }
-target: ${{ inputs.host }}
+target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 affinity: true
 writes: true
 jobs:

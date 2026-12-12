@@ -40,7 +40,7 @@ jobs:
     steps:
       - name: join
         guard: ${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member") != null }}
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
@@ -56,7 +56,7 @@ jobs:
       - name: relink-target
         description: A target already on the network whose links still have their old names (rz-) applies first, so the VM's ov- bridge is there (skipped once it has moved); a target that refuses altnames stays on rz-, and target-bridge checks the VM can go there
         guard: '${{ data.latest("overlay-" + inputs.network + "-" + inputs.to, "member") == null || data.latest("overlay-" + inputs.network + "-" + inputs.to, "member").?attributes.?ifaces.?bridge.orValue("").startsWith("ov-") }}'
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         queueTimeout: 120
         task:
           type: behavior
@@ -75,7 +75,7 @@ jobs:
         forEach:
           item: w
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').map(m, m.attributes.worker).filter(w, w != inputs.to && !(w in inputs.skipMembers)) + [inputs.to] }}
-        target: ${{ self.w }}
+        target: '${{ self.w == "local" ? "" : self.w }}'
         queueTimeout: 120
         allowFailure: true
         task:
@@ -115,7 +115,7 @@ jobs:
         dependsOn:
           - step: target-bridge
             condition: { type: succeeded }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -128,7 +128,7 @@ jobs:
         dependsOn:
           - step: export
             condition: { type: succeeded }
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -144,7 +144,7 @@ jobs:
         dependsOn:
           - step: incoming
             condition: { type: succeeded }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -161,7 +161,7 @@ jobs:
         dependsOn:
           - step: precopy
             condition: { type: succeeded }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -174,7 +174,7 @@ jobs:
         dependsOn:
           - step: stop
             condition: { type: succeeded }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -190,7 +190,7 @@ jobs:
         dependsOn:
           - step: send
             condition: { type: succeeded }
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -229,7 +229,7 @@ jobs:
         forEach:
           item: m
           in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, x.attributes.worker == inputs.to || !(x.attributes.worker in inputs.skipMembers)) }}'
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         queueTimeout: 120
         allowFailure: true
         task:
@@ -245,7 +245,7 @@ jobs:
         dependsOn:
           - step: finish
             condition: { type: succeeded }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -258,7 +258,7 @@ jobs:
         dependsOn:
           - step: incoming
             condition: { type: failed }
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -269,7 +269,7 @@ jobs:
         dependsOn:
           - step: precopy
             condition: { type: failed }
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -280,7 +280,7 @@ jobs:
         dependsOn:
           - step: stop
             condition: { type: failed }
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -291,7 +291,7 @@ jobs:
         dependsOn:
           - step: abort-stop
             condition: { type: completed }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -302,7 +302,7 @@ jobs:
         dependsOn:
           - step: send
             condition: { type: failed }
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -313,7 +313,7 @@ jobs:
         dependsOn:
           - step: abort-send
             condition: { type: completed }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -324,7 +324,7 @@ jobs:
         dependsOn:
           - step: finish
             condition: { type: failed }
-        target: ${{ inputs.to }}
+        target: '${{ inputs.to == "local" ? "" : inputs.to }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
@@ -335,7 +335,7 @@ jobs:
         dependsOn:
           - step: abort-finish
             condition: { type: completed }
-        target: ${{ inputs.from }}
+        target: '${{ inputs.from == "local" ? "" : inputs.from }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"

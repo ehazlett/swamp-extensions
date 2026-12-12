@@ -32,7 +32,7 @@ jobs:
   - name: metrics
     steps:
       - name: metrics
-        target: ${{ data.latest("lb-" + inputs.name, "vm").attributes.worker }}
+        target: '${{ cel.bind(w, data.latest("lb-" + inputs.name, "vm").attributes.worker, w == "local" ? "" : w) }}'
         queueTimeout: 120
         task:
           type: behavior

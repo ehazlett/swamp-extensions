@@ -61,7 +61,7 @@ jobs:
           item: vm
           in: ${{ inputs.vms }}
         concurrency: 1
-        target: ${{ self.vm.host }}
+        target: '${{ self.vm.host == "local" ? "" : self.vm.host }}'
         queueTimeout: 600
         task:
           type: behavior

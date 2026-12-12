@@ -79,9 +79,9 @@ jobs:
           in: >-
             ${{ cel.bind(vms, data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && lifecycle != "deleted"').map(v, v.modelName), data.query('modelType == "@ehazlett/vm/disk" && name == "volume" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-.*-root$") && !(r.modelName.substring(0, r.modelName.size() - 5) in vms) && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) }}
         guard: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") == "?" }}'
-        target: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") }}'
+        target: '${{ cel.bind(w, cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?"), w == "local" ? "" : w) }}'
         labels:
-          e2e: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") == "" ? "" : "vm" }}'
+          e2e: '${{ cel.bind(hosts, data.query(''(modelType == "@ehazlett/vm/image" && name == "image") || (modelType == "@ehazlett/vm/network" && name == "network")'').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(self.d.modelName.substring(0, 13))).map(r, r.modelName.startsWith(self.d.modelName.substring(0, 13) + "img-") ? r.modelName.substring(17) : r.modelName.substring(13)), hosts.size() > 0 && hosts.all(h, h == hosts[0]) ? hosts[0] : "?") == "local" ? "" : "vm" }}'
         queueTimeout: 120
         allowFailure: true
         writes: true
@@ -101,10 +101,10 @@ jobs:
           item: n
           in: >-
             ${{ data.query('modelType == "@ehazlett/vm/network" && name == "network" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
-        # <prefix>-<host>: the host is the rest of the name (empty in local mode)
-        target: ${{ self.n.modelName.substring(13) }}
+        # <prefix>-<host>: the host is the rest of the name ("local" in local mode)
+        target: '${{ cel.bind(w, self.n.modelName.substring(13), w == "local" ? "" : w) }}'
         labels:
-          e2e: '${{ self.n.modelName.substring(13) == "" ? "" : "vm" }}'
+          e2e: '${{ self.n.modelName.substring(13) == "local" ? "" : "vm" }}'
         queueTimeout: 120
         allowFailure: true
         writes: true

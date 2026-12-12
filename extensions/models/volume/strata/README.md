@@ -97,10 +97,9 @@ It is skipped, saying why, without a Strata console (`strata.url` and the host's
 - **No nox:** a host that could reach a nox server (for example a VM on Nox) is
   cut off from it for the run with `noxUrls` and `isolate: true`.
 - **Local fallback:** with no such worker, the suites can run on the machine
-  running swamp (empty `host`, `local: true`), only with a local swamp (never
+  running swamp (`host: local`, `local: true`), only with a local swamp (never
   through a serve), on Linux with `/dev/kvm` and nested KVM, run as root, and
-  only with the operator's OK. It doesn't work yet: with an empty host, the
-  per-host record names end in `-` and swamp refuses them.
+  only with the operator's OK.
 - **Cleanup:** `@ehazlett/volume/strata/e2e-teardown` with the run's prefix
   removes its resources (`keep: true` leaves them for debugging). When the suite
   fails, read its `@swamp/workflow-summary` report before running it again.

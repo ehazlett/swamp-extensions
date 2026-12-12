@@ -16,7 +16,7 @@ jobs:
   - name: remove
     steps:
       - name: remove
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/gateway/edge"

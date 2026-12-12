@@ -5,7 +5,7 @@ description: >-
   can't reach any nox server. With isolate, it first blocks each host's
   traffic to noxUrls (@ehazlett/e2e/testhost isolate; the suite's teardown
   releases it). Then, on each host, nox-bootstrap and nox's console agent
-  must be absent and no URL in noxUrls may accept a connection. An empty host
+  must be absent and no URL in noxUrls may accept a connection. host: local
   is local mode (local: true, a local swamp only).
 tags:
   domain: e2e
@@ -15,7 +15,7 @@ inputs:
     host:
       type: string
       default: ""
-      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
     hostB:
       type: string
       default: ""
@@ -23,7 +23,7 @@ inputs:
     local:
       type: boolean
       default: false
-      description: Allow local mode (host empty); only with a local swamp
+      description: Allow local mode (host set to local); only with a local swamp
     noxUrls:
       type: array
       items: { type: string }
@@ -39,10 +39,11 @@ jobs:
       - name: local-mode
         task:
           type: assert
-          expr: inputs.host != "" || inputs.local == true
+          expr: inputs.host != "" && (inputs.host != "local" || inputs.local == true)
           message: >-
-            host is empty, which runs every step on this machine (local mode). Pass a worker labelled e2e=vm,
-            or local: true from a local swamp. Never through a serve: there an empty host runs on the orchestrator.
+            ${{ inputs.host == "" ? "host is empty" : "host is local, which runs every step on this machine (local mode)" }}.
+            Pass a worker labelled e2e=vm, or host: local with local: true from a local swamp on a Linux machine
+            with nested KVM. Never through a serve: there host: local runs on the orchestrator.
       - name: isolate-needs-urls
         task:
           type: assert
@@ -55,9 +56,9 @@ jobs:
     steps:
       - name: host
         guard: ${{ !inputs.isolate }}
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         queueTimeout: 30
         task:
           type: behavior
@@ -70,7 +71,7 @@ jobs:
             urls: ${{ inputs.noxUrls }}
       - name: hostB
         guard: ${{ !inputs.isolate || inputs.hostB == "" }}
-        target: ${{ inputs.hostB }}
+        target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
           e2e: vm
         queueTimeout: 30
@@ -89,9 +90,9 @@ jobs:
         condition: { type: succeeded }
     steps:
       - name: host
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         queueTimeout: 30
         task:
           type: behavior
@@ -104,7 +105,7 @@ jobs:
             urls: ${{ inputs.noxUrls }}
       - name: hostB
         guard: ${{ inputs.hostB == "" }}
-        target: ${{ inputs.hostB }}
+        target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
           e2e: vm
         queueTimeout: 30
@@ -125,7 +126,7 @@ jobs:
           type: assert
           expr: data.latest("testhost-" + inputs.host, "nox").attributes.noxFree == true
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }} can reach nox:
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }} can reach nox:
             ${{ cel.bind(n, data.latest("testhost-" + inputs.host, "nox").attributes,
             (n.bootstrap ? "nox-bootstrap is installed; " : "") + (n.consoleAgent ? "nox's console agent is set up; " : "") +
             n.urls.filter(u, u.reachable).map(u, u.url + " answers").join(", ")) }}.

@@ -25,7 +25,7 @@ jobs:
         forEach:
           item: w
           in: ${{ inputs.hosts }}
-        target: ${{ self.w }}
+        target: '${{ self.w == "local" ? "" : self.w }}'
         queueTimeout: 120
         task:
           type: behavior

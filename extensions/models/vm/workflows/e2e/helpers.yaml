@@ -9,7 +9,7 @@ description: >-
   vm host. With noxMirror, it also installs them from that nox UI (its mirror
   path), then goes back to the public release. It leaves the test host on the
   public release with the newest pins, the way host.install sets up any vm
-  host. An empty host runs on this machine (local mode, local: true, a local
+  host. host: local runs on this machine (local mode, local: true, a local
   swamp only).
 tags:
   domain: e2e
@@ -19,11 +19,11 @@ inputs:
     host:
       type: string
       default: ""
-      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
     local:
       type: boolean
       default: false
-      description: Allow local mode (host empty); only with a local swamp
+      description: Allow local mode (host set to local); only with a local swamp
     noxMirror:
       type: string
       default: ""
@@ -36,14 +36,14 @@ jobs:
   - name: mode
     steps:
       - name: local-mode
-        description: An empty host runs every step on this machine; refuse it unless the caller said local
+        description: host local runs every step on this machine; refuse it unless the caller said local, and refuse an empty host
         task:
           type: assert
-          expr: inputs.host != "" || inputs.local == true
+          expr: inputs.host != "" && (inputs.host != "local" || inputs.local == true)
           message: >-
-            host is empty, which runs every step on this machine (local mode). Pass a worker labelled e2e=vm,
-            or local: true from a local swamp on a Linux machine. Never through a serve: there an empty host
-            runs on the orchestrator.
+            ${{ inputs.host == "" ? "host is empty" : "host is local, which runs every step on this machine (local mode)" }}.
+            Pass a worker labelled e2e=vm, or host: local with local: true from a local swamp on a Linux machine
+            with nested KVM. Never through a serve: there host: local runs on the orchestrator.
   - name: refuse
     description: Checksums that match nothing are refused; the host's files and settings stay as they were
     dependsOn:
@@ -52,9 +52,9 @@ jobs:
     steps:
       - name: before
         description: The host's facts before anything changes
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         queueTimeout: 30
         task:
           type: behavior
@@ -69,9 +69,9 @@ jobs:
           - step: before
             condition: { type: succeeded }
         allowFailure: true
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -103,9 +103,9 @@ jobs:
         dependsOn:
           - step: refused
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -132,9 +132,9 @@ jobs:
         condition: { type: succeeded }
     steps:
       - name: install
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -165,9 +165,9 @@ jobs:
     steps:
       - name: nox
         guard: ${{ inputs.noxMirror == "" }}
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -198,9 +198,9 @@ jobs:
         dependsOn:
           - step: fromnox
             condition: { type: completed }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -222,9 +222,9 @@ jobs:
         }
     steps:
       - name: upgrade
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"

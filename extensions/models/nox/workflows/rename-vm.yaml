@@ -60,7 +60,7 @@ writes: true
 vaults: [providers, nox-providers, vm-keys, nox-vm-keys]
 jobs:
   - name: rename
-    target: ${{ inputs.host }}
+    target: '${{ inputs.host == "local" ? "" : inputs.host }}'
     affinity: true
     steps:
       - name: vm
@@ -168,7 +168,7 @@ jobs:
         forEach:
           item: m
           in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         queueTimeout: 120
         allowFailure: true
         task:

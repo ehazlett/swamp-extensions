@@ -86,10 +86,9 @@ on an overlay network the way `lb-create` does.
 - **No nox:** a host that could reach a nox server (for example a VM on Nox) is
   cut off from it for the run with `noxUrls` and `isolate: true`.
 - **Local fallback:** with no such worker, the suite can run on the machine
-  running swamp (empty `host`, `local: true`), only with a local swamp (never
+  running swamp (`host: local`, `local: true`), only with a local swamp (never
   through a serve), on Linux with `/dev/kvm` and nested KVM, run as root, and
-  only with the operator's OK. It doesn't work yet: with an empty host, the
-  per-host record names end in `-` and swamp refuses them.
+  only with the operator's OK.
 - **Disk:** on a small disk lower `minDiskGb` (default 20).
 - **Cleanup:** the suite's teardown job removes its resources whether it passed
   or not (`keep: true` leaves them for debugging); `@ehazlett/lb/e2e-teardown`

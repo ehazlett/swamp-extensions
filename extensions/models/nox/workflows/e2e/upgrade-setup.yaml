@@ -52,7 +52,7 @@ jobs:
     steps:
       - name: reset
         queueTimeout: 30
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -66,7 +66,7 @@ jobs:
         dependsOn:
           - step: reset
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:

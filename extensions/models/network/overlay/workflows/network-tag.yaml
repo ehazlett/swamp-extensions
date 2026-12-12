@@ -54,7 +54,7 @@ jobs:
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         queueTimeout: 120
         allowFailure: true
         task:

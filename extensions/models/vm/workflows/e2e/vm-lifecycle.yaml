@@ -5,7 +5,7 @@ description: >-
   NAT network of its own: preflight, image import, create, resize (with a
   restart), stop, start, delete. Every resource is named <prefix>-... (prefix
   e2e-<8 characters of the run id> unless given), and the teardown job removes
-  that prefix's resources whether the suite passed or not. An empty host runs
+  that prefix's resources whether the suite passed or not. host: local runs
   on this machine (local mode, local: true, a local swamp only); it creates a
   bridge, nftables table and systemd units named after the prefix.
 tags:
@@ -16,11 +16,11 @@ inputs:
     host:
       type: string
       default: ""
-      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
     local:
       type: boolean
       default: false
-      description: Allow local mode (host empty); only with a local swamp
+      description: Allow local mode (host set to local); only with a local swamp
     prefix:
       type: string
       default: ""

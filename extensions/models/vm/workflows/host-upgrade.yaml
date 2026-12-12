@@ -16,7 +16,7 @@ inputs:
     host:
       type: string
       description: Worker name of the host
-target: ${{ inputs.host }}
+target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 affinity: true
 writes: true
 jobs:

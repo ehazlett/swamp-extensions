@@ -102,7 +102,7 @@ jobs:
     steps:
       - name: ovlease
         description: Lease the LB VM's address on the overlay network
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
@@ -124,7 +124,7 @@ jobs:
             tags: ["lb"]
       - name: ovmember
         description: The host applies its overlay membership before the VM is written, so a host whose links still have their old names (rz-) has the lease's ov- bridge (skipped once it has moved)
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         dependsOn:
           - step: ovlease
             condition: { type: succeeded }
@@ -185,7 +185,7 @@ jobs:
         forEach:
           item: m
           in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         queueTimeout: 120
         allowFailure: true
         task:

@@ -1,7 +1,8 @@
 /**
  * The e2e suites (workflows/e2e): every expression parses with swamp's CEL
  * library; every suite's teardown runs whatever happened before it (`always`);
- * host inputs default to "" (local mode) and no suite step a caller places
+ * host inputs default to "" (refused: a caller names a worker, or `local` for
+ * local mode) and no suite step a caller places
  * goes to a worker without the e2e=vm label; and the teardown and sweep
  * filters pick exactly the run's (or the stale) e2e resources.
  */
@@ -242,7 +243,7 @@ Deno.test("e2e: each suite's teardown runs after its last job whatever happened 
   }
 });
 
-Deno.test('e2e: host inputs default to local mode (""), prefixes are e2e-<8>', async () => {
+Deno.test('e2e: host inputs default to "" (the caller chooses), prefixes are e2e-<8>', async () => {
   for (const [f, wf] of await all()) {
     const props = wf.inputs?.properties ?? {};
     // The upgrade suites span two code versions, and the lb suites' overlay VM helpers are
@@ -317,7 +318,7 @@ Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and ima
     rec(VM, "web01", old, { worker: "hv1", nics: [] }),
     rec(VM, "e2e-not-a-run", old, { worker: "hv1", nics: [] }),
     rec(NET, "e2e-aaaaaaaa-t1", old),
-    rec(NET, "e2e-bbbbbbbb-", fresh),
+    rec(NET, "e2e-bbbbbbbb-local", fresh),
     rec(NET, "lan-hv1", old),
     rec(IMG, "e2e-aaaaaaaa-img-t1", old),
     rec(IMG, "ubuntu-24-04-hv1", old),
@@ -334,18 +335,18 @@ Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and ima
   assertEquals(pick("vms", "e2e-", 6), ["e2e-aaaaaaaa-vm"]);
   assertEquals(pick("vms", "e2e-", 0), ["e2e-aaaaaaaa-vm", "e2e-bbbbbbbb-vm"]);
   assertEquals(pick("networks", "e2e-", 6), ["e2e-aaaaaaaa-t1"]);
-  assertEquals(pick("networks", "e2e-bbbbbbbb", 0), ["e2e-bbbbbbbb-"]);
+  assertEquals(pick("networks", "e2e-bbbbbbbb", 0), ["e2e-bbbbbbbb-local"]);
   assertEquals(pick("images", "e2e-", 0), ["e2e-aaaaaaaa-img-t1"]);
 
-  // The host comes from the name: <prefix>-<host>, <prefix>-img-<host>; local mode's is "".
+  // The host comes from the name: <prefix>-<host>, <prefix>-img-<host>; local mode's is "local".
   const net = wf.jobs.find((j) => j.name === "networks")!.steps[0];
   const host = (n: string) =>
     e.evaluate(expressions(net.target!)[0], { self: { n: { modelName: n } } });
   assertEquals(host("e2e-aaaaaaaa-t1"), "t1");
-  assertEquals(host("e2e-bbbbbbbb-"), "");
+  assertEquals(host("e2e-bbbbbbbb-local"), "");
   assertEquals(
     e.evaluate(expressions(net.labels!.e2e)[0], {
-      self: { n: { modelName: "e2e-bbbbbbbb-" } },
+      self: { n: { modelName: "e2e-bbbbbbbb-local" } },
     }),
     "",
   );
@@ -629,7 +630,7 @@ Deno.test("e2e teardown: a root disk whose VM record is gone is deleted on the r
   assertEquals(target("e2e-aaaaaaaa-vm-root"), "t1");
   assertEquals(skip("e2e-aaaaaaaa-vm-root"), false);
   assertEquals(skip("e2e-cccccccc-a-root"), true, "two hosts: which one?");
-  const local = new DataNs([rec(NET, "e2e-dddddddd-", t)]);
+  const local = new DataNs([rec(NET, "e2e-dddddddd-local", t)]);
   assertEquals(
     e.evaluate(expressions(s.target!)[0], {
       ...ctx("e2e-dddddddd-vm-root"),

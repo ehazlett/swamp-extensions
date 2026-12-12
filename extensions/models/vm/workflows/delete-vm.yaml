@@ -25,7 +25,7 @@ inputs:
       type: boolean
       default: false
       description: Keep the root volume file (a truthy guard skips its step)
-target: ${{ inputs.host }}
+target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 vaults: [vm-keys, nox-vm-keys]
 jobs:
