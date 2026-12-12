@@ -114,6 +114,7 @@ Deno.test("supervisor: a running VM stays on its old unit; boots and next starts
   const t = await oldVm(true);
   assertEquals((await t.sup.moveUnit("web")).action, "staged");
   assertEquals(await t.sup.unitOf("web"), "nox-vm@web.service");
+  assertEquals((await t.sup.status(handle)).ref, "nox-vm@web.service");
   assertEquals((await t.sup.status(handle)).state, "running");
   assertEquals(
     (await t.sup.status(handle)).autostart,
@@ -133,6 +134,7 @@ Deno.test("supervisor: a running VM stays on its old unit; boots and next starts
   // Its next start moves it.
   await t.sup.start(handle);
   assertEquals(t.h.units.get("vm@web.service")?.active, true);
+  assertEquals((await t.sup.status(handle)).ref, "vm@web.service");
   assert(!(await exists(`${t.unitDir}/nox-vm@web.service.d`)));
   assertEquals(await t.sup.oldUnits(), []);
   await Deno.remove(t.root, { recursive: true });
