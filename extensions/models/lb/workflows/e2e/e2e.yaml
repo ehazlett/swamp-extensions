@@ -71,6 +71,10 @@ inputs:
       default:
         x86_64: https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-x86_64-uefi-cloudinit-r0.qcow2
         aarch64: https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-aarch64-uefi-cloudinit-r0.qcow2
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space the host's VM storage must have (preflight)
     keep:
       type: boolean
       default: false
@@ -99,6 +103,7 @@ jobs:
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
+            minDiskGb: ${{ inputs.minDiskGb }}
       - name: noedge
         description: The suite owns the edge it makes, and its routes reach test edges only
         task:

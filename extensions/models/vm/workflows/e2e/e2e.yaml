@@ -107,6 +107,42 @@ jobs:
             worker: ${{ inputs.hostB }}
           inputs:
             helperSource: default
+      - name: align
+        description: With two hosts, both on the newest cloud-hypervisor and firmware their kernels run (upgrade never downgrades), so the migration preflight finds them matched
+        guard: ${{ inputs.hostB == "" }}
+        dependsOn:
+          - step: host
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: upgrade
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            helperSource: default
+      - name: alignb
+        description: With two hosts, both on the newest cloud-hypervisor and firmware their kernels run (upgrade never downgrades), so the migration preflight finds them matched
+        guard: ${{ inputs.hostB == "" }}
+        dependsOn:
+          - step: hostB
+            condition: { type: succeeded }
+        target: ${{ inputs.hostB }}
+        labels:
+          e2e: vm
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.hostB }}
+          methodName: upgrade
+          globalArgs:
+            worker: ${{ inputs.hostB }}
+          inputs:
+            helperSource: default
       - name: from-release
         dependsOn:
           - step: host

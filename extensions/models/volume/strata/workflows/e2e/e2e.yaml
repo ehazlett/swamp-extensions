@@ -56,6 +56,10 @@ inputs:
       type: boolean
       default: false
       description: Block the host's traffic to noxUrls for the run (released by teardown)
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space the host's VM storage must have (preflight)
     keep:
       type: boolean
       default: false
@@ -98,6 +102,7 @@ jobs:
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
+            minDiskGb: ${{ inputs.minDiskGb }}
   - name: setup
     description: A VM for the volume, and the volume
     dependsOn:
