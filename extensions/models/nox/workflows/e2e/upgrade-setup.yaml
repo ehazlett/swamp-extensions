@@ -34,6 +34,10 @@ inputs:
       type: integer
       default: 51837
       description: The overlay network's WireGuard UDP port; must be free on the host
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space the host's VM storage must have (preflight)
     imageUrls:
       type: object
       properties:
@@ -97,6 +101,7 @@ jobs:
           workflowIdOrName: "@ehazlett/vm/e2e-preflight"
           inputs:
             host: ${{ inputs.host }}
+            minDiskGb: ${{ inputs.minDiskGb }}
   - name: guests
     dependsOn:
       - job: preflight
