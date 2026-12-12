@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/e2e"
-version: 2026.12.12.1
+version: 2026.12.12.2
 license: AGPL-3.0-only
 description: "Test-only hooks for the @ehazlett/vm family's end-to-end suites, on a dedicated test host: whether it can reach a nox server (and blocking it from one), pings and VMM processes watched across a change, a host move made to fail part way, and an empty host put back on its pre-move names. Never for fleet hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -13,9 +13,10 @@ additionalFiles:
 behaviors:
   - testhost.ts
 releaseNotes: >-
-  First version: @ehazlett/e2e/testhost (noxCheck, isolate/release,
-  watch/watchStop, breakMove/unbreakMove, resetOldLayout), used by the
-  standalone and upgrade e2e suites.
+  README: an example step calling the testhost from a suite. Earlier
+  (2026.12.12.1): first version, @ehazlett/e2e/testhost (noxCheck,
+  isolate/release, watch/watchStop, breakMove/unbreakMove, resetOldLayout),
+  used by the standalone and upgrade e2e suites.
 platforms:
   - linux-x86_64
   - linux-aarch64

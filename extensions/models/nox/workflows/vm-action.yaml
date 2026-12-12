@@ -58,7 +58,7 @@ jobs:
           globalArgs:
             volume: ${{ self.v }}
             url: '${{ has(inputs.strata.url) ? inputs.strata.url : "" }}'
-            token: ${{ vault.get("nox-providers", "strata-token") }}
+            token: ${{ vault.get("providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
             source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
@@ -105,7 +105,7 @@ jobs:
           globalArgs:
             volume: ${{ self.v }}
             url: '${{ has(inputs.strata.url) ? inputs.strata.url : "" }}'
-            token: ${{ vault.get("nox-providers", "strata-token") }}
+            token: ${{ vault.get("providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
             source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"

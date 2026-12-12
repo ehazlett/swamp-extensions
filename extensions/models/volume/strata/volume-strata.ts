@@ -5,7 +5,7 @@
  * `_lib/volumeprovider.ts`. One behavior per volume, named `vol-<volume>`;
  * its methods only call the console's API, so they run on serve.
  *
- * The console token is a step argument read from the nox-providers vault by
+ * The console token is a step argument read from the providers vault by
  * the workflows (never stored in the definition).
  *
  * @module
@@ -37,18 +37,20 @@ const EXTENTS = [256, 512, 1024, 2048, 4096] as const;
 const MAX_EXTENTS = 262_144;
 
 const GlobalArgsSchema = z.object({
-  volume: ResourceName.describe("The volume's name in nox"),
+  volume: ResourceName.describe(
+    "The volume's name (the behavior is vol-<volume>)",
+  ),
   url: z.string().regex(/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/).describe(
     "The Strata console, https://host[:port]",
   ),
   token: z.string().meta({ sensitive: true }).describe(
-    "A console API token (admin scope); from the nox-providers vault",
+    "A console API token (admin scope); from the providers vault",
   ),
   caCert: z.string().nullish().describe(
     "PEM of the CA the console's certificate chains to, when it isn't publicly trusted",
   ),
   prefix: ResourceName.default("nox").describe(
-    "Starts the console volume's name and is its nox/prefix label, so two nox installs can share a console",
+    "Starts the console volume's name and is its nox/prefix label (the key nox used), so two installs can share a console",
   ),
   source: z.string().regex(/^src_[A-Za-z0-9]+$/).nullish().describe(
     "Console S3 source (src_…); required by create",
@@ -376,7 +378,7 @@ const ResizeArgs = z.object({
 });
 const AttachArgs = z.object({
   host: ResourceName.describe(
-    "The nox host (worker) to make its block device on",
+    "The host (worker) to make its block device on",
   ),
   instance: z.string().regex(/^ins_[A-Za-z0-9]+$/).describe(
     "That host's Strata instance (ins_…)",
@@ -400,7 +402,7 @@ const SnapshotRefArgs = z.object({
 });
 const CloneArgs = z.object({
   snapshot: z.string().regex(/^[0-9a-f]{32}$/).describe("The snapshot's id"),
-  name: ResourceName.describe("The new volume's name in nox"),
+  name: ResourceName.describe("The new volume's name"),
 });
 
 /** Snapshots as the volume's data keeps them. */

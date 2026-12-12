@@ -1,7 +1,7 @@
 id: 6b1dd6e0-5442-4868-ad94-c7d0c3741146
 name: "@ehazlett/lb/e2e-teardown"
 description: >-
-  Delete the lb suite's resources whose names start with prefix, without nox:
+  Delete the lb suite's resources whose names start with prefix:
   load balancers (lb-delete), VMs on overlay networks (e2e-overlay-vm-delete,
   which releases their leases), the vm family (vm/e2e-teardown: VMs, local
   networks, images), gateway routes (gateway-route-remove) and overlay

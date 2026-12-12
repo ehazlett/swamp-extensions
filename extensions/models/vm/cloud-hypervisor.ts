@@ -201,14 +201,14 @@ const GlobalArgsSchema = z.object({
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
 /** Vault that holds every VM's console private key. */
-export const CONSOLE_KEY_VAULT = "nox-vm-keys";
+export const CONSOLE_KEY_VAULT = "vm-keys";
 
 const ConsoleKeySchema = z.object({
   publicKey: z.string(),
   fingerprint: z.string(),
   createdAt: z.string(),
   privateKey: z.string().meta({ sensitive: true }).describe(
-    "OpenSSH private key; stored in the nox-vm-keys vault",
+    "OpenSSH private key; stored in the vm-keys vault",
   ),
 });
 
@@ -802,7 +802,7 @@ async function ensureConsoleKey(
 
 async function write(ctx: Ctx, data: VmData) {
   // Only sync asks the guest's nox-agent; the other methods keep what it last said (else the VM
-  // would look agentless, e.g. to Rolling Update, until the next sync).
+  // would look agentless, e.g. to whatever checks agent versions, until the next sync).
   if (data.agent === undefined) {
     const prev = (await ctx.readResource("vm")) as VmData | null;
     data = { ...data, agent: prev?.agent ?? null };
@@ -887,7 +887,7 @@ async function hashNow(
 /**
  * Why a VM can't have nested virtualization on this host (null: it can). cloud-hypervisor's
  * `--cpus nested=on` passes vmx/svm through only when the host's kvm_intel/kvm_amd has nested=Y;
- * without it the guest boots with no /dev/kvm, so nox refuses instead. aarch64 is refused until
+ * without it the guest boots with no /dev/kvm, so vm refuses instead. aarch64 is refused until
  * its nested support (a guest EL2) is tested.
  */
 export function nestedRefusal(
@@ -895,7 +895,7 @@ export function nestedRefusal(
   hostNested: boolean,
 ): string | null {
   if (arch !== "x86_64") {
-    return "nested virtualization is x86_64 only for now (aarch64's isn't supported by nox yet)";
+    return "nested virtualization is x86_64 only for now (aarch64's isn't supported by vm yet)";
   }
   if (!hostNested) {
     return "this host's KVM has nested virtualization off (kvm_intel/kvm_amd nested=N): turn it on (e.g. `options kvm_intel nested=1` in /etc/modprobe.d, then reload the module) and sync the host, or pick a host whose data shows capabilities.nested";
@@ -993,7 +993,7 @@ async function applyConfig(
     const agent = (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null;
     if (!agent) {
       ctx.logger.warning(
-        "No nox-agent on this host ({path}); {name} won't have it. Install the console agent from the host page.",
+        "No nox-agent on this host ({path}); {name} won't have it. Run host install (it puts the pinned helpers in place).",
         { path: GUEST_AGENT, name },
       );
     }
@@ -1005,7 +1005,7 @@ async function applyConfig(
           .code !== 0
     ) {
       throw new Error(
-        `this host's nox-agent (${agent}) predates \`nox-agent install\`; update the host's nox components first (Rolling Update)`,
+        `this host's nox-agent (${agent}) predates \`nox-agent install\`; upgrade the host's helpers first (host upgrade)`,
       );
     }
     await buildSeedIso(
@@ -1114,7 +1114,7 @@ async function setPrefix(
       throw new Error(
         `${
           vmName(ctx)
-        }'s nox-agent can't change its netmask in place; update its nox-agent first (Rolling Update), then run this again`,
+        }'s nox-agent can't change its netmask in place; update its nox-agent first (upgrade the host's helpers; a sync stages the new agent for the guest's next boot), then run this again`,
       );
     }
   }
@@ -1447,7 +1447,7 @@ async function loadSpec(ctx: Ctx): Promise<unknown> {
   }
   if (ctx.globalArgs.disks.length) return ctx.globalArgs;
   throw new Error(
-    `${path} is missing or unreadable and the definition has no disks; re-run @ehazlett/nox/create-vm for this VM`,
+    `${path} is missing or unreadable and the definition has no disks; re-run @ehazlett/vm/create-vm (or the workflow that created it) for this VM`,
   );
 }
 
@@ -1539,7 +1539,7 @@ const RenameFromArgs = z.object({
   ),
   consoleKeyCreatedAt: z.string().nullish(),
   keys: KeysSchema.nullish().describe(
-    'The keys nox keeps in the guest (${{ data.latest("<from>", "keys").attributes }})',
+    'The keys vm keeps in the guest (${{ data.latest("<from>", "keys").attributes }})',
   ),
 });
 
@@ -1672,13 +1672,13 @@ const MigrateInArgs = z.object({
     "An address of this host the source can reach (a overlay member endpoint; any port is dropped). Without it, this host's address on its route to the source.",
   ),
   // Not `nics`: swamp fills a method argument from the global argument of the same name, so a
-  // definition's (possibly stale) `nics` would arrive here as the target's NICs (nox-3).
+  // definition's (possibly stale) `nics` would arrive here as the target's NICs.
   targetNics: z.array(NicSchema).nullish().describe(
     "The VM's NICs here (a lease on this host's local network), replacing the source's; an address that changes is moved in the guest after the move (migrateSetIp). Omit to keep the source's (overlay networks).",
   ),
   volumeSignal: z.object({
     url: z.string().url().describe(
-      "nox's endpoint the receiver asks, at the pause, to move the VM's volumes here",
+      "The volume provider's endpoint the receiver asks, at the pause, to move the VM's volumes here",
     ),
     ca: z.string().nullish().describe(
       "PEM CA certificate for url (empty or none: the host's)",
@@ -1687,7 +1687,7 @@ const MigrateInArgs = z.object({
       "This migration's token for url",
     ),
   }).nullish().describe(
-    "A VM with durable volumes: how the receiver has nox move them here inside the pause",
+    "A VM with durable volumes: how the receiver has their provider move them here inside the pause",
   ),
 });
 const MigrateCleanupArgs = z.object({
@@ -2060,12 +2060,12 @@ async function migrateIn(
     !`${recvHelp.stdout}${recvHelp.stderr}`.includes("SRC=DST")
   ) {
     throw new Error(
-      `this host keeps disks under ${volDir}, not where ${exp.source} does, and its nox-migrate can't take them there; update its nox components first (Rolling Update)`,
+      `this host keeps disks under ${volDir}, not where ${exp.source} does, and its nox-migrate can't take them there; upgrade the host's helpers first (host upgrade)`,
     );
   }
   if (off && !`${recvHelp.stdout}${recvHelp.stderr}`.includes("-offline")) {
     throw new Error(
-      "this host's nox-migrate can't move a stopped VM; update its nox components first (Rolling Update)",
+      "this host's nox-migrate can't move a stopped VM; upgrade the host's helpers first (host upgrade)",
     );
   }
   const need = exp.disks.reduce((a, d) => a + d.allocatedBytes, 0) + 1024 ** 3;
@@ -2126,7 +2126,7 @@ async function migrateIn(
     f.close();
   }
   // Durable volumes: a stand-in mapping each (it reads zeros while nothing runs here) for the incoming
-  // cloud-hypervisor to open; at the pause the receiver has nox move them here and maps them in.
+  // cloud-hypervisor to open; at the pause the receiver has their provider move them here and maps them in.
   if (exp.volumes.length) {
     if (!(await haveDmsetup(runner))) {
       throw new Error(
@@ -2135,7 +2135,7 @@ async function migrateIn(
     }
     if (!args.volumeSignal) {
       throw new Error(
-        `${name} has volumes; moving it needs volumeSignal (nox moves them inside the pause)`,
+        `${name} has volumes; moving it needs volumeSignal (their provider moves them inside the pause)`,
       );
     }
     const help = await runner.run(MIGRATE_BIN, ["receive", "-h"], {
@@ -2143,7 +2143,7 @@ async function migrateIn(
     });
     if (!`${help.stdout}${help.stderr}`.includes("signal-url")) {
       throw new Error(
-        "this host's nox-migrate can't move volumes; update its nox components first (Rolling Update)",
+        "this host's nox-migrate can't move volumes; upgrade the host's helpers first (host upgrade)",
       );
     }
     for (const v of exp.volumes) {
@@ -2396,7 +2396,7 @@ async function migrateOut(
     `${sendHelp.stdout}${sendHelp.stderr}`.includes("-precopy");
   if (pre && !canPrecopy) {
     ctx.logger.info(
-      "This host's nox-migrate can't copy while the VM runs; its disks copy once it's stopped (Rolling Update to shorten that)",
+      "This host's nox-migrate can't copy while the VM runs; its disks copy once it's stopped (upgrade the host's helpers to shorten that)",
     );
     return {
       ...emptyMigration("precopied"),
@@ -2965,11 +2965,11 @@ async function applyKeys(
       const next = await renderAuthorizedKeys(current, consolePub, k.keys);
       let driftFixedAt = k.driftFixedAt;
       if (next !== current) {
-        // Changed by hand since nox last wrote the same desired state: say so.
+        // Changed by hand since vm last wrote the same desired state: say so.
         if (k.appliedHash === desiredHash) {
           driftFixedAt = now;
           ctx.logger.warning(
-            "authorized_keys in {vm} had been edited; restored nox's section",
+            "authorized_keys in {vm} had been edited; restored the managed section",
             { vm: vmName(ctx) },
           );
         }
@@ -3029,7 +3029,7 @@ async function applyKeys(
 /**
  * applyKeys through the guest's nox-agent: find the login user (the one given,
  * else the first usual one whose authorized_keys holds the console key), read
- * its authorized_keys, write nox's section back when it differs (0600, owned by
+ * its authorized_keys, write the managed section back when it differs (0600, owned by
  * the user), and read it back. Null when the agent can't do it, so SSH is tried.
  */
 async function applyKeysViaAgent(
@@ -3070,7 +3070,7 @@ async function applyKeysViaAgent(
     if (k.appliedHash === desiredHash) {
       driftFixedAt = now;
       ctx.logger.warning(
-        "authorized_keys in {vm} had been edited; restored nox's section",
+        "authorized_keys in {vm} had been edited; restored the managed section",
         { vm: vmName(ctx) },
       );
     }
@@ -3339,7 +3339,7 @@ export const behavior = {
     },
     consoleKey: {
       description:
-        "The VM's console SSH key; the private half is kept in the nox-vm-keys vault",
+        "The VM's console SSH key; the private half is kept in the vm-keys vault",
       schema: ConsoleKeySchema,
       vaultName: CONSOLE_KEY_VAULT,
       lifetime: "infinite",
@@ -3383,7 +3383,7 @@ export const behavior = {
           );
         }
         if (!(await ctx.readResource("keys"))) {
-          // cloud-init installs these at first boot; the first key sync moves them into nox's section.
+          // cloud-init installs these at first boot; the first key sync moves them into the managed section.
           out.dataHandles.push(
             await ctx.writeResource("keys", "keys", await loadKeys(ctx)),
           );
@@ -3655,7 +3655,7 @@ export const behavior = {
     },
     syncKeys: {
       description:
-        "Make the guest's nox-managed authorized_keys section match the keys data. Skips stopped VMs, and running VMs already applied and checked within maxAgeMinutes (writes no data then).",
+        "Make the guest's managed authorized_keys section match the keys data. Skips stopped VMs, and running VMs already applied and checked within maxAgeMinutes (writes no data then).",
       arguments: SyncKeysArgs,
       execute: async (args: z.infer<typeof SyncKeysArgs>, ctx: Ctx) => {
         await requireHypervisorHost();

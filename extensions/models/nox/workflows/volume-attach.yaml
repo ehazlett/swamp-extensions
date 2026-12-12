@@ -31,7 +31,7 @@ inputs:
       description: "Strata: the host's Strata instance (ins_…)",
     }
 writes: true
-vaults: [nox-providers, nox-vm-keys]
+vaults: [providers, nox-providers, vm-keys, nox-vm-keys]
 jobs:
   - name: attach
     steps:

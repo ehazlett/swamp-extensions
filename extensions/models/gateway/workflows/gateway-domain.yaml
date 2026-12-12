@@ -19,7 +19,7 @@ inputs:
       description: Re-issue the wildcard now,
     }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: domain
     steps:

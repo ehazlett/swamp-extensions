@@ -8,7 +8,7 @@ description: >-
   Skipped, saying why, when no Strata is given (strata.url and the host's
   instance). Every resource is named <prefix>-..., and the teardown job
   removes that prefix's resources whether the suite passed or not. Needs the
-  nox-providers vault's strata-token.
+  providers vault's strata-token.
 tags:
   domain: e2e
 inputs:

@@ -4,7 +4,7 @@ description: >-
   Issue or renew a managed domain's wildcard certificate. An acme domain's
   comes from its ACME server through DNS-01 with its DNS provider (lego,
   which renews only when it's due); its credentials are read from the
-  nox-gateway vault. A nox-ca domain's comes from the nox CA. Doesn't push to
+  gateway vault. A nox-ca domain's comes from the gateway's own CA (ca-<name>). Doesn't push to
   the edges; gateway-domain and gateway-renew do.
 tags:
   domain: gateway
@@ -21,16 +21,16 @@ inputs:
       type: object
       default: {}
       description: >-
-        The provider's credentials: vault key names in nox-gateway, by environment variable
+        The provider's credentials: vault key names in the gateway vault, by environment variable
         (e.g. AWS_ACCESS_KEY_ID → dns-<slug>-aws-access-key-id). Passed in because vault.get
         takes its key as written, not as an expression.
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: wildcard
     steps:
       - name: nox-ca
-        description: The wildcard from the nox CA (nox-ca domains)
+        description: The wildcard from the gateway's CA (nox-ca domains)
         guard: '${{ inputs.domain.certificates != "nox-ca" }}'
         task:
           type: behavior
@@ -47,8 +47,8 @@ jobs:
         description: The wildcard from ACME through Route 53 (acme domains)
         guard: '${{ inputs.domain.certificates != "acme" || inputs.domain.provider != "route53" }}'
         dataOutputOverrides:
-          - { specName: account, vaultName: nox-gateway }
-          - { specName: certificate, vaultName: nox-gateway }
+          - { specName: account, vaultName: gateway }
+          - { specName: certificate, vaultName: gateway }
         task:
           type: behavior
           behaviorType: "@zts/lego-certificate"
@@ -63,16 +63,16 @@ jobs:
             dnsResolvers: ["1.1.1.1:53", "8.8.8.8:53"]
             dnsEnv: ${{ inputs.domain.providerEnv }}
             dnsSecretEnv:
-              AWS_ACCESS_KEY_ID: ${{ vault.get("nox-gateway", inputs.secretKeys.AWS_ACCESS_KEY_ID) }}
-              AWS_SECRET_ACCESS_KEY: ${{ vault.get("nox-gateway", inputs.secretKeys.AWS_SECRET_ACCESS_KEY) }}
+              AWS_ACCESS_KEY_ID: ${{ vault.get("gateway", inputs.secretKeys.AWS_ACCESS_KEY_ID) }}
+              AWS_SECRET_ACCESS_KEY: ${{ vault.get("gateway", inputs.secretKeys.AWS_SECRET_ACCESS_KEY) }}
           inputs:
             forceRenew: ${{ inputs.force }}
       - name: acme-exec
         description: "The wildcard from ACME through a local script (dev and tests only: a local ACME server)"
         guard: '${{ inputs.domain.certificates != "acme" || inputs.domain.provider != "exec" }}'
         dataOutputOverrides:
-          - { specName: account, vaultName: nox-gateway }
-          - { specName: certificate, vaultName: nox-gateway }
+          - { specName: account, vaultName: gateway }
+          - { specName: certificate, vaultName: gateway }
         task:
           type: behavior
           behaviorType: "@zts/lego-certificate"

@@ -59,7 +59,7 @@ type Ssh = z.infer<typeof SshSchema>;
 const SshHostKeySchema = z.object({
   publicKey: z.string().describe("authorized_keys form; clients' known_hosts"),
   privateKey: z.string().meta({ sensitive: true }).describe(
-    "OpenSSH private key; stored in the nox-gateway vault",
+    "OpenSSH private key; stored in the gateway vault",
   ),
   createdAt: z.string(),
 });
@@ -238,7 +238,7 @@ export const behavior = {
     },
     sshHostKey: {
       description:
-        "The jump host's key, the same on every edge (so clients see one host); the private half is in the nox-gateway vault",
+        "The jump host's key, the same on every edge (so clients see one host); the private half is in the gateway vault",
       schema: SshHostKeySchema,
       vaultName: GATEWAY_VAULT,
       lifetime: "infinite",

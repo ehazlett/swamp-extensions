@@ -1,7 +1,8 @@
 /**
- * `@ehazlett/pki/ca` (behavior `ca-<name>`, e.g. `ca-nox`):
+ * `@ehazlett/pki/ca` (behavior `ca-<name>`, e.g. `ca-nox`, the name
+ * `@ehazlett/gateway` uses by default):
  * a CA that signs the gateway's certificates for internal names. Its key is
- * made here and kept in the nox-gateway vault; it never leaves swamp. Clients
+ * made here and kept in the gateway vault; it never leaves swamp. Clients
  * trust its certificate. Pure data, so its methods run on serve.
  *
  * @module
@@ -33,12 +34,12 @@ const CASchema = z.object({
   notAfter: z.string(),
   createdAt: z.string(),
   key: z.string().meta({ sensitive: true }).describe(
-    "PKCS#8 PEM; stored in the nox-gateway vault",
+    "PKCS#8 PEM; stored in the gateway vault",
   ),
 });
 
 const CreateCAArgs = z.object({
-  commonName: z.string().min(1).max(64).default("nox gateway CA"),
+  commonName: z.string().min(1).max(64).default("gateway CA"),
   validityDays: z.number().int().min(30).max(7300).default(3650),
   replace: z.boolean().default(false).describe(
     "Make a new CA even though one exists (every certificate it signed must be re-issued)",
@@ -47,7 +48,7 @@ const CreateCAArgs = z.object({
 
 const nameOf = (def: string) => ResourceName.parse(def).replace(/^ca-/, "");
 
-/** `@ehazlett/pki/ca`: a CA whose key is made in swamp and kept in the nox-gateway vault. */
+/** `@ehazlett/pki/ca`: a CA whose key is made in swamp and kept in the gateway vault. */
 export const behavior = {
   type: "@ehazlett/pki/ca",
   version: "2026.11.12.1",
@@ -68,7 +69,7 @@ export const behavior = {
   resources: {
     ca: {
       description:
-        "The CA certificate (public) and its key (in the nox-gateway vault)",
+        "The CA certificate (public) and its key (in the gateway vault)",
       schema: CASchema,
       vaultName: GATEWAY_VAULT,
       lifetime: "infinite",

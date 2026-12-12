@@ -1,13 +1,13 @@
 /**
  * The contract every durable volume type follows: `@ehazlett/volume/<provider>`
  * (strata first; local and others later). One behavior per volume. Each type
- * has the same methods and writes the same `volume` data, so nox-ui and the
+ * has the same methods and writes the same `volume` data, so callers and the
  * workflows treat every provider alike and only check its capabilities.
  *
  * Methods (arguments are the provider's own where noted):
  * - `create`: make the volume at `sizeGb` (no host is involved yet).
  * - `resize`: grow to `sizeGb`; never shrinks.
- * - `attach`: make it a block device on `host` (a nox worker) and record the
+ * - `attach`: make it a block device on `host` (a swamp worker) and record the
  *   device path; it doesn't touch any VM (cloud-hypervisor's attachVolume does).
  * - `detach`: stop the device on its host, keeping it placed there, so a
  *   reattach on the same host is quick. Refused while a VM holds it open.
@@ -47,7 +47,7 @@ export const DurableVolumeSchema = z.object({
   providerId: z.string().nullable(),
   sizeBytes: z.number(),
   state: VolumeState,
-  /** The nox worker it is placed on (null: on none). */
+  /** The worker it is placed on (null: on none). */
   host: z.string().nullable(),
   /** Its block device there, while the provider has it running. */
   device: z.string().nullable(),

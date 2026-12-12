@@ -692,7 +692,7 @@ export const behavior = {
         });
         if (!canCopyImages(`${help.stdout}${help.stderr}`)) {
           throw new Error(
-            "this host's nox-migrate can't receive an image; update its nox components first (Rolling Update)",
+            "this host's nox-migrate can't receive an image; upgrade the host's helpers first (host upgrade)",
           );
         }
         await Deno.mkdir(layout(ctx.globalArgs.dataDir).images, {
@@ -817,7 +817,7 @@ export const behavior = {
         });
         if (!`${help.stdout}${help.stderr}`.includes("-offline")) {
           throw new Error(
-            "this host's nox-migrate can't send an image; update its nox components first (Rolling Update)",
+            "this host's nox-migrate can't send an image; upgrade the host's helpers first (host upgrade)",
           );
         }
         const dir = `${layout(ctx.globalArgs.dataDir).images}/.${name}.out`;

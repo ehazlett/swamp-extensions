@@ -1,14 +1,15 @@
 # @ehazlett/gateway
 
-Edge gateways run through swamp workers. An edge is a host running
-`nox-gateway`, where every inbound connection lands. swamp keeps one route table
-(HTTP routes that end TLS at the edge, TLS passthrough, an SSH jump host,
-published TCP/UDP ports) and pushes it with its certificates to every edge. Each
-edge checks the new config and reloads in place, and an edge that refuses a
-config keeps serving its old one. Certificates come from `@ehazlett/pki` (a
-private CA for internal names, ACME for custom hostnames) and from managed
-domains' ACME wildcards. An upstream on an `@ehazlett/network/overlay` network
-is reached by giving the edges an address on that network.
+Edge gateways run through swamp workers. An edge is a host running `nox-gateway`
+(the gateway binary, built from nox's source), where every inbound connection
+lands. swamp keeps one route table (HTTP routes that end TLS at the edge, TLS
+passthrough, an SSH jump host, published TCP/UDP ports) and pushes it with its
+certificates to every edge. Each edge checks the new config and reloads in
+place, and an edge that refuses a config keeps serving its old one. Certificates
+come from `@ehazlett/pki` (a private CA for internal names, ACME for custom
+hostnames) and from managed domains' ACME wildcards. An upstream on an
+`@ehazlett/network/overlay` network is reached by giving the edges an address on
+that network.
 
 | Type                        | Owns                                                                                 | Methods                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
@@ -20,9 +21,6 @@ is reached by giving the edges an address on that network.
 `routes` and `domains` only write data on serve.
 
 ## Workflows
-
-nox's `@ehazlett/nox/gateway-add` wraps `gateway-add` and also records the
-machine's enrollment.
 
 | Workflow                                                    | What it does                                                                            |
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -57,17 +55,54 @@ reach.
 
 ## Requirements
 
-- The edge host needs the `nox-gateway` binary. `install` fetches it with the
-  host's `nox-bootstrap`, or from the UI its console agent uses, when it isn't
-  already at `/opt/nox/nox-gateway/nox-gateway`. Generic sources come with
-  swamp-extens-3.
-- Certificate keys and the SSH jump host's key are kept in the `nox-gateway`
-  vault. The name is kept from nox so existing data loads unchanged. Create the
-  vault before the first run:
+- The edge host needs the `nox-gateway` binary at
+  `/opt/nox/nox-gateway/nox-gateway` (`/opt/vm/nox-gateway/nox-gateway` on a
+  host `@ehazlett/vm` moved, through its `/opt/nox` symlink). On a host nox
+  manages, `install` fetches it when it's missing (with `nox-bootstrap`, or from
+  the nox UI the host's console agent uses). On any other host, put it there
+  before `gateway-add`. It isn't in `@ehazlett/vm`'s helper release yet.
+- `disconnect` takes an edge-only machine out of nox (`nox-bootstrap leave`); it
+  is only for hosts nox manages. `remove` works anywhere.
 
-  ```sh
-  swamp vault create local_encryption nox-gateway
-  ```
+## Vaults
+
+Certificate keys, the ACME account, managed domains' DNS-provider credentials
+and the SSH jump host's key are kept in the `gateway` vault, shared with
+`@ehazlett/pki`. Create it before the first run:
+
+```sh
+swamp vault create local_encryption gateway
+```
+
+- **Another name:** the jump host key's vault is the `routes` behavior's
+  `sshHostKey` resource `vaultName`, and pki's resources say where its keys go.
+  swamp's per-behavior override in a definition
+  (`resources: { sshHostKey: { vaultName: <name> } }`) or a step's
+  `dataOutputOverrides` changes it. The workflows' `vaults:` allow-lists and
+  `gateway-domain-cert`'s `vault.get` name `gateway` (and the old
+  `nox-gateway`), so a third name means changing your copy of those too: swamp's
+  allow-lists are fixed names.
+- **Upgrading from `nox-gateway`:** before 2026.12.12.4 these secrets went to
+  `nox-gateway`. Records written then name that vault and keep resolving (keep
+  it, the workflows allow both names). New ones go to `gateway`, and
+  `gateway-domain-cert` reads DNS credentials from it, so copy them over:
+  `scripts/vault-rename.sh` from this repository creates `gateway` and copies
+  every old key.
+
+## Running the e2e suites
+
+`@ehazlett/lb/e2e` runs gateway, pki and lb on a test host that can't reach nox:
+a CA (`gateway-ca`), an edge from `gateway-add` on test ports, routes and the
+load balancer behind them. See lb's README, "Running the e2e suites", for test
+hosts (swamp workers labelled `e2e: vm`), the local fallback and cleanup. The
+test host needs the `nox-gateway` binary in place (see "Requirements").
+
+## Using with nox
+
+`@ehazlett/nox` builds its edges on this package. Its
+`@ehazlett/nox/gateway-add` wraps `gateway-add` and also records the machine's
+enrollment, and its `gateway-disconnect` takes an edge-only machine out of its
+fleet. nox's `@ehazlett/e2e/gateway` suite covers that path.
 
 ## Upgrading from `@ehazlett/nox`
 

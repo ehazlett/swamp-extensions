@@ -15,7 +15,7 @@ export const ACME_SERVERS = {
   staging: "https://acme-staging-v02.api.letsencrypt.org/directory",
 } as const;
 
-/** DNS providers (lego codes) and the environment variables each reads. Secret ones come from the nox-gateway vault. */
+/** DNS providers (lego codes) and the environment variables each reads. Secret ones come from the gateway vault. */
 export const DNS_PROVIDERS = {
   route53: {
     env: ["AWS_REGION", "AWS_HOSTED_ZONE_ID"],
@@ -34,7 +34,7 @@ export const DomainSchema = z.object({
   name: z.string().regex(DOMAIN, "a lowercase domain name, e.g. a.example.com")
     .max(58, "58 characters at most (it names the certificate)"),
   certificates: z.enum(["acme", "nox-ca"]).describe(
-    "acme: a public wildcard through DNS-01; nox-ca: an internal wildcard from the nox CA",
+    "acme: a public wildcard through DNS-01; nox-ca: an internal wildcard from the gateway's CA (ca-<name>)",
   ),
   provider: z.enum(
     Object.keys(DNS_PROVIDERS) as [DnsProvider, ...DnsProvider[]],

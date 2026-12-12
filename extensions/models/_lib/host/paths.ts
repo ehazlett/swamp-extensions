@@ -161,7 +161,7 @@ export async function kvmPresent(
 
 /**
  * KVM's nested virtualization is on: the loaded kvm_intel or kvm_amd module's `nested` parameter
- * is Y or 1. Only x86_64: cloud-hypervisor's aarch64 nested (a guest EL2) is untested with nox, so
+ * is Y or 1. Only x86_64: cloud-hypervisor's aarch64 nested (a guest EL2) is untested here, so
  * an aarch64 host never reports it. Read with cat, like /proc/cpuinfo (the worker may not let the
  * extension read /sys).
  */

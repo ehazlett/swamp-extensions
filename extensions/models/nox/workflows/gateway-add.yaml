@@ -27,7 +27,7 @@ inputs:
     upgrade: {
       type: boolean,
       default: false,
-      description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses),
+      description: "Fetch nox-gateway again (on a host nox manages: from nox-bootstrap or its console agent's nox UI) and restart onto it (pass the edge's current addresses)",
     }
     edgeNetworks:
       type: array
@@ -51,7 +51,7 @@ inputs:
       default: []
       description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: edge
     steps:

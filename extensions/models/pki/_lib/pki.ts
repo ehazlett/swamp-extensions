@@ -14,7 +14,7 @@ x509.cryptoProvider.set(crypto);
  * gateway family keeps its own secrets there too, so it is named for the
  * gateway.
  */
-export const GATEWAY_VAULT = "nox-gateway";
+export const GATEWAY_VAULT = "gateway";
 
 const ALG = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
 const DAY = 86_400_000;

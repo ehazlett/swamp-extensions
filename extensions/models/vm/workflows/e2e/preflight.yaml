@@ -3,7 +3,7 @@ name: "@ehazlett/vm/e2e-preflight"
 description: >-
   Check that one e2e test host is fit before a suite changes anything on it:
   refresh its facts (vm/host sync) on the worker labelled e2e: vm, then assert
-  /dev/kvm, nested KVM, free memory and disk, the tools nox needs and nox-host
+  /dev/kvm, nested KVM, free memory and disk, the tools vm needs and nox-host
   (and nox-migrate, when asked). A worker without the label, or an offline
   one, fails within queueTimeout. An empty host is local mode: the steps run
   on this machine, and only with local: true.

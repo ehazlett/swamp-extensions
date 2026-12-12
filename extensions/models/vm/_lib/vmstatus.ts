@@ -115,10 +115,10 @@ export const UserKeySchema = z.object({
 
 export const KeysSchema = z.object({
   keys: z.array(UserKeySchema).describe(
-    "User SSH keys nox keeps in the guest's authorized_keys",
+    "User SSH keys vm keeps in the guest's authorized_keys",
   ),
   loginUser: z.string().nullable().describe(
-    "Guest user whose authorized_keys nox manages",
+    "Guest user whose authorized_keys vm manages",
   ),
   status: z.enum(["in-sync", "pending", "error"]).describe(
     "pending: not applied yet (VM not running); error: the last attempt failed (see lastError)",
@@ -131,7 +131,7 @@ export const KeysSchema = z.object({
     "Last time the guest's managed section had been changed by hand and was put back",
   ),
   unmanagedKeys: z.number().describe(
-    "Keys in authorized_keys outside nox's section (left alone)",
+    "Keys in authorized_keys outside the managed section (left alone)",
   ),
   lastError: z.string().nullable(),
 });
@@ -183,7 +183,7 @@ export async function keysDue(
 /**
  * keysDue, by what changed rather than by age: a running VM needs a key sync
  * when the keys it should have changed (or were never applied), or when the
- * guest's authorized_keys no longer holds nox's section as nox would write it
+ * guest's authorized_keys no longer holds the managed section as vm would write it
  * (edited by hand). `readGuest` reads that file (null: there's none; undefined:
  * it can't be read, e.g. an agent too old for get), and only then does the old
  * hourly re-check apply. A sync that failed for the same keys is tried again

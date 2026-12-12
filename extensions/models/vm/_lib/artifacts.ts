@@ -24,7 +24,7 @@ export interface Artifact {
 const CH_BASE =
   "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download";
 
-/** cloud-hypervisor releases nox knows how to install. */
+/** cloud-hypervisor releases vm knows how to install. */
 export const CLOUD_HYPERVISOR: Record<
   string,
   Record<Arch, { vmm: Artifact; remote: Artifact }>
@@ -131,7 +131,7 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /**
- * Newest cloud-hypervisor nox has pinned. What `host.upgrade` installs is
+ * Newest cloud-hypervisor vm has pinned. What `host.upgrade` installs is
  * `chComponent(kernel, selected).target`: this, unless the host's kernel is
  * too old for it.
  */
@@ -142,7 +142,7 @@ export const LATEST_CH_VERSION = Object.keys(CLOUD_HYPERVISOR).sort(
 /**
  * The oldest host kernel ("major.minor") a pinned cloud-hypervisor release
  * supports, for the releases that name one. A release not listed runs on any
- * kernel nox supports. v55.0 dropped support for kernels older than 6.8
+ * kernel vm supports. v55.0 dropped support for kernels older than 6.8
  * (cloud-hypervisor #9106).
  */
 export const CH_MIN_KERNEL: Record<string, string> = {
@@ -244,7 +244,7 @@ export const FIRMWARE_RELEASES: Record<
 
 /** Firmware a host runs until it is upgraded. */
 export const DEFAULT_FW_TAG = "ch-97eeb7b09";
-/** Newest firmware nox has pinned (insertion order: newest last). */
+/** Newest firmware vm has pinned (insertion order: newest last). */
 export const LATEST_FW_TAG = Object.keys(FIRMWARE_RELEASES).pop()!;
 
 /** The default firmware per architecture (kept for callers that predate tags). */

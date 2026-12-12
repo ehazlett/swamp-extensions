@@ -1,7 +1,7 @@
 id: dbd7d88d-5d64-41f8-bedd-63d7b079cb59
 name: "@ehazlett/vm/e2e-lifecycle"
 description: >-
-  e2e: one VM's whole life on one test host, through nox's own workflows, on a
+  e2e: one VM's whole life on one test host, through vm's own workflows, on a
   NAT network of its own: preflight, image import, create, resize (with a
   restart), stop, start, delete. Every resource is named <prefix>-... (prefix
   e2e-<8 characters of the run id> unless given), and the teardown job removes

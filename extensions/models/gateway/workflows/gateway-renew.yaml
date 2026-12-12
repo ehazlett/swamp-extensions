@@ -17,7 +17,7 @@ inputs:
       description: Re-issue every certificate now,
     }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: renew
     steps:

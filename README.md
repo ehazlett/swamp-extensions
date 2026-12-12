@@ -16,9 +16,9 @@ directory; each is versioned, scored, and published on its own.
 | `@ehazlett/network/overlay` | WireGuard overlay networks across hosts, with DNS and tag-based rules          |
 | `@ehazlett/volume/strata`   | Durable Strata block volumes, attached on any Strata node                      |
 | `@ehazlett/pki`             | A private CA, server certificates it renews, ACME certificates                 |
-| `@ehazlett/gateway`         | Edge gateways: nox-gateway on edges, one route table, managed domains          |
+| `@ehazlett/gateway`         | Edge gateways: one route table pushed to every edge, managed domains           |
 | `@ehazlett/lb`              | Load balancers: a small overlay VM routing to health-checked pools             |
-| `@ehazlett/nox`             | The composition package: host enrollment and the fleet across the above        |
+| `@ehazlett/nox`             | One consumer of the above: host enrollment and a fleet built from them         |
 
 ## Families
 

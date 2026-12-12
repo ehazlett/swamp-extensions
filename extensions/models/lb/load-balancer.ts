@@ -144,7 +144,7 @@ async function awaitAgent(socket: string, timeoutMs: number): Promise<void> {
       if (r.ok) {
         if (!r.caps?.includes("gateway")) {
           throw new Error(
-            `nox-agent ${r.version} in the guest can't run a load balancer; it needs a newer build (update the host's nox components, then recreate the LB)`,
+            `nox-agent ${r.version} in the guest can't run a load balancer; it needs a newer build (upgrade the host's helpers, then recreate the LB)`,
           );
         }
         return;
@@ -186,7 +186,7 @@ async function send(
   return r.output ?? "";
 }
 
-/** nox-gateway on this host (fetched from the nox UI the console agent uses, when missing or asked). */
+/** nox-gateway on this host (fetched from the nox UI nox's console agent uses, when missing or asked). */
 async function hostGateway(
   ctx: Ctx,
   runner: Runner,
@@ -196,7 +196,7 @@ async function hostGateway(
     const src = await agentSource();
     if (!src) {
       throw new Error(
-        `${GATEWAY_BINARY} is missing and this host has no console agent to fetch it through`,
+        `${GATEWAY_BINARY} is missing and this host has no nox console agent to fetch it through (put the binary there first)`,
       );
     }
     ctx.logger.info("{line}", {
@@ -291,7 +291,7 @@ const METRICS_DEADLINE_MS = 120_000;
 
 const ApplyArgs = VmArgs.extend({
   refresh: z.boolean().default(false).describe(
-    "Fetch nox-gateway again from the nox UI and send it, even if the LB runs the same version",
+    "Fetch nox-gateway again (from the nox UI the host's console agent uses) and send it, even if the LB runs the same version",
   ),
   bootSeconds: z.number().int().min(5).max(600).default(240).describe(
     "How long to wait for a new VM's nox-agent",
@@ -439,7 +439,7 @@ export const behavior = {
         if (st?.config !== hash && !a.refresh && s.listeners.length) {
           // TCP/UDP listeners need a newer nox-gateway than this host may have kept.
           ctx.logger.info(
-            "{vm} refused the config ({why}); fetching nox-gateway from the nox UI and trying again",
+            "{vm} refused the config ({why}); fetching nox-gateway again and trying again",
             { vm: s.vm, why },
           );
           ({ st, why } = await attempt(true));
@@ -520,7 +520,7 @@ export const behavior = {
           throw new Error(
             `nox-agent ${
               hello.version ?? "(unknown version)"
-            } in ${s.vm} can't run commands (no exec); update the host's nox components`,
+            } in ${s.vm} can't run commands (no exec); upgrade the host's helpers`,
           );
         }
         const query = { since: a.since || null, step: a.step, top: a.top };

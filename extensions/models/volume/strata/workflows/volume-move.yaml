@@ -2,7 +2,7 @@ id: 08fa5d43-2832-408b-b40a-89c19a18f4eb
 name: "@ehazlett/volume/strata/volume-move"
 description: >-
   Move a VM's durable volumes to another host, keeping them attached to the
-  VM: nox runs it inside a live migration's pause, once the source has let go
+  VM: run it inside a live migration's pause (nox does), once the source has let go
   of their devices (the target maps them in). Runs on serve.
 tags:
   domain: volume
@@ -25,7 +25,7 @@ inputs:
       default: {}
       description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
 writes: true
-vaults: [nox-providers]
+vaults: [providers, nox-providers]
 jobs:
   - name: move
     steps:
@@ -42,7 +42,7 @@ jobs:
           globalArgs:
             volume: ${{ self.v }}
             url: ${{ inputs.strata.url }}
-            token: ${{ vault.get("nox-providers", "strata-token") }}
+            token: ${{ vault.get("providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
             source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"

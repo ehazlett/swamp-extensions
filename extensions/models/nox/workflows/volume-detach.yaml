@@ -30,7 +30,7 @@ inputs:
       default: {}
       description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
 writes: true
-vaults: [nox-providers, nox-vm-keys]
+vaults: [providers, nox-providers, vm-keys, nox-vm-keys]
 jobs:
   - name: detach
     steps:

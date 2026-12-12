@@ -1,7 +1,8 @@
 /**
- * nox components on a host, as every host-side package finds them: the nox UI
- * a host joined through (the console agent's config) serves their binaries,
- * and they install under vm's root (/opt/vm; /opt/nox before a host moved).
+ * The host helpers (nox-host, nox-migrate, nox-gateway, ...; built from nox's
+ * source) as every host-side package finds them. They install under vm's root
+ * (/opt/vm; /opt/nox before a host moved). On a host nox manages, the nox UI it
+ * joined through (the console agent's config) also serves their binaries.
  *
  * @module
  */
@@ -9,7 +10,7 @@ import { z } from "npm:zod@4";
 import type { Runner } from "./exec.ts";
 import { optRoot } from "./paths.ts";
 
-/** CPU architectures nox supports (Deno.build.arch values). */
+/** CPU architectures the helpers are built for (Deno.build.arch values). */
 export const Arch = z.enum(["x86_64", "aarch64"]);
 /** Supported CPU architecture. */
 export type Arch = z.infer<typeof Arch>;

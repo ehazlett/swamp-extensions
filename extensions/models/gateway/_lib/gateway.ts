@@ -67,7 +67,7 @@ export const RouteSchema = z.object({
     "How long a request waits for a restarting upstream (default 10)",
   ),
   system: z.boolean().default(false).describe(
-    "A system route (nox-ui, an old ingress) rather than a load balancer's",
+    "A system route (e.g. a management UI's own, an old ingress) rather than a load balancer's",
   ),
   parent: Name.nullish().describe(
     "A custom hostname's route: the route it was added to (same upstream, its own certificate)",

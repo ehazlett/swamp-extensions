@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/volume/strata"
-version: 2026.12.12.2
+version: 2026.12.12.3
 license: AGPL-3.0-only
 description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -28,13 +28,12 @@ dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/e2e"
 releaseNotes: >-
-  volume-attach and volume-detach move here from @ehazlett/nox
-  (@ehazlett/volume/strata/volume-attach and volume-detach, same inputs), so
-  a volume can be attached to a VM without nox; nox's own names still work
-  and run these. Adds the e2e suite @ehazlett/volume/strata/e2e (create,
-  attach, detach, delete on a test host that can't reach nox; skipped without
-  a Strata console). Depends on @ehazlett/vm (the VM side of attach) and
-  @ehazlett/e2e (the suite's test hooks).
+  Vaults renamed: the workflows read the Strata token from the providers vault
+  (was nox-providers): copy it there before upgrading (scripts/vault-rename.sh
+  does). The workflows allow the old vault names too, so earlier records still
+  resolve. Docs no longer assume nox. Earlier (2026.12.12.2): volume-attach
+  and volume-detach moved here from @ehazlett/nox, and the e2e suite
+  @ehazlett/volume/strata/e2e.
 platforms:
   - linux-x86_64
   - linux-aarch64

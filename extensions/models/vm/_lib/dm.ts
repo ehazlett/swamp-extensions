@@ -119,7 +119,7 @@ export function renderVolumesUp(
       `}`,
     ].join("\n");
   });
-  return `#!/bin/sh\n# Managed by @ehazlett/nox: the VM's durable volumes, mapped before it starts.\nset -e\n${
+  return `#!/bin/sh\n# Managed by @ehazlett/vm: the VM's durable volumes, mapped before it starts.\nset -e\n${
     lines.join("\n")
   }\n`;
 }

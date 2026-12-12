@@ -1,10 +1,13 @@
 /**
- * The nox-managed section of a guest's `~/.ssh/authorized_keys`.
+ * vm's managed section of a guest's `~/.ssh/authorized_keys`.
  *
- * nox owns the lines between its two markers and rewrites them wholesale.
- * Lines outside the markers are left alone, except copies of keys nox now
+ * vm owns the lines between its two markers and rewrites them wholesale.
+ * Lines outside the markers are left alone, except copies of keys vm now
  * manages (for example the keys cloud-init wrote at first boot), which are
- * moved into the section so that removing one through nox really removes it.
+ * moved into the section so that removing one through vm really removes it.
+ *
+ * The marker lines still say "nox": they are what guests already have, and
+ * splitSection finds the section by them, so they must not change.
  *
  * @module
  */
@@ -76,7 +79,7 @@ export async function renderAuthorizedKeys(
   return [...kept, BEGIN, ...managedLines, END].join("\n") + "\n";
 }
 
-/** Keys found outside the managed section (not touched by nox), as fingerprints. */
+/** Keys found outside the managed section (not touched by vm), as fingerprints. */
 export async function unmanagedKeys(current: string): Promise<string[]> {
   const out: string[] = [];
   for (const l of splitSection(current).outside) {

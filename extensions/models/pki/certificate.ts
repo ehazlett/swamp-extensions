@@ -2,7 +2,7 @@
  * `@ehazlett/pki/certificate` (behavior `cert-<name>`): one gateway server
  * certificate. `issue` signs it with a CA (`@ehazlett/pki/ca`),
  * and re-running it renews only when it's due (a third of its lifetime left),
- * its names changed or the CA changed. The key is kept in the nox-gateway
+ * its names changed or the CA changed. The key is kept in the gateway
  * vault; edges get it on apply. Pure data, so its methods run on serve.
  *
  * @module
@@ -41,7 +41,7 @@ const CertificateSchema = z.object({
   notAfter: z.string(),
   issuedAt: z.string(),
   key: z.string().meta({ sensitive: true }).describe(
-    "PKCS#8 PEM; stored in the nox-gateway vault",
+    "PKCS#8 PEM; stored in the gateway vault",
   ),
 });
 
@@ -84,7 +84,7 @@ export const behavior = {
   resources: {
     certificate: {
       description:
-        "A server certificate for the gateway; the key is in the nox-gateway vault",
+        "A server certificate for the gateway; the key is in the gateway vault",
       schema: CertificateSchema,
       vaultName: GATEWAY_VAULT,
       lifetime: "infinite",

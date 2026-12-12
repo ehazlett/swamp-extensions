@@ -1,10 +1,10 @@
 /**
  * `@ehazlett/gateway/domains` (behavior `gateway-domains`): the managed
- * domains public routes are named under (Settings → Domains in the UI), and the
+ * domains public routes are named under (e.g. a UI's domain settings), and the
  * generated names released recently. Each domain has one wildcard certificate:
  * from ACME through a DNS provider (`acme-<slug>`, `@zts/lego-certificate`) or
- * from the nox CA (`cert-wild-<slug>`). Provider credentials live in the
- * nox-gateway vault, never here. Pure data, so its methods run on serve.
+ * from the gateway's CA (`cert-wild-<slug>`). Provider credentials live in the
+ * gateway vault, never here. Pure data, so its methods run on serve.
  *
  * @module
  */

@@ -41,7 +41,7 @@ inputs:
       default: true
       description: Forget the old name's VM data at the end; a caller that moves more of the VM's records first passes false and runs renameCleanup on the old name after them
 writes: true
-vaults: [nox-vm-keys]
+vaults: [vm-keys, nox-vm-keys]
 jobs:
   - name: rename
     target: ${{ inputs.host }}

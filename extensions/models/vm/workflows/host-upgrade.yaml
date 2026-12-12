@@ -1,8 +1,8 @@
 id: ddc3dc93-f0f4-4d89-936d-ab4002da85d0
 name: "@ehazlett/vm/host-upgrade"
 description: >-
-  Upgrade one hypervisor host to the newest cloud-hypervisor and firmware nox
-  has pinned (installed next to the current ones, checksums verified) and any
+  Upgrade one hypervisor host to the newest cloud-hypervisor, firmware and
+  helpers vm has pinned (installed next to the current ones, checksums verified) and any
   missing OS packages, then re-apply each of its VMs' configs with the new
   build. Running VMs keep running and switch on their next restart (they show
   "restart required"); stopped VMs use it on their next start. Finally,

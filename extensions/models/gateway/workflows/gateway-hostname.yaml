@@ -21,7 +21,7 @@ inputs:
     }
     parent: { type: string, description: The route it's added to }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: certificate
     steps:

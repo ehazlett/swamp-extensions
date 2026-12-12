@@ -1,6 +1,7 @@
 /**
  * The host helpers vm runs (nox-host, nox-migrate, nox-agent): Go binaries
- * built in the nox repo and published as pinned, checksummed releases, which
+ * built reproducibly from a pinned commit of nox's source and published as this
+ * repository's pinned, checksummed `vm-helpers-<date>` releases, which
  * `host.install` and `host.upgrade` put in place the way they put
  * cloud-hypervisor in place.
  *
@@ -11,12 +12,12 @@
  * - nox-agent: the in-guest agent new VMs get at first boot (SSH keys, the
  *   console key). VMs boot without it, but keys don't sync.
  *
- * nox-gateway is the gateway package's, and nox-console-agent is nox's own:
- * neither is vm's.
+ * nox-gateway is the gateway package's, and nox-console-agent belongs to nox
+ * (an optional web console): neither is vm's.
  *
  * Where they come from is a URL template (`helperSource`): the public release
- * by default, or any mirror, such as a nox UI (`/api/v1/agent/download/...`)
- * or a self-hosted copy. Whatever the source, every download is checked
+ * by default, or any mirror: a self-hosted copy, or, where nox is in use, a
+ * nox UI (`/api/v1/agent/download/...`). Whatever the source, every download is checked
  * against a SHA-256 before it is put in place: vm's own pins, or the ones a
  * caller supplies for builds of their own (`helperChecksums`). A mismatch is
  * refused, and the host keeps the copy it had.
@@ -36,7 +37,7 @@ export const HELPERS = ["nox-host", "nox-migrate", "nox-agent"] as const;
 /** One of vm's host helpers. */
 export type Helper = typeof HELPERS[number];
 
-/** Where each helper goes on a host: under vm's root, with nox's names, so nox hosts and vm hosts agree. */
+/** Where each helper goes on a host: under vm's root, under the helper's own name (the binaries keep the names they were built with). */
 export const HELPER_PATHS: Record<Helper, string> = {
   "nox-host": HOST_BIN,
   "nox-migrate": MIGRATE_BIN,
@@ -44,14 +45,14 @@ export const HELPER_PATHS: Record<Helper, string> = {
   "nox-agent": `${optRoot()}/nox-agent/nox-agent`,
 };
 
-/** The short name a nox UI serves each helper under (`/api/v1/agent/download/<kind>/<arch>`). */
+/** Each helper's short name, `{kind}` in a template (a nox UI mirror also serves it under `/api/v1/agent/download/<kind>/<arch>`). */
 export const HELPER_KINDS: Record<Helper, string> = {
   "nox-host": "host",
   "nox-migrate": "migrate",
   "nox-agent": "guest",
 };
 
-/** A release's file name for a helper and architecture, as nox's build scripts name it. */
+/** A release's file name for a helper and architecture, as the build scripts name it. */
 export function helperFile(helper: Helper, arch: Arch): string {
   return `${helper}-linux-${arch}`;
 }
@@ -64,12 +65,12 @@ export function helperFile(helper: Helper, arch: Arch): string {
 export const DEFAULT_HELPER_SOURCE =
   "https://git.nytra.io/ehazlett/swamp-extensions/releases/download/vm-helpers-{version}/{helper}-linux-{arch}";
 
-/** A nox UI as the source: `nox` stands for this template with the UI's URL in front. */
+/** Optional, where nox is in use: `nox:<ui url>` stands for this template with the UI's URL in front. */
 export const NOX_MIRROR_PATH = "/api/v1/agent/download/{kind}/{arch}";
 
-/** A pinned helper release: the nox commit it was built from and each file's SHA-256. */
+/** A pinned helper release: the commit of nox's source it was built from and each file's SHA-256. */
 export interface HelperRelease {
-  /** nox commit the binaries were built from (the builds are reproducible). */
+  /** Commit of nox's source the binaries were built from (the builds are reproducible). */
   noxCommit: string;
   /** Go toolchain they were built with; a mirror's builds match only with the same one. */
   go: string;
@@ -79,9 +80,10 @@ export interface HelperRelease {
 
 /**
  * Helper releases vm knows, oldest first; the last is the latest. Built by
- * scripts/release-vm-helpers.sh from the nox commit named. nox's own builds of
- * that commit (deploy.sh build:host / build:migrate / build:guest, same Go
- * toolchain) are byte-identical, so a nox UI serving them passes these pins.
+ * scripts/release-vm-helpers.sh from the commit of nox's source named. Builds
+ * of that commit elsewhere with the same Go toolchain (nox's own deploy.sh
+ * build:host / build:migrate / build:guest included) are byte-identical, so a
+ * mirror serving them passes these pins.
  */
 export const HELPER_RELEASES: Record<string, HelperRelease> = {
   "2026.12.12.1": {
@@ -154,7 +156,8 @@ export function checkHelperSource(template: string): string {
 
 /**
  * Turn what a caller passed as `helperSource` into a template: `default` (or
- * empty) is the public release, `nox:<ui url>` a nox UI, anything else a
+ * empty) is the public release, `nox:<ui url>` a nox UI's mirror (optional,
+ * where nox is in use), anything else a
  * template as is.
  */
 export function resolveHelperSource(source: string | null | undefined): string {
@@ -252,7 +255,7 @@ export interface HelperSettings {
   helperSource: string | null;
   /** Checksums for builds of one's own; null for vm's pins. */
   helperChecksums: HelperChecksums | null;
-  /** PEM of a private CA the source's certificate is signed by; null: publicly trusted (or a nox UI's console-agent CA). */
+  /** PEM of a private CA the source's certificate is signed by; null: publicly trusted (or, for a nox UI mirror on a host running nox's console agent, that agent's CA). */
   helperCaCert: string | null;
 }
 
@@ -269,7 +272,7 @@ export interface HelperArgs {
  *
  * - `helperSource`: empty keeps the host's; `default` picks the public
  *   release (and drops checksums of one's own unless new ones come with it);
- *   `nox:<ui url>` a nox UI; anything else is a template. The host keeps what
+ *   `nox:<ui url>` a nox UI's mirror; anything else is a template. The host keeps what
  *   it is given, so later upgrades use the same source.
  * - `helperChecksums`, `helperCaCert`: replace the host's when given.
  * - `helperVersion`: taken as given. Otherwise install keeps the host's
@@ -321,9 +324,9 @@ export function checkCaCert(pem: string): string {
 }
 
 /**
- * Whether install and upgrade leave the helpers alone: on a host nox-bootstrap
- * manages (it keeps them in step with its nox UI), unless a source was chosen
- * for the host.
+ * Whether install and upgrade leave the helpers alone: only on a host that
+ * nox-bootstrap manages (optional nox interop; it keeps them in step with its
+ * nox UI), unless a source was chosen for the host.
  */
 export function helpersManagedElsewhere(
   s: HelperSettings,

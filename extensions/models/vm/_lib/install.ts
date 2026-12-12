@@ -12,7 +12,7 @@ import {
   type Runner,
 } from "../../_lib/host/exec.ts";
 
-/** Debian/Ubuntu package providing each tool nox shells out to. */
+/** Debian/Ubuntu package providing each tool vm shells out to. */
 export const DEBIAN_PACKAGES: Record<string, string> = {
   ip: "iproute2",
   nft: "nftables",
@@ -109,7 +109,7 @@ export async function fileSha256(
 /**
  * Put `art` at `dest` if it is missing or has the wrong checksum.
  * Downloads to a temp file, verifies, then renames. Returns true when changed.
- * `caFile` trusts a private CA for the download (a nox UI mirror's).
+ * `caFile` trusts a private CA for the download (e.g. a self-hosted mirror's).
  */
 export async function ensureArtifact(
   runner: Runner,

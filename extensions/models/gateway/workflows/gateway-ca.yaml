@@ -2,7 +2,7 @@ id: baab2a49-d8b5-4dc5-9b17-b569e15d5d8a
 name: "@ehazlett/gateway/gateway-ca"
 description: >-
   Make the CA that signs the gateway's certificates for internal names. Its key
-  is made on serve and kept in the nox-gateway vault. Does nothing when the CA
+  is made on serve and kept in the gateway vault. Does nothing when the CA
   exists, unless replace (then re-issue every certificate with gateway-renew).
 tags:
   domain: gateway
@@ -12,13 +12,13 @@ inputs:
     name: {
       type: string,
       default: nox,
-      description: The CA (behavior ca-<name>),
+      description: The CA (behavior ca-<name>; the default name is the one nox's installs already have),
     }
-    commonName: { type: string, default: nox gateway CA }
+    commonName: { type: string, default: gateway CA }
     validityDays: { type: integer, default: 3650 }
     replace: { type: boolean, default: false }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: create
     steps:

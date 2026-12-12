@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.12.4
+version: 2026.12.12.5
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -50,16 +50,15 @@ dependencies:
   - "@ehazlett/e2e"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  volume-attach and volume-detach now run @ehazlett/volume/strata's
-  workflows of the same name (same inputs; they moved there so volumes attach
-  without nox). New e2e suites: @ehazlett/e2e/upgrade-setup (run with the
-  last pre-move release: a host on nox's old names with a NAT and an overlay
-  guest) and @ehazlett/e2e/upgrade (with this release: a move made to fail
-  part way is undone, then the host moves with its guests running and
-  answering, and sync/check report vm's names with nothing pending);
-  scripts/e2e-upgrade.sh runs both. Depends on @ehazlett/e2e for their test
-  hooks. Earlier: create-vm's bridge input defaults to vm0 (@ehazlett/vm
-  2026.12.12.3).
+  The family's vaults are renamed: vm-keys, gateway and providers (were
+  nox-vm-keys, nox-gateway and nox-providers). nox's workflows allow both
+  names, so earlier records still resolve; vm-action and rename-vm read the
+  Strata token from providers. Create the new vaults and copy the old keys
+  before upgrading (scripts/vault-rename.sh), and give them the old vaults'
+  serve grants. migrate-signal-<vm> secrets stay in nox-providers.
+  gateway-add's upgrade input description follows gateway's. Earlier
+  (2026.12.12.4): volume-attach and volume-detach run
+  @ehazlett/volume/strata's, and the upgrade e2e suites.
 platforms:
   - linux-x86_64
   - linux-aarch64

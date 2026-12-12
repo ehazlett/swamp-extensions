@@ -48,7 +48,7 @@ export async function requireHost(
     throw new Error(
       `${bin} is missing here or too old to run ${area} ${
         commands.join("/")
-      }; update this host's nox components first (Rolling Update)`,
+      }; upgrade the host's helpers first (host upgrade)`,
     );
   }
 }
@@ -97,7 +97,7 @@ export const ExportSchema = z.object({
 export type Export = z.infer<typeof ExportSchema>;
 
 /**
- * Where the target keeps each of the VM's disks: one in the source's nox
+ * Where the target keeps each of the VM's disks: one in the source's
  * volumes dir (<storage>/volumes) goes in the target's (hosts keep their
  * storage at different paths); any other disk keeps its path.
  */
@@ -162,7 +162,7 @@ export function incomingDropInPath(unit: string): string {
  * taps, stop, poststop) still apply. Sorts after 10-launch.conf, so its ExecStart wins.
  */
 export function renderIncomingDropIn(chBinary: string, dir: string): string {
-  return `# Managed by @ehazlett/nox — a live migration into this host; removed when it finishes.
+  return `# Managed by @ehazlett/vm — a live migration into this host; removed when it finishes.
 [Service]
 ExecStart=
 ExecStart=${chBinary} --api-socket path=${dir}/api.sock --log-file ${dir}/hypervisor.log
