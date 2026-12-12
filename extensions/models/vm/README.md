@@ -67,8 +67,9 @@ nox commit. The binaries keep the names they were built with and install under
 | `nox-migrate` | Live and cold migration, image copies between hosts                                | To move VMs/images |
 | `nox-agent`   | The in-guest agent new VMs get at first boot: SSH key sync and the console key     | For key sync       |
 
-(`nox-gateway` is `@ehazlett/gateway`'s, and `nox-console-agent` is nox's
-optional web console agent; vm uses neither.)
+(`nox-gateway` is `@ehazlett/gateway`'s: it ships in the same release from
+2026.12.12.2, and the gateway and lb packages put it in place when they need it.
+`nox-console-agent` is nox's optional web console agent. vm installs neither.)
 
 `@ehazlett/vm/host` `install` puts the host's helper release in place, and
 `upgrade` moves it to the newest release vm pins. They come pinned and

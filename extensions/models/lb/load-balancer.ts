@@ -26,8 +26,11 @@ import {
 import {
   agentSource,
   fetchGateway,
-  GATEWAY_BINARY,
+  gatewayBin,
+  installGatewayRelease,
 } from "../_lib/host/components.ts";
+import { DEFAULT_DATA_DIR } from "../_lib/host/paths.ts";
+import { readHostConfig } from "../vm/_lib/hostconfig.ts";
 import { agentExec, agentRequest } from "../vm/_lib/noxagent.ts";
 import { configHash } from "../gateway/_lib/gateway.ts";
 import {
@@ -186,27 +189,36 @@ async function send(
   return r.output ?? "";
 }
 
-/** nox-gateway on this host (fetched from the nox UI nox's console agent uses, when missing or asked). */
+/**
+ * nox-gateway on this host, fetched when missing or asked: on a host running
+ * nox's console agent from its nox UI, otherwise from the pinned helper
+ * release, through the source (and CA) the vm host keeps for its helpers.
+ */
 async function hostGateway(
   ctx: Ctx,
   runner: Runner,
   refresh: boolean,
 ): Promise<string> {
-  if (refresh || !(await pathExists(GATEWAY_BINARY))) {
+  if (refresh || !(await pathExists(gatewayBin()))) {
     const src = await agentSource();
-    if (!src) {
-      throw new Error(
-        `${GATEWAY_BINARY} is missing and this host has no nox console agent to fetch it through (put the binary there first)`,
-      );
-    }
-    ctx.logger.info("{line}", {
-      line: await fetchGateway(runner, src.url, src.caFile),
-    });
-    if (!(await pathExists(GATEWAY_BINARY))) {
-      throw new Error("the nox UI doesn't serve nox-gateway (update it)");
+    if (src) {
+      ctx.logger.info("{line}", {
+        line: await fetchGateway(runner, src.url, src.caFile),
+      });
+      if (!(await pathExists(gatewayBin()))) {
+        throw new Error("the nox UI doesn't serve nox-gateway (update it)");
+      }
+    } else {
+      const host = await readHostConfig(DEFAULT_DATA_DIR);
+      ctx.logger.info("{line}", {
+        line: await installGatewayRelease(runner, {
+          source: host.helperSource,
+          caCert: host.helperCaCert,
+        }),
+      });
     }
   }
-  return (await runner.run(GATEWAY_BINARY, ["version"])).stdout.trim();
+  return (await runner.run(gatewayBin(), ["version"])).stdout.trim();
 }
 
 function record(
@@ -419,7 +431,7 @@ export const behavior = {
             await send(
               a.vsockSocket,
               "binary",
-              await Deno.readFile(GATEWAY_BINARY),
+              await Deno.readFile(gatewayBin()),
             );
           }
           const out = await send(

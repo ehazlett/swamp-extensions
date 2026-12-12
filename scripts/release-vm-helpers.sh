@@ -1,12 +1,13 @@
 #!/bin/sh
-# Build vm's host helpers (nox-host, nox-migrate, nox-agent) from a nox commit
+# Build vm's host helpers (nox-host, nox-migrate, nox-agent) and the gateway
+# package's nox-gateway from a nox commit
 # and, with --publish, put them on this repo's release vm-helpers-<version>.
 #
 #   scripts/release-vm-helpers.sh <nox checkout> <nox commit> <version> [--publish]
 #
 # The builds are nox's own scripts run on a clean `git archive` of the commit,
 # so they are reproducible: nox's deploy (build:host, build:migrate,
-# build:guest) of the same commit with the same Go toolchain yields the same
+# build:guest, build:gateway) of the same commit with the same Go toolchain yields the same
 # bytes, and a nox UI can mirror the release. Writes the files and SHA256SUMS
 # to ./vm-helpers-<version>/ and prints the HELPER_RELEASES entry for
 # extensions/models/vm/_lib/helpers.ts.
@@ -33,10 +34,10 @@ out=$PWD/$tag
 full=$(git -C "$nox" rev-parse --verify "$commit^{commit}")
 src=$(mktemp -d)
 trap 'rm -rf "$src"' EXIT
-git -C "$nox" archive "$full" host/nox-host host/nox-migrate guest/nox-agent | tar -x -C "$src"
+git -C "$nox" archive "$full" host/nox-host host/nox-migrate host/nox-gateway guest/nox-agent | tar -x -C "$src"
 rm -rf "$out"
 mkdir -p "$out"
-for b in host/nox-host host/nox-migrate guest/nox-agent; do
+for b in host/nox-host host/nox-migrate host/nox-gateway guest/nox-agent; do
   sh "$src/$b/build.sh" "$out"
 done
 rm -f "$out"/*.version "$out"/.nox-agent.stamp
