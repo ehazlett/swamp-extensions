@@ -220,7 +220,10 @@ The vault used to be `nox-vm-keys`. Keys stored before the rename stay there and
 keep resolving (each stored secret is a reference naming its vault), so keep
 that vault. New keys go to `vm-keys`, which must exist.
 `scripts/vault-rename.sh` creates the new vaults (`local_encryption`) and copies
-the old keys into them; it leaves the old vaults in place.
+the old keys into them; it leaves the old vaults in place. A serve reads vault
+configs when it starts: run the script through it (`-- --server <url>`), or
+restart it after creating the vaults locally (`swamp serve reload` isn't
+enough).
 
 ## Running the e2e suites
 

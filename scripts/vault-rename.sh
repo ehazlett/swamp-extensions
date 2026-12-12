@@ -20,10 +20,13 @@
 # allow both names for that reason. nox-providers also keeps nox's own
 # migrate-signal-<vm> secrets, which aren't copied.
 #
-# Run it with a local swamp in the repo that holds the vaults (with the serve's
-# env unset), or through a serve with `-- --server URL` and a token that may
-# read the old vaults and write the new ones. Serve grants are per vault: give
-# whoever had a grant on an old vault the same grant on its new one.
+# Run it through the serve (`-- --server URL`, with a token that may create
+# vaults, read the old ones and write the new ones), or with a local swamp in
+# the serve's repo (its env unset) and then restart the serve: a serve reads
+# vault configs when it starts, and `swamp serve reload` doesn't re-read them,
+# so until then its runs fail with "Vault 'vm-keys' not found". Serve grants
+# are per vault: give whoever had a grant on an old vault the same grant on its
+# new one.
 set -eu
 
 die() {
@@ -49,7 +52,7 @@ while [ $# -gt 0 ]; do
 		break
 		;;
 	-h | --help)
-		sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*) die "unknown argument: $1 (see --help)" ;;

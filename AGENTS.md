@@ -164,7 +164,10 @@ The suites need the family's vaults in the serve's repo: `vm-keys`, `gateway`
 and `providers` (renamed from `nox-vm-keys`, `nox-gateway`, `nox-providers` in
 swamp-extens-14; the workflows still allow the old names for older records).
 `scripts/vault-rename.sh` (with a local swamp in that repo) creates them and
-copies the old keys; then reload the serve.
+copies the old keys. Then the serve has to be restarted: a serve reads vault
+configs only when it starts (`swamp serve reload` doesn't), so a vault created
+locally afterwards is "not found" in its runs. The same goes for the
+`nox-providers` placeholder below when that vault is new.
 
 After a cancelled or crashed run, run `@ehazlett/e2e/sweep`. When a suite fails,
 read its `@swamp/workflow-summary` report before re-running; `keep: true` leaves
