@@ -152,6 +152,14 @@ small disk, lower each suite's `minDiskGb` (default 20). The in-place upgrade
 repo switched between two releases: `scripts/e2e-upgrade.sh` (see nox's README,
 "The in-place upgrade").
 
+nox's `@ehazlett/e2e/two-host` migrates over nox's `migrate-vm`, which reads
+`migrate-signal-<vm>` from the `nox-providers` vault even without volumes (swamp
+resolves vault references before the CEL that would skip them; Nox's UI writes
+an `unused` placeholder for that reason). Before a run, pick its `prefix` and
+put the placeholder in the serve's repo:
+`echo unused | swamp vault put nox-providers migrate-signal-<prefix>-a` (with a
+local swamp in that repo), then reload the serve.
+
 After a cancelled or crashed run, run `@ehazlett/e2e/sweep`. When a suite fails,
 read its `@swamp/workflow-summary` report before re-running; `keep: true` leaves
 the run's resources for debugging, and `@ehazlett/e2e/teardown` with the run's
