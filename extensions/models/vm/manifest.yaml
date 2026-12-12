@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.12.8
+version: 2026.12.12.9
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -40,26 +40,33 @@ workflows:
   - workflows/e2e/nonox.yaml
   - workflows/e2e/e2e.yaml
 releaseNotes: >-
-  The host's check no longer reads load balancer or overlay data: host data
-  drops lbsDue and overlayDue (the load balancer and overlay packages each
-  record what is due on a host themselves now; nox's check-hosts reads
-  those), and the LB gateway status reader moved to the lb package. Earlier
-  (2026.12.12.7): helper release 2026.12.12.2: the same nox-host, nox-migrate and nox-agent
-  bytes as 2026.12.12.1 (upgrade changes no file), plus the gateway package's
-  nox-gateway. Earlier (2026.12.12.6): a deleted or renamed VM's console key leaves the vault (it stayed behind
+  The host name local is this machine (local mode): records are named with it
+  (host-local, <network>-local) instead of ending in '-', and every workflow
+  step placed on a host runs unplaced, here, when that host is local; a worker
+  named local can't be placed on. The e2e suites take host: local with local:
+  true and refuse an empty host; their steps drop the e2e=vm label for local.
+  Earlier (2026.12.12.8): The host's check no longer reads load balancer or
+  overlay data: host data drops lbsDue and overlayDue (the load balancer and
+  overlay packages each record what is due on a host themselves now; nox's
+  check-hosts reads those), and the LB gateway status reader moved to the lb
+  package. Earlier (2026.12.12.7): helper release 2026.12.12.2: the same
+  nox-host, nox-migrate and nox-agent bytes as 2026.12.12.1 (upgrade changes no
+  file), plus the gateway package's nox-gateway. Earlier (2026.12.12.6): a
+  deleted or renamed VM's console key leaves the vault (it stayed behind
   before). cloud-hypervisor's delete and renameCleanup forget it when they run
   on the serve; on a worker, which can't delete vault keys, the consoleKey
   record stays for the new forget method, which delete-vm and rename-vm now run
   on the serve (delete-vm allows the vm-keys and nox-vm-keys vaults). It also
-  deletes scripts/vault-rename.sh's copy in the other vault. delete also
-  forgets the VM's migration record. e2e-teardown forgets any console key left
-  without its VM, and verify counts them. Earlier (2026.12.12.5): Vaults renamed: new VM console keys go to the vm-keys vault (was
-  nox-vm-keys; create it before upgrading, or run scripts/vault-rename.sh,
-  which also copies the old keys). Keys stored before stay in nox-vm-keys and
-  keep resolving; the workflows allow both names. Docs and descriptions no
-  longer assume nox: README sections on vaults, running the e2e suites and
-  using vm with nox. Earlier (2026.12.12.4): host data's layout.staged and the
-  standalone e2e suites @ehazlett/vm/e2e and e2e-nonox.
+  deletes scripts/vault-rename.sh's copy in the other vault. delete also forgets
+  the VM's migration record. e2e-teardown forgets any console key left without
+  its VM, and verify counts them. Earlier (2026.12.12.5): Vaults renamed: new VM
+  console keys go to the vm-keys vault (was nox-vm-keys; create it before
+  upgrading, or run scripts/vault-rename.sh, which also copies the old keys).
+  Keys stored before stay in nox-vm-keys and keep resolving; the workflows allow
+  both names. Docs and descriptions no longer assume nox: README sections on
+  vaults, running the e2e suites and using vm with nox. Earlier (2026.12.12.4):
+  host data's layout.staged and the standalone e2e suites @ehazlett/vm/e2e and
+  e2e-nonox.
 dependencies:
   - "@ehazlett/e2e"
 platforms:

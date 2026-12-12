@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.12.8
+version: 2026.12.12.9
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -50,24 +50,32 @@ dependencies:
   - "@ehazlett/e2e"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  check-hosts reads what is due from @ehazlett/network/overlay/watch and
-  @ehazlett/lb/watch (one check per host with overlay memberships, and per host
-  running an LB VM) instead of the vm host's overlayDue and lbsDue. Needs vm
-  2026.12.12.8, lb 2026.12.12.7 and overlay 2026.12.12.1. Earlier
-  (2026.12.12.7): rename-vm forgets the old name's console key in the vm-keys vault, on the
-  serve, after renameCleanup (vm 2026.12.12.6's forget). Earlier
-  (2026.12.12.6): @ehazlett/e2e/teardown (and so the sweep) deletes the run's pki behaviors
-  too: each certificate whose route is gone, then the CA, with their keys in
-  the gateway vault (pki 2026.12.12.2's delete); verify fails when any is
-  left. Earlier (2026.12.12.5): the family's vaults are renamed: vm-keys, gateway and providers (were
-  nox-vm-keys, nox-gateway and nox-providers). nox's workflows allow both
-  names, so earlier records still resolve; vm-action and rename-vm read the
-  Strata token from providers. Create the new vaults and copy the old keys
-  before upgrading (scripts/vault-rename.sh), and give them the old vaults'
-  serve grants. migrate-signal-<vm> secrets stay in nox-providers.
-  gateway-add's upgrade input description follows gateway's. Earlier
-  (2026.12.12.4): volume-attach and volume-detach run
-  @ehazlett/volume/strata's, and the upgrade e2e suites.
+  The host name local is this machine (local mode): records are named with it
+  (host-local, <network>-local) instead of ending in '-', and every workflow
+  step placed on a host runs unplaced, here, when that host is local; a worker
+  named local can't be placed on. The e2e suites take host: local with local:
+  true (an empty host is refused), the sweep's local host is local, and
+  @ehazlett/e2e/teardown releases an overlay lease whose VM was never made
+  before deleting the overlay. Local mode needs vm 2026.12.12.9, lb
+  2026.12.12.8, gateway 2026.12.12.6, overlay 2026.12.12.2 and strata
+  2026.12.12.4. Earlier (2026.12.12.8): check-hosts reads what is due from
+  @ehazlett/network/overlay/watch and @ehazlett/lb/watch (one check per host
+  with overlay memberships, and per host running an LB VM) instead of the vm
+  host's overlayDue and lbsDue. Needs vm 2026.12.12.8, lb 2026.12.12.7 and
+  overlay 2026.12.12.1. Earlier (2026.12.12.7): rename-vm forgets the old name's
+  console key in the vm-keys vault, on the serve, after renameCleanup (vm
+  2026.12.12.6's forget). Earlier (2026.12.12.6): @ehazlett/e2e/teardown (and so
+  the sweep) deletes the run's pki behaviors too: each certificate whose route
+  is gone, then the CA, with their keys in the gateway vault (pki 2026.12.12.2's
+  delete); verify fails when any is left. Earlier (2026.12.12.5): the family's
+  vaults are renamed: vm-keys, gateway and providers (were nox-vm-keys,
+  nox-gateway and nox-providers). nox's workflows allow both names, so earlier
+  records still resolve; vm-action and rename-vm read the Strata token from
+  providers. Create the new vaults and copy the old keys before upgrading
+  (scripts/vault-rename.sh), and give them the old vaults' serve grants.
+  migrate-signal-<vm> secrets stay in nox-providers. gateway-add's upgrade input
+  description follows gateway's. Earlier (2026.12.12.4): volume-attach and
+  volume-detach run @ehazlett/volume/strata's, and the upgrade e2e suites.
 platforms:
   - linux-x86_64
   - linux-aarch64

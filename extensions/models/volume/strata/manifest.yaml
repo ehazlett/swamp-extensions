@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/volume/strata"
-version: 2026.12.12.3
+version: 2026.12.12.4
 license: AGPL-3.0-only
 description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -28,12 +28,16 @@ dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/e2e"
 releaseNotes: >-
-  Vaults renamed: the workflows read the Strata token from the providers vault
-  (was nox-providers): copy it there before upgrading (scripts/vault-rename.sh
-  does). The workflows allow the old vault names too, so earlier records still
-  resolve. Docs no longer assume nox. Earlier (2026.12.12.2): volume-attach
-  and volume-detach moved here from @ehazlett/nox, and the e2e suite
-  @ehazlett/volume/strata/e2e.
+  The host name local is this machine (local mode): records are named with it
+  (host-local, <network>-local) instead of ending in '-', and every workflow
+  step placed on a host runs unplaced, here, when that host is local; a worker
+  named local can't be placed on. @ehazlett/volume/strata/e2e takes host: local
+  with local: true. Earlier (2026.12.12.3): Vaults renamed: the workflows read
+  the Strata token from the providers vault (was nox-providers): copy it there
+  before upgrading (scripts/vault-rename.sh does). The workflows allow the old
+  vault names too, so earlier records still resolve. Docs no longer assume nox.
+  Earlier (2026.12.12.2): volume-attach and volume-detach moved here from
+  @ehazlett/nox, and the e2e suite @ehazlett/volume/strata/e2e.
 platforms:
   - linux-x86_64
   - linux-aarch64
