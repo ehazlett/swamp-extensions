@@ -56,7 +56,7 @@ jobs:
           in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
         target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         labels:
-          e2e: vm
+          e2e: '${{ self.m.attributes.worker == "local" ? "" : "vm" }}'
         queueTimeout: 120
         allowFailure: true
         task:

@@ -97,7 +97,7 @@ jobs:
         guard: ${{ inputs.hostB == "" }}
         target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -115,7 +115,7 @@ jobs:
             condition: { type: succeeded }
         target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -133,7 +133,7 @@ jobs:
             condition: { type: succeeded }
         target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -363,7 +363,7 @@ jobs:
             condition: { type: always }
         target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/e2e/testhost"

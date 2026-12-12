@@ -73,7 +73,7 @@ jobs:
         guard: ${{ !inputs.isolate || inputs.hostB == "" }}
         target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         queueTimeout: 30
         task:
           type: behavior
@@ -107,7 +107,7 @@ jobs:
         guard: ${{ inputs.hostB == "" }}
         target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         queueTimeout: 30
         task:
           type: behavior

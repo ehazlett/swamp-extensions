@@ -285,6 +285,40 @@ Deno.test("e2e: a behavior step the suites place themselves goes to an e2e=vm wo
   }
 });
 
+Deno.test("e2e: a step placed on a host drops the e2e label for the host local (local mode)", async () => {
+  const e = new Environment({
+    unlistedVariablesAreDyn: true,
+    enableOptionalTypes: true,
+    homogeneousAggregateLiterals: false,
+  });
+  const SIMPLE = /^([A-Za-z_][A-Za-z0-9_.]*) == "local" \? "" : \1$/;
+  // The upgrade suites have no local mode.
+  const noLocal = /^nox\/upgrade(-setup)?\.yaml$/;
+  for (const [f, wf] of await all()) {
+    if (noLocal.test(f)) continue;
+    for (const j of wf.jobs) {
+      for (const s of j.steps) {
+        if (!s.target || !s.labels?.e2e) continue;
+        const path = expressions(s.target)[0]?.match(SIMPLE)?.[1];
+        if (!path) continue;
+        const at = (v: string) => {
+          const parts = path.split(".");
+          let o: unknown = v;
+          for (const k of parts.slice(1).reverse()) o = { [k]: o };
+          return { [parts[0]]: o };
+        };
+        const label = (v: string) => {
+          const x = expressions(s.labels!.e2e);
+          return x.length ? e.evaluate(x[0], at(v)) : s.labels!.e2e;
+        };
+        const where = `${f} ${j.name}/${s.name}`;
+        assertEquals(label("local"), "", `${where}: label on local`);
+        assertEquals(label("sw-1"), "vm", `${where}: label on a worker`);
+      }
+    }
+  }
+});
+
 const START = "2026-12-11T12:00:00.000Z";
 const rec = (
   modelType: string,
@@ -304,6 +338,46 @@ function forEachIn(wf: Workflow, job: string): string {
   const s = wf.jobs.find((j) => j.name === job)!.steps[0];
   return expressions(s.forEach!.in)[0];
 }
+
+Deno.test("e2e teardown: an overlay lease whose VM was never made is released before the overlay goes (nox's and lb's)", async () => {
+  const wfs = await all();
+  const OV = "@ehazlett/network/overlay";
+  const at = "2026-12-11T01:00:00.000Z";
+  const lease = (net: string, name: string, kind = "attachment") => ({
+    ...rec(OV, `overlay-${net}`, at, { network: net, name, kind }),
+    name: `lease-${name}`,
+  });
+  const data = new DataNs([
+    {
+      ...rec("@ehazlett/vm/cloud-hypervisor", "e2e-aaaaaaaa-web2", at),
+      name: "vm",
+    },
+    lease("e2e-aaaaaaaa", "e2e-aaaaaaaa-web1"),
+    lease("e2e-aaaaaaaa", "e2e-aaaaaaaa-web2"),
+    lease("e2e-aaaaaaaa", "e2e-aaaaaaaa-gw", "gateway"),
+    lease("e2e-bbbbbbbb", "e2e-bbbbbbbb-web1"),
+    {
+      ...rec(OV, "overlay-e2e-aaaaaaaa", at, { name: "e2e-aaaaaaaa" }),
+      name: "network",
+    },
+  ]);
+  const ctx = {
+    data,
+    inputs: { prefix: "e2e-aaaaaaaa", olderThanHours: 0 },
+    run: { startedAt: START },
+  };
+  for (const f of ["nox/e2e-teardown.yaml", "lb/teardown.yaml"]) {
+    const wf = wfs.get(f)!;
+    const picked = (env().evaluate(forEachIn(wf, "overlay-leases"), ctx) as {
+      attributes: { name: string };
+    }[]).map((r) => r.attributes.name);
+    assertEquals(picked, ["e2e-aaaaaaaa-web1"], f);
+    const deps = (job: string) =>
+      wf.jobs.find((j) => j.name === job)!.dependsOn?.map((d) => d.job);
+    assertEquals(deps("overlay-leases"), ["vms"], f);
+    assertEquals(deps("overlays"), ["overlay-leases"], f);
+  }
+});
 
 Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and images; the sweep only stale e2e ones", async () => {
   const wf = (await all()).get("vm/teardown.yaml")!;
