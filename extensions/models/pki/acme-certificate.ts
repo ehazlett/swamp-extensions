@@ -17,6 +17,7 @@ import { z } from "npm:zod@4";
 import { adoptMethod } from "../_lib/host/adopt.ts";
 import { denoRunner, type Runner } from "../_lib/host/exec.ts";
 import { certInfo, GATEWAY_VAULT } from "./_lib/pki.ts";
+import { forget, type Vaults } from "./_lib/forget.ts";
 
 const HOST =
   /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -54,6 +55,8 @@ type Ctx = {
   ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   deleteResource: (name: string) => Promise<void>;
+  queryData: (predicate: string) => Promise<unknown[]>;
+  vaultService?: Vaults;
   _runner?: Runner;
 };
 
@@ -138,7 +141,7 @@ export function legoArgs(
 /** `@ehazlett/pki/acme`: a certificate from an ACME server through HTTP-01, with lego's state kept in swamp. */
 export const behavior = {
   type: "@ehazlett/pki/acme",
-  version: "2026.11.12.1",
+  version: "2026.12.12.1",
   upgrades: [
     {
       toVersion: "2026.11.06.1",
@@ -149,6 +152,12 @@ export const behavior = {
       toVersion: "2026.11.12.1",
       description:
         "Renamed from @ehazlett/nox/acme-certificate; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "delete also removes the key and lego's files from the vault; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -275,10 +284,11 @@ export const behavior = {
       },
     },
     delete: {
-      description: "Forget the certificate (and lego's account for it)",
+      description:
+        "Forget the certificate and lego's account for it: their vault keys, then the data",
       arguments: z.object({}),
       execute: async (_a: Record<string, never>, ctx: Ctx) => {
-        await ctx.deleteResource("certificate").catch(() => {});
+        await forget(ctx, "@ehazlett/pki/acme", "certificate");
         return { dataHandles: [] };
       },
     },

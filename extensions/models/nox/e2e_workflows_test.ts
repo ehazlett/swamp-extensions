@@ -392,6 +392,100 @@ Deno.test("e2e teardown: nox deletes the VMs on an overlay bridge (with their ov
   assertEquals(e.evaluate(net, { self: v(null) }), "e2e-aaaaaaaa");
 });
 
+Deno.test("e2e teardown: a run's prefix picks only its own certificates (route gone), then its CA; the sweep only stale ones", async () => {
+  const wfs = await all();
+  const CERT = "@ehazlett/pki/certificate";
+  const CA = "@ehazlett/pki/ca";
+  const old = "2026-12-11T01:00:00.000Z";
+  const fresh = "2026-12-11T11:30:00.000Z";
+  const data = new DataNs([
+    rec(CERT, "cert-e2e-aaaaaaaa-web", old),
+    rec(CERT, "cert-e2e-aaaaaaaa-api", old),
+    rec(CERT, "cert-e2e-bbbbbbbb-web", fresh),
+    rec(CERT, "cert-ui", old),
+    rec(CERT, "cert-wild-e2e-aaaaaaaa", old),
+    rec(CERT, "cert-e2e-not-a-run", old),
+    rec(CA, "ca-e2e-aaaaaaaa", old),
+    rec(CA, "ca-e2e-bbbbbbbb", fresh),
+    rec(CA, "ca-nox", old),
+    rec(CA, "ca-e2e-aaaaaaaa-x", old),
+  ], {
+    // cert-e2e-aaaaaaaa-api's route is still there (its removal failed).
+    "gateway-routes/routes": {
+      attributes: { routes: [{ name: "e2e-aaaaaaaa-api" }, { name: "ui" }] },
+    },
+  });
+  const e = env();
+  for (const f of ["nox/e2e-teardown.yaml", "lb/teardown.yaml"]) {
+    const wf = wfs.get(f)!;
+    const pick = (job: string, prefix: string, olderThanHours: number) =>
+      (e.evaluate(forEachIn(wf, job), {
+        data,
+        inputs: { prefix, olderThanHours },
+        run: { startedAt: START },
+      }) as { modelName: string }[]).map((r) => r.modelName);
+    assertEquals(pick("certificates", "e2e-aaaaaaaa", 0), [
+      "cert-e2e-aaaaaaaa-web",
+    ], f);
+    assertEquals(pick("certificates", "e2e-bbbbbbbb", 0), [
+      "cert-e2e-bbbbbbbb-web",
+    ], f);
+    assertEquals(pick("certificates", "e2e-", 6), ["cert-e2e-aaaaaaaa-web"], f);
+    assertEquals(pick("cas", "e2e-aaaaaaaa", 0), ["ca-e2e-aaaaaaaa"], f);
+    assertEquals(pick("cas", "e2e-", 6), ["ca-e2e-aaaaaaaa"], f);
+    assertEquals(
+      pick("cas", "e2e-", 0),
+      ["ca-e2e-aaaaaaaa", "ca-e2e-bbbbbbbb"],
+      f,
+    );
+
+    // Routes, then certificates, then CAs, then verify; each runs whatever
+    // happened before it, and each delete is the pki type's own.
+    const job = (n: string) => wf.jobs.find((j) => j.name === n)!;
+    assertEquals(job("certificates").dependsOn, [
+      { job: "routes", condition: { type: "always" } },
+    ], f);
+    assertEquals(job("cas").dependsOn, [
+      { job: "certificates", condition: { type: "always" } },
+    ], f);
+    assert(job("verify").dependsOn!.some((d) => d.job === "cas"), f);
+    for (const [n, type] of [["certificates", CERT], ["cas", CA]]) {
+      const t = job(n).steps[0].task as unknown as Record<string, string>;
+      assertEquals([t.behaviorType, t.methodName], [type, "delete"], f);
+    }
+
+    // verify reports what is left: here the certificate whose route stayed.
+    const left = job("verify").steps.find((s) => s.name === "no-pki-left")!;
+    const ok = (prefix: string, olderThanHours: number, d = data) =>
+      e.evaluate(left.task.expr!, {
+        data: d,
+        inputs: { prefix, olderThanHours },
+        run: { startedAt: START },
+      });
+    assertEquals(ok("e2e-aaaaaaaa", 0), false, f);
+    assertEquals(
+      ok(
+        "e2e-aaaaaaaa",
+        0,
+        new DataNs(
+          data.records.filter((r) => !String(r.modelName).includes("aaaaaaaa")),
+        ),
+      ),
+      true,
+      f,
+    );
+    assertEquals(
+      ok(
+        "e2e-",
+        6,
+        new DataNs([rec(CA, "ca-e2e-bbbbbbbb", fresh), rec(CA, "ca-nox", old)]),
+      ),
+      true,
+      f,
+    );
+  }
+});
+
 Deno.test("e2e gateway: refused when this serve has an edge that isn't a connected e2e worker", async () => {
   const wf = (await all()).get("nox/gateway.yaml")!;
   const s = wf.jobs[0].steps.find((x) => x.name === "noedge")!;

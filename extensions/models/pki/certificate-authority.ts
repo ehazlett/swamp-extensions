@@ -11,6 +11,7 @@ import { z } from "npm:zod@4";
 import { adoptMethod } from "../_lib/host/adopt.ts";
 import { ResourceName } from "../_lib/host/paths.ts";
 import { certInfo, createCA, GATEWAY_VAULT } from "./_lib/pki.ts";
+import { forget, type Vaults } from "./_lib/forget.ts";
 
 type Ctx = {
   definition: { name: string };
@@ -21,6 +22,9 @@ type Ctx = {
     data: Record<string, unknown>,
   ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  deleteResource: (name: string) => Promise<void>;
+  queryData: (predicate: string) => Promise<unknown[]>;
+  vaultService?: Vaults;
 };
 
 const CASchema = z.object({
@@ -46,12 +50,20 @@ const CreateCAArgs = z.object({
   ),
 });
 
+const DeleteArgs = z.object({
+  force: z.boolean().default(false).describe(
+    "Delete it even though certificates it issued still exist (they stay, and can't be renewed by it)",
+  ),
+});
+
+const TYPE = "@ehazlett/pki/ca";
+
 const nameOf = (def: string) => ResourceName.parse(def).replace(/^ca-/, "");
 
 /** `@ehazlett/pki/ca`: a CA whose key is made in swamp and kept in the gateway vault. */
 export const behavior = {
-  type: "@ehazlett/pki/ca",
-  version: "2026.11.12.1",
+  type: TYPE,
+  version: "2026.12.12.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -62,6 +74,12 @@ export const behavior = {
       toVersion: "2026.11.12.1",
       description:
         "Renamed from @ehazlett/nox/certificate-authority; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "delete added (the CA's key leaves the vault with its data); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -119,6 +137,27 @@ export const behavior = {
             ),
           ],
         };
+      },
+    },
+    delete: {
+      description:
+        "Delete the CA: its key from the vault, then its data. Refused while certificates it issued exist, unless force.",
+      arguments: DeleteArgs,
+      execute: async (a: z.infer<typeof DeleteArgs>, ctx: Ctx) => {
+        const issued = (await ctx.queryData(
+          `modelType == "@ehazlett/pki/certificate" && name == "certificate" && attributes.issuer == ${
+            JSON.stringify(ctx.definition.name)
+          }`,
+        )) as { modelName?: string }[];
+        if (issued.length && !a.force) {
+          throw new Error(
+            `${ctx.definition.name} issued ${
+              issued.map((c) => c.modelName ?? "?").join(", ")
+            }; delete them first, or pass force`,
+          );
+        }
+        await forget(ctx, TYPE, "ca");
+        return { dataHandles: [] };
       },
     },
   },

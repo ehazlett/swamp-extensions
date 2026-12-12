@@ -86,7 +86,8 @@ on an overlay network the way `lb-create` does.
 - **Disk:** on a small disk lower `minDiskGb` (default 20).
 - **Cleanup:** the suite's teardown job removes its resources whether it passed
   or not (`keep: true` leaves them for debugging); `@ehazlett/lb/e2e-teardown`
-  with the run's prefix removes them later. When the suite fails, read its
+  with the run's prefix removes them later. That includes the run's certificates
+  and CA, with their keys in the gateway vault. When the suite fails, read its
   `@swamp/workflow-summary` report before running it again.
 
 ```sh
