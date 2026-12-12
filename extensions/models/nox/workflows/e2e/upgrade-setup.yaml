@@ -82,7 +82,7 @@ jobs:
           type: assert
           expr: >-
             data.latest("host-" + inputs.host, "host").attributes.storageDir.startsWith("/var/lib/nox") &&
-            !has(data.latest("host-" + inputs.host, "host").attributes.layout)
+            data.latest("host-" + inputs.host, "host").attributes.?layout.orValue(null) == null
           message: >-
             the old release's install should leave the host on /var/lib/nox (and report no layout, which came later):
             storageDir ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}; is this the pre-move release?

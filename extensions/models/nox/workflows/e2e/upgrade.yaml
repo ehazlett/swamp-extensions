@@ -66,7 +66,7 @@ jobs:
           type: assert
           expr: >-
             data.latest("host-" + inputs.host, "host").attributes.layout.names == "nox" &&
-            data.latest("host-" + inputs.host, "host").attributes.layout.pending.exists(l, l.startsWith("network " + inputs.prefix + ": bridge nox0 → vm0"))
+            data.latest("host-" + inputs.host, "host").attributes.layout.pending.exists(l, l.startsWith("network " + inputs.prefix + "-" + inputs.host + ": bridge nox0 → vm0"))
           message: >-
             the host should be on the old names with the NAT network still to move (run upgrade-setup with the old
             release first): ${{ string(data.latest("host-" + inputs.host, "host").attributes.?layout.orValue({})) }}
@@ -120,7 +120,7 @@ jobs:
           globalArgs:
             worker: ${{ inputs.host }}
           inputs:
-            network: ${{ inputs.prefix }}
+            network: ${{ inputs.prefix + "-" + inputs.host }}
       - name: breakinstall
         guard: ${{ !inputs.failPartWay }}
         allowFailure: true
@@ -153,7 +153,7 @@ jobs:
           globalArgs:
             worker: ${{ inputs.host }}
           inputs:
-            network: ${{ inputs.prefix }}
+            network: ${{ inputs.prefix + "-" + inputs.host }}
       - name: refused
         guard: ${{ !inputs.failPartWay }}
         dependsOn:
@@ -187,7 +187,7 @@ jobs:
           type: assert
           expr: >-
             data.latest("host-" + inputs.host, "host").attributes.layout.pending.exists(l,
-            l.startsWith("network " + inputs.prefix + ": bridge nox0 → vm0, nft table nox_") && l.contains(", unit nox-net@"))
+            l.startsWith("network " + inputs.prefix + "-" + inputs.host + ": bridge nox0 → vm0, nft table nox_") && l.contains(", unit nox-net@"))
           message: >-
             after the failed move the NAT network should be back on all its old names (bridge, table and unit):
             ${{ string(data.latest("host-" + inputs.host, "host").attributes.?layout.orValue({})) }}
@@ -369,7 +369,7 @@ jobs:
           globalArgs:
             worker: ${{ inputs.host }}
           inputs:
-            network: ${{ inputs.prefix }}
+            network: ${{ inputs.prefix + "-" + inputs.host }}
       - name: teardown
         guard: ${{ inputs.keep == true }}
         dependsOn:

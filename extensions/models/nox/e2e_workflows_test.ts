@@ -174,6 +174,25 @@ Deno.test("e2e: a step name with a dash isn't read as steps.<name> (CEL reads it
   }
 });
 
+Deno.test("e2e: has() takes a field of a variable, never of a call (swamp rejects has(data.latest(...).x))", async () => {
+  for (const [file, wf] of await all()) {
+    for (const s of strings(wf)) {
+      for (const x of expressions(s)) {
+        assert(!/\bhas\(\s*[a-z]+\.[a-z]+\(/i.test(x), `${file}: ${x}`);
+      }
+    }
+    for (const j of wf.jobs) {
+      for (const st of j.steps) {
+        const x = st.task.expr ?? "";
+        assert(
+          !/\bhas\(\s*[a-z]+\.[a-z]+\(/i.test(x),
+          `${file} ${st.name}: ${x}`,
+        );
+      }
+    }
+  }
+});
+
 const SUITES = [
   "vm/vm-lifecycle.yaml",
   "vm/e2e.yaml",
