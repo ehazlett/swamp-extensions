@@ -1,5 +1,5 @@
 id: 3efda92e-a468-4f06-bb35-b20af8051b18
-name: "@ehazlett/nox/gateway-renew"
+name: "@ehazlett/gateway/gateway-renew"
 description: >-
   Renew every gateway certificate that is due (a third of its lifetime left) or
   whose CA changed, from the CA that issued it, and each acme domain's wildcard, then push them to every edge.
@@ -47,7 +47,7 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-domain-cert"
+          workflowIdOrName: "@ehazlett/gateway/gateway-domain-cert"
           inputs:
             domain: ${{ data.latest("gateway-domains", "domains").attributes.domains.filter(d, d.name == self.d)[0] }}
             force: ${{ inputs.force }}
@@ -83,5 +83,5 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-apply"
+          workflowIdOrName: "@ehazlett/gateway/gateway-apply"
 version: 1

@@ -1,30 +1,30 @@
 /**
- * Every workflow of nox, vm, volume/strata, gateway, lb and network/overlay carries its
- * package's name (the collective `swamp extension push` requires), and every
- * nested workflow call names a workflow one of those packages defines. The e2e
- * suites ship under their final names: vm's own under `@ehazlett/vm/e2e-`,
- * the ones across packages (in nox until the split) under `@ehazlett/e2e/`.
- * Workflows that moved out of nox (vm's, volume/strata's, gateway's, lb's)
- * keep their `@ehazlett/nox/` names until the split's final rename
- * (swamp-extens-10); new ones (vm's NAT-only create-vm, delete-vm, rename-vm
- * and vm-action, and gateway's gateway-add, which nox's wrap) start with their
- * final names.
+ * Every workflow of the family (vm, volume/strata, gateway, lb, nox),
+ * network/overlay and tart carries its own package's name (the collective
+ * `swamp extension push` requires), and every nested workflow call names a
+ * workflow one of those packages defines (`swamp workflow validate` only
+ * labels a bad nested name "(workflow not found, skipped)"). Each directory
+ * takes exactly one prefix, so a workflow still named after the package it
+ * moved out of is reported. The e2e suites ship under their final names: vm's
+ * own under `@ehazlett/vm/e2e-`, the ones across packages (shipped from nox)
+ * under `@ehazlett/e2e/`.
  */
 
-const DIRS: [string[], string][] = [
-  [["@ehazlett/nox/"], "./workflows/"],
-  [["@ehazlett/e2e/"], "./workflows/e2e/"],
-  [["@ehazlett/nox/", "@ehazlett/vm/"], "../vm/workflows/"],
-  [["@ehazlett/vm/e2e-"], "../vm/workflows/e2e/"],
-  [["@ehazlett/nox/volume-"], "../volume/strata/workflows/"],
-  [["@ehazlett/nox/gateway-", "@ehazlett/gateway/"], "../gateway/workflows/"],
-  [["@ehazlett/nox/lb-"], "../lb/workflows/"],
-  [["@ehazlett/network/overlay/"], "../network/overlay/workflows/"],
+const DIRS: [string, string][] = [
+  ["@ehazlett/nox/", "./workflows/"],
+  ["@ehazlett/e2e/", "./workflows/e2e/"],
+  ["@ehazlett/vm/", "../vm/workflows/"],
+  ["@ehazlett/vm/e2e-", "../vm/workflows/e2e/"],
+  ["@ehazlett/volume/strata/", "../volume/strata/workflows/"],
+  ["@ehazlett/gateway/", "../gateway/workflows/"],
+  ["@ehazlett/lb/", "../lb/workflows/"],
+  ["@ehazlett/network/overlay/", "../network/overlay/workflows/"],
+  ["@ehazlett/tart/", "../tart/workflows/"],
 ];
 
 type Workflow = {
   file: string;
-  prefix: string | string[];
+  prefix: string;
   name: string;
   calls: string[];
 };
@@ -32,7 +32,7 @@ type Workflow = {
 /** Reads a workflow's name and nested calls, as written (quotes kept). */
 export function parseWorkflow(
   file: string,
-  prefix: string | string[],
+  prefix: string,
   text: string,
 ): Workflow {
   const name = text.match(/^name:[ \t]*(.*)$/m)?.[1].trim() ?? "";
@@ -50,12 +50,8 @@ export function problems(workflows: Workflow[]): string[] {
   for (const w of workflows) {
     const n = quoted(w.name);
     if (n === null) out.push(`${w.file}: name ${w.name} is not double-quoted`);
-    else if (![w.prefix].flat().some((p) => n.startsWith(p))) {
-      out.push(
-        `${w.file}: name ${n} does not start with ${
-          [w.prefix].flat().join(" or ")
-        }`,
-      );
+    else if (!n.startsWith(w.prefix)) {
+      out.push(`${w.file}: name ${n} does not start with ${w.prefix}`);
     } else if (defined.has(n)) {
       out.push(`${w.file}: name ${n} is defined twice`);
     } else defined.add(n);

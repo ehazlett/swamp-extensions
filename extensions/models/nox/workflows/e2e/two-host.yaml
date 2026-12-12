@@ -87,7 +87,7 @@ jobs:
         guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/image-import"
+          workflowIdOrName: "@ehazlett/vm/image-import"
           inputs:
             image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
             urls: ${{ inputs.imageUrls }}

@@ -62,7 +62,7 @@ jobs:
       - name: import
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/image-import"
+          workflowIdOrName: "@ehazlett/vm/image-import"
           inputs:
             image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
             urls: ${{ inputs.imageUrls }}
@@ -107,7 +107,7 @@ jobs:
         description: Grow vCPUs, memory and the root disk, restarting to apply
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/vm-resize"
+          workflowIdOrName: "@ehazlett/vm/vm-resize"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
             host: ${{ inputs.host }}

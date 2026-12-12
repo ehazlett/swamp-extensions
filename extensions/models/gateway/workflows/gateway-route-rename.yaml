@@ -1,5 +1,5 @@
 id: e5766c0b-7ff4-458c-84df-8cb11663cb2d
-name: "@ehazlett/nox/gateway-route-rename"
+name: "@ehazlett/gateway/gateway-route-rename"
 description: >-
   Rename a gateway route and point it, with its custom hostnames' routes, at a
   new upstream in one change, then push the table to every edge (one reload:
@@ -36,5 +36,5 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-apply"
+          workflowIdOrName: "@ehazlett/gateway/gateway-apply"
 version: 1

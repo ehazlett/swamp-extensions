@@ -1,5 +1,5 @@
 id: 8513acff-d745-4946-a087-65e550f2038d
-name: "@ehazlett/nox/image-distribute"
+name: "@ehazlett/vm/image-distribute"
 description: >-
   Copy a base image from a host that has it to other hosts of the same
   architecture, over nox-migrate's disk stream (TLS, holes skipped), checked

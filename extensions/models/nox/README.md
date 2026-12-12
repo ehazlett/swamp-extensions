@@ -46,10 +46,13 @@ volumes (`volumes`, `strata`) `vm-action` starts them before a start and stops
 them after a stop, and `rename-vm` records the new name on them. `migrate-vm`
 and `migrate-vm-offline` (overlay VMs), `network-relink`, `network-resize`,
 `volume-attach` and `volume-detach` stay here whole. The image, NAT network,
-key, resize, NAT migration and host-configure/upgrade workflows moved to vm with
-their `@ehazlett/nox/` names, until the split's final rename; so did the
-gateway's and the load balancers' workflows to `@ehazlett/gateway` and
-`@ehazlett/lb`.
+key, resize, NAT migration and host-configure/upgrade workflows moved to vm, the
+Strata volume workflows to `@ehazlett/volume/strata`, and the gateway's and the
+load balancers' workflows to `@ehazlett/gateway` and `@ehazlett/lb`. Since
+2026.12.12.2 they carry those packages' names (`@ehazlett/nox/image-import` is
+now `@ehazlett/vm/image-import`, `@ehazlett/nox/gateway-route` is now
+`@ehazlett/gateway/gateway-route`, and so on; same short names, inputs and
+outputs). Update callers by name; past runs stay under the old names.
 
 ## End-to-end tests
 

@@ -1,5 +1,5 @@
 id: 2a17b9e5-38c5-47ba-804c-9a9883ecf964
-name: "@ehazlett/nox/image-delete"
+name: "@ehazlett/vm/image-delete"
 description: >-
   Delete a base image's file (and any unfinished copy of it) from hosts. VMs
   made from it keep running: their disks are independent clones. A host where

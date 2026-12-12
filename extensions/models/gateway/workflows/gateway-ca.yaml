@@ -1,5 +1,5 @@
 id: baab2a49-d8b5-4dc5-9b17-b569e15d5d8a
-name: "@ehazlett/nox/gateway-ca"
+name: "@ehazlett/gateway/gateway-ca"
 description: >-
   Make the CA that signs the gateway's certificates for internal names. Its key
   is made on serve and kept in the nox-gateway vault. Does nothing when the CA

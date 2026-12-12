@@ -1,5 +1,5 @@
 id: 3f9d2c71-8a4e-4b6f-b2d5-6c1e0a9f7d42
-name: "@ehazlett/nox/ssh-key"
+name: "@ehazlett/vm/ssh-key"
 description: >-
   Save, share/unshare or delete one key in the SSH key library (public keys
   only; generated private keys are never sent here). Runs on the serve, no

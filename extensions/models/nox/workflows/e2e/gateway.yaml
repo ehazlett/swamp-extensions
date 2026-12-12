@@ -72,7 +72,7 @@ jobs:
       - name: ca
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-ca"
+          workflowIdOrName: "@ehazlett/gateway/gateway-ca"
           inputs:
             name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
             commonName: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + " e2e CA" }}'
@@ -95,7 +95,7 @@ jobs:
         description: An http route; the CA issues its certificate (cert-<route>)
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-route"
+          workflowIdOrName: "@ehazlett/gateway/gateway-route"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web" }}'
             hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
@@ -108,7 +108,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-status"
+          workflowIdOrName: "@ehazlett/gateway/gateway-status"
           inputs:
             host: ${{ inputs.host }}
       - name: served
@@ -134,7 +134,7 @@ jobs:
       - name: remove
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-route-remove"
+          workflowIdOrName: "@ehazlett/gateway/gateway-route-remove"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web" }}'
       - name: removed
@@ -167,7 +167,7 @@ jobs:
         guard: '${{ inputs.keep == true || !has(steps.noedge) || steps.noedge.status != "succeeded" || data.latest("gateway-" + inputs.host, "gateway") == null }}'
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-remove"
+          workflowIdOrName: "@ehazlett/gateway/gateway-remove"
           inputs:
             host: ${{ inputs.host }}
 version: 1

@@ -1,5 +1,5 @@
 id: eee9c7a1-13a6-481c-a154-75e6c8a1b16f
-name: "@ehazlett/nox/lb-update"
+name: "@ehazlett/lb/lb-update"
 description: >-
   Change a load balancer: record its spec, set the network's rules, send the
   new config to the LB VM, and route its hostnames to it (removing the route
@@ -105,7 +105,7 @@ jobs:
         description: Send nox-gateway and the config to the LB VM (on its host)
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/lb-apply"
+          workflowIdOrName: "@ehazlett/lb/lb-apply"
           inputs:
             name: ${{ inputs.name }}
             bootSeconds: 60
@@ -133,7 +133,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-apply"
+          workflowIdOrName: "@ehazlett/gateway/gateway-apply"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
@@ -150,7 +150,7 @@ jobs:
         guard: ${{ size(inputs.hostnames) == 0 }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-route"
+          workflowIdOrName: "@ehazlett/gateway/gateway-route"
           inputs:
             name: ${{ "lb-" + inputs.name }}
             hosts: ${{ inputs.hostnames }}
@@ -168,7 +168,7 @@ jobs:
         guard: '${{ size(inputs.hostnames) > 0 || data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(r, r.name == "lb-" + inputs.name)) == 0 }}'
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-route-remove"
+          workflowIdOrName: "@ehazlett/gateway/gateway-route-remove"
           inputs:
             name: ${{ "lb-" + inputs.name }}
 version: 1
