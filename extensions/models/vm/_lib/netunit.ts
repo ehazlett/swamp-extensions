@@ -1,6 +1,7 @@
 /**
- * Boot persistence for networks: a oneshot template unit `nox-net@.service`
- * plus a per-network drop-in that runs `nox-host nat up|down`.
+ * Boot persistence for networks: a oneshot template unit `vm-net@.service`
+ * plus a per-network drop-in that runs `nox-host nat up|down`. Before vm's
+ * own names the unit was `nox-net@<net>` (see netmove.ts).
  *
  * @module
  */
@@ -8,17 +9,24 @@ import { Systemd } from "../../_lib/host/systemd.ts";
 import type { Runner } from "../../_lib/host/exec.ts";
 
 /** Template unit name. */
-export const NET_TEMPLATE = "nox-net@.service";
+export const NET_TEMPLATE = "vm-net@.service";
+/** The template before vm's own names. */
+export const OLD_NET_TEMPLATE = "nox-net@.service";
 
 /** Unit name for a network. */
 export function netUnitName(network: string): string {
+  return `vm-net@${network}.service`;
+}
+
+/** A network's unit name before vm's own names. */
+export function oldNetUnitName(network: string): string {
   return `nox-net@${network}.service`;
 }
 
 /** Template unit body. */
-export const NET_TEMPLATE_UNIT = `# Managed by @ehazlett/nox — do not edit.
+export const NET_TEMPLATE_UNIT = `# Managed by @ehazlett/vm — do not edit.
 [Unit]
-Description=nox network %i
+Description=VM network %i
 After=network-pre.target
 Before=network-online.target
 
@@ -36,7 +44,7 @@ export const OLD_NET_DROPIN = "10-scripts.conf";
 
 /** Per-network drop-in: `nox-host nat up|down` with nat.json. */
 export function renderNetDropIn(dir: string, hostBin: string): string {
-  return `# Managed by @ehazlett/nox — do not edit.
+  return `# Managed by @ehazlett/vm — do not edit.
 [Service]
 ExecStart=${hostBin} nat up ${dir}/nat.json
 ExecStop=${hostBin} nat down ${dir}/nat.json

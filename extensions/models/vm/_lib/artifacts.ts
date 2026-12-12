@@ -1,16 +1,17 @@
 /**
  * Pinned, checksummed host artifacts (cloud-hypervisor and its firmware) and
- * their install locations. nox installs into its own prefix so it never
+ * their install locations. vm installs into its own prefix so it never
  * replaces binaries or firmware another tool put in /usr/local.
  *
  * @module
  */
 import { Arch, hostArch } from "../../_lib/host/components.ts";
+import { optRoot } from "../../_lib/host/paths.ts";
 
 export { Arch, hostArch };
 
-/** Root for nox-installed artifacts. */
-export const ARTIFACT_ROOT = "/opt/nox";
+/** Root for vm-installed artifacts: /opt/vm, or /opt/nox on a host not moved yet (see HOST_BIN). */
+export const ARTIFACT_ROOT = optRoot();
 
 /** A downloadable file with its expected SHA-256. */
 export interface Artifact {

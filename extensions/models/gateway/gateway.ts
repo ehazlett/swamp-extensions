@@ -322,7 +322,7 @@ async function journalTail(runner: Runner): Promise<string> {
 /** The `@ehazlett/gateway/edge` behavior: nox-gateway on one edge host. */
 export const behavior = {
   type: "@ehazlett/gateway/edge",
-  version: "2026.11.12.1",
+  version: "2026.12.12.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -374,6 +374,12 @@ export const behavior = {
       toVersion: "2026.11.12.1",
       description:
         "Renamed from @ehazlett/nox/gateway; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "leave also refuses while VMs run on vm@ units (vm's unit name since its host-side rename), not only nox-vm@; nox-host's version is read from /opt/vm (or /opt/nox on a host vm hasn't moved); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -683,6 +689,7 @@ export const behavior = {
           "--no-legend",
           "--plain",
           "nox-vm@*",
+          "vm@*",
         ], { allowFailure: true })).stdout.trim();
         if (running) {
           throw new Error(

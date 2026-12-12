@@ -26,8 +26,17 @@ import {
   NET_DROPIN,
   netUnitName,
   OLD_NET_DROPIN,
+  oldNetUnitName,
   renderNetDropIn,
 } from "./_lib/netunit.ts";
+import {
+  bridgeFor,
+  DEFAULT_BRIDGE,
+  moveNetwork,
+  nftTableFor,
+  OLD_BRIDGE,
+  oldNftTableFor,
+} from "./_lib/netmove.ts";
 import {
   AbsPath,
   DEFAULT_DATA_DIR,
@@ -44,8 +53,8 @@ const IfName = z.string().regex(
 );
 
 const GlobalArgsSchema = z.object({
-  bridge: IfName.default("nox0").describe(
-    "Linux bridge name to create (must not already exist unless managed by this network)",
+  bridge: IfName.default(DEFAULT_BRIDGE).describe(
+    "Linux bridge name to create (must not already exist unless managed by this network). nox0, the old default, means vm0: ensure renames a host's nox0 in place, keeping nox0 as an altname",
   ),
   subnet: z.string().default("10.210.0.0/24").describe(
     "IPv4 subnet in CIDR form",
@@ -143,6 +152,8 @@ export interface NetConfig {
   nameservers: string[];
   dir: string;
   nftTable: string;
+  /** Its unit. */
+  unit: string;
 }
 
 /** Validate globals into a {@link NetConfig}. */
@@ -154,18 +165,45 @@ export function resolveConfig(name: string, g: GlobalArgs): NetConfig {
   }
   return {
     name,
-    bridge: g.bridge,
+    bridge: bridgeFor(g.bridge),
     subnet: g.subnet,
     prefix: cidr.prefix,
     gateway,
     nat: g.nat,
     nameservers: g.nameservers,
     dir: layout(g.dataDir).netDir(name),
-    nftTable: `nox_${name.replaceAll("-", "_")}`,
+    nftTable: nftTableFor(name),
+    unit: netUnitName(name),
   };
 }
 
 type NetworkData = z.infer<typeof NetworkSchema>;
+
+/**
+ * The names a network has on this host: its nat.json's bridge and table (an
+ * ensured network's, moved or not), else what `bridge` means now; its unit,
+ * the old `nox-net@` one while that still has a drop-in and the new one has
+ * none.
+ */
+async function namesHere(
+  dir: string,
+  name: string,
+  bridge: string,
+  unitDir?: string,
+): Promise<Pick<NetConfig, "bridge" | "nftTable" | "unit">> {
+  let j: { bridge?: unknown; nftTable?: unknown } = {};
+  try {
+    j = JSON.parse(await Deno.readTextFile(`${dir}/nat.json`));
+  } catch { /* not ensured here */ }
+  const ud = unitDir ?? "/etc/systemd/system";
+  const onOld = !(await pathExists(`${ud}/${netUnitName(name)}.d`)) &&
+    (await pathExists(`${ud}/${oldNetUnitName(name)}.d`));
+  return {
+    bridge: typeof j.bridge === "string" ? j.bridge : bridgeFor(bridge),
+    nftTable: typeof j.nftTable === "string" ? j.nftTable : nftTableFor(name),
+    unit: onOld ? oldNetUnitName(name) : netUnitName(name),
+  };
+}
 
 /**
  * Config for methods other than `ensure`: what `ensure` last applied (from
@@ -178,16 +216,16 @@ async function appliedConfig(
   const name = ResourceName.parse(ctx.definition.name);
   const stored = (await ctx.readResource("network")) as NetworkData | null;
   if (stored) {
+    const dir = layout(ctx.globalArgs.dataDir).netDir(name);
     return {
       name,
-      bridge: stored.bridge,
+      ...await namesHere(dir, name, stored.bridge, ctx._unitDir),
       subnet: stored.subnet,
       prefix: stored.prefix,
       gateway: stored.gateway,
       nat: stored.nat,
       nameservers: stored.nameservers,
-      dir: layout(ctx.globalArgs.dataDir).netDir(name),
-      nftTable: `nox_${name.replaceAll("-", "_")}`,
+      dir,
     };
   }
   if (required) {
@@ -230,8 +268,10 @@ export function renderNatJson(c: NetConfig, mac?: string): string {
 const HOST_NAT_COMMANDS = ["up", "down", "check"];
 
 /** Render the nftables ruleset (atomic replace of our own table only). */
-export function renderNft(c: NetConfig): string {
-  return `# Managed by @ehazlett/nox — do not edit.
+export function renderNft(
+  c: Pick<NetConfig, "nftTable" | "subnet" | "bridge">,
+): string {
+  return `# Managed by @ehazlett/vm — do not edit.
 table ip ${c.nftTable} {}
 delete table ip ${c.nftTable}
 table ip ${c.nftTable} {
@@ -246,6 +286,64 @@ table ip ${c.nftTable} {
   }
 }
 `;
+}
+
+/**
+ * Move this network off the names it had before vm's own (bridge nox0, table
+ * nox_<net>, unit nox-net@<net>) in place, before ensure applies it: see
+ * netmove.ts. Returns the config to apply: `c`, or, on a host whose kernel
+ * refuses altnames, `c` on the old names (it stays on them).
+ */
+async function moveOffOldNames(
+  ctx: Ctx,
+  runner: Runner,
+  c: NetConfig,
+  hostBin: string,
+): Promise<NetConfig> {
+  let onDisk: { bridge?: unknown } = {};
+  try {
+    onDisk = JSON.parse(await Deno.readTextFile(`${c.dir}/nat.json`));
+  } catch { /* not ensured here yet */ }
+  // Only the old default bridge is renamed; a bridge named otherwise keeps its name.
+  const fromBridge = onDisk.bridge === OLD_BRIDGE && c.bridge === DEFAULT_BRIDGE
+    ? OLD_BRIDGE
+    : c.bridge;
+  const from = {
+    bridge: fromBridge,
+    table: oldNftTableFor(c.name),
+    unit: oldNetUnitName(c.name),
+  };
+  const r = await moveNetwork(runner, {
+    name: c.name,
+    dir: c.dir,
+    from,
+    to: { bridge: c.bridge, table: c.nftTable, unit: c.unit },
+    nat: c.nat,
+    natJson: renderNatJson(c, await gatewayMac(c)),
+    nft: renderNft(c),
+    hostBin,
+  }, ctx._unitDir);
+  if (r.conflict) {
+    ctx.logger.info("Network {name}: {msg}", { name: c.name, msg: r.conflict });
+  }
+  if (r.moved.length) {
+    ctx.logger.info("Network {name} moved in place: {moved}", {
+      name: c.name,
+      moved: r.moved.join(", "),
+    });
+  }
+  if (!r.stayed) return c;
+  ctx.logger.info("Network {name}: {why}", { name: c.name, why: r.stayed });
+  return {
+    ...c,
+    bridge: from.bridge,
+    nftTable: from.table,
+    unit: (await pathExists(
+        `${ctx._unitDir ?? "/etc/systemd/system"}/${from.unit}.d`,
+      ))
+      ? from.unit
+      : c.unit,
+  };
 }
 
 function overlaps(a: string, b: string): boolean {
@@ -303,7 +401,7 @@ async function snapshot(
   c: NetConfig,
   runner: Runner,
 ): Promise<Record<string, unknown>> {
-  const s = await new Systemd(runner, ctx._unitDir).show(netUnitName(c.name));
+  const s = await new Systemd(runner, ctx._unitDir).show(c.unit);
   return {
     name: c.name,
     bridge: c.bridge,
@@ -312,7 +410,7 @@ async function snapshot(
     gateway: c.gateway,
     nat: c.nat,
     nameservers: c.nameservers,
-    unit: netUnitName(c.name),
+    unit: c.unit,
     active: s.activeState === "active",
     leases: (await readLeases(ctx)).length,
     syncedAt: new Date().toISOString(),
@@ -322,7 +420,7 @@ async function snapshot(
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/network",
-  version: "2026.11.12.1",
+  version: "2026.12.12.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -374,6 +472,12 @@ export const behavior = {
         "Renamed from @ehazlett/nox/network; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "Host-side names without nox: bridge vm0 by default (nox0, the old default, means vm0), nft table vm_<net>, unit vm-net@<net>. ensure moves a network off the old ones in place with its VMs attached (bridge renamed, nox0 kept as an altname; table swapped atomically; unit switched without running nat down), undone if a step fails; a kernel without altnames (before 5.5) keeps the old names. sync and delete find a network on either names. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved yet); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -399,10 +503,13 @@ export const behavior = {
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
-        const c = resolveConfig(
+        let c = resolveConfig(
           ResourceName.parse(ctx.definition.name),
           ctx.globalArgs,
         );
+        const host = ctx._hostBin ?? HOST_BIN;
+        await requireHost(runner, "nat", HOST_NAT_COMMANDS, host);
+        c = await moveOffOldNames(ctx, runner, c, host);
         await checkConflicts(runner, c);
         await Deno.mkdir(c.dir, { recursive: true });
         let changed = false;
@@ -412,11 +519,10 @@ export const behavior = {
           `${c.dir}/nat.json`,
           renderNatJson(c, await gatewayMac(c)),
         )) || changed;
-        const host = ctx._hostBin ?? HOST_BIN;
-        await requireHost(runner, "nat", HOST_NAT_COMMANDS, host);
         const sd = new Systemd(runner, ctx._unitDir);
-        const unit = netUnitName(c.name);
-        const t = await installNetTemplate(runner, ctx._unitDir);
+        const unit = c.unit;
+        const t = unit === netUnitName(c.name) &&
+          await installNetTemplate(runner, ctx._unitDir);
         const d = await sd.writeUnit(
           `${unit}.d/${NET_DROPIN}`,
           renderNetDropIn(c.dir, host),
@@ -593,7 +699,7 @@ export const behavior = {
           );
         }
         const sd = new Systemd(runner, ctx._unitDir);
-        const unit = netUnitName(c.name);
+        const unit = c.unit;
         const st = await sd.show(unit);
         if (st.loadState !== "not-found") {
           await sd.systemctl("disable", "--now", "--quiet", unit);

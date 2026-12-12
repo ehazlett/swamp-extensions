@@ -100,9 +100,9 @@ Deno.test("helpers: the plan fills the template and pins each file", () => {
     HELPER_RELEASES[LATEST_HELPER_VERSION].sha256["nox-host-linux-x86_64"],
   );
   assertEquals(plan.map((d) => d.dest), [
-    "/opt/nox/nox-host/nox-host",
-    "/opt/nox/nox-migrate/nox-migrate",
-    "/opt/nox/nox-agent/nox-agent",
+    "/opt/vm/nox-host/nox-host",
+    "/opt/vm/nox-migrate/nox-migrate",
+    "/opt/vm/nox-agent/nox-agent",
   ]);
 });
 

@@ -361,7 +361,7 @@ async function cleanupIncoming(
 /** Image behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/image",
-  version: "2026.11.20.1",
+  version: "2026.12.12.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -387,6 +387,12 @@ export const behavior = {
       toVersion: "2026.11.20.1",
       description:
         "Copies between hosts (copyExport/In/Out/Finish/Abort); images record rawSha256; maxDownloadBytes added with a default; existing arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "dataDir defaults to /var/lib/vm (/var/lib/nox on a host install hasn't moved yet; an explicit /var/lib/nox reaches the moved dir through its symlink); nox-migrate is found under /opt/vm (or /opt/nox before the move); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

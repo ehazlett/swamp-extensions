@@ -19,7 +19,7 @@ anywhere else.
 | `@ehazlett/vm/host`             | One host: data dirs, pinned cloud-hypervisor, firmware and helpers, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `upgrade`, `configure`, `sync`                                                                          |
 | `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                                                                  | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`                             |
 | `@ehazlett/vm/disk`             | A VM disk as a sparse raw file, cloned from an image or blank                                                                                                                             | `create`, `resize`, `compact`, `sync`, `delete`                                                                    |
-| `@ehazlett/vm/network`          | A Linux bridge (default `nox0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                                                                          | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                  |
+| `@ehazlett/vm/network`          | A Linux bridge (default `vm0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                                                                           | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                  |
 | `@ehazlett/vm/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process                                                                                                                  | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
 
 `@ehazlett/vm/ssh-key` keeps the SSH key library (public keys) on serve; see the
@@ -58,7 +58,9 @@ reach, when the route to the source isn't the one.
 
 ## Host helpers
 
-vm runs three small Go programs on each host, built in the nox repo:
+vm runs three small Go programs on each host, built in the nox repo. They keep
+nox's names (they call themselves that) and install under `/opt/vm`, e.g.
+`/opt/vm/nox-host/nox-host`:
 
 | Helper        | What vm uses it for                                                                | Needed             |
 | ------------- | ---------------------------------------------------------------------------------- | ------------------ |
@@ -101,10 +103,11 @@ source, and each file as `pinned`, `other` or `missing`.
 
 ## Host layout
 
-Everything lives under `dataDir` (default `/var/lib/nox`):
+Everything lives under `dataDir` (default `/var/lib/vm`); cloud-hypervisor,
+firmware and the helpers under `/opt/vm`:
 
 ```text
-/var/lib/nox/
+/var/lib/vm/
   images/<image>.raw          sparse base images
   volumes/<volume>.raw        sparse VM disks (TRIM punches holes)
   networks/<net>/             nat.json, nat.nft (nox-host nat up|down)
@@ -132,9 +135,9 @@ refused until its nested support is tested. cloud-hypervisor before v54 passes
 vmx/svm through by default, so on those builds a VM with `nested: false` still
 sees them when the host's KVM has nested on.
 
-VMs run as `nox-vm@<vm>.service` and networks as `nox-net@<net>.service`, so
-both survive host reboots without swamp. NAT rules go in a separate nftables
-table per network (`nox_<net>`), so other rulesets are left alone.
+VMs run as `vm@<vm>.service` and networks as `vm-net@<net>.service`, so both
+survive host reboots without swamp. NAT rules go in a separate nftables table
+per network (`vm_<net>`), so other rulesets are left alone.
 
 ## Images across hosts
 
@@ -237,10 +240,10 @@ swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
    swamp (never through a serve: there an empty host runs on the orchestrator),
    only on Linux with `/dev/kvm` and nested KVM, with `local: true`. Local mode
    changes the machine: it creates a bridge (`e2<8 characters>`), an nftables
-   table, `nox-vm@e2e-*` / `nox-net@e2e-*` units and files under nox's data
-   directory, all named after the run's prefix and removed by its teardown. The
-   machine needs vm's helpers (preflight checks for nox-host; `e2e-helpers`
-   installs them).
+   table, `vm@e2e-*` / `vm-net@e2e-*` units and files under vm's data directory,
+   all named after the run's prefix and removed by its teardown. The machine
+   needs vm's helpers (preflight checks for nox-host; `e2e-helpers` installs
+   them).
 
 ```sh
 swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input host=e2e-1
@@ -268,6 +271,55 @@ suite's own teardown, not by the sweep). The sweep's orphan check reports an
 
 The suites take one run per host at a time: the NAT and overlay subnets and the
 WireGuard ports are inputs with fixed defaults.
+
+## Upgrading: host-side names (2026.12.12.3)
+
+Hosts used to carry nox's names. They now have vm's own:
+
+| Before                       | Now                        |
+| ---------------------------- | -------------------------- |
+| `/var/lib/nox`               | `/var/lib/vm`              |
+| `/opt/nox`                   | `/opt/vm`                  |
+| `/etc/sysctl.d/90-nox.conf`  | `/etc/sysctl.d/90-vm.conf` |
+| `nox-vm@<vm>.service`        | `vm@<vm>.service`          |
+| `nox-net@<net>.service`      | `vm-net@<net>.service`     |
+| bridge `nox0`                | bridge `vm0`               |
+| nft table `nox_<net>`        | nft table `vm_<net>`       |
+| console key `nox-console@vm` | `vm-console@vm` (new VMs)  |
+
+The helpers (`nox-host`, `nox-migrate`, `nox-agent`) and the agent inside guests
+keep their names.
+
+After upgrading, run `@ehazlett/vm/host` `install` (or `upgrade`, or the
+`host-upgrade` workflow) on each host. It moves the host in place, with its VMs
+running:
+
+- `/var/lib/nox` and `/opt/nox` are renamed, and each old path stays as a
+  symlink to the new one, so whatever still names it (a behavior with an
+  explicit `dataDir: /var/lib/nox`, a running VM's unit, nox's console agent and
+  nox-bootstrap) still finds it. A data dir that is a mount point can't be
+  renamed: it stays, and `/var/lib/vm` becomes a symlink to it.
+- Each NAT network moves live: its bridge is renamed (the VMs' taps stay on it)
+  and keeps `nox0` as an altname, its nft table is swapped for the new one in
+  one transaction, and its unit is switched without running its stop (which
+  would delete the bridge). A kernel without altnames (before Linux 5.5) keeps a
+  network on its old names. `network` `ensure` does the same for its own
+  network.
+- A stopped VM moves to `vm@<vm>` at once. systemd can't rename a running unit,
+  so a running VM stays on `nox-vm@<vm>` until it next starts (or the host
+  reboots: its start at boot moves to `vm@<vm>` now). Every VM method finds it
+  on either.
+- A `storageDir` of `/var/lib/nox` in `host.json` becomes `/var/lib/vm`.
+
+Each step is undone if it fails, and the next `install` carries on from there.
+Until a host has moved, everything keeps working on its old names. The host's
+data says which names it is on, from `sync` and `check`: `layout.names` (`vm`,
+`nox` or `partial`) and `layout.pending`, what `install` would still move.
+`dataDir` defaults to `/var/lib/vm` (`/var/lib/nox` on a host not moved yet); an
+explicit `dataDir` is kept as given. A bridge configured as `nox0` (the old
+default, which `create-vm` passed) means `vm0`. VM config hashes treat the old
+and new roots as one, so the move marks no VM "restart required". VMs whose spec
+names `nox0` keep finding the bridge through its altname.
 
 ## Upgrading from `@ehazlett/nox`
 

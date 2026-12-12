@@ -104,7 +104,7 @@ async function snapshot(
 /** Local volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/disk",
-  version: "2026.11.12.1",
+  version: "2026.12.12.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -123,6 +123,12 @@ export const behavior = {
       toVersion: "2026.11.12.1",
       description:
         "Renamed from @ehazlett/nox/volume/local; adopt (type migration) added; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "dataDir defaults to /var/lib/vm (/var/lib/nox on a host install hasn't moved yet; an explicit /var/lib/nox reaches the moved dir through its symlink); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

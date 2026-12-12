@@ -19,6 +19,7 @@ import {
   hostArch,
 } from "../../_lib/host/components.ts";
 import { MIGRATE_BIN } from "./migrate.ts";
+import { optRoot } from "../../_lib/host/paths.ts";
 
 export { AGENT_ETC, agentSource, fetchGateway, GATEWAY_BINARY };
 
@@ -26,7 +27,7 @@ export const AGENT_BIN = "/usr/local/bin/nox-console-agent";
 export const AGENT_STATE = "/var/lib/nox-console-agent";
 export const AGENT_UNIT = "nox-console-agent.service";
 /** The host's copy of nox-agent (the in-guest agent) for this host's architecture; new VMs get it at first boot. */
-export const GUEST_AGENT = "/opt/nox/nox-agent/nox-agent";
+export const GUEST_AGENT = `${optRoot()}/nox-agent/nox-agent`;
 
 export interface AgentInstall {
   url: string;

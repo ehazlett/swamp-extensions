@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.12.2
+version: 2026.12.12.3
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -38,17 +38,30 @@ workflows:
   - workflows/e2e/helpers.yaml
   - workflows/e2e/teardown.yaml
 releaseNotes: >-
-  Host helpers without a nox server: host install and upgrade now put
-  nox-host, nox-migrate and nox-agent in place from a pinned, checksummed
-  release (vm-helpers-<version>), refusing any file whose SHA-256 doesn't
-  match. New install/upgrade arguments choose the source and keep it in
-  host.json: helperSource ('default', 'nox:<nox UI URL>' or a URL template),
-  helperChecksums for builds of one's own, helperVersion and helperCaCert.
-  Hosts nox-bootstrap manages keep getting them from nox-bootstrap unless a
-  helperSource is given. Host facts gain components.helpers and a health
-  issue when nox-host is missing. New suite: @ehazlett/vm/e2e-helpers.
-  Earlier: workflows that came from @ehazlett/nox carry this package's name
-  (@ehazlett/nox/<name> is @ehazlett/vm/<name>).
+  Host-side names without nox, existing hosts moved in place. New:
+  /var/lib/vm, /opt/vm, /etc/sysctl.d/90-vm.conf, VM units vm@<vm>, network
+  units vm-net@<net>, bridge vm0, nft tables vm_<net>, console keys
+  vm-console@<vm> for new VMs. The helpers keep their names
+  (/opt/vm/nox-host/nox-host, nox-migrate, nox-agent), as does the in-guest
+  agent. Run host install (or upgrade) on every host after upgrading: it
+  renames /var/lib/nox and /opt/nox and leaves symlinks at the old paths (a
+  data dir that is a mount point stays where it is and /var/lib/vm links to
+  it), moves each NAT network live with its VMs attached (the bridge is
+  renamed and keeps nox0 as an altname, the nft table is swapped in one
+  transaction, the unit switched without running its stop), moves stopped VMs
+  to vm@ and moves running VMs' start at boot there (they run as vm@ after
+  their next start or a reboot), and points a storageDir of /var/lib/nox at
+  /var/lib/vm. Each step is undone if it fails, and a later install carries on
+  from there. Until then everything keeps working on the old names; host
+  data's new layout field (from sync and check) says which names a host is on
+  and what install would still move. network.ensure also moves its own
+  network. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved
+  yet); explicit values are kept. A kernel without altnames (before Linux 5.5)
+  keeps a network on its old names. The default bridge input of create-vm is
+  vm0 (nox0 still means it). nox's console agent, which tails nox-vm@ units,
+  needs nox's update for VMs on vm@ (see the nox handoff). Earlier: helpers
+  from pinned, checksummed releases (vm-helpers-<version>) with a user-chosen
+  source.
 platforms:
   - linux-x86_64
   - linux-aarch64

@@ -78,6 +78,8 @@ export interface ProcessStatus {
   detail?: string;
   /** Whether it will start at boot. */
   autostart: boolean;
+  /** The supervisor's own name for the process it found (a VM's unit, which can change: nox-vm@ → vm@). */
+  ref?: string;
 }
 
 /** Process supervisor contract. */

@@ -8,11 +8,12 @@
 import { z } from "npm:zod@4";
 import { pathExists, type Runner } from "../../_lib/host/exec.ts";
 import { HOST_BIN } from "../../_lib/host/components.ts";
+import { optRoot } from "../../_lib/host/paths.ts";
 
 export { HOST_BIN };
 
-/** nox-migrate on every host (installed with the console agent). */
-export const MIGRATE_BIN = "/opt/nox/nox-migrate/nox-migrate";
+/** nox-migrate on every host, under vm's root (see HOST_BIN for how it's found). */
+export const MIGRATE_BIN = `${optRoot()}/nox-migrate/nox-migrate`;
 
 /**
  * Does this host's nox-host offer all of an area's commands (`nox-host caps`)?

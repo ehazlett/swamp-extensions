@@ -91,8 +91,19 @@ import {
   supervisorFor,
   type SupervisorHandle,
 } from "./_lib/supervisor/mod.ts";
-import { unitName } from "./_lib/supervisor/systemd.ts";
-import { HOST_BIN, MIGRATE_BIN } from "./_lib/migrate.ts";
+import { SystemdSupervisor, unitName } from "./_lib/supervisor/systemd.ts";
+import { HOST_BIN, hostCan, MIGRATE_BIN } from "./_lib/migrate.ts";
+import {
+  dirMoves,
+  type HostMoveEnv,
+  movedPath,
+  moveHostDirs,
+  moveHostRest,
+  OLD_SYSCTL_FILE,
+  planHostMove,
+  SYSCTL_FILE,
+} from "./_lib/hostmove.ts";
+import { OPT_DIR } from "../_lib/host/paths.ts";
 import { GUEST_AGENT } from "./_lib/consoleagent.ts";
 
 /** A file's SHA-256 (hex), or null if it isn't there. */
@@ -119,7 +130,7 @@ const GlobalArgsSchema = z.object({
     "swamp worker name for this host (set by create-vm); defaults to the hostname",
   ),
   dataDir: AbsPath.default(DEFAULT_DATA_DIR).describe(
-    "Root for nox's host state (VM runtime dirs, network scripts, host.json); VM disks and images default here too",
+    "Root for vm's host state (VM runtime dirs, network scripts, host.json); VM disks and images default here too. The default is /var/lib/vm (/var/lib/nox on a host install hasn't moved yet); an explicit /var/lib/nox reaches the moved dir through its symlink",
   ),
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
@@ -328,6 +339,16 @@ const HostSchema = z.object({
   lbsDue: z.array(z.string()).optional().describe(
     "Load balancers here whose record no longer matches what their gateway reports (check-hosts runs their status)",
   ),
+  layout: z.object({
+    names: z.enum(["vm", "nox", "partial"]).describe(
+      "vm: on vm's own names (/var/lib/vm, /opt/vm, vm@, vm-net@, vm0); nox: still on the old ones (/var/lib/nox, nox-vm@, nox0…); partial: part way",
+    ),
+    pending: z.array(z.string()).describe(
+      "What install would still move, one line each (empty on vm's names)",
+    ),
+  }).optional().describe(
+    "Which host-side names this host uses; install moves it off the old ones in place",
+  ),
   committed: z.object({ vcpus: z.number(), memoryMb: z.number() }),
   capacity: z.object({ vcpus: z.number(), memoryMb: z.number() })
     .describe(
@@ -370,6 +391,10 @@ type Ctx = {
   _bootstrapBin?: string;
   /** Where helpers go, for tests; HELPER_PATHS otherwise. */
   _helperDests?: Partial<Record<(typeof HELPERS)[number], string>>;
+  /** systemd's unit dir, for tests. */
+  _unitDir?: string;
+  /** The host move's environment, for tests (see moveEnv). */
+  _moveEnv?: Partial<HostMoveEnv>;
 };
 
 /** A VM as recorded in data, before checking the host. */
@@ -879,9 +904,10 @@ async function provision(
   await Deno.mkdir(L.vms, { recursive: true, mode: 0o700 });
   // VMs' NAT and overlay network routing need forwarding, from boot (not only once a network's unit runs).
   const sysctl =
-    "# Managed by @ehazlett/nox — VM networks route through this host.\nnet.ipv4.ip_forward = 1\n";
-  if (await writeIfChanged("/etc/sysctl.d/90-nox.conf", sysctl, 0o644)) {
-    changed.push("/etc/sysctl.d/90-nox.conf");
+    "# Managed by @ehazlett/vm — VM networks route through this host.\nnet.ipv4.ip_forward = 1\n";
+  const sysctlFile = ctx._moveEnv?.sysctl?.to ?? SYSCTL_FILE;
+  if (await writeIfChanged(sysctlFile, sysctl, 0o644)) {
+    changed.push(sysctlFile);
   }
   await runner.run("sysctl", ["-qw", "net.ipv4.ip_forward=1"], {
     allowFailure: true,
@@ -1120,11 +1146,78 @@ async function prepareStorage(runner: Runner, dir: string): Promise<void> {
   }
 }
 
+/** What the host move works with (tests replace parts of it). */
+function moveEnv(ctx: Ctx, runner: Runner): HostMoveEnv {
+  const unitDir = ctx._unitDir ?? "/etc/systemd/system";
+  return {
+    runner,
+    dataDir: ctx.globalArgs.dataDir,
+    networksDir: () => layout(ctx.globalArgs.dataDir).networks,
+    hostBin: HOST_BIN,
+    hostCanNat: () => hostCan(runner, "nat", ["up", "down", "check"]),
+    supervisor: new SystemdSupervisor(runner, unitDir),
+    unitDir,
+    sysctl: { from: OLD_SYSCTL_FILE, to: SYSCTL_FILE },
+    ...ctx._moveEnv,
+  };
+}
+
+/** Host data's layout: which names the host is on, and what install would still move. */
+export async function hostLayout(
+  env: HostMoveEnv,
+  optDir = OPT_DIR,
+): Promise<NonNullable<HostData["layout"]>> {
+  const pending = await planHostMove(env);
+  return {
+    names: !pending.length
+      ? "vm"
+      : (await pathExists(optDir))
+      ? "partial"
+      : "nox",
+    pending,
+  };
+}
+
+/**
+ * Move the host off its old names around provisioning (see hostmove.ts): its
+ * dirs first, then, with the helpers in place, its networks and VM units.
+ */
+async function installMoving(
+  ctx: Ctx,
+  runner: Runner,
+  args: InstallArgs,
+  versions?: { ch: string; fw: string },
+): Promise<string[]> {
+  const env = moveEnv(ctx, runner);
+  const dirs = await moveHostDirs(env);
+  const changed = [...dirs.moved];
+  changed.push(...await provision(ctx, runner, args, versions));
+  const rest = await moveHostRest(env);
+  changed.push(...rest.moved);
+  // A storageDir that is a moved dir's old path (the old default): its new one (the old path still reaches it).
+  const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+  const store = await movedPath(
+    cfg.storageDir,
+    env.dirs ?? dirMoves(env.dataDir),
+  );
+  if (store) {
+    await writeHostConfig(ctx.globalArgs.dataDir, {
+      ...cfg,
+      storageDir: store,
+    });
+    changed.push(`storageDir ${cfg.storageDir} → ${store}`);
+  }
+  for (const w of [...dirs.warnings, ...rest.warnings]) {
+    ctx.logger.info("Move: {w}", { w });
+  }
+  return changed;
+}
+
 async function run(ctx: Ctx, install: InstallArgs | null) {
   await requireHypervisorHost();
   const runner = ctx._runner ?? denoRunner;
   if (install) {
-    const changed = await provision(ctx, runner, install);
+    const changed = await installMoving(ctx, runner, install);
     ctx.logger.info("Installed: {changed}", {
       changed: changed.join("; ") || "nothing (already up to date)",
     });
@@ -1135,15 +1228,27 @@ async function run(ctx: Ctx, install: InstallArgs | null) {
     layout(ctx.globalArgs.dataDir).vms,
     await placedVms(ctx, Deno.hostname()),
   );
-  const data = await collectHost(
-    runner,
-    ctx.globalArgs,
-    ctx._kernel ?? Deno.osRelease(),
-    vms,
-    orphans,
-  );
+  const data = {
+    ...(await collectHost(
+      runner,
+      ctx.globalArgs,
+      ctx._kernel ?? Deno.osRelease(),
+      vms,
+      orphans,
+    )),
+    layout: await hostLayout(moveEnv(ctx, runner)),
+  };
   for (const issue of data.health.issues) {
     ctx.logger.info("Issue: {issue}", { issue });
+  }
+  if (data.layout.pending.length) {
+    ctx.logger.info(
+      "Not on vm's names yet ({names}); install moves: {pending}",
+      {
+        names: data.layout.names,
+        pending: data.layout.pending.join("; "),
+      },
+    );
   }
   ctx.logger.info(
     "Host {hostname}: ready={ready} missing={missing} cloud-hypervisor={ch}",
@@ -1284,6 +1389,7 @@ async function check(ctx: Ctx) {
     keysDue: keysDueList.sort(),
     overlayDue: rz,
     lbsDue: lbs,
+    layout: await hostLayout(moveEnv(ctx, runner)),
   };
   for (const issue of data.health.issues) {
     ctx.logger.info("Issue: {issue}", { issue });
@@ -1379,14 +1485,14 @@ export async function unitsOnScripts(
   const read = (p: string) => Deno.readTextFile(p).catch(() => "");
   try {
     for await (const e of Deno.readDir(unitDir)) {
-      const vm = e.name.match(/^(nox-vm@.+\.service)\.d$/);
+      const vm = e.name.match(/^((?:nox-)?vm@.+\.service)\.d$/);
       if (
         vm &&
         /^ExecStart=\S*\/run\.sh$/m.test(
           await read(`${unitDir}/${e.name}/10-launch.conf`),
         )
       ) out.push(vm[1]);
-      const net = e.name.match(/^(nox-net@.+\.service)\.d$/);
+      const net = e.name.match(/^((?:nox|vm)-net@.+\.service)\.d$/);
       if (
         net &&
         /^ExecStart=\S*\/up\.sh$/m.test(
@@ -1406,7 +1512,7 @@ export async function unitsOnScripts(
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.12.07.1",
+  version: "2026.12.12.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1570,6 +1676,12 @@ export const behavior = {
         "cloud-hypervisor v55.0 needs a 6.8+ host kernel: components.cloudHypervisor.latest is now the newest pin this host's kernel can run (what upgrade installs), and host data reports heldBack (the newest pin, when the kernel is too old for it) and unsupported (the selected version, when the kernel is too old for it, also a health issue); arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "Host-side names without nox: /var/lib/vm, /opt/vm (helpers keep their names: /opt/vm/nox-host/nox-host…), /etc/sysctl.d/90-vm.conf, units vm@<vm> and vm-net@<net>, bridge vm0, nft vm_<net>. install and upgrade move a host off the old ones in place: /var/lib/nox and /opt/nox are renamed and stay as symlinks (a data dir that is a mount point stays, and /var/lib/vm links to it), each NAT network moves live (bridge renamed with nox0 kept as an altname, table swapped in one nft transaction, unit switched without its stop), a stopped VM's unit moves to vm@ and a running VM's at its next start or boot (its start at boot moves now), and a storageDir of /var/lib/nox becomes /var/lib/vm; each step is undone if it fails. Host data gains layout (names: vm/nox/partial; pending: what install would still move), reported by sync and check before and after. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved yet); an explicit dataDir is kept. Run install (or upgrade) on each host after upgrading; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -1660,7 +1772,7 @@ export const behavior = {
             { ...ch.unsupported },
           );
         }
-        const changed = await provision(ctx, runner, {
+        const changed = await installMoving(ctx, runner, {
           packages: args.packages,
           cloudHypervisor: true,
           helpers: true,
@@ -1778,7 +1890,7 @@ export const behavior = {
     },
     bootstrapLeave: {
       description:
-        "Take this machine out of nox: in a few seconds (so this step can report), nox-bootstrap leave stops and removes the worker and the console agent. VM disks and /opt/nox stay. Refused while VMs run here.",
+        "Take this machine out of nox: in a few seconds (so this step can report), nox-bootstrap leave stops and removes the worker and the console agent. VM disks and /opt/vm stay. Refused while VMs run here.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -1789,6 +1901,7 @@ export const behavior = {
           "--no-legend",
           "--plain",
           "nox-vm@*",
+          "vm@*",
         ], { allowFailure: true })).stdout.trim();
         if (running) {
           throw new Error(

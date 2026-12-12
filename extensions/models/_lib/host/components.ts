@@ -1,12 +1,13 @@
 /**
  * nox components on a host, as every host-side package finds them: the nox UI
  * a host joined through (the console agent's config) serves their binaries,
- * and they install under /opt/nox.
+ * and they install under vm's root (/opt/vm; /opt/nox before a host moved).
  *
  * @module
  */
 import { z } from "npm:zod@4";
 import type { Runner } from "./exec.ts";
+import { optRoot } from "./paths.ts";
 
 /** CPU architectures nox supports (Deno.build.arch values). */
 export const Arch = z.enum(["x86_64", "aarch64"]);
@@ -25,10 +26,19 @@ export function hostArch(): Arch {
 /** The console agent's config dir; its config.json names the nox UI it uses. */
 export const AGENT_ETC = "/etc/nox-console-agent";
 
-/** nox-host: applies this host's networks and runs the steps around a VM's cloud-hypervisor (installed by nox-bootstrap). */
-export const HOST_BIN = "/opt/nox/nox-host/nox-host";
+/**
+ * nox-host: applies this host's networks and runs the steps around a VM's
+ * cloud-hypervisor (vm's host install puts it here, or nox-bootstrap does).
+ * Under vm's root, /opt/vm, or /opt/nox on a host that hasn't moved yet:
+ * worked out when this module loads, which stays right after a move, since
+ * the old root is then a symlink to the new one.
+ */
+export const HOST_BIN = `${optRoot()}/nox-host/nox-host`;
 
-/** Where nox-gateway's binary goes (with the host's other nox components). */
+/**
+ * Where nox-gateway's binary goes: nox-bootstrap's place for it. On a host vm
+ * moved, /opt/nox is a symlink to /opt/vm, so it lands there.
+ */
 export const GATEWAY_BINARY = "/opt/nox/nox-gateway/nox-gateway";
 
 /**

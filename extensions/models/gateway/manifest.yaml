@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.12.2
+version: 2026.12.12.3
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: nox-gateway on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -35,15 +35,10 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  Workflows that came from @ehazlett/nox now carry this package's name:
-  @ehazlett/nox/<name> is @ehazlett/gateway/<name>, same short name, inputs
-  and outputs. Renamed: gateway-apply, gateway-ca, gateway-custom,
-  gateway-domain, gateway-domain-cert, gateway-domain-remove,
-  gateway-hostname, gateway-remove, gateway-renew, gateway-route,
-  gateway-route-remove, gateway-route-rename, gateway-ssh, gateway-status.
-  Update callers by name (swamp workflow run, nested workflowIdOrName,
-  scripts, UIs); past runs keep the old names. Behaviors and data are
-  unchanged.
+  gateway's leave also refuses while VMs run on vm@ units (vm's VM units since
+  vm 2026.12.12.3), not only nox-vm@ ones; nox-host is found under /opt/vm on
+  a host vm moved. Earlier: workflows that came from @ehazlett/nox carry this
+  package's name (@ehazlett/nox/<name> is @ehazlett/gateway/<name>).
 platforms:
   - linux-x86_64
   - linux-aarch64
