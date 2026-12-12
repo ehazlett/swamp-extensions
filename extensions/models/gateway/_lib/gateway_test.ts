@@ -1,8 +1,10 @@
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
 import {
+  binaryRoute,
   configHash,
   type GatewayRoute,
   renderConfig,
+  renderUnit,
   RouteSchema,
   usedCertificates,
 } from "./gateway.ts";
@@ -193,4 +195,19 @@ Deno.test("renderConfig: the SSH jump host only when it's on (old gateways refus
     undefined,
   );
   assertEquals(JSON.parse(renderConfig(listen, [], [])).ssh, undefined);
+});
+
+Deno.test("binaryRoute: a chosen source means the release; nox hosts keep nox otherwise; others the release", () => {
+  const r = (sourceChosen: boolean, bootstrap: boolean, agent: boolean) =>
+    binaryRoute({ sourceChosen, bootstrap, agent });
+  assertEquals(r(false, false, false), "release");
+  assertEquals(r(false, true, true), "bootstrap");
+  assertEquals(r(false, false, true), "agent");
+  assertEquals(r(true, true, true), "release");
+});
+
+Deno.test("renderUnit: runs the binary it is given", () => {
+  const unit = renderUnit("/opt/vm/nox-gateway/nox-gateway");
+  assert(unit.includes("ExecStart=/opt/vm/nox-gateway/nox-gateway run"));
+  assert(unit.includes("ExecStartPre=/opt/vm/nox-gateway/nox-gateway check"));
 });

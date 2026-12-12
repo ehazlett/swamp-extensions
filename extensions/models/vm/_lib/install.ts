@@ -4,13 +4,7 @@
  *
  * @module
  */
-import type { Artifact } from "./artifacts.ts";
-import {
-  commandExists,
-  durableRename,
-  pathExists,
-  type Runner,
-} from "../../_lib/host/exec.ts";
+import { commandExists, type Runner } from "../../_lib/host/exec.ts";
 
 /** Debian/Ubuntu package providing each tool vm shells out to. */
 export const DEBIAN_PACKAGES: Record<string, string> = {
@@ -98,55 +92,10 @@ export async function ensurePackages(
   return pkgs;
 }
 
-/** SHA-256 of a file via `sha256sum`. */
-export async function fileSha256(
-  runner: Runner,
-  path: string,
-): Promise<string> {
-  return (await runner.run("sha256sum", [path])).stdout.split(/\s+/)[0];
-}
-
 /**
- * Put `art` at `dest` if it is missing or has the wrong checksum.
- * Downloads to a temp file, verifies, then renames. Returns true when changed.
- * `caFile` trusts a private CA for the download (e.g. a self-hosted mirror's).
+ * `fileSha256` (SHA-256 of a file via `sha256sum`) and `ensureArtifact` (put a
+ * pinned download at a path if it is missing or has the wrong checksum; a
+ * `caFile` trusts a private CA, e.g. a self-hosted mirror's) are shared with
+ * the other host packages.
  */
-export async function ensureArtifact(
-  runner: Runner,
-  art: Artifact,
-  dest: string,
-  mode: number,
-  caFile: string | null = null,
-): Promise<boolean> {
-  if (
-    (await pathExists(dest)) && (await fileSha256(runner, dest)) === art.sha256
-  ) return false;
-  await Deno.mkdir(dest.slice(0, dest.lastIndexOf("/")), {
-    recursive: true,
-    mode: 0o755,
-  });
-  const tmp = `${dest}.partial`;
-  await Deno.remove(tmp).catch(() => {});
-  try {
-    await runner.run("curl", [
-      "-fsSL",
-      "--retry",
-      "3",
-      ...(caFile ? ["--cacert", caFile] : []),
-      "-o",
-      tmp,
-      art.url,
-    ]);
-    const got = await fileSha256(runner, tmp);
-    if (got !== art.sha256) {
-      throw new Error(
-        `checksum mismatch for ${art.url}: expected ${art.sha256}, got ${got}`,
-      );
-    }
-    await Deno.chmod(tmp, mode);
-    await durableRename(tmp, dest);
-    return true;
-  } finally {
-    await Deno.remove(tmp).catch(() => {});
-  }
-}
+export { ensureArtifact, fileSha256 } from "../../_lib/host/release.ts";

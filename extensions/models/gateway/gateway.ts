@@ -10,9 +10,12 @@
  *   gateway refuses is never put in place.
  * - `status`, `remove`.
  *
- * The binary (nox-gateway, built from nox's source) is fetched on a host
- * nox manages: from nox-bootstrap, else from the nox UI its console agent
- * uses. On any other host it has to be in place at GATEWAY_BIN already.
+ * The binary (nox-gateway, built from nox's source) comes from the pinned
+ * helper release vm's helpers ship in (checksum verified), or from a mirror
+ * of it named with `binarySource`. On a host nox manages it keeps coming from
+ * nox: from nox-bootstrap, else from the nox UI its console agent uses,
+ * unless a source is chosen. It goes to /opt/vm/nox-gateway/ (or where
+ * nox-bootstrap put it, /opt/nox/nox-gateway/).
  *
  * @module
  */
@@ -32,13 +35,19 @@ import { EdgePortSchema } from "./_lib/edgeports.ts";
 import {
   agentSource,
   fetchGateway,
+  gatewayBin,
   HOST_BIN,
+  installGatewayRelease,
 } from "../_lib/host/components.ts";
+import { checkCaCert, resolveHelperSource } from "../_lib/host/release.ts";
 import {
   type ApplyCert,
   ApplyCertSchema,
+  binaryRoute,
+  type BinarySource,
+  BinarySourceSchema,
   configHash,
-  GATEWAY_BIN,
+  GATEWAY_BINARY_SOURCE,
   GATEWAY_CERTS,
   GATEWAY_CONFIG,
   GATEWAY_ETC,
@@ -93,7 +102,19 @@ type Ctx = {
 
 const InstallArgs = z.object({
   upgrade: z.boolean().default(false).describe(
-    "Fetch nox-gateway again (nox-bootstrap or the console agent's nox UI) and restart onto it",
+    "Fetch nox-gateway again (the newest pinned helper release, or nox-bootstrap / the console agent's nox UI on a host nox manages) and restart onto it",
+  ),
+  binarySource: z.string().default("").describe(
+    "Where nox-gateway comes from, kept for later installs: 'default' (the public helper release), 'nox:<nox UI URL>' (a nox UI's mirror), or a URL template with {version}, {helper} (nox-gateway), {kind} (gateway) and {arch} (x86_64/aarch64). Empty: the one kept from an earlier install, else nox-bootstrap or the console agent's nox UI on a host nox manages, else the public release",
+  ),
+  binaryVersion: z.string().default("").describe(
+    "Helper release to take nox-gateway from ({version}); needs binarySha256 unless it is pinned. Empty: the newest pinned release with nox-gateway",
+  ),
+  binarySha256: z.string().default("").describe(
+    "SHA-256 of a nox-gateway build of one's own (with binaryVersion). Empty: the release's pin",
+  ),
+  binaryCaCert: z.string().default("").describe(
+    "PEM of a private CA the source's certificate is signed by; kept for later installs. Empty: unchanged ('default' as binarySource clears it)",
   ),
   http: z.string().nullable().default(":80"),
   https: z.string().default(":443"),
@@ -163,7 +184,7 @@ async function readStatus(
 ): Promise<GatewayStatus | null> {
   const args = ["status", "--config", GATEWAY_CONFIG];
   if (listen) args.push("--addr", listen.status);
-  const r = await runner.run(GATEWAY_BIN, args, { allowFailure: true });
+  const r = await runner.run(gatewayBin(), args, { allowFailure: true });
   if (r.code !== 0) return null;
   return GatewayStatusSchema.parse(JSON.parse(r.stdout));
 }
@@ -213,14 +234,62 @@ async function portHolder(
   return line.match(/users:\(\("([^"]+)"/)?.[1] ?? "another process";
 }
 
+/** The release source an earlier install kept, if any. */
+async function keptSource(): Promise<BinarySource | null> {
+  try {
+    return BinarySourceSchema.parse(
+      JSON.parse(await Deno.readTextFile(GATEWAY_BINARY_SOURCE)),
+    );
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Fetch nox-gateway from the nox UI this host joined through: with
- * nox-bootstrap when it's here, else from the UI the console agent uses.
- * `refresh` fetches it even when a copy is here (an upgrade).
+ * The release source after this install: a given source replaces the kept
+ * one ('default' also drops a kept CA unless a new one comes with it); a
+ * given CA replaces the kept one. Null: none chosen, ever.
  */
-async function ensureBinary(ctx: Ctx, runner: Runner, refresh: boolean) {
-  if (!refresh && (await pathExists(GATEWAY_BIN))) return;
-  if (await pathExists(BOOTSTRAP_BIN)) {
+function chooseSource(
+  kept: BinarySource | null,
+  a: z.infer<typeof InstallArgs>,
+): BinarySource | null {
+  const src = a.binarySource.trim();
+  const ca = a.binaryCaCert.trim();
+  if (!src && !ca) return kept;
+  if (src) resolveHelperSource(src); // vet it before anything changes
+  return {
+    source: src || kept?.source || null,
+    caCert: ca
+      ? checkCaCert(ca)
+      : src === "default"
+      ? null
+      : kept?.caCert ?? null,
+  };
+}
+
+/**
+ * Put nox-gateway in place (`refresh`: even when a copy is here, an
+ * upgrade): from the helper release (or the mirror chosen), or on a host nox
+ * manages with no source chosen, from nox (nox-bootstrap when it's here, else
+ * the UI the console agent uses).
+ */
+async function ensureBinary(
+  ctx: Ctx,
+  runner: Runner,
+  refresh: boolean,
+  source: BinarySource | null,
+  a: z.infer<typeof InstallArgs>,
+) {
+  if (!refresh && (await pathExists(gatewayBin()))) return;
+  const agent = await agentSource();
+  const route = binaryRoute({
+    sourceChosen: source !== null || !!a.binaryVersion.trim() ||
+      !!a.binarySha256.trim(),
+    bootstrap: await pathExists(BOOTSTRAP_BIN),
+    agent: agent !== null,
+  });
+  if (route === "bootstrap") {
     ctx.logger.info(
       "Fetching nox components (nox-bootstrap update) for nox-gateway",
     );
@@ -249,20 +318,25 @@ async function ensureBinary(ctx: Ctx, runner: Runner, refresh: boolean) {
       );
       await update();
     }
-  } else {
-    const src = await agentSource();
-    if (!src) {
-      throw new Error(
-        `${GATEWAY_BIN} is missing, and neither nox-bootstrap nor nox's console agent is here to fetch it (put the binary there first)`,
-      );
-    }
+  } else if (route === "agent") {
     ctx.logger.info("{line}", {
-      line: await fetchGateway(runner, src.url, src.caFile),
+      line: await fetchGateway(runner, agent!.url, agent!.caFile),
+    });
+  } else {
+    ctx.logger.info("{line}", {
+      line: await installGatewayRelease(runner, {
+        source: source?.source,
+        caCert: source?.caCert,
+        version: a.binaryVersion,
+        sha256: a.binarySha256,
+      }),
     });
   }
-  if (!(await pathExists(GATEWAY_BIN))) {
+  if (!(await pathExists(gatewayBin()))) {
     throw new Error(
-      "the nox UI this host joined through doesn't serve nox-gateway yet (update it)",
+      route === "release"
+        ? `nox-gateway isn't at ${gatewayBin()} after fetching it`
+        : "the nox UI this host joined through doesn't serve nox-gateway yet (update it, or pass binarySource: default for the public release)",
     );
   }
 }
@@ -324,7 +398,7 @@ async function journalTail(runner: Runner): Promise<string> {
 /** The `@ehazlett/gateway/edge` behavior: nox-gateway on one edge host. */
 export const behavior = {
   type: "@ehazlett/gateway/edge",
-  version: "2026.12.12.1",
+  version: "2026.12.12.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -384,6 +458,12 @@ export const behavior = {
         "leave also refuses while VMs run on vm@ units (vm's unit name since its host-side rename), not only nox-vm@; nox-host's version is read from /opt/vm (or /opt/nox on a host vm hasn't moved); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.2",
+      description:
+        "install fetches nox-gateway from the pinned helper release (or a mirror: new optional binarySource, binaryCaCert, binaryVersion, binarySha256) on any host; hosts nox manages keep nox's route unless a source is chosen; data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgs,
   resources: {
@@ -410,12 +490,16 @@ export const behavior = {
           https: a.https,
           status: a.status,
         });
-        const before = (await pathExists(GATEWAY_BIN))
-          ? (await runner.run(GATEWAY_BIN, ["version"], { allowFailure: true }))
+        const before = (await pathExists(gatewayBin()))
+          ? (await runner.run(gatewayBin(), ["version"], {
+            allowFailure: true,
+          }))
             .stdout.trim()
           : null;
-        await ensureBinary(ctx, runner, a.upgrade);
-        const after = (await runner.run(GATEWAY_BIN, ["version"])).stdout
+        const kept = await keptSource();
+        const source = chooseSource(kept, a);
+        await ensureBinary(ctx, runner, a.upgrade, source, a);
+        const after = (await runner.run(gatewayBin(), ["version"])).stdout
           .trim();
         const upgraded = before !== null && before !== after;
         if (upgraded) {
@@ -455,6 +539,13 @@ export const behavior = {
           await Deno.chown(d, 0, group);
           await Deno.chmod(d, 0o750);
         }
+        if (source && JSON.stringify(source) !== JSON.stringify(kept)) {
+          await writeFileAtomic(
+            GATEWAY_BINARY_SOURCE,
+            JSON.stringify(source, null, 2) + "\n",
+            0o644,
+          );
+        }
         const prevListen = await readListen();
         const listenChanged = await writeIfChanged(
           GATEWAY_LISTEN,
@@ -484,7 +575,10 @@ export const behavior = {
           2,
         ) + "\n";
         await writeSecret(GATEWAY_CONFIG, cfg, group);
-        const unitChanged = await sd.writeUnit(GATEWAY_UNIT, renderUnit());
+        const unitChanged = await sd.writeUnit(
+          GATEWAY_UNIT,
+          renderUnit(gatewayBin()),
+        );
         if (unitChanged) await sd.daemonReload();
         const st = await sd.show(GATEWAY_UNIT);
         const running = st.activeState === "active"
@@ -593,9 +687,13 @@ export const behavior = {
         }
         const next = `${GATEWAY_CONFIG}.next`;
         await writeSecret(next, cfg, group);
-        const chk = await runner.run(GATEWAY_BIN, ["check", "--config", next], {
-          allowFailure: true,
-        });
+        const chk = await runner.run(
+          gatewayBin(),
+          ["check", "--config", next],
+          {
+            allowFailure: true,
+          },
+        );
         if (chk.code !== 0) {
           await Deno.remove(next).catch(() => {});
           throw new Error(

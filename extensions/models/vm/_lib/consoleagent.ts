@@ -14,14 +14,14 @@ import {
   AGENT_ETC,
   agentSource,
   fetchGateway,
-  GATEWAY_BINARY,
+  gatewayBin,
   HOST_BIN,
   hostArch,
 } from "../../_lib/host/components.ts";
 import { MIGRATE_BIN } from "./migrate.ts";
 import { optRoot } from "../../_lib/host/paths.ts";
 
-export { AGENT_ETC, agentSource, fetchGateway, GATEWAY_BINARY };
+export { AGENT_ETC, agentSource, fetchGateway, gatewayBin };
 
 export const AGENT_BIN = "/usr/local/bin/nox-console-agent";
 export const AGENT_STATE = "/var/lib/nox-console-agent";

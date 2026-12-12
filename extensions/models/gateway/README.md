@@ -55,12 +55,24 @@ reach.
 
 ## Requirements
 
-- The edge host needs the `nox-gateway` binary at
-  `/opt/nox/nox-gateway/nox-gateway` (`/opt/vm/nox-gateway/nox-gateway` on a
-  host `@ehazlett/vm` moved, through its `/opt/nox` symlink). On a host nox
-  manages, `install` fetches it when it's missing (with `nox-bootstrap`, or from
-  the nox UI the host's console agent uses). On any other host, put it there
-  before `gateway-add`. It isn't in `@ehazlett/vm`'s helper release yet.
+- `install` puts the `nox-gateway` binary in place when it's missing (and again
+  with `upgrade`). It ships in the same pinned, checksummed `vm-helpers-<date>`
+  release as `@ehazlett/vm`'s host helpers (from 2026.12.12.2), built
+  reproducibly from nox's source, and goes to `/opt/vm/nox-gateway/nox-gateway`
+  (`/opt/nox/nox-gateway/nox-gateway` on a host not moved yet, or where
+  `nox-bootstrap` put it). Every download is checked against its SHA-256 first;
+  a mismatch is refused and the old copy stays. The host needs `curl` and to
+  reach the release (or a mirror).
+- **Where it comes from:** the public release by default. `install`'s
+  `binarySource` picks another: `nox:<nox UI URL>` (a nox UI's mirror), or a URL
+  template with `{version}`, `{helper}` (`nox-gateway`), `{kind}` (`gateway`)
+  and `{arch}`; `binaryCaCert` trusts a private CA. The edge keeps both
+  (`/etc/nox/gateway/binary-source.json`), so later installs and `gateway-add`
+  use them; `binarySource: default` goes back to the public release.
+  `binaryVersion` with `binarySha256` installs a build of one's own.
+- **On a host nox manages** (with `nox-bootstrap` or nox's console agent), and
+  no source chosen, `install` keeps fetching it from nox as before:
+  `nox-bootstrap update`, or the nox UI the console agent uses.
 - `disconnect` takes an edge-only machine out of nox (`nox-bootstrap leave`); it
   is only for hosts nox manages. `remove` works anywhere.
 
@@ -94,8 +106,9 @@ swamp vault create local_encryption gateway
 `@ehazlett/lb/e2e` runs gateway, pki and lb on a test host that can't reach nox:
 a CA (`gateway-ca`), an edge from `gateway-add` on test ports, routes and the
 load balancer behind them. See lb's README, "Running the e2e suites", for test
-hosts (swamp workers labelled `e2e: vm`), the local fallback and cleanup. The
-test host needs the `nox-gateway` binary in place (see "Requirements").
+hosts (swamp workers labelled `e2e: vm`), the local fallback and cleanup.
+`gateway-add` installs `nox-gateway` from the helper release (see
+"Requirements"), so the test host needs to reach it.
 
 ## Using with nox
 

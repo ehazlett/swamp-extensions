@@ -79,7 +79,15 @@ Deno.test("helpers: every pinned release covers each helper on both arches", () 
     const want = HELPERS.flatMap((h) =>
       (["x86_64", "aarch64"] as const).map((a) => helperFile(h, a))
     ).sort();
-    assertEquals(Object.keys(rel.sha256).sort(), want, v);
+    // A release may carry more (nox-gateway, the gateway package's); vm needs its own.
+    const files = Object.keys(rel.sha256);
+    for (const f of want) assert(files.includes(f), `${v}: ${f}`);
+    for (const f of files) {
+      assert(
+        /^nox-(host|migrate|agent|gateway)-linux-(x86_64|aarch64)$/.test(f),
+        f,
+      );
+    }
     for (const s of Object.values(rel.sha256)) assert(/^[a-f0-9]{64}$/.test(s));
   }
 });

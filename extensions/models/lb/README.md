@@ -71,8 +71,8 @@ VMs on it, an LB in front of them with both backends healthy, and `lb-delete`.
 on an overlay network the way `lb-create` does.
 
 - **Test hosts:** swamp workers labelled `e2e: vm`, brought up out of band (a
-  Linux machine or VM with KVM, `@ehazlett/vm`'s helpers and the `nox-gateway`
-  binary, see `@ehazlett/gateway`'s requirements). Run
+  Linux machine or VM with KVM and `@ehazlett/vm`'s helpers; `nox-gateway` comes
+  from the same helper release when it's missing). Run
   `swamp worker list --json`, keep the workers with that label, and pass one as
   `host`. Never pass any other worker: the suite changes the host (VMs, bridges,
   nftables, units, an edge on its test ports).
@@ -101,9 +101,11 @@ swamp workflow run '@ehazlett/lb/e2e' --input host=<e2e worker> \
   the edges joined to the network.
 - Hosts set up by `@ehazlett/vm`, with its host helpers (the guest agent,
   nox-agent, which `@ehazlett/vm/create-vm` installs at first boot, is how
-  `apply` and `metrics` reach the VM) and the `nox-gateway` binary on the host
-  (see `@ehazlett/gateway`'s requirements; on a host nox manages, `apply`
-  fetches it from the nox UI the console agent uses).
+  `apply` and `metrics` reach the VM). `apply` sends the host's `nox-gateway` to
+  the VM, fetching it when it's missing: from the pinned helper release
+  (2026.12.12.2 on, checksum verified), through the helper source and CA the vm
+  host keeps (`@ehazlett/vm/host` `install`'s `helperSource`), or, on a host
+  running nox's console agent, from that agent's nox UI.
 
 ## Vaults
 

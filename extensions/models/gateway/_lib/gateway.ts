@@ -10,7 +10,6 @@ import { DNS_NAME, GATEWAY_VAULT } from "../../pki/_lib/pki.ts";
 
 export { GATEWAY_VAULT };
 
-export const GATEWAY_BIN = "/opt/nox/nox-gateway/nox-gateway";
 export const GATEWAY_ETC = "/etc/nox/gateway";
 export const GATEWAY_CONFIG = `${GATEWAY_ETC}/config.json`;
 /** The listen addresses install chose; apply keeps them. */
@@ -18,6 +17,8 @@ export const GATEWAY_LISTEN = `${GATEWAY_ETC}/listen.json`;
 export const GATEWAY_CERTS = `${GATEWAY_ETC}/certs`;
 export const GATEWAY_UPSTREAM_CAS = `${GATEWAY_ETC}/upstream-ca`;
 export const GATEWAY_UNIT = "nox-gateway.service";
+/** Where install keeps the release source it was given (source, CA), for later installs. */
+export const GATEWAY_BINARY_SOURCE = `${GATEWAY_ETC}/binary-source.json`;
 /** The SSH jump host's key (the same on every edge). */
 export const GATEWAY_SSH_HOST_KEY = `${GATEWAY_ETC}/ssh_host_key`;
 export const GATEWAY_USER = "nox-gateway";
@@ -241,8 +242,8 @@ export async function configHash(text: string): Promise<string> {
   );
 }
 
-/** The systemd unit: an unprivileged user that may bind low ports, nothing else. */
-export function renderUnit(): string {
+/** The systemd unit, running the binary at `bin` (gatewayBin()): an unprivileged user that may bind low ports, nothing else. */
+export function renderUnit(bin: string): string {
   return `# Managed by @ehazlett/nox (gateway install).
 [Unit]
 Description=nox gateway (edge)
@@ -259,8 +260,8 @@ NotifyAccess=all
 WatchdogSec=30
 User=${GATEWAY_USER}
 Group=${GATEWAY_USER}
-ExecStartPre=${GATEWAY_BIN} check --config ${GATEWAY_CONFIG}
-ExecStart=${GATEWAY_BIN} run --role edge --config ${GATEWAY_CONFIG}
+ExecStartPre=${bin} check --config ${GATEWAY_CONFIG}
+ExecStart=${bin} run --role edge --config ${GATEWAY_CONFIG}
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=2
@@ -333,3 +334,30 @@ export const GatewayStatusSchema = z.object({
   ),
 }).passthrough();
 export type GatewayStatus = z.infer<typeof GatewayStatusSchema>;
+
+/** How install gets nox-gateway when it has to fetch it. */
+export type BinaryRoute = "bootstrap" | "agent" | "release";
+
+/**
+ * Where nox-gateway comes from: a source chosen for this edge (now or on an
+ * earlier install) means the helper release (or the mirror named); otherwise
+ * a host nox manages keeps getting it from its nox UI (nox-bootstrap, else the
+ * console agent's), and any other host from the public helper release.
+ */
+export function binaryRoute(o: {
+  sourceChosen: boolean;
+  bootstrap: boolean;
+  agent: boolean;
+}): BinaryRoute {
+  if (o.sourceChosen) return "release";
+  if (o.bootstrap) return "bootstrap";
+  if (o.agent) return "agent";
+  return "release";
+}
+
+/** What install keeps about the release source (GATEWAY_BINARY_SOURCE). */
+export const BinarySourceSchema = z.object({
+  source: z.string().nullable(),
+  caCert: z.string().nullable(),
+});
+export type BinarySource = z.infer<typeof BinarySourceSchema>;
