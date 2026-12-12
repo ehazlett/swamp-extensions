@@ -111,7 +111,7 @@ stage_new() {
 	# This checkout's files over the repo's, and the files it deleted since the repo's commit removed
 	# (no --delete: files git ignores in the repo stay).
 	rsync -a --exclude '.swamp/' "$SRC/extensions/models/" "$REPO/extensions/models/"
-	git -C "$SRC" diff --name-only --diff-filter=D "$(git -C "$REPO" rev-parse HEAD)" -- extensions/models |
+	git -C "$SRC" diff --no-renames --name-only --diff-filter=D "$(git -C "$REPO" rev-parse HEAD)" -- extensions/models |
 		while read -r f; do rm -f "$REPO/$f"; done
 	stage_workflows
 	reload
