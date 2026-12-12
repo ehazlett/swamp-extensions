@@ -57,7 +57,7 @@ jobs:
         condition: { type: succeeded }
     steps:
       - name: join
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
@@ -77,7 +77,7 @@ jobs:
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').filter(x, x.attributes.worker == inputs.host || !(x.attributes.worker in inputs.skipMembers)) }}
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         queueTimeout: 120
         allowFailure: true
         task:

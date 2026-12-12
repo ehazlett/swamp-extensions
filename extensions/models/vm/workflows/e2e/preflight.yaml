@@ -5,7 +5,7 @@ description: >-
   refresh its facts (vm/host sync) on the worker labelled e2e: vm, then assert
   /dev/kvm, nested KVM, free memory and disk, the tools vm needs and nox-host
   (and nox-migrate, when asked). A worker without the label, or an offline
-  one, fails within queueTimeout. An empty host is local mode: the steps run
+  one, fails within queueTimeout. host: local is local mode: the steps run
   on this machine, and only with local: true.
 tags:
   domain: e2e
@@ -15,11 +15,11 @@ inputs:
     host:
       type: string
       default: ""
-      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode, a local swamp only)
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode, a local swamp only)
     local:
       type: boolean
       default: false
-      description: Allow local mode (host empty). Only with a local swamp; through a serve, an empty host runs on the orchestrator
+      description: Allow local mode (host set to local). Only with a local swamp; through a serve, host local runs on the orchestrator
     minMemoryMb:
       type: integer
       default: 4096
@@ -40,14 +40,14 @@ jobs:
   - name: mode
     steps:
       - name: local-mode
-        description: An empty host runs every step on this machine; refuse it unless the caller said local
+        description: host local runs every step on this machine; refuse it unless the caller said local, and refuse an empty host
         task:
           type: assert
-          expr: inputs.host != "" || inputs.local == true
+          expr: inputs.host != "" && (inputs.host != "local" || inputs.local == true)
           message: >-
-            host is empty, which runs every step on this machine (local mode). Pass a worker labelled e2e=vm,
-            or local: true from a local swamp on a Linux machine with nested KVM. Never through a serve: there
-            an empty host runs on the orchestrator.
+            ${{ inputs.host == "" ? "host is empty" : "host is local, which runs every step on this machine (local mode)" }}.
+            Pass a worker labelled e2e=vm, or host: local with local: true from a local swamp on a Linux machine
+            with nested KVM. Never through a serve: there host: local runs on the orchestrator.
   - name: facts
     dependsOn:
       - job: mode
@@ -55,9 +55,9 @@ jobs:
     steps:
       - name: sync
         description: Refresh the host's facts on its worker; only a worker labelled e2e=vm takes it (local mode drops the label)
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         queueTimeout: 30
         task:
           type: behavior
@@ -77,21 +77,21 @@ jobs:
           type: assert
           expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.kvm == true
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }} has no usable /dev/kvm
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }} has no usable /dev/kvm
       - name: nested
         guard: ${{ inputs.nested == false }}
         task:
           type: assert
           expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?nested.orValue(false) == true
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }}'s KVM has nested virtualization off
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }}'s KVM has nested virtualization off
             (kvm_intel/kvm_amd nested=1); its test VMs need it
       - name: memory
         task:
           type: assert
           expr: data.latest("host-" + inputs.host, "host").attributes.memoryAvailableBytes >= inputs.minMemoryMb * 1048576
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }} has
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }} has
             ${{ string(data.latest("host-" + inputs.host, "host").attributes.memoryAvailableBytes / 1048576) }} MiB
             available, below minMemoryMb ${{ string(inputs.minMemoryMb) }}
       - name: disk
@@ -99,7 +99,7 @@ jobs:
           type: assert
           expr: data.latest("host-" + inputs.host, "host").attributes.storage.freeBytes >= inputs.minDiskGb * 1073741824
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }} has
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }} has
             ${{ string(data.latest("host-" + inputs.host, "host").attributes.storage.freeBytes / 1073741824) }} GiB
             free under ${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}, below minDiskGb
             ${{ string(inputs.minDiskGb) }}
@@ -108,14 +108,14 @@ jobs:
           type: assert
           expr: size(data.latest("host-" + inputs.host, "host").attributes.missingTools) == 0
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }} is missing
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }} is missing
             ${{ data.latest("host-" + inputs.host, "host").attributes.missingTools.join(", ") }}
       - name: nox-host
         task:
           type: assert
           expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?version.orValue(null) != null
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }} has no nox-host
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }} has no nox-host
             (/opt/vm/nox-host/nox-host); run vm/host install on it (it installs the pinned helpers), or the
             e2e-helpers suite
       - name: nox-migrate
@@ -124,5 +124,5 @@ jobs:
           type: assert
           expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?migration.?version.orValue(null) != null
           message: >-
-            ${{ inputs.host == "" ? "this machine" : inputs.host }} has no nox-migrate (live migration)
+            ${{ inputs.host == "local" ? "this machine" : inputs.host }} has no nox-migrate (live migration)
 version: 1

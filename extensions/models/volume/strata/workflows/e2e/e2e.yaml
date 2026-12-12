@@ -17,11 +17,11 @@ inputs:
     host:
       type: string
       default: ""
-      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
     local:
       type: boolean
       default: false
-      description: Allow local mode (host empty); only with a local swamp
+      description: Allow local mode (host set to local); only with a local swamp
     prefix:
       type: string
       default: ""
@@ -232,9 +232,9 @@ jobs:
         dependsOn:
           - step: teardown
             condition: { type: always }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/e2e/testhost"

@@ -37,7 +37,7 @@ inputs:
       type: string
       default: ""
       description: For add, who asked (recorded with the key)
-target: ${{ inputs.host }}
+target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 affinity: true
 writes: true
 jobs:

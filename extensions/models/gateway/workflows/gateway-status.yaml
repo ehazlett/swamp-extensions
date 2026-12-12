@@ -24,7 +24,7 @@ jobs:
         forEach:
           item: w
           in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/gateway/edge" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
-        target: ${{ self.w }}
+        target: '${{ self.w == "local" ? "" : self.w }}'
         queueTimeout: 60
         allowFailure: true
         task:

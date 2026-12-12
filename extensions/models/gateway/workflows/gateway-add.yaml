@@ -54,7 +54,7 @@ jobs:
   - name: install
     steps:
       - name: install
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/gateway/edge"

@@ -54,6 +54,12 @@ data); starting and stopping the devices is their provider's part.
 `migrate-vm-nat` takes `endpoint`, an address of the target the source can
 reach, when the route to the source isn't the one.
 
+A workflow's `host` (and `from`, `to`) is the swamp worker it runs on. The name
+`local` is reserved for the machine running swamp: its records are named with it
+(`host-local`, `<network>-local`), and the steps run without placement, there.
+Use it only from a local swamp: through a serve, those steps run on the
+orchestrator. A worker named `local` can't be placed on.
+
 ## Host helpers
 
 vm runs three small Go programs on each host. They come from nox's source: this
@@ -290,16 +296,14 @@ swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
    architecture; with one match they're skipped). Every suite runs
    `e2e-preflight` first, so an unfit host fails in seconds. On a small disk,
    lower each suite's `minDiskGb` (default 20).
-3. With none, the fallback is local mode: empty host inputs and `local: true`.
-   An empty host means no placement, so the steps run on this machine (swamp's
-   rule for an unplaced step). Only from a local swamp (never through a serve:
-   there an empty host runs on the orchestrator), only on Linux with `/dev/kvm`
-   and nested KVM, and only with the operator's OK: it changes the machine (a
-   bridge `e2<8 characters>`, an nftables table, `vm@e2e-*` / `vm-net@e2e-*`
-   units and files under vm's data directory, all named after the run's prefix
-   and removed by its teardown). Local mode doesn't work yet: per-host record
-   names end in `-` with an empty host, and swamp refuses them (tracked as
-   swamp-extens-15).
+3. With none, the fallback is local mode: `host: local` and `local: true` (an
+   empty host is refused). `local` runs the steps without placement, on this
+   machine (swamp's rule for an unplaced step). Only from a local swamp (never
+   through a serve: there it runs on the orchestrator), run as root (as a worker
+   is), only on Linux with `/dev/kvm` and nested KVM, and only with the
+   operator's OK: it changes the machine (a bridge `e2<8 characters>`, an
+   nftables table, `vm@e2e-*` / `vm-net@e2e-*` units and files under vm's data
+   directory, all named after the run's prefix and removed by its teardown).
 
 ```sh
 swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input host=e2e-1

@@ -20,7 +20,7 @@ jobs:
   - name: update
     steps:
       - name: components
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -50,7 +50,7 @@ jobs:
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "' + inputs.host + '"') }}
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         queueTimeout: 600
         concurrency: 1
         task:
@@ -67,7 +67,7 @@ jobs:
         forEach:
           item: n
           in: ${{ data.query('modelType == "@ehazlett/vm/network" && name == "network" && modelName == "lan-' + inputs.host + '"') }}
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         queueTimeout: 600
         concurrency: 1
         task:
@@ -96,7 +96,7 @@ jobs:
         forEach:
           item: vm
           in: ${{ data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && (attributes.worker == "' + inputs.host + '" || attributes.host == "' + inputs.host + '")') }}
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         queueTimeout: 600
         concurrency: 1
         allowFailure: true

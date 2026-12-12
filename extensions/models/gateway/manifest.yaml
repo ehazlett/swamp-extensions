@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.12.5
+version: 2026.12.12.6
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -35,21 +35,24 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  edge install puts nox-gateway in place on any host: from the pinned,
-  checksummed vm-helpers release (2026.12.12.2 on) by default, or a mirror
-  named with the new binarySource (kept for later installs; binaryCaCert,
-  binaryVersion and binarySha256 too). Hosts nox manages keep getting it from
-  nox unless a source is chosen. A new host's copy goes to
-  /opt/vm/nox-gateway/ (where nox-bootstrap put one, it stays). Earlier
-  (2026.12.12.4): vaults renamed: secrets go to the gateway vault (was nox-gateway), and
-  gateway-domain-cert reads DNS credentials from it: create it and copy the
-  old keys before upgrading (scripts/vault-rename.sh). The workflows allow
-  both names, so earlier records still resolve. gateway-ca's default common
-  name is "gateway CA". gateway-route's system input description no longer
-  breaks the input's schema. Docs no longer assume nox; nox-gateway still
-  comes from nox (nox-bootstrap or its console agent) on hosts nox manages and
-  must be in place elsewhere. Earlier (2026.12.12.3): leave refuses while VMs
-  run on vm@ units.
+  The host name local is this machine (local mode): records are named with it
+  (host-local, <network>-local) instead of ending in '-', and every workflow
+  step placed on a host runs unplaced, here, when that host is local; a worker
+  named local can't be placed on. Earlier (2026.12.12.5): edge install puts
+  nox-gateway in place on any host: from the pinned, checksummed vm-helpers
+  release (2026.12.12.2 on) by default, or a mirror named with the new
+  binarySource (kept for later installs; binaryCaCert, binaryVersion and
+  binarySha256 too). Hosts nox manages keep getting it from nox unless a source
+  is chosen. A new host's copy goes to /opt/vm/nox-gateway/ (where nox-bootstrap
+  put one, it stays). Earlier (2026.12.12.4): vaults renamed: secrets go to the
+  gateway vault (was nox-gateway), and gateway-domain-cert reads DNS credentials
+  from it: create it and copy the old keys before upgrading
+  (scripts/vault-rename.sh). The workflows allow both names, so earlier records
+  still resolve. gateway-ca's default common name is "gateway CA".
+  gateway-route's system input description no longer breaks the input's schema.
+  Docs no longer assume nox; nox-gateway still comes from nox (nox-bootstrap or
+  its console agent) on hosts nox manages and must be in place elsewhere.
+  Earlier (2026.12.12.3): leave refuses while VMs run on vm@ units.
 platforms:
   - linux-x86_64
   - linux-aarch64

@@ -45,7 +45,7 @@ jobs:
           item: m
           in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
         concurrency: 1
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         queueTimeout: 120
         task:
           type: behavior
@@ -95,7 +95,7 @@ jobs:
           item: l
           in: '${{ data.query(''modelType == "@ehazlett/network/overlay" && name.startsWith("lease-") && attributes.network == "'' + inputs.network + ''"'').filter(x, x.attributes.?kind.orValue("attachment") == "attachment" && !(x.attributes.host in inputs.skipMembers) && data.latest(x.attributes.name, "vm") != null) }}'
         concurrency: 1
-        target: ${{ self.l.attributes.host }}
+        target: '${{ self.l.attributes.host == "local" ? "" : self.l.attributes.host }}'
         queueTimeout: 120
         task:
           type: behavior

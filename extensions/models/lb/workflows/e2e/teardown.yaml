@@ -127,9 +127,40 @@ jobs:
           behaviorType: "@ehazlett/pki/ca"
           behaviorName: ${{ self.a.modelName }}
           methodName: delete
-  - name: overlays
+  - name: overlay-leases
+    description: >-
+      Release each of the prefix's overlay leases whose VM isn't there (a create that failed after
+      its lease, before its VM), once the VMs are gone, so the overlay can go
     dependsOn:
       - job: vms
+        condition: { type: always }
+    steps:
+      - name: release-${{ self.e.attributes.name }}
+        forEach:
+          item: e
+          in: >-
+            ${{ cel.bind(vms, data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && lifecycle != "deleted"').map(v, v.modelName), data.query('modelType == "@ehazlett/network/overlay" && name.startsWith("lease-") && lifecycle != "deleted"').filter(r, r.attributes.?kind.orValue("") == "attachment" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.network.matches("^e2e-[a-z0-9]{8}$") && !(r.attributes.name in vms) && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) }}
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay"
+          behaviorName: ${{ "overlay-" + self.e.attributes.network }}
+          methodName: release
+          globalArgs:
+            name: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + self.e.attributes.network, "network").?attributes.dns }}
+          inputs:
+            name: ${{ self.e.attributes.name }}
+  - name: overlays
+    dependsOn:
+      - job: overlay-leases
         condition: { type: always }
     steps:
       - name: delete-${{ self.o.attributes.name }}

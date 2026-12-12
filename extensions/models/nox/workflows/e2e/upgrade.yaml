@@ -48,7 +48,7 @@ jobs:
     steps:
       - name: sync
         queueTimeout: 30
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -74,7 +74,7 @@ jobs:
         dependsOn:
           - step: old
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -109,7 +109,7 @@ jobs:
     steps:
       - name: break
         guard: ${{ !inputs.failPartWay }}
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -127,7 +127,7 @@ jobs:
         dependsOn:
           - step: break
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -142,7 +142,7 @@ jobs:
         dependsOn:
           - step: breakinstall
             condition: { type: completed }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -168,7 +168,7 @@ jobs:
         dependsOn:
           - step: unbreak
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -197,7 +197,7 @@ jobs:
         condition: { type: succeeded }
     steps:
       - name: install
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -211,7 +211,7 @@ jobs:
         dependsOn:
           - step: install
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -225,7 +225,7 @@ jobs:
         dependsOn:
           - step: check
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -255,7 +255,7 @@ jobs:
         condition: { type: succeeded }
     steps:
       - name: watchstop
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -312,7 +312,7 @@ jobs:
         dependsOn:
           - step: start
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -346,7 +346,7 @@ jobs:
       - name: stopwatch
         guard: ${{ !has(steps.watch) || steps.watch.status != "succeeded" || (has(steps.watchstop) && steps.watchstop.status == "succeeded") }}
         allowFailure: true
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:
@@ -358,7 +358,7 @@ jobs:
             worker: ${{ inputs.host }}
       - name: unblock
         allowFailure: true
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
           e2e: vm
         task:

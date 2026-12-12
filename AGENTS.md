@@ -130,16 +130,17 @@ change to nox or a package split from it re-runs them. To run them:
    (`@ehazlett/vm/e2e-lifecycle`, `@ehazlett/e2e/volume-strata`,
    `@ehazlett/e2e/gateway`, `@ehazlett/e2e/lb`), `hostA` and `hostB` for
    `@ehazlett/e2e/two-host`. With one match, two-host is skipped and says why.
-3. If there are none, run locally (empty host inputs and `local: true`), but
-   only with a local swamp (never through a serve: an empty host runs on the
-   orchestrator), only on Linux with `/dev/kvm` and nested KVM, and only after
-   the person agrees. Local mode changes this machine: a bridge, an nftables
-   table and systemd units under the run's `e2e-` prefix, removed by the run's
-   teardown. Local mode doesn't work yet (swamp-extens-15): with an empty host,
-   every per-host record name (`<image>-<host>`, `<network>-<host>`) ends in
-   `-`, and swamp refuses it. It also needs swamp to run as root, as a worker
-   does. Don't run it on the machine glyph runs on: a guest there starved glyph
-   of memory. Use a nested-KVM worker VM instead (e2e-host-03 is one).
+3. If there are none, run locally (`host: local` and `local: true`; an empty
+   host is refused), but only with a local swamp (never through a serve: `local`
+   runs on the orchestrator), only on Linux with `/dev/kvm` and nested KVM, and
+   only after the person agrees. Local mode changes this machine: a bridge, an
+   nftables table and systemd units under the run's `e2e-` prefix, removed by
+   the run's teardown. Records are named with `local` (`host-local`,
+   `<network>-local`), and every workflow maps the host `local` to no placement
+   (`nox/local_target_test.ts` holds every `target:` to that). It needs swamp to
+   run as root, as a worker does. Don't run it on the machine glyph runs on: a
+   guest there starved glyph of memory. Use a nested-KVM worker VM instead
+   (e2e-host-03 is one).
 
 The standalone suites (`@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e`,
 `@ehazlett/lb/e2e`) need a host that can't reach nox: pass the nox UIs the test

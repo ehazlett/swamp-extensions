@@ -17,11 +17,11 @@ inputs:
     host:
       type: string
       default: ""
-      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
     local:
       type: boolean
       default: false
-      description: Allow local mode (host empty); only with a local swamp
+      description: Allow local mode (host set to local); only with a local swamp
     prefix:
       type: string
       default: ""
@@ -60,7 +60,7 @@ jobs:
             cel.bind(e2e, workers.connected().filter(w, w.attributes.?labels.?e2e.orValue("") == "vm").map(w, w.attributes.name),
               size(data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true && !(e.attributes.worker in e2e)))) == 0
           message: >-
-            refused: '${{ inputs.host == "" ? "this machine" : inputs.host }} is already an edge, or this serve has an edge'
+            refused: '${{ inputs.host == "local" ? "this machine" : inputs.host }} is already an edge, or this serve has an edge'
             that isn't a connected e2e=vm worker
             (${{ data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true).map(e, e.attributes.worker).join(", ") }});
             gateway-apply would push the suite's routes to it

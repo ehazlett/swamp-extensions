@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.12.7
+version: 2026.12.12.8
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -31,20 +31,27 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@ehazlett/e2e"
 releaseNotes: >-
-  New @ehazlett/lb/watch (one per host, lb-watch-<worker>): its check asks
-  each LB VM's gateway on the host for its status and records the LBs whose
-  state record is out of date (due), so a fleet check runs status only for
-  those (was @ehazlett/vm/host's lbsDue). Earlier (2026.12.12.6): apply fetches a missing nox-gateway from the pinned vm-helpers release
-  (through the vm host's helper source and CA) when the host has no nox
-  console agent, so an LB needs no hand-installed binary. Earlier
-  (2026.12.12.5): @ehazlett/lb/e2e-teardown deletes the run's certificates (once their route
-  is gone), then its CA, with their keys in the gateway vault (pki
-  2026.12.12.2's delete); verify fails when any is left. Earlier
-  (2026.12.12.4): vaults renamed: lb's workflows use the gateway and vm-keys vaults (were
-  nox-gateway and nox-vm-keys) and allow the old names, so earlier records
-  still resolve; see gateway's and vm's notes and scripts/vault-rename.sh.
-  Docs no longer assume nox. Earlier (2026.12.12.3): the e2e suite
-  @ehazlett/lb/e2e.
+  lb-create, lb-update and lb-rename accept a listener without publish (the
+  ports step's guard read it as required). The host name local is this machine
+  (local mode): records are named with it (host-local, <network>-local) instead
+  of ending in '-', and every workflow step placed on a host runs unplaced,
+  here, when that host is local; a worker named local can't be placed on.
+  @ehazlett/lb/e2e takes host: local with local: true, and its teardown releases
+  an overlay lease whose VM was never made. Earlier (2026.12.12.7): New
+  @ehazlett/lb/watch (one per host, lb-watch-<worker>): its check asks each LB
+  VM's gateway on the host for its status and records the LBs whose state record
+  is out of date (due), so a fleet check runs status only for those (was
+  @ehazlett/vm/host's lbsDue). Earlier (2026.12.12.6): apply fetches a missing
+  nox-gateway from the pinned vm-helpers release (through the vm host's helper
+  source and CA) when the host has no nox console agent, so an LB needs no
+  hand-installed binary. Earlier (2026.12.12.5): @ehazlett/lb/e2e-teardown
+  deletes the run's certificates (once their route is gone), then its CA, with
+  their keys in the gateway vault (pki 2026.12.12.2's delete); verify fails when
+  any is left. Earlier (2026.12.12.4): vaults renamed: lb's workflows use the
+  gateway and vm-keys vaults (were nox-gateway and nox-vm-keys) and allow the
+  old names, so earlier records still resolve; see gateway's and vm's notes and
+  scripts/vault-rename.sh. Docs no longer assume nox. Earlier (2026.12.12.3):
+  the e2e suite @ehazlett/lb/e2e.
 platforms:
   - linux-x86_64
   - linux-aarch64

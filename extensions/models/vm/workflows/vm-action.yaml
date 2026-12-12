@@ -31,7 +31,7 @@ inputs:
       items: { type: string }
       default: []
       description: The VM's durable volumes; each device's path is in its vol-<name> behavior's volume data (the caller starts the devices before a start and stops them after a stop)
-target: ${{ inputs.host }}
+target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 jobs:
   - name: action

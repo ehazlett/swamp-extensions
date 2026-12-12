@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: leave
         description: Remove nox-gateway and leave (skipped if the machine is offline)
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         queueTimeout: 60
         allowFailure: true
         task:

@@ -48,9 +48,9 @@ jobs:
         dependsOn:
           - step: ovlease
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay/member"
@@ -86,9 +86,9 @@ jobs:
         forEach:
           item: m
           in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'') }}'
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         labels:
-          e2e: vm
+          e2e: '${{ self.m.attributes.worker == "local" ? "" : "vm" }}'
         queueTimeout: 120
         allowFailure: true
         task:

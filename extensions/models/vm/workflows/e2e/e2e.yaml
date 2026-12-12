@@ -8,7 +8,7 @@ description: >-
   and an offline migration back (migrate-vm-nat, -offline), then delete. Only
   vm's workflows run (and @ehazlett/e2e/testhost's checks). Every resource is
   named <prefix>-..., and the teardown job removes them whether the suite
-  passed or not. An empty host runs on this machine (local mode, local: true,
+  passed or not. host: local runs on this machine (local mode, local: true,
   a local swamp only).
 tags:
   domain: e2e
@@ -18,7 +18,7 @@ inputs:
     host:
       type: string
       default: ""
-      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
     hostB:
       type: string
       default: ""
@@ -26,7 +26,7 @@ inputs:
     local:
       type: boolean
       default: false
-      description: Allow local mode (host empty); only with a local swamp
+      description: Allow local mode (host set to local); only with a local swamp
     prefix:
       type: string
       default: ""
@@ -81,9 +81,9 @@ jobs:
         condition: { type: succeeded }
     steps:
       - name: host
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -95,9 +95,9 @@ jobs:
             helperSource: default
       - name: hostB
         guard: ${{ inputs.hostB == "" }}
-        target: ${{ inputs.hostB }}
+        target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -113,9 +113,9 @@ jobs:
         dependsOn:
           - step: host
             condition: { type: succeeded }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -131,9 +131,9 @@ jobs:
         dependsOn:
           - step: hostB
             condition: { type: succeeded }
-        target: ${{ inputs.hostB }}
+        target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/host"
@@ -348,9 +348,9 @@ jobs:
         dependsOn:
           - step: teardown
             condition: { type: always }
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         labels:
-          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/e2e/testhost"
@@ -361,9 +361,9 @@ jobs:
         dependsOn:
           - step: teardown
             condition: { type: always }
-        target: ${{ inputs.hostB }}
+        target: '${{ inputs.hostB == "local" ? "" : inputs.hostB }}'
         labels:
-          e2e: vm
+          e2e: '${{ inputs.hostB == "local" ? "" : "vm" }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/e2e/testhost"

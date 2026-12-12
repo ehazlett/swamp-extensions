@@ -38,7 +38,7 @@ inputs:
       type: boolean
       default: true
       description: Restart the VM to apply (otherwise it applies on the next restart)
-target: ${{ inputs.host }}
+target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 affinity: true
 writes: true
 jobs:

@@ -130,6 +130,7 @@ export const PACKAGES: Record<string, Package> = {
       "lb/_lib/watch.ts",
       "lb/watch_test.ts",
       "lb/watch.ts",
+      "lb/publish_guard_test.ts",
     ],
   },
   nox: {
@@ -144,6 +145,7 @@ export const PACKAGES: Record<string, Package> = {
       "nox/package_boundaries_test.ts",
       "nox/wrapper_workflow_test.ts",
       "nox/vault_names_test.ts",
+      "nox/local_target_test.ts",
     ],
   },
 };

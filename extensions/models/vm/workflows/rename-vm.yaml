@@ -44,7 +44,7 @@ writes: true
 vaults: [vm-keys, nox-vm-keys]
 jobs:
   - name: rename
-    target: ${{ inputs.host }}
+    target: '${{ inputs.host == "local" ? "" : inputs.host }}'
     affinity: true
     steps:
       - name: vm

@@ -55,7 +55,7 @@ jobs:
             instance: ${{ inputs.instance }}
       - name: plug
         description: Give the VM the device (hot-plugged while it runs)
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         dependsOn:
           - step: device
             condition: { type: succeeded }

@@ -48,13 +48,13 @@ jobs:
       - job: teardown
         condition: { type: always }
     steps:
-      - name: 'sync-${{ self.h == "" ? "local" : self.h }}'
+      - name: "sync-${{ self.h }}"
         forEach:
           item: h
-          in: '${{ (size(inputs.hosts) > 0 ? inputs.hosts : workers.connected().filter(w, w.attributes.?labels.?e2e.orValue("") == "vm").map(w, w.attributes.name)) + (inputs.local ? [""] : []) }}'
-        target: ${{ self.h }}
+          in: '${{ (size(inputs.hosts) > 0 ? inputs.hosts : workers.connected().filter(w, w.attributes.?labels.?e2e.orValue("") == "vm").map(w, w.attributes.name)) + (inputs.local ? ["local"] : []) }}'
+        target: '${{ self.h == "local" ? "" : self.h }}'
         labels:
-          e2e: '${{ self.h == "" ? "" : "vm" }}'
+          e2e: '${{ self.h == "local" ? "" : "vm" }}'
         queueTimeout: 60
         allowFailure: true
         task:

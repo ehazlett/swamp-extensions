@@ -95,7 +95,7 @@ inputs:
       items: { type: string }
       default: []
       description: Firewall tags on the overlay network
-target: ${{ inputs.host }}
+target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 jobs:
   - name: provision
@@ -231,7 +231,7 @@ jobs:
         forEach:
           item: m
           in: '${{ inputs.overlay == "" ? [] : data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.overlay + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
-        target: ${{ self.m.attributes.worker }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
         queueTimeout: 120
         allowFailure: true
         task:

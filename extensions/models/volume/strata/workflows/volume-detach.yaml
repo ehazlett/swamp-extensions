@@ -35,7 +35,7 @@ jobs:
       - name: unplug
         description: Take the device off the VM
         guard: ${{ !inputs.unplug }}
-        target: ${{ inputs.host }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"

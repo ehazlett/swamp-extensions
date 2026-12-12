@@ -84,7 +84,7 @@ jobs:
         forEach:
           item: w
           in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/gateway/edge" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
-        target: ${{ self.w }}
+        target: '${{ self.w == "local" ? "" : self.w }}'
         # An offline edge gives up fast instead of holding the run; push to it alone (e.g. gateway-apply with host) once it's
         # back and its check shows it out of sync.
         queueTimeout: 30
