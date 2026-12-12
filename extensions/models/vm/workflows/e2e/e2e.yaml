@@ -53,6 +53,10 @@ inputs:
       default:
         x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
         aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    minDiskGb:
+      type: integer
+      default: 20
+      description: Free space each host's VM storage must have (preflight)
     keep:
       type: boolean
       default: false
@@ -131,6 +135,7 @@ jobs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
             migration: ${{ inputs.hostB != "" }}
+            minDiskGb: ${{ inputs.minDiskGb }}
       - name: hostB
         guard: ${{ inputs.hostB == "" }}
         task:
@@ -139,6 +144,7 @@ jobs:
           inputs:
             host: ${{ inputs.hostB }}
             migration: true
+            minDiskGb: ${{ inputs.minDiskGb }}
   - name: import
     description: The base image on the host (copied to hostB too, when given)
     dependsOn:
