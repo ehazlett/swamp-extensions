@@ -201,10 +201,11 @@ they leave. They never create their test hosts. The suites across packages
 A test host is a Linux KVM host with nested KVM and vm's helpers
 (`vm/host
 install` puts them in place; `e2e-helpers` does it too), running a
-swamp worker labelled `e2e=vm`. Run `e2e-helpers` on one that can't reach a nox
-server. Someone brings it up out of band, for example as a big VM on Nox. The
-operator binds the label to the worker's token and reserves the key on the
-serve, so only such a token can carry it:
+swamp worker labelled `e2e=vm`. Nothing in the suites names a nox server (only
+`e2e-helpers`' optional `noxMirror` does), so any such host works. Someone
+brings it up out of band, for example as a big VM on Nox. The operator binds the
+label to the worker's token and reserves the key on the serve, so only such a
+token can carry it:
 
 ```sh
 swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
@@ -225,7 +226,9 @@ swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
 
 ### Running
 
-1. `swamp worker list --json`, and keep the workers whose labels have `e2e: vm`.
+1. Take the test host from the project's `E2E_VM_HOST` variable when it is set
+   (this repo: `e2e-host-01`); otherwise `swamp worker list --json`, and keep
+   the workers whose labels have `e2e: vm`.
 2. Pass them as the suites' host inputs: `host` for one-host suites, `hostA` and
    `hostB` for `two-host`. Every suite runs `e2e-preflight` first, so an unfit
    host fails in seconds.
