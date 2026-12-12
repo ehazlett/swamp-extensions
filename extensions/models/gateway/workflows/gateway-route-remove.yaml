@@ -11,7 +11,7 @@ inputs:
   properties:
     name: { type: string, description: Route name }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: release
     steps:

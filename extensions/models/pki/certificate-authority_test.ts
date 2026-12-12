@@ -14,7 +14,7 @@ Deno.test("pki: type names, versions and vault are the ones existing data was wr
       ["@ehazlett/pki/acme", "2026.11.12.1"],
     ],
   );
-  assertEquals(GATEWAY_VAULT, "nox-gateway");
+  assertEquals(GATEWAY_VAULT, "gateway");
   assertEquals(caType.resources.ca.vaultName, GATEWAY_VAULT);
   assertEquals(certType.resources.certificate.vaultName, GATEWAY_VAULT);
   assertEquals(acmeType.resources.certificate.vaultName, GATEWAY_VAULT);

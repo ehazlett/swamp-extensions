@@ -140,6 +140,7 @@ export const PACKAGES: Record<string, Package> = {
       "nox/stayed_host_workflow_test.ts",
       "nox/package_boundaries_test.ts",
       "nox/wrapper_workflow_test.ts",
+      "nox/vault_names_test.ts",
     ],
   },
 };

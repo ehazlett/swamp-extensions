@@ -27,7 +27,7 @@ inputs:
       default: ""
       description: An address of the target the source can reach (e.g. its overlay member endpoint; any port is dropped); empty = the target's address on its route to the source
 writes: true
-vaults: [nox-vm-keys]
+vaults: [vm-keys, nox-vm-keys]
 jobs:
   - name: move
     steps:

@@ -22,7 +22,7 @@ inputs:
       default: {}
       description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
 writes: true
-vaults: [nox-providers]
+vaults: [providers, nox-providers]
 jobs:
   - name: sync
     steps:
@@ -37,7 +37,7 @@ jobs:
           globalArgs:
             volume: ${{ inputs.name }}
             url: ${{ inputs.strata.url }}
-            token: ${{ vault.get("nox-providers", "strata-token") }}
+            token: ${{ vault.get("providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
             source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"

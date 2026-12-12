@@ -23,7 +23,7 @@ inputs:
     snapshot: { type: string, description: The snapshot's id }
     to: { type: string, description: "The new volume's name" }
 writes: true
-vaults: [nox-providers]
+vaults: [providers, nox-providers]
 jobs:
   - name: clone
     steps:
@@ -38,7 +38,7 @@ jobs:
           globalArgs:
             volume: ${{ inputs.name }}
             url: ${{ inputs.strata.url }}
-            token: ${{ vault.get("nox-providers", "strata-token") }}
+            token: ${{ vault.get("providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
             source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
@@ -60,7 +60,7 @@ jobs:
           globalArgs:
             volume: ${{ inputs.to }}
             url: ${{ inputs.strata.url }}
-            token: ${{ vault.get("nox-providers", "strata-token") }}
+            token: ${{ vault.get("providers", "strata-token") }}
             caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
             prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
             source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"

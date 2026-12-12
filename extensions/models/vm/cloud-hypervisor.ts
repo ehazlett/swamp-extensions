@@ -201,14 +201,14 @@ const GlobalArgsSchema = z.object({
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
 /** Vault that holds every VM's console private key. */
-export const CONSOLE_KEY_VAULT = "nox-vm-keys";
+export const CONSOLE_KEY_VAULT = "vm-keys";
 
 const ConsoleKeySchema = z.object({
   publicKey: z.string(),
   fingerprint: z.string(),
   createdAt: z.string(),
   privateKey: z.string().meta({ sensitive: true }).describe(
-    "OpenSSH private key; stored in the nox-vm-keys vault",
+    "OpenSSH private key; stored in the vm-keys vault",
   ),
 });
 
@@ -3339,7 +3339,7 @@ export const behavior = {
     },
     consoleKey: {
       description:
-        "The VM's console SSH key; the private half is kept in the nox-vm-keys vault",
+        "The VM's console SSH key; the private half is kept in the vm-keys vault",
       schema: ConsoleKeySchema,
       vaultName: CONSOLE_KEY_VAULT,
       lifetime: "infinite",

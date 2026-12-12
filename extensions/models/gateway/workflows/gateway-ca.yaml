@@ -18,7 +18,7 @@ inputs:
     validityDays: { type: integer, default: 3650 }
     replace: { type: boolean, default: false }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: create
     steps:

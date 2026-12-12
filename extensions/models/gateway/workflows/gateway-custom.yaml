@@ -15,7 +15,7 @@ inputs:
       description: "{email, acmeServer, http01 (serve host:port)}",
     }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: set
     steps:

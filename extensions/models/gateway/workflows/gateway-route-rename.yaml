@@ -14,7 +14,7 @@ inputs:
     to: { type: string }
     upstream: { type: string, description: Where the route now goes }
 writes: true
-vaults: [nox-gateway]
+vaults: [gateway, nox-gateway]
 jobs:
   - name: route
     steps:

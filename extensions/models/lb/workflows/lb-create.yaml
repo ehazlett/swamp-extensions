@@ -79,7 +79,7 @@ inputs:
       default: []
       description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
 writes: true
-vaults: [nox-gateway, nox-vm-keys]
+vaults: [gateway, nox-gateway, vm-keys, nox-vm-keys]
 jobs:
   - name: spec
     steps:
