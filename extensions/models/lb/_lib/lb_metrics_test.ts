@@ -121,7 +121,7 @@ Deno.test("metricsError: says why the gateway's metrics failed", () => {
       { code: 2 },
       "usage: nox-gateway run|check|status|version [flags]\n",
     ),
-    "nox-gateway in the LB is too old for metrics; run @ehazlett/nox/lb-apply with refresh",
+    "nox-gateway in the LB is too old for metrics; run @ehazlett/lb/lb-apply with refresh",
   );
   // A current one prints usage for its own flag errors too, but lists metrics.
   assert(

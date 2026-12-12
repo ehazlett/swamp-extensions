@@ -1,5 +1,5 @@
 id: 8233f2a2-1a4d-4aff-bbd1-5524176e04ca
-name: "@ehazlett/nox/volume-sync"
+name: "@ehazlett/volume/strata/volume-sync"
 description: >-
   Refresh a durable volume's record from its provider.
 tags:

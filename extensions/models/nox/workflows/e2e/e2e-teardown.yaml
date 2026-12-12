@@ -38,7 +38,7 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/lb-delete"
+          workflowIdOrName: "@ehazlett/lb/lb-delete"
           inputs:
             name: ${{ self.l.attributes.name }}
             network: ${{ self.l.attributes.network }}
@@ -109,7 +109,7 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/volume-delete"
+          workflowIdOrName: "@ehazlett/volume/strata/volume-delete"
           inputs:
             name: ${{ self.v.attributes.name }}
             provider: strata
@@ -128,7 +128,7 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-route-remove"
+          workflowIdOrName: "@ehazlett/gateway/gateway-route-remove"
           inputs:
             name: ${{ self.c.modelName.substring(5) }}
   - name: overlays

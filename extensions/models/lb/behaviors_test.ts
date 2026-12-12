@@ -224,7 +224,7 @@ Deno.test("lb metrics: a failed command writes nothing and says why", async () =
     await assertRejects(
       () => lb.methods.metrics.execute(args, ctx),
       Error,
-      "too old for metrics; run @ehazlett/nox/lb-apply with refresh",
+      "too old for metrics; run @ehazlett/lb/lb-apply with refresh",
     );
     assert(!store.has("metrics"));
   } finally {

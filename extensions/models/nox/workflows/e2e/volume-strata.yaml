@@ -98,7 +98,7 @@ jobs:
         guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/volume-create"
+          workflowIdOrName: "@ehazlett/volume/strata/volume-create"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
             provider: strata
@@ -168,7 +168,7 @@ jobs:
         guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/volume-delete"
+          workflowIdOrName: "@ehazlett/volume/strata/volume-delete"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
             provider: strata

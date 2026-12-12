@@ -137,7 +137,7 @@ jobs:
         description: The LB, with a TCP listener (port 2222) to the backends' SSH; the network lets the LB reach them
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/lb-create"
+          workflowIdOrName: "@ehazlett/lb/lb-create"
           inputs:
             name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
             network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
@@ -186,7 +186,7 @@ jobs:
       - name: delete
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/lb-delete"
+          workflowIdOrName: "@ehazlett/lb/lb-delete"
           inputs:
             name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
             network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
@@ -221,7 +221,7 @@ jobs:
         guard: ${{ inputs.keep == true || data.latest("alpine-3-23-" + inputs.host, "image") == null }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/image-delete"
+          workflowIdOrName: "@ehazlett/vm/image-delete"
           inputs:
             image: alpine-3-23
             hosts: ${{ [inputs.host] }}

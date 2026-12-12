@@ -1,5 +1,5 @@
 id: 00a623f8-20f7-469a-b898-f8c37e2f3a40
-name: "@ehazlett/nox/lb-apply"
+name: "@ehazlett/lb/lb-apply"
 description: >-
   Send every load balancer (or one) its config compiled against its network's
   current leases, so VMs tagged into a pool join it and deleted ones leave, and

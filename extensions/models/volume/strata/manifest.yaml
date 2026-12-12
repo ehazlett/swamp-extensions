@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/volume/strata"
-version: 2026.12.11.1
+version: 2026.12.12.1
 license: AGPL-3.0-only
 description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -20,6 +20,13 @@ workflows:
   - workflows/volume-move.yaml
   - workflows/volume-sync.yaml
   - workflows/volume-delete.yaml
+releaseNotes: >-
+  Workflows that came from @ehazlett/nox now carry this package's name:
+  @ehazlett/nox/<name> is @ehazlett/volume/strata/<name>, same short name,
+  inputs and outputs. Renamed: volume-clone, volume-create, volume-delete,
+  volume-move, volume-resize, volume-snapshot, volume-sync. Update callers by
+  name (swamp workflow run, nested workflowIdOrName, scripts, UIs); past runs
+  keep the old names. Behaviors and data are unchanged.
 platforms:
   - linux-x86_64
   - linux-aarch64

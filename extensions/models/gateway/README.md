@@ -21,33 +21,31 @@ is reached by giving the edges an address on that network.
 
 ## Workflows
 
-The workflows that moved here from nox keep their `@ehazlett/nox/` names until
-the split's final rename (swamp-extens-10). `gateway-add` is new and already has
-its final name: nox's `@ehazlett/nox/gateway-add` wraps it and also records the
+nox's `@ehazlett/nox/gateway-add` wraps `gateway-add` and also records the
 machine's enrollment.
 
-| Workflow                                                | What it does                                                                            |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `@ehazlett/gateway/gateway-add`                         | Make a host an edge: install nox-gateway on these listen addresses, serve the table     |
-| `@ehazlett/nox/gateway-apply`                           | Push the route table and its certificates to every edge (or one)                        |
-| `@ehazlett/nox/gateway-status`                          | Record every edge's state, routes' connections and errors, certificate expiry           |
-| `@ehazlett/nox/gateway-remove`                          | Stop being an edge: remove nox-gateway, its unit, config, certificates and user         |
-| `@ehazlett/nox/gateway-ca`                              | Make the CA that signs certificates for internal names (`@ehazlett/pki/ca`)             |
-| `@ehazlett/nox/gateway-route`, `gateway-route-remove`   | Add, change or remove a route (an http route gets a CA certificate unless one is named) |
-| `@ehazlett/nox/gateway-route-rename`                    | Rename a route and repoint it, with its custom hostnames, in one reload                 |
-| `@ehazlett/nox/gateway-hostname`                        | Add a custom hostname to a route, with an ACME (HTTP-01) certificate                    |
-| `@ehazlett/nox/gateway-ssh`                             | Set the edges' SSH jump host: on or off, port, users and keys, the VMs it reaches       |
-| `@ehazlett/nox/gateway-custom`                          | Custom hostnames' ACME contact, server and HTTP-01 forwarding                           |
-| `@ehazlett/nox/gateway-domain`, `gateway-domain-remove` | Add, change or remove a managed domain                                                  |
-| `@ehazlett/nox/gateway-domain-cert`                     | Issue or renew a managed domain's wildcard (DNS-01)                                     |
-| `@ehazlett/nox/gateway-renew`                           | Renew every certificate that is due or whose CA changed, then push them                 |
+| Workflow                                                    | What it does                                                                            |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `@ehazlett/gateway/gateway-add`                             | Make a host an edge: install nox-gateway on these listen addresses, serve the table     |
+| `@ehazlett/gateway/gateway-apply`                           | Push the route table and its certificates to every edge (or one)                        |
+| `@ehazlett/gateway/gateway-status`                          | Record every edge's state, routes' connections and errors, certificate expiry           |
+| `@ehazlett/gateway/gateway-remove`                          | Stop being an edge: remove nox-gateway, its unit, config, certificates and user         |
+| `@ehazlett/gateway/gateway-ca`                              | Make the CA that signs certificates for internal names (`@ehazlett/pki/ca`)             |
+| `@ehazlett/gateway/gateway-route`, `gateway-route-remove`   | Add, change or remove a route (an http route gets a CA certificate unless one is named) |
+| `@ehazlett/gateway/gateway-route-rename`                    | Rename a route and repoint it, with its custom hostnames, in one reload                 |
+| `@ehazlett/gateway/gateway-hostname`                        | Add a custom hostname to a route, with an ACME (HTTP-01) certificate                    |
+| `@ehazlett/gateway/gateway-ssh`                             | Set the edges' SSH jump host: on or off, port, users and keys, the VMs it reaches       |
+| `@ehazlett/gateway/gateway-custom`                          | Custom hostnames' ACME contact, server and HTTP-01 forwarding                           |
+| `@ehazlett/gateway/gateway-domain`, `gateway-domain-remove` | Add, change or remove a managed domain                                                  |
+| `@ehazlett/gateway/gateway-domain-cert`                     | Issue or renew a managed domain's wildcard (DNS-01)                                     |
+| `@ehazlett/gateway/gateway-renew`                           | Renew every certificate that is due or whose CA changed, then push them                 |
 
 An edge with a route to a service, its certificate from the CA:
 
 ```sh
-swamp workflow run '@ehazlett/nox/gateway-ca'
+swamp workflow run '@ehazlett/gateway/gateway-ca'
 swamp workflow run '@ehazlett/gateway/gateway-add' --input host=edge-1
-swamp workflow run '@ehazlett/nox/gateway-route' --input name=app \
+swamp workflow run '@ehazlett/gateway/gateway-route' --input name=app \
   --input 'hosts:json=["app.example.internal"]' --input upstream=http://10.0.0.5:8080
 ```
 
@@ -70,6 +68,16 @@ reach.
   ```sh
   swamp vault create local_encryption nox-gateway
   ```
+
+## Upgrading from `@ehazlett/nox`
+
+Before 2026.12.12.2 the workflows that came from nox (all but `gateway-add`)
+were named `@ehazlett/nox/<name>`; they are now `@ehazlett/gateway/<name>`, with
+the same short name, inputs and outputs (`@ehazlett/nox/gateway-route` is now
+`@ehazlett/gateway/gateway-route`). Update whatever calls them by name:
+`swamp workflow run`, a nested step's `workflowIdOrName`, scripts and UIs. Past
+runs stay recorded under the old names. Behaviors, their types and their data
+are unchanged.
 
 ## Development
 

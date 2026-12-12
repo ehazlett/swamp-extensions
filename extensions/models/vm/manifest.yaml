@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.11.1
+version: 2026.12.12.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -36,6 +36,14 @@ workflows:
   - workflows/e2e/preflight.yaml
   - workflows/e2e/vm-lifecycle.yaml
   - workflows/e2e/teardown.yaml
+releaseNotes: >-
+  Workflows that came from @ehazlett/nox now carry this package's name:
+  @ehazlett/nox/<name> is @ehazlett/vm/<name>, same short name, inputs and
+  outputs. Renamed: host-configure, host-upgrade, image-delete,
+  image-distribute, image-import, migrate-vm-nat, migrate-vm-nat-offline,
+  nat-network-apply, ssh-key, vm-keys, vm-resize. Update callers by name
+  (swamp workflow run, nested workflowIdOrName, scripts, UIs); past runs keep
+  the old names. Behaviors and data are unchanged.
 platforms:
   - linux-x86_64
   - linux-aarch64

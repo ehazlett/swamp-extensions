@@ -108,7 +108,7 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/image-delete"
+          workflowIdOrName: "@ehazlett/vm/image-delete"
           inputs:
             image: ${{ self.i.modelName.substring(0, 16) }}
             hosts: ${{ [self.i.modelName.substring(17)] }}

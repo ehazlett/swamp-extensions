@@ -1,5 +1,5 @@
 id: 1fb6b98e-6c43-4c9a-8b2f-5d2d3bf95940
-name: "@ehazlett/nox/migrate-vm-nat"
+name: "@ehazlett/vm/migrate-vm-nat"
 description: >-
   Live-migrate a running VM on its host's local NAT network to another host.
   It keeps running (memory, disks and processes move with it, no reboot), but

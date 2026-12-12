@@ -1,5 +1,5 @@
 id: 06f8992b-485c-41b8-9be9-b5032ff122ac
-name: "@ehazlett/nox/migrate-vm-nat-offline"
+name: "@ehazlett/vm/migrate-vm-nat-offline"
 description: >-
   Move a VM on its host's local NAT network to another host while it's
   stopped, for what can't move running: nested virtualization on, or hosts

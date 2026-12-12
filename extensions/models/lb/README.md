@@ -20,22 +20,19 @@ records its last 24 h of per-minute history.
 
 ## Workflows
 
-They keep their `@ehazlett/nox/` names until the split's final rename
-(swamp-extens-10).
-
-| Workflow                   | What it does                                                                                 |
-| -------------------------- | -------------------------------------------------------------------------------------------- |
-| `@ehazlett/nox/lb-create`  | Record the spec, create the LB VM on the network, add its rules, send its config, route it   |
-| `@ehazlett/nox/lb-update`  | Change the spec, the network's rules, the config and the edge route                          |
-| `@ehazlett/nox/lb-apply`   | Send every LB (or one) its config against the current leases, record backends' health        |
-| `@ehazlett/nox/lb-metrics` | Record one LB's last 24 h of traffic (requests, status codes, latency, top clients)          |
-| `@ehazlett/nox/lb-rename`  | Create the new LB beside the old one, move the edge route in one reload, delete the old one  |
-| `@ehazlett/nox/lb-delete`  | Remove its route and ports, delete its VM and release its address, drop its rules, forget it |
+| Workflow                  | What it does                                                                                 |
+| ------------------------- | -------------------------------------------------------------------------------------------- |
+| `@ehazlett/lb/lb-create`  | Record the spec, create the LB VM on the network, add its rules, send its config, route it   |
+| `@ehazlett/lb/lb-update`  | Change the spec, the network's rules, the config and the edge route                          |
+| `@ehazlett/lb/lb-apply`   | Send every LB (or one) its config against the current leases, record backends' health        |
+| `@ehazlett/lb/lb-metrics` | Record one LB's last 24 h of traffic (requests, status codes, latency, top clients)          |
+| `@ehazlett/lb/lb-rename`  | Create the new LB beside the old one, move the edge route in one reload, delete the old one  |
+| `@ehazlett/lb/lb-delete`  | Remove its route and ports, delete its VM and release its address, drop its rules, forget it |
 
 A load balancer on overlay network `apps` in front of the VMs tagged `web`:
 
 ```sh
-swamp workflow run '@ehazlett/nox/lb-create' --input-file shop.yaml
+swamp workflow run '@ehazlett/lb/lb-create' --input-file shop.yaml
 ```
 
 ```yaml
@@ -70,6 +67,15 @@ nox.
   `metrics` reach the VM) and the `nox-gateway` binary on the host (fetched as
   for an edge, see `@ehazlett/gateway`).
 - The `nox-gateway` vault (edge routes) and `nox-vm-keys` (the VM's SSH keys).
+
+## Upgrading from `@ehazlett/nox`
+
+Before 2026.12.12.2 these workflows were named `@ehazlett/nox/<name>`; they are
+now `@ehazlett/lb/<name>`, with the same short name, inputs and outputs
+(`@ehazlett/nox/lb-create` is now `@ehazlett/lb/lb-create`). Update whatever
+calls them by name: `swamp workflow run`, a nested step's `workflowIdOrName`,
+scripts and UIs. Past runs stay recorded under the old names. Behaviors, their
+types and their data are unchanged.
 
 ## Development
 

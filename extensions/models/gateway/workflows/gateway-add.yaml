@@ -75,7 +75,7 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-apply"
+          workflowIdOrName: "@ehazlett/gateway/gateway-apply"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             host: ${{ inputs.host }}

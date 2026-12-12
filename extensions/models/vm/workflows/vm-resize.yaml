@@ -1,5 +1,5 @@
 id: 3841c0fd-f599-4dfe-8f25-4eed1698e8d1
-name: "@ehazlett/nox/vm-resize"
+name: "@ehazlett/vm/vm-resize"
 description: >-
   Modify a VM: its vCPUs, memory, root disk size and/or nested virtualization,
   then restart it so the change takes effect. 0 (or "" for nested) means

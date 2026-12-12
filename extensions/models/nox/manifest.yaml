@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.12.1
+version: 2026.12.12.2
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -46,6 +46,14 @@ dependencies:
   - "@ehazlett/gateway"
   - "@ehazlett/lb"
   - "@zts/lego-certificate"
+releaseNotes: >-
+  The workflows that moved out of nox now carry their packages' names:
+  @ehazlett/nox/<name> is @ehazlett/vm/<name> (images, NAT networks, ssh-key,
+  vm-keys, vm-resize, migrate-vm-nat, migrate-vm-nat-offline, host-configure,
+  host-upgrade), @ehazlett/volume/strata/volume-*, @ehazlett/gateway/gateway-*
+  (except nox's own gateway-add and gateway-disconnect) and @ehazlett/lb/lb-*;
+  same short names, inputs and outputs. nox's own workflows keep
+  @ehazlett/nox/. Update callers by name; past runs keep the old names.
 platforms:
   - linux-x86_64
   - linux-aarch64

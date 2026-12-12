@@ -35,15 +35,15 @@ definition. Workflows read it from a vault.
 
 ## Workflows
 
-| Workflow                        | Does                                                                                       |
-| ------------------------------- | ------------------------------------------------------------------------------------------ |
-| `@ehazlett/nox/volume-create`   | Create a volume. Idempotent: a rerun adopts the volume it made                             |
-| `@ehazlett/nox/volume-resize`   | Grow a volume                                                                              |
-| `@ehazlett/nox/volume-snapshot` | Take a snapshot, or delete one                                                             |
-| `@ehazlett/nox/volume-clone`    | Make a volume from a snapshot of another                                                   |
-| `@ehazlett/nox/volume-move`     | Move a VM's volumes to another host, keeping them attached (inside a live migration pause) |
-| `@ehazlett/nox/volume-sync`     | Refresh a volume's record                                                                  |
-| `@ehazlett/nox/volume-delete`   | Delete a volume and its data. Refused while a VM uses it                                   |
+| Workflow                                  | Does                                                                                       |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `@ehazlett/volume/strata/volume-create`   | Create a volume. Idempotent: a rerun adopts the volume it made                             |
+| `@ehazlett/volume/strata/volume-resize`   | Grow a volume                                                                              |
+| `@ehazlett/volume/strata/volume-snapshot` | Take a snapshot, or delete one                                                             |
+| `@ehazlett/volume/strata/volume-clone`    | Make a volume from a snapshot of another                                                   |
+| `@ehazlett/volume/strata/volume-move`     | Move a VM's volumes to another host, keeping them attached (inside a live migration pause) |
+| `@ehazlett/volume/strata/volume-sync`     | Refresh a volume's record                                                                  |
+| `@ehazlett/volume/strata/volume-delete`   | Delete a volume and its data. Refused while a VM uses it                                   |
 
 They take `name` (the volume), `provider` (`strata`) and `strata`: the console's
 `url`, `caCert`, `prefix`, `source`, `class` and `extentKib`. The token comes
@@ -54,13 +54,20 @@ workflows are in `@ehazlett/nox`.
 ```sh
 swamp vault create local_encryption nox-providers
 swamp vault put nox-providers strata-token    # prompts for the console token
-swamp workflow run @ehazlett/nox/volume-create \
+swamp workflow run @ehazlett/volume/strata/volume-create \
   --input '{"name": "data-1", "provider": "strata", "sizeGb": 20,
             "strata": {"url": "https://strata.example.test", "source": "src_abc"}}'
 ```
 
-The workflows keep their `@ehazlett/nox/` names for now, so existing callers
-work unchanged; they are renamed once when nox's split is finished.
+## Upgrading from `@ehazlett/nox`
+
+Before 2026.12.12.1 these workflows were named `@ehazlett/nox/<name>`; they are
+now `@ehazlett/volume/strata/<name>`, with the same short name, inputs and
+outputs (for example `@ehazlett/nox/volume-create` is now
+`@ehazlett/volume/strata/volume-create`). Update whatever calls them by name:
+`swamp workflow run`, a nested step's `workflowIdOrName`, scripts and UIs. Past
+runs stay recorded under the old names. Behaviors, their types and their data
+are unchanged.
 
 ## Development
 

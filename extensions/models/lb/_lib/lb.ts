@@ -434,7 +434,7 @@ export function metricsError(
   if (exit.timedOut) return "nox-gateway metrics timed out in the LB VM";
   const usage = lines.find((l) => l.startsWith("usage:"));
   if (exit.code === 2 && usage && !usage.includes("metrics")) {
-    return "nox-gateway in the LB is too old for metrics; run @ehazlett/nox/lb-apply with refresh";
+    return "nox-gateway in the LB is too old for metrics; run @ehazlett/lb/lb-apply with refresh";
   }
   const said = lines.filter((l) => l.startsWith("nox-gateway: ")).at(-1);
   if (said) {

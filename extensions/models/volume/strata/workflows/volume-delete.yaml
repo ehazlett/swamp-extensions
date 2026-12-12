@@ -1,5 +1,5 @@
 id: 43cb33c6-d647-4c15-9e39-4b4acf56b456
-name: "@ehazlett/nox/volume-delete"
+name: "@ehazlett/volume/strata/volume-delete"
 description: >-
   Delete a durable volume and its data. Refused while a VM uses it.
 tags:

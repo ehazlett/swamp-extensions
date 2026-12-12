@@ -96,7 +96,7 @@ jobs:
         guard: '${{ inputs.imageSource == "" || inputs.imageSource == inputs.host || (data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?present.orValue(false) == true && data.latest(inputs.image + "-" + inputs.host, "image").?attributes.?rawSha256.orValue("") == inputs.imageDigest && data.latest(inputs.image + "-" + inputs.host, "image").attributes.path.startsWith(data.latest("host-" + inputs.host, "host").attributes.storageDir + "/")) }}'
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/image-distribute"
+          workflowIdOrName: "@ehazlett/vm/image-distribute"
           inputs:
             image: ${{ inputs.image }}
             from: ${{ inputs.imageSource }}

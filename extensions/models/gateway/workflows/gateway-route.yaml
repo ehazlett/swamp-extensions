@@ -1,5 +1,5 @@
 id: 3d60e130-4cac-4631-8eb4-7d5193ce9834
-name: "@ehazlett/nox/gateway-route"
+name: "@ehazlett/gateway/gateway-route"
 description: >-
   Add or change a gateway route, then push it to every edge. An http route ends
   TLS at the edge and proxies to its upstream; unless a certificate is named,
@@ -124,7 +124,7 @@ jobs:
       - name: apply
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/gateway-apply"
+          workflowIdOrName: "@ehazlett/gateway/gateway-apply"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}

@@ -1,5 +1,5 @@
 id: 6837e8e4-201f-4fbc-9b15-a6fc969e8ab7
-name: "@ehazlett/nox/volume-create"
+name: "@ehazlett/volume/strata/volume-create"
 description: >-
   Create a durable volume with its provider. No host or VM is involved; attaching it does that. Idempotent: a rerun adopts the volume it made.
 tags:

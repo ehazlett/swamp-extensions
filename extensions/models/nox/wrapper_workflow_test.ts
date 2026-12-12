@@ -304,19 +304,14 @@ Deno.test("lb-delete: the LB VM's overlay steps are nox delete-vm's on an overla
   assertEquals(del.task.inputs?.network, "", "no NAT lease to release");
 });
 
-Deno.test("lb's workflows call nothing of nox but the gateway and lb workflows still named @ehazlett/nox/", async () => {
+Deno.test("lb's workflows call nothing of nox", async () => {
   for await (
     const e of Deno.readDir(new URL("../lb/workflows/", import.meta.url))
   ) {
     const text = await Deno.readTextFile(
       new URL(`../lb/workflows/${e.name}`, import.meta.url),
     );
-    for (const m of text.matchAll(/"@ehazlett\/nox\/([a-z-]+)"/g)) {
-      assert(
-        /^(gateway|lb)-/.test(m[1]),
-        `${e.name} calls @ehazlett/nox/${m[1]}`,
-      );
-    }
+    assert(!text.includes("@ehazlett/nox/"), e.name);
     assert(!text.includes("nox/enrollment"), e.name);
   }
 });

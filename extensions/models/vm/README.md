@@ -27,27 +27,24 @@ anywhere else.
 
 ## Workflows
 
-| Workflow                                                 | What it does                                                                                  |
-| -------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `@ehazlett/vm/create-vm`                                 | Prepare the host, get the image, lease an address on a NAT network, clone the root disk, boot |
-| `@ehazlett/vm/delete-vm`                                 | Delete the VM and its root disk, release its NAT lease                                        |
-| `@ehazlett/vm/rename-vm`                                 | Rename a stopped VM: unit, dir, root disk and NAT lease take the new name                     |
-| `@ehazlett/vm/vm-action`                                 | start, stop, restart, reboot, pause, resume, sync or console                                  |
-| `@ehazlett/nox/vm-resize`                                | Change vCPUs, memory, the root disk's size or nested virtualization, then restart             |
-| `@ehazlett/nox/vm-keys`                                  | Add or remove a labelled SSH key on a VM's default user, or re-sync its keys                  |
-| `@ehazlett/nox/migrate-vm-nat`, `migrate-vm-nat-offline` | Move a VM on a NAT network to another host, live or while stopped                             |
-| `@ehazlett/nox/image-import`, `image-distribute`         | Pull an image on a seed host per architecture, copy it to the others                          |
-| `@ehazlett/nox/image-delete`                             | Delete an image's file from hosts                                                             |
-| `@ehazlett/nox/nat-network-apply`                        | Re-apply a host's NAT network (bridge, gateway, NAT, unit) from its recorded settings         |
-| `@ehazlett/nox/ssh-key`                                  | Save, share/unshare or delete a key in the SSH key library (on serve)                         |
-| `@ehazlett/nox/host-configure`, `host-upgrade`           | Set a host's storage path and oversubscription; upgrade its cloud-hypervisor and firmware     |
+| Workflow                                                | What it does                                                                                  |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `@ehazlett/vm/create-vm`                                | Prepare the host, get the image, lease an address on a NAT network, clone the root disk, boot |
+| `@ehazlett/vm/delete-vm`                                | Delete the VM and its root disk, release its NAT lease                                        |
+| `@ehazlett/vm/rename-vm`                                | Rename a stopped VM: unit, dir, root disk and NAT lease take the new name                     |
+| `@ehazlett/vm/vm-action`                                | start, stop, restart, reboot, pause, resume, sync or console                                  |
+| `@ehazlett/vm/vm-resize`                                | Change vCPUs, memory, the root disk's size or nested virtualization, then restart             |
+| `@ehazlett/vm/vm-keys`                                  | Add or remove a labelled SSH key on a VM's default user, or re-sync its keys                  |
+| `@ehazlett/vm/migrate-vm-nat`, `migrate-vm-nat-offline` | Move a VM on a NAT network to another host, live or while stopped                             |
+| `@ehazlett/vm/image-import`, `image-distribute`         | Pull an image on a seed host per architecture, copy it to the others                          |
+| `@ehazlett/vm/image-delete`                             | Delete an image's file from hosts                                                             |
+| `@ehazlett/vm/nat-network-apply`                        | Re-apply a host's NAT network (bridge, gateway, NAT, unit) from its recorded settings         |
+| `@ehazlett/vm/ssh-key`                                  | Save, share/unshare or delete a key in the SSH key library (on serve)                         |
+| `@ehazlett/vm/host-configure`, `host-upgrade`           | Set a host's storage path and oversubscription; upgrade its cloud-hypervisor and firmware     |
 
-The workflows that came from nox keep their `@ehazlett/nox/` names for now; they
-move to `@ehazlett/vm/` together, once. The four NAT-only ones that are new here
-(`create-vm`, `delete-vm`, `rename-vm`, `vm-action`) have their final names
-already. nox's workflows of the same short names wrap them: they lease the VM's
-address on an overlay network, or start and stop its Strata volumes, around one
-call to vm's.
+nox's workflows named like vm's NAT-only `create-vm`, `delete-vm`, `rename-vm`
+and `vm-action` wrap them: they lease the VM's address on an overlay network, or
+start and stop its Strata volumes, around one call to vm's.
 
 Another network provider plugs in through two inputs: `create-vm` with
 `network: ""` takes the VM's NIC as `nic` (the fields a lease has: `mac`, `ip`,
@@ -224,6 +221,17 @@ suite's own teardown, not by the sweep). The sweep's orphan check reports an
 
 The suites take one run per host at a time: the NAT and overlay subnets and the
 WireGuard ports are inputs with fixed defaults.
+
+## Upgrading from `@ehazlett/nox`
+
+Before 2026.12.12.1 the workflows that came from nox (all but the NAT-only
+`create-vm`, `delete-vm`, `rename-vm`, `vm-action` and the e2e suites) were
+named `@ehazlett/nox/<name>`; they are now `@ehazlett/vm/<name>`, with the same
+short name, inputs and outputs (`@ehazlett/nox/image-import` is now
+`@ehazlett/vm/image-import`). Update whatever calls them by name:
+`swamp workflow run`, a nested step's `workflowIdOrName`, scripts and UIs. Past
+runs stay recorded under the old names. Behaviors, their types and their data
+are unchanged.
 
 ## Development
 
