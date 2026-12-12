@@ -73,6 +73,7 @@ import {
   DEFAULT_DATA_DIR,
   layout,
   nestedKvm,
+  oldRootSpelling,
   requireHypervisorHost,
   ResourceName,
 } from "../_lib/host/paths.ts";
@@ -690,7 +691,9 @@ export async function buildPlan(
     nics,
     isolated,
   );
-  const hash = await sha256(JSON.stringify({
+  // Over paths spelled with the old roots (/opt/nox, /var/lib/nox): the same config hashes the same
+  // before and after its host moves to vm's names, so a move marks no VM "restart required".
+  const hash = await sha256(oldRootSpelling(JSON.stringify({
     command,
     preStart,
     postStop,
@@ -701,7 +704,7 @@ export async function buildPlan(
     user: renderUserData({ ...cloudInit, noxAgent: false }),
     noxAgent: !!cloudInit.noxAgent,
     net: renderNetworkConfig(guestNics),
-  }));
+  })));
   return {
     name,
     dir,
@@ -786,7 +789,7 @@ async function ensureConsoleKey(
   if ((await pathExists(pubPath)) && (await ctx.readResource("consoleKey"))) {
     return null;
   }
-  const k = await generateSshKeypair(`nox-console@${vmName(ctx)}`);
+  const k = await generateSshKeypair(`vm-console@${vmName(ctx)}`);
   await writeIfChanged(pubPath, k.publicKey + "\n", 0o644);
   ctx.logger.info("Made console key {fp}", { fp: k.fingerprint });
   return {
@@ -3015,7 +3018,7 @@ async function applyKeys(
         `the guest no longer accepts the console key for ${
           k.loginUser ?? ctx.globalArgs.loginUser
         } ` +
-          `(was the nox-console line removed from ~/.ssh/authorized_keys?). Put it back from the VM's consoleKey data, ` +
+          `(was the console key's line (vm-console@ or nox-console@) removed from ~/.ssh/authorized_keys?). Put it back from the VM's consoleKey data, ` +
           `then sync keys. ${e instanceof Error ? e.message : ""}`.trim(),
       );
     }
@@ -3127,7 +3130,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.12.11.1",
+  version: "2026.12.12.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -3317,6 +3320,12 @@ export const behavior = {
       toVersion: "2026.12.11.1",
       description:
         "nested on a host that can't give it is refused up front by create, update, resize and migrateIn (aarch64, or KVM's nested=N; a VM already configured with nested on its host only warns); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description:
+        "A VM's unit is vm@<vm>: a VM on nox-vm@<vm> moves when it isn't running (its next prepare or start, or the host's install); a running one stays on it until then, and every method finds it on either. New console keys are commented vm-console@<vm> (existing keys stay). The config hash spells /opt/vm and /var/lib/vm as /opt/nox and /var/lib/nox, so a host's move marks no VM restart-required. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved yet; an explicit /var/lib/nox reaches the moved dir through its symlink); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -110,7 +110,7 @@ function fakeCtx<G>(name: string, globalArgs: G) {
 Deno.test("network: config resolution and rendering", () => {
   const c = resolveConfig("lan", netGlobals);
   assertEquals(c.gateway, "10.210.0.1");
-  assertEquals(c.nftTable, "nox_lan");
+  assertEquals(c.nftTable, "vm_lan");
   assertEquals(JSON.parse(renderNatJson(c)).address, "10.210.0.1/24");
   assertEquals(
     JSON.parse(renderNatJson(c)).nftFile,
@@ -121,7 +121,7 @@ Deno.test("network: config resolution and rendering", () => {
     nft.includes("ip saddr 10.210.0.0/24 ip daddr != 10.210.0.0/24 masquerade"),
   );
   assert(
-    nft.includes("delete table ip nox_lan"),
+    nft.includes("delete table ip vm_lan"),
     "replaces only its own table",
   );
   assertThrows(
@@ -151,7 +151,7 @@ Deno.test("network: allocate is idempotent, unique, and honours requests", async
   const a = store.get("lease-web01")!.data, b = store.get("lease-web02")!.data;
   assertEquals(a.ip, "10.210.0.2");
   assertEquals(b.ip, "10.210.0.3");
-  assertEquals(a.bridge, "nox0");
+  assertEquals(a.bridge, "vm0");
   assert(a.mac !== b.mac);
 
   await network.methods.allocate.execute(
@@ -216,12 +216,12 @@ Deno.test("vm: launch plan wires disks, seed, NICs and taps", async () => {
   assert(cmd.includes("--cpus boot=4"));
   assert(cmd.includes("--memory size=4096M"));
   assert(
-    cmd.includes("--firmware /opt/nox/firmware/ch-97eeb7b09/CLOUDHV_EFI.fd"),
+    cmd.includes("--firmware /opt/vm/firmware/ch-97eeb7b09/CLOUDHV_EFI.fd"),
     "aarch64 picks the EFI build",
   );
   assertEquals(
     plan.command[0],
-    "/opt/nox/cloud-hypervisor/v52.0/cloud-hypervisor",
+    "/opt/vm/cloud-hypervisor/v52.0/cloud-hypervisor",
   );
   assert(
     cmd.includes(
@@ -822,7 +822,7 @@ Deno.test("vm: launch plan uses the host's selected build", async () => {
   });
   assertEquals(
     b.command[0],
-    "/opt/nox/cloud-hypervisor/v54.0/cloud-hypervisor",
+    "/opt/vm/cloud-hypervisor/v54.0/cloud-hypervisor",
   );
   assertEquals([b.chVersion, b.firmwareTag], ["v54.0", DEFAULT_FW_TAG]);
   assert(
@@ -855,7 +855,7 @@ Deno.test("vm: launch plan uses the host's selected build", async () => {
   });
   assertEquals(
     v55.command[0],
-    "/opt/nox/cloud-hypervisor/v55.0/cloud-hypervisor",
+    "/opt/vm/cloud-hypervisor/v55.0/cloud-hypervisor",
   );
   assertEquals(v55.chVersion, "v55.0");
   assert(!v55.command.includes("--platform"), v55.command.join(" "));
@@ -1214,12 +1214,12 @@ Deno.test("network: nat.json, and the unit calls nox-host nat with it", async ()
   assertEquals(j, {
     version: 1,
     name: "lan-hv1",
-    bridge: "nox0",
+    bridge: "vm0",
     mac,
     address: "10.210.0.1/24",
     nat: true,
     nftFile: "/var/lib/nox/networks/lan-hv1/nat.nft",
-    nftTable: "nox_lan_hv1",
+    nftTable: "vm_lan_hv1",
   });
   assert(renderNft(c).includes(`table ip ${j.nftTable} {`));
   const viaHost = renderNetDropIn(c.dir, "/opt/nox/nox-host/nox-host");

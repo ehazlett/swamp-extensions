@@ -77,5 +77,5 @@ jobs:
           message: >-
             e2e VMs with no VM data are left on test hosts:
             ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"').filter(h, h.attributes.?orphans.orValue([]).exists(o, o.name.startsWith("e2e-"))).map(h, h.modelName.substring(5) + ": " + h.attributes.orphans.filter(o, o.name.startsWith("e2e-")).map(o, o.kind + " " + o.name).join(", ")).join("; ") }}.
-            Remove each on its host by hand (systemctl disable --now nox-vm@<name>, then its directory under the VM dir)
+            Remove each on its host by hand (systemctl disable --now vm@<name>, or nox-vm@<name> on a host not moved yet, then its directory under the VM dir)
 version: 1

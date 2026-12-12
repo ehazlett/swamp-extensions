@@ -154,7 +154,7 @@ Deno.test("systemd: parseShow and unit rendering", () => {
   );
   assertEquals(s.mainPid, 4242);
   assertEquals(s.activeState, "active");
-  assertEquals(unitName("web01"), "nox-vm@web01.service");
+  assertEquals(unitName("web01"), "vm@web01.service");
   const d = renderDropIn({
     name: "web01",
     workDir: "/var/lib/nox/vms/web01",

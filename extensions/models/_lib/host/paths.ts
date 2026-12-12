@@ -7,7 +7,77 @@ import { z } from "npm:zod@4";
 import { denoRunner, type Runner } from "./exec.ts";
 
 /** Default root for all images, volumes, VM runtime dirs and network scripts. */
-export const DEFAULT_DATA_DIR = "/var/lib/nox";
+export const DEFAULT_DATA_DIR = "/var/lib/vm";
+
+/**
+ * Where the data root and vm's installed files were before vm's own names.
+ * `host install` moves a host off them in place ({@link HostRoots}): each old
+ * path is renamed to its new one and stays behind as a symlink to it (or, for
+ * a data dir that is a mount point and can't be renamed, the new path becomes
+ * a symlink to the old one). Either way, once a host has moved both names
+ * reach the same directory.
+ */
+export const OLD_DATA_DIR = "/var/lib/nox";
+/** Root for vm's installed files (cloud-hypervisor, firmware, host helpers). */
+export const OPT_DIR = "/opt/vm";
+/** {@link OPT_DIR} before vm's own names. */
+export const OLD_OPT_DIR = "/opt/nox";
+
+/**
+ * How {@link resolveRoot} looks at the host; tests replace `exists`. A check
+ * that fails for any reason (no such path, a sandbox that won't stat it)
+ * counts as missing.
+ */
+export const hostRoots = {
+  exists(path: string): boolean {
+    try {
+      Deno.statSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+};
+
+/**
+ * The directory a root that moved from `oldPath` to `newPath` is at on this
+ * host: the new one where it exists (a moved or new host), else the old one
+ * where that exists (a host not moved yet), else the new one.
+ */
+export function resolveRoot(newPath: string, oldPath: string): string {
+  if (hostRoots.exists(newPath)) return newPath;
+  return hostRoots.exists(oldPath) ? oldPath : newPath;
+}
+
+/**
+ * The data dir a configured one means here: the default means
+ * {@link OLD_DATA_DIR} on a host that hasn't moved yet. Anything else,
+ * including an explicit `/var/lib/nox` (which reaches the moved dir through
+ * its symlink), is taken as given.
+ */
+export function dataRoot(dir: string): string {
+  const d = dir.replace(/\/+$/, "");
+  return d === DEFAULT_DATA_DIR
+    ? resolveRoot(DEFAULT_DATA_DIR, OLD_DATA_DIR)
+    : d;
+}
+
+/** vm's installed-files root on this host ({@link OPT_DIR}, or {@link OLD_OPT_DIR} before the move). */
+export function optRoot(): string {
+  return resolveRoot(OPT_DIR, OLD_OPT_DIR);
+}
+
+/**
+ * Text with the new roots spelled as the old ones: what a hash of paths is
+ * taken over, so a VM's config hash is the same before and after its host
+ * moves (and so is a new host's for the same config).
+ */
+export function oldRootSpelling(text: string): string {
+  return text.replaceAll(`${OPT_DIR}/`, `${OLD_OPT_DIR}/`).replaceAll(
+    `${DEFAULT_DATA_DIR}/`,
+    `${OLD_DATA_DIR}/`,
+  );
+}
 
 /**
  * Resource names become file names and systemd instance names, so keep them
@@ -45,7 +115,7 @@ export interface Layout {
 
 /** Build the {@link Layout} for `root`. */
 export function layout(root: string = DEFAULT_DATA_DIR): Layout {
-  const r = root.replace(/\/+$/, "");
+  const r = dataRoot(root);
   return {
     root: r,
     images: `${r}/images`,

@@ -29,18 +29,19 @@ import type { Arch } from "./artifacts.ts";
 import { ensureArtifact } from "./install.ts";
 import { MIGRATE_BIN } from "./migrate.ts";
 import { HOST_BIN } from "../../_lib/host/components.ts";
+import { optRoot } from "../../_lib/host/paths.ts";
 
 /** The helpers vm installs, in install order. */
 export const HELPERS = ["nox-host", "nox-migrate", "nox-agent"] as const;
 /** One of vm's host helpers. */
 export type Helper = typeof HELPERS[number];
 
-/** Where each helper goes on a host (nox's paths, so nox hosts and vm hosts agree). */
+/** Where each helper goes on a host: under vm's root, with nox's names, so nox hosts and vm hosts agree. */
 export const HELPER_PATHS: Record<Helper, string> = {
   "nox-host": HOST_BIN,
   "nox-migrate": MIGRATE_BIN,
   // Kept here rather than imported from consoleagent.ts, which imports this module's neighbours.
-  "nox-agent": "/opt/nox/nox-agent/nox-agent",
+  "nox-agent": `${optRoot()}/nox-agent/nox-agent`,
 };
 
 /** The short name a nox UI serves each helper under (`/api/v1/agent/download/<kind>/<arch>`). */

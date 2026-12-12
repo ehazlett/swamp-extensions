@@ -61,7 +61,7 @@ inputs:
       description: Network name; stored per host as <network>-<host>
     bridge:
       type: string
-      default: nox0
+      default: vm0
     subnet:
       type: string
       default: 10.210.0.0/24

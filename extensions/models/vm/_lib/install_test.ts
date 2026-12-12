@@ -46,7 +46,7 @@ Deno.test("artifacts: every pinned release covers both arches with sha256s", () 
 Deno.test("artifacts: nox installs under its own prefix, never /usr/local", () => {
   assertEquals(
     chPaths("v52.0").vmm,
-    "/opt/nox/cloud-hypervisor/v52.0/cloud-hypervisor",
+    "/opt/vm/cloud-hypervisor/v52.0/cloud-hypervisor",
   );
   assert(firmwarePath("aarch64").endsWith("/CLOUDHV_EFI.fd"));
   assert(firmwarePath("x86_64").endsWith("/CLOUDHV.fd"));
