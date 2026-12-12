@@ -301,6 +301,18 @@ export class SystemdSupervisor implements Supervisor {
     return { vm, action: "moved" };
   }
 
+  /**
+   * Whether a VM's unit move is as far as it goes while the VM runs: it still
+   * runs on its old unit, and its new unit is in place to start it from now
+   * on. A later install changes nothing for it; it moves when it next starts.
+   */
+  async staged(vm: string): Promise<boolean> {
+    if (!(await pathExists(`${this.dropInDir(unitName(vm))}/10-launch.conf`))) {
+      return false;
+    }
+    return up(await this.sd.show(oldUnitName(vm)));
+  }
+
   /** The VMs still with an old-named drop-in. */
   async oldUnits(): Promise<string[]> {
     return await this.namesWith(OLD_VM_UNIT_PREFIX);

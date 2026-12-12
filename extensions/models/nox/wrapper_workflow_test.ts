@@ -308,6 +308,8 @@ Deno.test("lb's workflows call nothing of nox", async () => {
   for await (
     const e of Deno.readDir(new URL("../lb/workflows/", import.meta.url))
   ) {
+    // workflows/e2e: the standalone suite, checked with the other e2e suites.
+    if (!e.isFile) continue;
     const text = await Deno.readTextFile(
       new URL(`../lb/workflows/${e.name}`, import.meta.url),
     );

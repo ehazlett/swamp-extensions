@@ -1,0 +1,147 @@
+id: f6e2b5b8-5dd4-43f9-9189-6588304a36d9
+name: "@ehazlett/vm/e2e-nonox"
+description: >-
+  The standalone suites' first check: the test host (and hostB, when given)
+  can't reach any nox server. With isolate, it first blocks each host's
+  traffic to noxUrls (@ehazlett/e2e/testhost isolate; the suite's teardown
+  releases it). Then, on each host, nox-bootstrap and nox's console agent
+  must be absent and no URL in noxUrls may accept a connection. An empty host
+  is local mode (local: true, a local swamp only).
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    hostB:
+      type: string
+      default: ""
+      description: A second test host to check too (empty = none)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    noxUrls:
+      type: array
+      items: { type: string }
+      default: []
+      description: nox UI URLs that must not be reachable from the hosts (e.g. the nox your test hosts run on)
+    isolate:
+      type: boolean
+      default: false
+      description: Block the hosts' traffic to noxUrls first (an nft table, inet e2e_nonox, removed by the suite's teardown)
+jobs:
+  - name: mode
+    steps:
+      - name: local-mode
+        task:
+          type: assert
+          expr: inputs.host != "" || inputs.local == true
+          message: >-
+            host is empty, which runs every step on this machine (local mode). Pass a worker labelled e2e=vm,
+            or local: true from a local swamp. Never through a serve: there an empty host runs on the orchestrator.
+      - name: isolate-needs-urls
+        task:
+          type: assert
+          expr: "!inputs.isolate || size(inputs.noxUrls) > 0"
+          message: isolate needs the nox URLs to block (noxUrls)
+  - name: isolate
+    dependsOn:
+      - job: mode
+        condition: { type: succeeded }
+    steps:
+      - name: host
+        guard: ${{ !inputs.isolate }}
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        queueTimeout: 30
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: isolate
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            urls: ${{ inputs.noxUrls }}
+      - name: hostB
+        guard: ${{ !inputs.isolate || inputs.hostB == "" }}
+        target: ${{ inputs.hostB }}
+        labels:
+          e2e: vm
+        queueTimeout: 30
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.hostB }}
+          methodName: isolate
+          globalArgs:
+            worker: ${{ inputs.hostB }}
+          inputs:
+            urls: ${{ inputs.noxUrls }}
+  - name: check
+    dependsOn:
+      - job: isolate
+        condition: { type: succeeded }
+    steps:
+      - name: host
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        queueTimeout: 30
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: noxCheck
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            urls: ${{ inputs.noxUrls }}
+      - name: hostB
+        guard: ${{ inputs.hostB == "" }}
+        target: ${{ inputs.hostB }}
+        labels:
+          e2e: vm
+        queueTimeout: 30
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.hostB }}
+          methodName: noxCheck
+          globalArgs:
+            worker: ${{ inputs.hostB }}
+          inputs:
+            urls: ${{ inputs.noxUrls }}
+      - name: nox-free
+        dependsOn:
+          - step: host
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: data.latest("testhost-" + inputs.host, "nox").attributes.noxFree == true
+          message: >-
+            ${{ inputs.host == "" ? "this machine" : inputs.host }} can reach nox:
+            ${{ cel.bind(n, data.latest("testhost-" + inputs.host, "nox").attributes,
+            (n.bootstrap ? "nox-bootstrap is installed; " : "") + (n.consoleAgent ? "nox's console agent is set up; " : "") +
+            n.urls.filter(u, u.reachable).map(u, u.url + " answers").join(", ")) }}.
+            Run the suite on a host that can't, or pass isolate: true with noxUrls
+      - name: nox-free-b
+        guard: ${{ inputs.hostB == "" }}
+        dependsOn:
+          - step: hostB
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: data.latest("testhost-" + inputs.hostB, "nox").attributes.noxFree == true
+          message: >-
+            ${{ inputs.hostB }} can reach nox:
+            ${{ cel.bind(n, data.latest("testhost-" + inputs.hostB, "nox").attributes,
+            (n.bootstrap ? "nox-bootstrap is installed; " : "") + (n.consoleAgent ? "nox's console agent is set up; " : "") +
+            n.urls.filter(u, u.reachable).map(u, u.url + " answers").join(", ")) }}.
+            Run the suite on a host that can't, or pass isolate: true with noxUrls
+version: 1

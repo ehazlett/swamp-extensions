@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.12.3
+version: 2026.12.12.4
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -38,6 +38,8 @@ workflows:
   - workflows/e2e/two-host.yaml
   - workflows/e2e/lb.yaml
   - workflows/e2e/sweep.yaml
+  - workflows/e2e/upgrade-setup.yaml
+  - workflows/e2e/upgrade.yaml
 dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/pki"
@@ -45,14 +47,19 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@ehazlett/gateway"
   - "@ehazlett/lb"
+  - "@ehazlett/e2e"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  create-vm's bridge input defaults to vm0, the NAT network bridge's name
-  since @ehazlett/vm 2026.12.12.3 (nox0 still means it; a moved host keeps
-  nox0 as an altname). Earlier: the workflows that moved out of nox carry
-  their packages' names (@ehazlett/nox/<name> is @ehazlett/vm/<name>,
-  @ehazlett/volume/strata/volume-*, @ehazlett/gateway/gateway-* and
-  @ehazlett/lb/lb-*).
+  volume-attach and volume-detach now run @ehazlett/volume/strata's
+  workflows of the same name (same inputs; they moved there so volumes attach
+  without nox). New e2e suites: @ehazlett/e2e/upgrade-setup (run with the
+  last pre-move release: a host on nox's old names with a NAT and an overlay
+  guest) and @ehazlett/e2e/upgrade (with this release: a move made to fail
+  part way is undone, then the host moves with its guests running and
+  answering, and sync/check report vm's names with nothing pending);
+  scripts/e2e-upgrade.sh runs both. Depends on @ehazlett/e2e for their test
+  hooks. Earlier: create-vm's bridge input defaults to vm0 (@ehazlett/vm
+  2026.12.12.3).
 platforms:
   - linux-x86_64
   - linux-aarch64

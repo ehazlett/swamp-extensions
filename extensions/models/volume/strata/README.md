@@ -44,12 +44,16 @@ definition. Workflows read it from a vault.
 | `@ehazlett/volume/strata/volume-move`     | Move a VM's volumes to another host, keeping them attached (inside a live migration pause) |
 | `@ehazlett/volume/strata/volume-sync`     | Refresh a volume's record                                                                  |
 | `@ehazlett/volume/strata/volume-delete`   | Delete a volume and its data. Refused while a VM uses it                                   |
+| `@ehazlett/volume/strata/volume-attach`   | Attach a volume to a VM: a block device on its host, hot-plugged into the VM               |
+| `@ehazlett/volume/strata/volume-detach`   | Detach a volume from its VM (its device stays on the host)                                 |
 
 They take `name` (the volume), `provider` (`strata`) and `strata`: the console's
 `url`, `caCert`, `prefix`, `source`, `class` and `extentKib`. The token comes
-from the `nox-providers` vault, key `strata-token`. Attaching a volume to a VM
-and detaching it (`volume-attach`, `volume-detach`) need a hypervisor, so those
-workflows are in `@ehazlett/nox`.
+from the `nox-providers` vault, key `strata-token`. `volume-attach` and
+`volume-detach` also take `vm` and `host` (the VM's worker): their VM step is
+`@ehazlett/vm/cloud-hypervisor`'s, so this package depends on `@ehazlett/vm`.
+They moved here from `@ehazlett/nox` in 2026.12.12.2; nox's names still work and
+run these.
 
 ```sh
 swamp vault create local_encryption nox-providers
@@ -58,6 +62,16 @@ swamp workflow run @ehazlett/volume/strata/volume-create \
   --input '{"name": "data-1", "provider": "strata", "sizeGb": 20,
             "strata": {"url": "https://strata.example.test", "source": "src_abc"}}'
 ```
+
+## End-to-end test
+
+`@ehazlett/volume/strata/e2e` runs this package without nox: on a test host that
+can't reach a nox server (`@ehazlett/vm/e2e-nonox` checks it first), a VM from
+`@ehazlett/vm/create-vm`, then a volume created, attached, detached and deleted.
+It is skipped, saying why, without a Strata console (`strata.url` and the host's
+`instance`). Test hosts, local mode, `noxUrls`/`isolate` and cleanup are as in
+vm's README; `@ehazlett/volume/strata/e2e-teardown` removes a run's resources by
+prefix.
 
 ## Upgrading from `@ehazlett/nox`
 

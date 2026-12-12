@@ -3,6 +3,7 @@ import { FakeHost } from "./movehost_testing.ts";
 import {
   dirMoves,
   type HostMoveEnv,
+  hostMovePlan,
   moveDir,
   movedPath,
   moveHostDirs,
@@ -156,10 +157,9 @@ Deno.test("hostmove: a whole host moves in place; old paths stay as symlinks; no
   });
   assertEquals(t.h.units.get("vm@up.service")?.enabled, true);
   assertEquals(t.h.units.get("vm@down.service")?.enabled, true);
-  // Only the running VM's old unit is left, until it stops.
-  assertEquals(await planHostMove(t.env), [
-    "VM up: unit nox-vm@up → vm@up (a running VM: at its next start or boot)",
-  ]);
+  // Only the running VM's old unit is left, until it stops: staged, nothing for install to do.
+  assertEquals(await hostMovePlan(t.env), { pending: [], staged: ["up"] });
+  assertEquals((await moveHostRest(t.env)).moved, []);
   t.h.unit("nox-vm@up.service").active = false;
   t.h.unit("vm@up.service").active = true;
   await moveHostRest(t.env);

@@ -137,6 +137,13 @@ change to nox or a package split from it re-runs them. To run them:
    table and systemd units under the run's `e2e-` prefix, removed by the run's
    teardown.
 
+The standalone suites (`@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e`,
+`@ehazlett/lb/e2e`) need a host that can't reach nox: pass the nox UIs the test
+hosts could reach as `noxUrls` with `isolate: true` (e2e-host-01 is a VM on
+Nox and reaches its UI). The in-place upgrade (`@ehazlett/e2e/upgrade-setup`,
+then `@ehazlett/e2e/upgrade`) needs the serve's repo switched between two
+releases: `scripts/e2e-upgrade.sh` (see nox's README, "The in-place upgrade").
+
 After a cancelled or crashed run, run `@ehazlett/e2e/sweep`. When a suite fails,
 read its `@swamp/workflow-summary` report before re-running; `keep: true` leaves
 the run's resources for debugging, and `@ehazlett/e2e/teardown` with the run's

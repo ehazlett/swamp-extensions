@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/volume/strata"
-version: 2026.12.12.1
+version: 2026.12.12.2
 license: AGPL-3.0-only
 description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -20,13 +20,21 @@ workflows:
   - workflows/volume-move.yaml
   - workflows/volume-sync.yaml
   - workflows/volume-delete.yaml
+  - workflows/volume-attach.yaml
+  - workflows/volume-detach.yaml
+  - workflows/e2e/e2e.yaml
+  - workflows/e2e/teardown.yaml
+dependencies:
+  - "@ehazlett/vm"
+  - "@ehazlett/e2e"
 releaseNotes: >-
-  Workflows that came from @ehazlett/nox now carry this package's name:
-  @ehazlett/nox/<name> is @ehazlett/volume/strata/<name>, same short name,
-  inputs and outputs. Renamed: volume-clone, volume-create, volume-delete,
-  volume-move, volume-resize, volume-snapshot, volume-sync. Update callers by
-  name (swamp workflow run, nested workflowIdOrName, scripts, UIs); past runs
-  keep the old names. Behaviors and data are unchanged.
+  volume-attach and volume-detach move here from @ehazlett/nox
+  (@ehazlett/volume/strata/volume-attach and volume-detach, same inputs), so
+  a volume can be attached to a VM without nox; nox's own names still work
+  and run these. Adds the e2e suite @ehazlett/volume/strata/e2e (create,
+  attach, detach, delete on a test host that can't reach nox; skipped without
+  a Strata console). Depends on @ehazlett/vm (the VM side of attach) and
+  @ehazlett/e2e (the suite's test hooks).
 platforms:
   - linux-x86_64
   - linux-aarch64

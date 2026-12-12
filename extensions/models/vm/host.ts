@@ -96,11 +96,11 @@ import { HOST_BIN, hostCan, MIGRATE_BIN } from "./_lib/migrate.ts";
 import {
   dirMoves,
   type HostMoveEnv,
+  hostMovePlan,
   movedPath,
   moveHostDirs,
   moveHostRest,
   OLD_SYSCTL_FILE,
-  planHostMove,
   SYSCTL_FILE,
 } from "./_lib/hostmove.ts";
 import { OPT_DIR } from "../_lib/host/paths.ts";
@@ -341,10 +341,13 @@ const HostSchema = z.object({
   ),
   layout: z.object({
     names: z.enum(["vm", "nox", "partial"]).describe(
-      "vm: on vm's own names (/var/lib/vm, /opt/vm, vm@, vm-net@, vm0); nox: still on the old ones (/var/lib/nox, nox-vm@, nox0…); partial: part way",
+      "vm: on vm's own names (/var/lib/vm, /opt/vm, vm@, vm-net@, vm0), apart from running VMs in staged; nox: still on the old ones (/var/lib/nox, nox-vm@, nox0…); partial: part way",
     ),
     pending: z.array(z.string()).describe(
       "What install would still move, one line each (empty on vm's names)",
+    ),
+    staged: z.array(z.string()).optional().describe(
+      "VMs still running on their old unit (nox-vm@) with vm@ in place to start them from now on: nothing left for install to do, they move at their next start or boot",
     ),
   }).optional().describe(
     "Which host-side names this host uses; install moves it off the old ones in place",
@@ -1167,7 +1170,7 @@ export async function hostLayout(
   env: HostMoveEnv,
   optDir = OPT_DIR,
 ): Promise<NonNullable<HostData["layout"]>> {
-  const pending = await planHostMove(env);
+  const { pending, staged } = await hostMovePlan(env);
   return {
     names: !pending.length
       ? "vm"
@@ -1175,6 +1178,7 @@ export async function hostLayout(
       ? "partial"
       : "nox",
     pending,
+    staged,
   };
 }
 
@@ -1512,7 +1516,7 @@ export async function unitsOnScripts(
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.12.12.1",
+  version: "2026.12.12.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1680,6 +1684,12 @@ export const behavior = {
       toVersion: "2026.12.12.1",
       description:
         "Host-side names without nox: /var/lib/vm, /opt/vm (helpers keep their names: /opt/vm/nox-host/nox-host…), /etc/sysctl.d/90-vm.conf, units vm@<vm> and vm-net@<net>, bridge vm0, nft vm_<net>. install and upgrade move a host off the old ones in place: /var/lib/nox and /opt/nox are renamed and stay as symlinks (a data dir that is a mount point stays, and /var/lib/vm links to it), each NAT network moves live (bridge renamed with nox0 kept as an altname, table swapped in one nft transaction, unit switched without its stop), a stopped VM's unit moves to vm@ and a running VM's at its next start or boot (its start at boot moves now), and a storageDir of /var/lib/nox becomes /var/lib/vm; each step is undone if it fails. Host data gains layout (names: vm/nox/partial; pending: what install would still move), reported by sync and check before and after. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved yet); an explicit dataDir is kept. Run install (or upgrade) on each host after upgrading; arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.2",
+      description:
+        "layout.staged: running VMs whose unit move waits for their next start (nox-vm@ still running, vm@ in place) are listed there, not in pending, since install has nothing left to do for them; a host whose only remaining moves are such VMs reports names vm. Arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

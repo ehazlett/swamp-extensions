@@ -1,0 +1,96 @@
+id: db4c4b78-74b8-4b90-9b59-d5231e9e1df0
+name: "@ehazlett/volume/strata/e2e-teardown"
+description: >-
+  Delete the strata suite's resources whose names start with prefix, without
+  nox: each Strata volume still on a VM is detached (strata's volume-detach),
+  then the vm family's resources go (vm/e2e-teardown: VMs, local networks,
+  images), then each Strata volume is deleted, then none may be left. Without
+  strata.url the volumes are left and reported.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  required: [prefix]
+  properties:
+    prefix:
+      type: string
+      pattern: "^e2e-([a-z0-9]{8})?$"
+      description: A run's prefix (e2e-<8 characters>), or e2e- for every run's
+    olderThanHours:
+      type: integer
+      minimum: 0
+      default: 0
+      description: Only resources whose data hasn't changed for this long (0 = any age)
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings (url, caCert, prefix, source, class, extentKib); without url the volumes are left and reported"
+jobs:
+  - name: detach
+    steps:
+      - name: detach-${{ self.v.attributes.name }}
+        forEach:
+          item: v
+          in: >-
+            ${{ !has(inputs.strata.url) ? [] : data.query('modelType == "@ehazlett/volume/strata" && name == "volume" && lifecycle != "deleted"').filter(r, r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}-") && r.attributes.vm != null && r.attributes.host != null && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/volume/strata/volume-detach"
+          inputs:
+            name: ${{ self.v.attributes.name }}
+            provider: strata
+            vm: ${{ self.v.attributes.vm }}
+            host: ${{ self.v.attributes.host }}
+            strata: ${{ inputs.strata }}
+  - name: vms
+    dependsOn:
+      - job: detach
+        condition: { type: always }
+    steps:
+      - name: vm
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-teardown"
+          inputs:
+            prefix: ${{ inputs.prefix }}
+            olderThanHours: ${{ inputs.olderThanHours }}
+  - name: volumes
+    dependsOn:
+      - job: vms
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.v.attributes.name }}
+        forEach:
+          item: v
+          in: >-
+            ${{ !has(inputs.strata.url) ? [] : data.query('modelType == "@ehazlett/volume/strata" && name == "volume" && lifecycle != "deleted"').filter(r, r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/volume/strata/volume-delete"
+          inputs:
+            name: ${{ self.v.attributes.name }}
+            provider: strata
+            strata: ${{ inputs.strata }}
+  - name: verify
+    dependsOn:
+      - job: volumes
+        condition: { type: always }
+    steps:
+      - name: vm-family
+        task:
+          type: assert
+          expr: has(steps.vm) && steps.vm.status == "succeeded"
+          message: vm/e2e-teardown didn't finish cleanly; its run says what is left
+      - name: none-left
+        task:
+          type: assert
+          expr: >-
+            size(data.query('modelType == "@ehazlett/volume/strata" && name == "volume"').filter(r, r.lifecycle != "deleted" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0
+          message: >-
+            Strata volumes are left under ${{ inputs.prefix }}:
+            ${{ data.query('modelType == "@ehazlett/volume/strata" && name == "volume"').filter(r, r.lifecycle != "deleted" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}-")).map(r, r.attributes.name).join(", ") }}
+            (they are deleted only when strata.url is given)
+version: 1

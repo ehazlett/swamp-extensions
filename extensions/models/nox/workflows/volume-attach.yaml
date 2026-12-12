@@ -1,6 +1,8 @@
 id: b688db5c-bb28-4955-92ae-58d24dee0982
 name: "@ehazlett/nox/volume-attach"
 description: >-
+  nox's name for @ehazlett/volume/strata/volume-attach, which it runs with the
+  same inputs.
   Attach a durable volume to a VM: its provider makes it a block device on the
   VM's host, the VM gets it (hot-plugged while it runs; no restart), and the
   volume records the VM. The provider steps run on serve; the VM step on its
@@ -33,60 +35,15 @@ vaults: [nox-providers, nox-vm-keys]
 jobs:
   - name: attach
     steps:
-      - name: device
-        description: The volume as a block device on the VM's host (Strata)
-        guard: '${{ inputs.provider != "strata" }}'
+      - name: attach
         task:
-          type: behavior
-          behaviorType: "@ehazlett/volume/strata"
-          behaviorName: ${{ "vol-" + inputs.name }}
-          methodName: attach
-          globalArgs:
-            volume: ${{ inputs.name }}
-            url: ${{ inputs.strata.url }}
-            token: ${{ vault.get("nox-providers", "strata-token") }}
-            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
-            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
-            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
-          inputs:
-            host: ${{ inputs.host }}
-            instance: ${{ inputs.instance }}
-      - name: plug
-        description: Give the VM the device (hot-plugged while it runs)
-        target: ${{ inputs.host }}
-        dependsOn:
-          - step: device
-            condition: { type: succeeded }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.vm }}
-          methodName: attachVolume
+          type: workflow
+          workflowIdOrName: "@ehazlett/volume/strata/volume-attach"
           inputs:
             name: ${{ inputs.name }}
-            device: ${{ steps.device.outputs.device }}
-            serial: ${{ steps.device.outputs.serial }}
-      - name: bind
-        description: Record the VM on the volume
-        dependsOn:
-          - step: plug
-            condition: { type: succeeded }
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/volume/strata"
-          behaviorName: ${{ "vol-" + inputs.name }}
-          methodName: bind
-          globalArgs:
-            volume: ${{ inputs.name }}
-            url: ${{ inputs.strata.url }}
-            token: ${{ vault.get("nox-providers", "strata-token") }}
-            caCert: '${{ has(inputs.strata.caCert) && inputs.strata.caCert != "" ? inputs.strata.caCert : null }}'
-            prefix: '${{ has(inputs.strata.prefix) ? inputs.strata.prefix : "nox" }}'
-            source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
-            class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
-            extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
-          inputs:
+            provider: ${{ inputs.provider }}
             vm: ${{ inputs.vm }}
+            host: ${{ inputs.host }}
+            strata: ${{ inputs.strata }}
+            instance: ${{ inputs.instance }}
 version: 1

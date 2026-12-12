@@ -197,12 +197,29 @@ async function netsDirNow(env: HostMoveEnv): Promise<string> {
   return now;
 }
 
+/** What is left of a host's move. */
+export interface HostMovePlan {
+  /** What install would still move, one line each. */
+  pending: string[];
+  /**
+   * VMs running on their old unit with their new one in place: install has
+   * nothing more to do for them, and they move when they next start (or at
+   * the next boot).
+   */
+  staged: string[];
+}
+
 /**
- * What moving this host would change, one line each (empty: on vm's names).
- * Changes nothing.
+ * What moving this host would change, one line each (empty: on vm's names,
+ * apart from running VMs already staged). Changes nothing.
  */
 export async function planHostMove(env: HostMoveEnv): Promise<string[]> {
-  const out: string[] = [];
+  return (await hostMovePlan(env)).pending;
+}
+
+/** {@link planHostMove}, with the staged VMs apart. Changes nothing. */
+export async function hostMovePlan(env: HostMoveEnv): Promise<HostMovePlan> {
+  const out: string[] = [], staged: string[] = [];
   for (const m of env.dirs ?? dirMoves(env.dataDir)) {
     const p = await dirPending(m);
     if (p === "move") {
@@ -227,11 +244,15 @@ export async function planHostMove(env: HostMoveEnv): Promise<string[]> {
     if (p.conflict) out.push(`network ${n}: ${p.conflict}`);
   }
   for (const vm of await env.supervisor.oldUnits()) {
+    if (await env.supervisor.staged(vm)) {
+      staged.push(vm);
+      continue;
+    }
     out.push(
       `VM ${vm}: unit nox-vm@${vm} → vm@${vm} (a running VM: at its next start or boot)`,
     );
   }
-  return out;
+  return { pending: out, staged };
 }
 
 /** What {@link moveHostDirs} and {@link moveHostRest} did. */
@@ -314,6 +335,8 @@ export async function moveHostRest(env: HostMoveEnv): Promise<HostMoveResult> {
     if (r.moved.length) moved.push(`network ${n}: ${r.moved.join(", ")}`);
   }
   for (const vm of await env.supervisor.oldUnits()) {
+    // Staged already: it moves when it next starts.
+    if (await env.supervisor.staged(vm)) continue;
     const r = await env.supervisor.moveUnit(vm);
     if (r.action === "moved") moved.push(`VM ${vm}: nox-vm@${vm} → vm@${vm}`);
     if (r.action === "staged") {
