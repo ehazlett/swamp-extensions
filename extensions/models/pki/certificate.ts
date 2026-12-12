@@ -17,7 +17,7 @@ import {
   issue,
   needsRenewal,
 } from "./_lib/pki.ts";
-import { forget, type Vaults } from "./_lib/forget.ts";
+import { forget, type Vaults } from "../_lib/host/forget.ts";
 
 type Ctx = {
   definition: { name: string };

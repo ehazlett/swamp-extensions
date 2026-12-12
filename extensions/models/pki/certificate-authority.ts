@@ -11,7 +11,7 @@ import { z } from "npm:zod@4";
 import { adoptMethod } from "../_lib/host/adopt.ts";
 import { ResourceName } from "../_lib/host/paths.ts";
 import { certInfo, createCA, GATEWAY_VAULT } from "./_lib/pki.ts";
-import { forget, type Vaults } from "./_lib/forget.ts";
+import { forget, type Vaults } from "../_lib/host/forget.ts";
 
 type Ctx = {
   definition: { name: string };

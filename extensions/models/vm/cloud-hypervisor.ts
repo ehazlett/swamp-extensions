@@ -68,6 +68,7 @@ import {
   withAgent,
   WRITE_KEYS,
 } from "./_lib/guestssh.ts";
+import { canDeleteKeys, forget, type Vaults } from "../_lib/host/forget.ts";
 import {
   AbsPath,
   DEFAULT_DATA_DIR,
@@ -203,6 +204,36 @@ type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 /** Vault that holds every VM's console private key. */
 export const CONSOLE_KEY_VAULT = "vm-keys";
 
+const TYPE = "@ehazlett/vm/cloud-hypervisor";
+
+/** What forgetting a VM's data needs of the method context. */
+type ForgetVmCtx = Pick<
+  Ctx,
+  "definition" | "logger" | "queryData" | "deleteResource" | "vaultService"
+>;
+
+/**
+ * Forget a VM whose unit and dir are gone: its vm, keys and migration data,
+ * and its console key with the key's vault entries when this method runs where
+ * the vaults are (the serve). On a worker, which can't delete vault keys, the
+ * consoleKey record stays, naming its keys, for `forget` to finish on the
+ * serve. Returns whether the console key went. Exported for tests.
+ */
+export async function forgetVm(ctx: ForgetVmCtx): Promise<boolean> {
+  for (const r of ["vm", "keys", "migration"]) {
+    await ctx.deleteResource(r).catch(() => {});
+  }
+  if (!canDeleteKeys(ctx)) {
+    ctx.logger.info(
+      "{name}'s console key stays in the vault until forget runs on the serve",
+      { name: ctx.definition.name },
+    );
+    return false;
+  }
+  await forget(ctx, TYPE, "consoleKey");
+  return true;
+}
+
 const ConsoleKeySchema = z.object({
   publicKey: z.string(),
   fingerprint: z.string(),
@@ -269,6 +300,9 @@ type Ctx = {
   ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   deleteResource: (name: string) => Promise<void>;
+  queryData: (predicate: string) => Promise<unknown[]>;
+  /** swamp's vault service: `delete` only on the serve, not a worker. */
+  vaultService?: Partial<Vaults>;
   createFileWriter: (
     spec: string,
     name: string,
@@ -3129,8 +3163,8 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 
 /** VM behavior definition. */
 export const behavior = {
-  type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.12.12.1",
+  type: TYPE,
+  version: "2026.12.12.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -3326,6 +3360,12 @@ export const behavior = {
       toVersion: "2026.12.12.1",
       description:
         "A VM's unit is vm@<vm>: a VM on nox-vm@<vm> moves when it isn't running (its next prepare or start, or the host's install); a running one stays on it until then, and every method finds it on either. New console keys are commented vm-console@<vm> (existing keys stay). The config hash spells /opt/vm and /var/lib/vm as /opt/nox and /var/lib/nox, so a host's move marks no VM restart-required. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved yet; an explicit /var/lib/nox reaches the moved dir through its symlink); arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.12.2",
+      description:
+        "delete and renameCleanup also forget the VM's console key in the vm-keys vault (and vault-rename's copy in nox-vm-keys) when they run on the serve; on a worker, which can't delete vault keys, the consoleKey record stays for the new forget method, which the delete-vm and rename-vm workflows run on the serve. delete also forgets the migration record; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -3967,10 +4007,30 @@ export const behavior = {
         if (st !== "absent" && st !== "stopped") {
           throw new Error(`${unitName(name)} is ${st}; not forgetting ${name}`);
         }
-        for (const r of ["vm", "consoleKey", "keys", "migration"]) {
-          await ctx.deleteResource(r).catch(() => {});
-        }
+        await forgetVm(ctx);
         ctx.logger.info("Forgot {name} (renamed)", { name });
+        return { dataHandles: [] };
+      },
+    },
+    forget: {
+      description:
+        "After delete or renameCleanup ran on a worker: delete the VM's console key from the vault and its leftover data. Runs on the serve (a worker can't delete vault keys); refused while the VM's record is still here. Safe to run again.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        if (await ctx.readResource("vm")) {
+          throw new Error(
+            `VM ${ctx.definition.name} is still here; delete it (or renameCleanup) first`,
+          );
+        }
+        if (!canDeleteKeys(ctx)) {
+          throw new Error(
+            "forget deletes vault keys, which only the serve can do; run it there, not on a worker",
+          );
+        }
+        await forgetVm(ctx);
+        ctx.logger.info("Forgot {name} and its console key", {
+          name: ctx.definition.name,
+        });
         return { dataHandles: [] };
       },
     },
@@ -4009,8 +4069,7 @@ export const behavior = {
         }
         await Deno.remove(dir, { recursive: true }).catch(() => {});
         await ctx.deleteResource("vm");
-        await ctx.deleteResource("consoleKey").catch(() => {});
-        await ctx.deleteResource("keys").catch(() => {});
+        await forgetVm(ctx);
         ctx.logger.info("Deleted VM {name}", { name });
         return { dataHandles: [] };
       },

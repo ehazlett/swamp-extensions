@@ -2,8 +2,9 @@ id: 0f51b505-0f29-4b84-8692-a84502726050
 name: "@ehazlett/vm/e2e-teardown"
 description: >-
   Delete the e2e resources of the vm family whose names start with prefix: VMs
-  (delete-vm, with their root disks and leases), then the local networks, then
-  the base images, then check that none is left. Every e2e resource is named
+  (delete-vm, with their root disks, leases and console keys), any console key
+  left without its VM, then the local networks, then the base images, then
+  check that none is left. Every e2e resource is named
   <prefix>-... with prefix e2e-<8 characters>, so a run's own prefix removes
   only that run's resources; prefix e2e- with olderThanHours is the sweep.
   Resources are found from their data, so a run that never got far leaves
@@ -43,6 +44,26 @@ jobs:
             name: ${{ self.v.modelName }}
             host: ${{ self.v.attributes.worker }}
             network: '${{ size(self.v.attributes.nics) > 0 && (self.v.attributes.nics[0].bridge.startsWith("ov-") || self.v.attributes.nics[0].bridge.startsWith("rz-")) ? "" : self.v.modelName.substring(0, 12) }}'
+  - name: console-keys
+    description: >-
+      Forget each console key whose VM record is gone (delete-vm's forget step didn't run or
+      failed): the key leaves the vm-keys vault with its record. On the serve, which holds the vaults
+    dependsOn:
+      - job: vms
+        condition: { type: always }
+    steps:
+      - name: forget-${{ self.k.modelName }}
+        forEach:
+          item: k
+          in: >-
+            ${{ cel.bind(vms, data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm" && lifecycle != "deleted"').map(r, r.modelName), data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && name == "consoleKey" && lifecycle != "deleted"').filter(r, !(r.modelName in vms) && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) }}
+        allowFailure: true
+        target: ""
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ self.k.modelName }}
+          methodName: forget
   - name: disks
     description: >-
       Delete each root disk whose VM record is gone (a create that failed after the disk was cloned). A
@@ -119,13 +140,15 @@ jobs:
         condition: { type: always }
       - job: images
         condition: { type: always }
+      - job: console-keys
+        condition: { type: always }
     steps:
       - name: none-left
         task:
           type: assert
           expr: >-
-            size(data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm") || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0
+            size(data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0
           message: >-
             e2e resources are left under ${{ inputs.prefix }}:
-            ${{ data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && name == "vm") || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, r.modelType + " " + r.modelName).join(", ") }}
+            ${{ data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, r.modelType + " " + r.modelName + " (" + r.name + ")").join(", ") }}
 version: 1

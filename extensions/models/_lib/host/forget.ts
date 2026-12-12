@@ -1,7 +1,12 @@
 /**
- * How a pki behavior forgets one of its resources: the vault keys its stored
+ * How a behavior forgets one of its resources: the vault keys its stored
  * versions name, then the data itself. swamp's `deleteResource` removes only
  * the data, so on its own it would leave each private key behind in the vault.
+ *
+ * Only a method that runs where the vaults are (on the serve, not a worker)
+ * can delete a key: a worker's vault service has no `delete`. A method that
+ * may run on a worker checks {@link canDeleteKeys} first, and otherwise
+ * leaves the resource for a step that runs on the serve.
  *
  * @module
  */
@@ -18,6 +23,10 @@ const VAULT_REF =
 export const RENAMED_VAULTS: Readonly<Record<string, string>> = {
   "nox-gateway": "gateway",
   "gateway": "nox-gateway",
+  "nox-vm-keys": "vm-keys",
+  "vm-keys": "nox-vm-keys",
+  "nox-providers": "providers",
+  "providers": "nox-providers",
 };
 
 /** One vault key a stored record names. */
@@ -52,8 +61,12 @@ export interface ForgetCtx {
   logger: { info(msg: string, props?: Record<string, unknown>): void };
   queryData: (predicate: string) => Promise<unknown[]>;
   deleteResource: (name: string) => Promise<void>;
-  vaultService?: Vaults;
+  vaultService?: Partial<Vaults>;
 }
+
+/** This method can delete vault keys: it runs on the serve, not a worker. */
+export const canDeleteKeys = (ctx: { vaultService?: Partial<Vaults> }) =>
+  typeof ctx.vaultService?.delete === "function";
 
 /**
  * The key isn't there (swamp's SecretNotFoundError). A vault that isn't
@@ -71,8 +84,9 @@ const quoted = (s: string) => JSON.stringify(s);
  * Delete the resource `name` of this behavior (type `type`): first each vault
  * key any of its versions names (and the renamed vault's copy of it), then
  * every version of the data. A key already gone is fine; any other vault error
- * stops before the data is touched, so the delete can be run again. Returns
- * the keys deleted, as `vault/key`.
+ * stops before the data is touched, so the delete can be run again. A
+ * resource with no data is left alone. Returns the keys deleted, as
+ * `vault/key`.
  */
 export async function forget(
   ctx: ForgetCtx,
@@ -86,15 +100,17 @@ export async function forget(
   ) as { attributes?: unknown }[];
   const refs: VaultRef[] = [];
   for (const r of records) vaultRefs(r.attributes, refs);
-  if (refs.length && !ctx.vaultService) {
+  if (!records.length) return [];
+  if (refs.length && !canDeleteKeys(ctx)) {
     throw new Error(
-      `${ctx.definition.name}: swamp gave this method no vault service, so ${name}'s vault keys can't be deleted`,
+      `${ctx.definition.name}: this method can't delete vault keys here (a worker's vault service has none), so ${name} and its keys stay; run it on the serve`,
     );
   }
+  const vaults = ctx.vaultService as Vaults;
   const deleted: string[] = [];
   for (const { vault, key } of refs) {
     try {
-      await ctx.vaultService!.delete(vault, key);
+      await vaults.delete(vault, key);
       deleted.push(`${vault}/${key}`);
     } catch (e) {
       if (!absent(e)) throw e;
@@ -104,7 +120,7 @@ export async function forget(
     const twin = RENAMED_VAULTS[vault];
     if (twin) {
       try {
-        await ctx.vaultService!.delete(twin, key);
+        await vaults.delete(twin, key);
         deleted.push(`${twin}/${key}`);
       } catch { /* not there */ }
     }

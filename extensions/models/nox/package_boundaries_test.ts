@@ -45,7 +45,6 @@ export const PACKAGES: Record<string, Package> = {
       "pki/fake_testing.ts",
       "pki/delete_test.ts",
       "pki/_lib/pki.ts",
-      "pki/_lib/forget.ts",
     ],
   },
   "volume/strata": {
@@ -106,6 +105,7 @@ export const PACKAGES: Record<string, Package> = {
       "vm/host_cpu_test.ts",
       "vm/image_test.ts",
       "vm/nested_workflow_test.ts",
+      "vm/forget_test.ts",
     ],
   },
   gateway: {

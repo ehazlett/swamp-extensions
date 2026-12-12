@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.12.5
+version: 2026.12.12.6
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -40,7 +40,14 @@ workflows:
   - workflows/e2e/nonox.yaml
   - workflows/e2e/e2e.yaml
 releaseNotes: >-
-  Vaults renamed: new VM console keys go to the vm-keys vault (was
+  A deleted or renamed VM's console key leaves the vault (it stayed behind
+  before). cloud-hypervisor's delete and renameCleanup forget it when they run
+  on the serve; on a worker, which can't delete vault keys, the consoleKey
+  record stays for the new forget method, which delete-vm and rename-vm now run
+  on the serve (delete-vm allows the vm-keys and nox-vm-keys vaults). It also
+  deletes scripts/vault-rename.sh's copy in the other vault. delete also
+  forgets the VM's migration record. e2e-teardown forgets any console key left
+  without its VM, and verify counts them. Earlier (2026.12.12.5): Vaults renamed: new VM console keys go to the vm-keys vault (was
   nox-vm-keys; create it before upgrading, or run scripts/vault-rename.sh,
   which also copies the old keys). Keys stored before stay in nox-vm-keys and
   keep resolving; the workflows allow both names. Docs and descriptions no

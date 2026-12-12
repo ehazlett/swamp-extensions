@@ -15,13 +15,13 @@ Methods are meant to run on the hypervisor host itself, as workflow steps placed
 on a `swamp worker` running there. Anything that touches the host refuses to run
 anywhere else.
 
-| Type                            | Owns                                                                                                                                                                                      | Methods                                                                                                            |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `@ehazlett/vm/host`             | One host: data dirs, pinned cloud-hypervisor, firmware and helpers, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `upgrade`, `configure`, `sync`                                                                          |
-| `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                                                                  | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`                             |
-| `@ehazlett/vm/disk`             | A VM disk as a sparse raw file, cloned from an image or blank                                                                                                                             | `create`, `resize`, `compact`, `sync`, `delete`                                                                    |
-| `@ehazlett/vm/network`          | A Linux bridge (default `vm0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                                                                           | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                  |
-| `@ehazlett/vm/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process                                                                                                                  | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
+| Type                            | Owns                                                                                                                                                                                      | Methods                                                                                                                      |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `@ehazlett/vm/host`             | One host: data dirs, pinned cloud-hypervisor, firmware and helpers, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `upgrade`, `configure`, `sync`                                                                                    |
+| `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                                                                  | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`                                       |
+| `@ehazlett/vm/disk`             | A VM disk as a sparse raw file, cloned from an image or blank                                                                                                                             | `create`, `resize`, `compact`, `sync`, `delete`                                                                              |
+| `@ehazlett/vm/network`          | A Linux bridge (default `vm0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                                                                           | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                            |
+| `@ehazlett/vm/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process                                                                                                                  | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete`, `forget` |
 
 `@ehazlett/vm/ssh-key` keeps the SSH key library (public keys) on serve; see the
 `ssh-key` and `vm-keys` workflows.
@@ -31,7 +31,7 @@ anywhere else.
 | Workflow                                                | What it does                                                                                       |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `@ehazlett/vm/create-vm`                                | Prepare the host, get the image, lease an address on a NAT network, clone the root disk, boot      |
-| `@ehazlett/vm/delete-vm`                                | Delete the VM and its root disk, release its NAT lease                                             |
+| `@ehazlett/vm/delete-vm`                                | Delete the VM and its root disk, release its NAT lease, delete its console key                     |
 | `@ehazlett/vm/rename-vm`                                | Rename a stopped VM: unit, dir, root disk and NAT lease take the new name                          |
 | `@ehazlett/vm/vm-action`                                | start, stop, restart, reboot, pause, resume, sync or console                                       |
 | `@ehazlett/vm/vm-resize`                                | Change vCPUs, memory, the root disk's size or nested virtualization, then restart                  |
@@ -47,10 +47,11 @@ A network or volume provider plugs in through two inputs: `create-vm` with
 `network: ""` takes the VM's NIC as `nic` (the fields a lease has: `mac`, `ip`,
 `bridge`, ...), and `delete-vm` and `rename-vm` with `network: ""` leave the
 address to the caller. `rename-vm` with `cleanup: false` keeps the old name's
-data until the caller runs `renameCleanup`. `vm-action` maps volumes in on a
-start and lets go of them on a stop (`volumes`, each device in its `vol-<name>`
-behavior's `volume` data); starting and stopping the devices is their provider's
-part. `migrate-vm-nat` takes `endpoint`, an address of the target the source can
+data until the caller runs `renameCleanup` (then `forget`, on the serve, for the
+old name's console key). `vm-action` maps volumes in on a start and lets go of
+them on a stop (`volumes`, each device in its `vol-<name>` behavior's `volume`
+data); starting and stopping the devices is their provider's part.
+`migrate-vm-nat` takes `endpoint`, an address of the target the source can
 reach, when the route to the source isn't the one.
 
 ## Host helpers
@@ -210,9 +211,23 @@ dataOutputOverrides:
   - { specName: consoleKey, vaultName: <name> }
 ```
 
-The workflows that declare the vaults they read keys from (`rename-vm` and
+The workflows that declare the vaults they use (`delete-vm`, `rename-vm` and
 `migrate-vm-nat-offline`, in `vaults:`) allow `vm-keys` and the old
 `nox-vm-keys`; a third name needs adding there too.
+
+### Deleting a VM's key
+
+swamp's resource delete removes data, not the vault keys it names, and only the
+serve can delete a vault key (a worker's vault service can't). So a VM's
+`delete` and `renameCleanup`, which run on its host, forget its `consoleKey`
+only when they run on the serve. Otherwise they leave the record, which still
+names its keys, and `forget` finishes the job on the serve. It deletes the key
+that every version of the record names, plus `scripts/vault-rename.sh`'s copy in
+the other of `vm-keys`/`nox-vm-keys`, and then the record. It is refused while
+the VM's `vm` record is still there. `delete-vm` and `rename-vm` run it for you
+(a step with `target: ""`), and `e2e-teardown` runs it on any e2e console key
+whose VM is gone. To forget a VM deleted by hand, run
+`swamp behavior run <vm> forget` on the serve.
 
 ### Upgrading: the vault rename
 
