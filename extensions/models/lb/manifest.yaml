@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.12.6
+version: 2026.12.12.7
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -12,6 +12,7 @@ additionalFiles:
   - COPYING.txt
 behaviors:
   - load-balancer.ts
+  - watch.ts
 workflows:
   - workflows/lb-apply.yaml
   - workflows/lb-create.yaml
@@ -30,7 +31,10 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@ehazlett/e2e"
 releaseNotes: >-
-  apply fetches a missing nox-gateway from the pinned vm-helpers release
+  New @ehazlett/lb/watch (one per host, lb-watch-<worker>): its check asks
+  each LB VM's gateway on the host for its status and records the LBs whose
+  state record is out of date (due), so a fleet check runs status only for
+  those (was @ehazlett/vm/host's lbsDue). Earlier (2026.12.12.6): apply fetches a missing nox-gateway from the pinned vm-helpers release
   (through the vm host's helper source and CA) when the host has no nox
   console agent, so an LB needs no hand-installed binary. Earlier
   (2026.12.12.5): @ehazlett/lb/e2e-teardown deletes the run's certificates (once their route

@@ -1,12 +1,12 @@
 /**
- * nox-gateway running inside a VM, as its nox-agent reports it: a load
- * balancer's VM is one. The host's check reads it to tell which load
+ * nox-gateway running inside a load balancer's VM, as its nox-agent reports
+ * it: `status` records it, and `@ehazlett/lb/watch` reads it to tell which load
  * balancers' records are out of date.
  *
  * @module
  */
 import { z } from "npm:zod@4";
-import { agentRequest } from "./noxagent.ts";
+import { agentRequest } from "../../vm/_lib/noxagent.ts";
 
 /** What `nox-gateway status` says in an LB VM (the parts recorded). */
 export const LbGatewayStatusSchema = z.object({

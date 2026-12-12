@@ -12,6 +12,7 @@ ports.
 | Type                    | Owns                                                                             | Methods                                                |
 | ----------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------ |
 | `@ehazlett/lb/balancer` | One load balancer (behavior `loadbalancer-<name>`): spec, state, metrics history | `set`, `apply`, `status`, `metrics`, `delete`, `adopt` |
+| `@ehazlett/lb/watch`    | One VM host (behavior `lb-watch-<worker>`): which LBs there are out of date      | `check`                                                |
 
 `set` and `delete` only write data. `apply` runs on the VM's host: it compiles
 the spec against the network's current leases (so a VM tagged into a pool joins
@@ -19,6 +20,12 @@ it), sends nox-gateway and the config to the guest over vsock (through the guest
 agent, nox-agent, that `@ehazlett/vm` VMs run), and records what the LB reports.
 `metrics` runs `nox-gateway metrics` in the VM and records its last 24 h of
 per-minute history.
+
+`@ehazlett/lb/watch`'s `check` runs on a VM host: it asks the gateway of each LB
+whose VM runs there for its status and records (`due`) the LBs whose state
+record no longer matches it (health, what it serves, errors, version; not
+traffic), so a scheduled fleet check (nox's `check-hosts`) runs `status` only
+for those. It changes nothing.
 
 ## Workflows
 

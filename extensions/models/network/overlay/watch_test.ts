@@ -1,12 +1,10 @@
 import { assertEquals } from "jsr:@std/assert@1.0.19";
 import {
-  type LbStateLike,
-  lbStatusChanged,
   type MemberLike,
   overlayDue,
   parseLinks,
   parseWgAllDump,
-} from "./hostwatch.ts";
+} from "./_lib/watch.ts";
 
 const ifaces = (net: string) => ({
   bridge: `rz-${net}`,
@@ -105,70 +103,74 @@ Deno.test("overlayDue: a stale record catching up is due too, and a record witho
   );
 });
 
-const lb = (): LbStateLike => ({
-  name: "shop",
-  vm: "lb-shop",
-  configHash: "H",
-  serving: true,
-  reloadError: null,
-  gatewayVersion: "1.2.0",
-  pools: [{
-    name: "web",
-    backends: [{ address: "10.0.0.5:80", healthy: true }, {
-      address: "10.0.0.6:80",
-      healthy: true,
-    }],
-  }],
-  listeners: [{ name: "pg", error: null }],
-});
-// deno-lint-ignore no-explicit-any
-const report = (o: Record<string, any> = {}): any => ({
-  version: "1.2.0",
-  role: "lb",
-  config: "H",
-  loadedAt: "",
-  pools: [{
-    name: "web",
-    total: 9,
-    backends: [
-      { address: "10.0.0.5:80", healthy: true, active: 3, total: 90 },
-      { address: "10.0.0.6:80", healthy: true, active: 1, total: 70 },
-    ],
-  }],
-  listeners: [{
-    name: "pg",
-    protocol: "tcp",
-    listen: ":5432",
-    pool: "pg",
-    active: 2,
-    total: 5,
-    bytesIn: 10,
-    bytesOut: 20,
-  }],
-  ...o,
+// ---- @ehazlett/network/overlay/watch check: reads the host once, records what's due
+
+import { behavior as watch, dueHere } from "./watch.ts";
+import type { Runner } from "./_lib/exec.ts";
+
+function watchCtx(worker: string, writes: Record<string, unknown>[] = []) {
+  const { members } = world();
+  const calls: string[] = [];
+  const out: Record<string, string> = {
+    ip:
+      "7: rz-apps: <BROADCAST,UP>\n8: rzw-apps: <POINTOPOINT>\n9: rz-lab: <BROADCAST>",
+    wg: `rzw-apps\tK2\t(none)\t10.0.0.2:51820\t10.250.0.0/24\t${
+      now - 60
+    }\t100\t200\toff\n`,
+    // rhizome-apps-dns is down
+    systemctl: "inactive\nactive\n",
+  };
+  const runner: Runner = {
+    run: (cmd, args) => {
+      calls.push([cmd, ...args].join(" "));
+      return Promise.resolve({ code: 0, stdout: out[cmd] ?? "", stderr: "" });
+    },
+  };
+  const ctx = {
+    globalArgs: { worker },
+    definition: { name: `overlay-watch-${worker}` },
+    logger: { info() {} },
+    writeResource: (
+      _s: string,
+      name: string,
+      data: Record<string, unknown>,
+    ) => {
+      writes.push(data);
+      return Promise.resolve({ name });
+    },
+    queryData: () =>
+      Promise.resolve([...members.map((m) => ({ attributes: m })), {
+        attributes: { junk: true },
+      }]),
+    _runner: runner,
+    _now: () => now * 1000,
+  };
+  return { ctx, calls };
+}
+
+Deno.test("overlay watch: reads links, handshakes and DNS units once and lists this host's networks out of date", async () => {
+  const { ctx, calls } = watchCtx("h1");
+  assertEquals(await dueHere(ctx), ["apps"]);
+  assertEquals(calls, [
+    "systemctl is-active rhizome-apps-dns.service rhizome-lab-dns.service",
+    "ip -o link show",
+    "wg show all dump",
+  ]);
 });
 
-Deno.test("lbStatusChanged: traffic alone isn't a change; health, serving, errors and version are", () => {
-  assertEquals(lbStatusChanged(lb(), report()), false);
-  const down = report();
-  down.pools[0].backends[1].healthy = false;
-  assertEquals(lbStatusChanged(lb(), down), true);
-  assertEquals(
-    lbStatusChanged(lb(), report({ config: "OLD" })),
-    true,
-    "not serving its config",
-  );
-  assertEquals(
-    lbStatusChanged(lb(), report({ reloadError: "bad route" })),
-    true,
-  );
-  assertEquals(lbStatusChanged(lb(), report({ version: "1.3.0" })), true);
-  const lerr = report();
-  lerr.listeners[0].error = "address in use";
-  assertEquals(lbStatusChanged(lb(), lerr), true);
-  assertEquals(
-    lbStatusChanged(lb(), null),
-    true,
-    "no answer: it isn't serving",
-  );
+Deno.test("overlay watch: a host with no memberships runs nothing; check records the due list", async () => {
+  const none = watchCtx("h9");
+  assertEquals(await dueHere(none.ctx), []);
+  assertEquals(none.calls, []);
+  const writes: Record<string, unknown>[] = [];
+  const { ctx } = watchCtx("h1", writes);
+  await watch.methods.check.execute({} as Record<string, never>, ctx);
+  assertEquals(writes, [{
+    worker: "h1",
+    networks: ["apps"],
+    checkedAt: new Date(now * 1000).toISOString(),
+  }]);
+  watch.resources.due.schema.parse(writes[0]);
+  assertEquals(watch.type, "@ehazlett/network/overlay/watch");
+  assertEquals(watch.upgrades.at(-1)?.toVersion, watch.version);
 });

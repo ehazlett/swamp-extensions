@@ -7,10 +7,12 @@ description: >-
   whose SSH keys need a sync: the keys it should have changed, or the guest's
   authorized_keys (read through nox-agent) no longer holds nox's section.
   Only those VMs' keys are synced next (a guest whose agent can't read files
-  is still checked hourly). The host's check also lists the overlay memberships and load
-  balancers on it whose records are out of date (a link or handshake changed,
-  a backend's health, what the gateway serves); only those get a status step,
-  so a quiet fleet costs one dispatch per host. An offline host fails only its
+  is still checked hourly). Hosts with overlay memberships, and hosts running
+  a load balancer's VM, then work out (one overlay watch and one lb watch
+  step each) which of those records are out of date (a link or handshake
+  changed, a backend's health, what the gateway serves); only those get a
+  status step, so a quiet fleet costs one dispatch per host, plus one per
+  host for each of overlay and lb it runs. An offline host fails only its
   own steps, after a short wait.
 tags:
   domain: vm
@@ -60,10 +62,32 @@ jobs:
             # Only VMs their host listed get here, so apply rather than skip one checked lately.
             maxAgeMinutes: 0
             consoleKey: ${{ data.latest(self.vm.attributes.name, "consoleKey").attributes.privateKey }}
-  - name: overlay
-    description: Refresh the status (bridge, WireGuard handshakes, DNS) of the memberships their host listed (overlayDue); the rest are skipped without a dispatch
+  - name: overlay-due
+    description: Each host with overlay memberships works out which of their records are out of date (one dispatch per such host)
     dependsOn:
       - job: keys
+        condition: { type: completed }
+    steps:
+      - name: '${{ "overlay-watch-" + (has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname) }}'
+        description: Compare the host's links, WireGuard handshakes and DNS units with its member records
+        forEach:
+          item: h
+          in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
+        guard: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.worker == "'' + (has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname) + ''"'').size() == 0 }}'
+        target: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
+        queueTimeout: 20
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/watch"
+          behaviorName: '${{ "overlay-watch-" + (has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname) }}'
+          methodName: check
+          globalArgs:
+            worker: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
+  - name: overlay
+    description: Refresh the status (bridge, WireGuard handshakes, DNS) of the memberships their host's overlay watch listed (due); the rest are skipped without a dispatch
+    dependsOn:
+      - job: overlay-due
         condition: { type: completed }
     steps:
       - name: ${{ "overlay-" + self.m.attributes.network + "-" + self.m.attributes.worker }}
@@ -71,7 +95,7 @@ jobs:
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member"') }}
-        guard: '${{ !(self.m.attributes.network in data.latest("host-" + self.m.attributes.worker, "host").?attributes.?overlayDue.orValue([])) }}'
+        guard: '${{ !(self.m.attributes.network in data.latest("overlay-watch-" + self.m.attributes.worker, "due").?attributes.?networks.orValue([])) }}'
         target: ${{ self.m.attributes.worker }}
         # A status refresh: an offline worker fails fast (the next run tries again) instead of holding
         # the run, and every VM's up/agent state behind it, for minutes.
@@ -85,10 +109,32 @@ jobs:
           globalArgs:
             network: ${{ self.m.attributes.network }}
             worker: ${{ self.m.attributes.worker }}
-  - name: lbs
-    description: Refresh the status (backends' health, what it serves) of the load balancers their host listed (lbsDue); the rest are skipped without a dispatch
+  - name: lbs-due
+    description: Each host running a load balancer's VM works out which LBs' records are out of date (one dispatch per such host)
     dependsOn:
       - job: hosts
+        condition: { type: completed }
+    steps:
+      - name: '${{ "lb-watch-" + (has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname) }}'
+        description: Ask each LB VM's gateway here for its status and compare it with the LB's record
+        forEach:
+          item: h
+          in: ${{ data.query('modelType == "@ehazlett/vm/host" && name == "host"') }}
+        guard: '${{ !data.query(''modelType == "@ehazlett/lb/balancer" && name == "state"'').exists(l, self.h.attributes.vms.exists(v, v.name == l.attributes.vm)) }}'
+        target: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
+        queueTimeout: 20
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/lb/watch"
+          behaviorName: '${{ "lb-watch-" + (has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname) }}'
+          methodName: check
+          globalArgs:
+            worker: "${{ has(self.h.attributes.worker) ? self.h.attributes.worker : self.h.attributes.hostname }}"
+  - name: lbs
+    description: Refresh the status (backends' health, what it serves) of the load balancers their host's lb watch listed (due); the rest are skipped without a dispatch
+    dependsOn:
+      - job: lbs-due
         condition: { type: completed }
     steps:
       - name: lb-${{ self.l.attributes.name }}
@@ -96,7 +142,7 @@ jobs:
         forEach:
           item: l
           in: ${{ data.query('modelType == "@ehazlett/lb/balancer" && name == "state"') }}
-        guard: '${{ !(self.l.attributes.name in data.latest("host-" + data.latest(self.l.attributes.vm, "vm").attributes.worker, "host").?attributes.?lbsDue.orValue([])) }}'
+        guard: '${{ !(self.l.attributes.name in data.latest("lb-watch-" + data.latest(self.l.attributes.vm, "vm").attributes.worker, "due").?attributes.?balancers.orValue([])) }}'
         target: ${{ data.latest(self.l.attributes.vm, "vm").attributes.worker }}
         queueTimeout: 20
         allowFailure: true

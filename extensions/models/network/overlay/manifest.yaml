@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/network/overlay"
-version: 2026.12.01.2
+version: 2026.12.12.1
 license: AGPL-3.0-only
 description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, and a default-deny firewall with tag-based allow rules."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -13,6 +13,7 @@ additionalFiles:
 behaviors:
   - network.ts
   - member.ts
+  - watch.ts
 workflows:
   - workflows/network-create.yaml
   - workflows/network-join.yaml
@@ -23,6 +24,12 @@ workflows:
   - workflows/network-tag.yaml
   - workflows/network-rules.yaml
   - workflows/network-delete.yaml
+releaseNotes: >-
+  New @ehazlett/network/overlay/watch (one per host,
+  overlay-watch-<worker>): its check compares the host's links, WireGuard
+  handshakes and DNS units with its member records and records the networks
+  whose record is out of date (due), so a fleet check syncs only those members
+  (was @ehazlett/vm/host's overlayDue).
 platforms:
   - linux-x86_64
   - linux-aarch64

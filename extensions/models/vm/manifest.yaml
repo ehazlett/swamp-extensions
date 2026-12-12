@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.12.7
+version: 2026.12.12.8
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -40,7 +40,11 @@ workflows:
   - workflows/e2e/nonox.yaml
   - workflows/e2e/e2e.yaml
 releaseNotes: >-
-  Helper release 2026.12.12.2: the same nox-host, nox-migrate and nox-agent
+  The host's check no longer reads load balancer or overlay data: host data
+  drops lbsDue and overlayDue (the load balancer and overlay packages each
+  record what is due on a host themselves now; nox's check-hosts reads
+  those), and the LB gateway status reader moved to the lb package. Earlier
+  (2026.12.12.7): helper release 2026.12.12.2: the same nox-host, nox-migrate and nox-agent
   bytes as 2026.12.12.1 (upgrade changes no file), plus the gateway package's
   nox-gateway. Earlier (2026.12.12.6): a deleted or renamed VM's console key leaves the vault (it stayed behind
   before). cloud-hypervisor's delete and renameCleanup forget it when they run
