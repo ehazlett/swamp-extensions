@@ -351,7 +351,7 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     state,
     vmmState,
     pid: ps.pid ?? null,
-    supervisor: h,
+    supervisor: ps.ref ? { kind: h.kind, ref: ps.ref } : h,
     autostart: ps.autostart,
     nested: cfg?.nested === true,
     vcpus: cfg?.vcpus ?? o.vcpus,

@@ -390,14 +390,16 @@ export class SystemdSupervisor implements Supervisor {
     const vm = this.checkKind(h);
     const unit = await this.unitOf(vm);
     const s = await this.sd.show(unit);
+    const boot = await this.bootUnit(vm);
     const state = mapState(s.activeState, s.loadState);
     return {
       state,
       pid: s.mainPid > 0 ? s.mainPid : undefined,
       exitCode: state === "running" ? undefined : s.execMainStatus,
       detail: s.result || undefined,
-      autostart: (await this.sd.show(await this.bootUnit(vm)))
+      autostart: (boot === unit ? s : await this.sd.show(boot))
         .unitFileState === "enabled",
+      ref: unit,
     };
   }
 
