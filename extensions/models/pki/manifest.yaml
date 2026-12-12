@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/pki"
-version: 2026.12.12.2
+version: 2026.12.12.3
 license: AGPL-3.0-only
 description: "Certificates kept in swamp: a private CA whose key never leaves the vault, server certificates it signs and renews when due, and ACME (HTTP-01) certificates through lego."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -15,7 +15,9 @@ behaviors:
   - certificate.ts
   - acme-certificate.ts
 releaseNotes: >-
-  ca and certificate have a delete method: it deletes the keys the record's
+  The delete helper moved to the shared host helpers, for vm's use too; a
+  delete run on a worker (which can't delete vault keys) now says so and keeps
+  the record. Earlier (2026.12.12.2): ca and certificate have a delete method: it deletes the keys the record's
   versions name from their vault (and scripts/vault-rename.sh's copy in the
   other of gateway/nox-gateway), then the data. A CA refuses while a
   certificate it issued exists, unless force. acme's delete now removes its

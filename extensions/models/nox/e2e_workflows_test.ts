@@ -120,7 +120,12 @@ function env(): Environment {
     "DataNs.query(string): dyn",
     (d: DataNs, q: string) => {
       const types = [...q.matchAll(/modelType == "([^"]+)"/g)].map((m) => m[1]);
-      return d.records.filter((r) => types.includes(r.modelType as string));
+      // A record with no name (rec's default) matches any name the query asks for.
+      const names = [...q.matchAll(/\bname == "([^"]+)"/g)].map((m) => m[1]);
+      return d.records.filter((r) =>
+        types.includes(r.modelType as string) &&
+        (!names.length || r.name === "" || names.includes(r.name as string))
+      );
     },
   );
   e.registerFunction(
@@ -264,7 +269,11 @@ Deno.test("e2e: a behavior step the suites place themselves goes to an e2e=vm wo
   for (const [f, wf] of await all()) {
     for (const j of wf.jobs) {
       for (const s of j.steps) {
-        if (s.task.type !== "behavior" || s.target === undefined) continue;
+        // target "" (no labels) pins a step to the serve, e.g. one that deletes vault keys.
+        const local = s.target === "" && !s.labels;
+        if (s.task.type !== "behavior" || s.target === undefined || local) {
+          continue;
+        }
         assert(s.labels?.e2e, `${f} ${j.name}/${s.name} has no e2e label`);
         assert(
           s.labels.e2e === "vm" || s.labels.e2e.includes('"vm"'),
@@ -340,6 +349,49 @@ Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and ima
     }),
     "",
   );
+});
+
+Deno.test("e2e teardown: vm's console-keys job forgets only the prefix's console keys whose VM is gone (on the serve), and verify counts them", async () => {
+  const wf = (await all()).get("vm/teardown.yaml")!;
+  const VM = "@ehazlett/vm/cloud-hypervisor";
+  const old = "2026-12-11T01:00:00.000Z";
+  const fresh = "2026-12-11T11:30:00.000Z";
+  const named = (name: string, modelName: string, at: string) => ({
+    ...rec(VM, modelName, at),
+    name,
+  });
+  const data = new DataNs([
+    named("vm", "e2e-aaaaaaaa-vm", old),
+    named("consoleKey", "e2e-aaaaaaaa-vm", old), // its VM is still here
+    named("consoleKey", "e2e-aaaaaaaa-gone", old),
+    named("consoleKey", "e2e-bbbbbbbb-gone", fresh),
+    named("consoleKey", "web01", old),
+    named("consoleKey", "e2e-not-a-run", old),
+  ]);
+  const e = env();
+  const pick = (prefix: string, olderThanHours: number) =>
+    (e.evaluate(forEachIn(wf, "console-keys"), {
+      data,
+      inputs: { prefix, olderThanHours },
+      run: { startedAt: START },
+    }) as { modelName: string }[]).map((r) => r.modelName);
+  assertEquals(pick("e2e-aaaaaaaa", 0), ["e2e-aaaaaaaa-gone"]);
+  assertEquals(pick("e2e-", 6), ["e2e-aaaaaaaa-gone"]);
+  assertEquals(pick("e2e-", 0), ["e2e-aaaaaaaa-gone", "e2e-bbbbbbbb-gone"]);
+
+  const job = wf.jobs.find((j) => j.name === "console-keys")!;
+  assertEquals(job.steps[0].target, "", "a worker can't delete vault keys");
+  assertEquals(job.dependsOn, [{ job: "vms", condition: { type: "always" } }]);
+  const verify = wf.jobs.find((j) => j.name === "verify")!;
+  assert(verify.dependsOn!.some((d) => d.job === "console-keys"));
+  const left = (recs: Record<string, unknown>[]) =>
+    e.evaluate(verify.steps[0].task.expr!, {
+      data: new DataNs(recs),
+      inputs: { prefix: "e2e-aaaaaaaa", olderThanHours: 0 },
+      run: { startedAt: START },
+    });
+  assertEquals(left([named("consoleKey", "e2e-aaaaaaaa-gone", old)]), false);
+  assertEquals(left([named("migration", "e2e-aaaaaaaa-gone", old)]), true);
 });
 
 Deno.test("e2e teardown: nox deletes the VMs on an overlay bridge (with their overlay lease); vm's teardown deletes the rest, releasing only NAT leases", async () => {

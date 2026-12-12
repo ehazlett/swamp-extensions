@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import { behavior as caType } from "./certificate-authority.ts";
 import { behavior as certType } from "./certificate.ts";
-import { vaultRefs } from "./_lib/forget.ts";
+import { vaultRefs } from "../_lib/host/forget.ts";
 import { fakeCtx, newWorld, run } from "./fake_testing.ts";
 
 /** A CA (ca-t) and one certificate it issued (cert-t-web), sharing one world. */

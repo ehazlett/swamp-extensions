@@ -2,7 +2,8 @@ id: a8ac58a0-ab22-4fff-bfe8-992160eb5a8f
 name: "@ehazlett/vm/delete-vm"
 description: >-
   Stop and delete a VM created by @ehazlett/vm/create-vm, then delete its root
-  volume and release its NAT network lease. Idempotent: missing pieces are
+  volume, release its NAT network lease and delete its console key from the
+  vm-keys vault (on the serve). Idempotent: missing pieces are
   skipped. The network and base image are shared and left in place.
 tags:
   domain: vm
@@ -26,6 +27,7 @@ inputs:
       description: Keep the root volume file (a truthy guard skips its step)
 target: ${{ inputs.host }}
 writes: true
+vaults: [vm-keys, nox-vm-keys]
 jobs:
   - name: teardown
     affinity: true
@@ -39,6 +41,19 @@ jobs:
           methodName: delete
           inputs:
             force: true
+      - name: vm-forget
+        description: >-
+          Delete the VM's console key from the vm-keys vault, with its record. On the serve: a
+          worker can't delete vault keys
+        dependsOn:
+          - step: vm-delete
+            condition: { type: succeeded }
+        target: ""
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: forget
       - name: volume-delete
         description: Delete the root volume file
         dependsOn:

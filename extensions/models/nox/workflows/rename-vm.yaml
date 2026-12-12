@@ -117,6 +117,19 @@ jobs:
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: renameCleanup
+      - name: forget-key
+        description: >-
+          The old name's console key leaves the vm-keys vault, with its record. On the serve: a
+          worker can't delete vault keys (the new name has its own copy)
+        dependsOn:
+          - step: forget
+            condition: { type: succeeded }
+        target: ""
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: forget
   - name: volumes
     description: Each durable volume records the VM's new name (on serve)
     dependsOn:
