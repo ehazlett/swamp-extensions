@@ -175,3 +175,148 @@ Deno.test("rename-vm: the old name's data goes only after the overlay lease move
   )!;
   assertEquals(forget.guard, "${{ !inputs.cleanup }}");
 });
+
+Deno.test("gateway-add: nox's wraps @ehazlett/gateway/gateway-add with the same inputs, then records the enrollment", async () => {
+  const outer = await read("./workflows/gateway-add.yaml");
+  const inner = await read("../gateway/workflows/gateway-add.yaml");
+  assertEquals(outer.name, "@ehazlett/nox/gateway-add");
+  assertEquals(inner.name, "@ehazlett/gateway/gateway-add");
+  assertEquals(outer.inputs, inner.inputs, "the same inputs");
+  const steps = outer.jobs.flatMap((j) => j.steps);
+  const calls = steps.filter((s) => s.task.type === "workflow");
+  assertEquals(calls.length, 1, "one nested call");
+  assertEquals(calls[0].task.workflowIdOrName, "@ehazlett/gateway/gateway-add");
+  assertEquals(calls[0].guard, undefined);
+  for (const k of Object.keys(inner.inputs.properties)) {
+    assertEquals(calls[0].task.inputs?.[k], `\${{ inputs.${k} }}`, k);
+  }
+  assertEquals(outer.jobs.map((j) => j.name), ["edge", "joined"]);
+  // The gateway package knows nothing of nox's enrollment.
+  const text = await Deno.readTextFile(
+    new URL("../gateway/workflows/gateway-add.yaml", import.meta.url),
+  );
+  assert(!text.includes("enrollment"), "gateway-add records no enrollment");
+});
+
+// ---- lb's own overlay VM steps, kept in step with nox's create-vm/delete-vm
+
+type AnyStep = Step & {
+  target?: string;
+  queueTimeout?: number;
+  allowFailure?: boolean;
+  forEach?: { item: string; in: string };
+  task: Step["task"] & {
+    behaviorType?: string;
+    methodName?: string;
+    globalArgs?: Record<string, unknown>;
+  };
+};
+
+/** Every step of a workflow as `job/step` (`apply-${{ … }}` as `apply`). */
+async function stepsOf(rel: string): Promise<Map<string, AnyStep>> {
+  const wf = await read(rel);
+  return new Map(
+    wf.jobs.flatMap((j) =>
+      (j.steps as AnyStep[]).map((s) =>
+        [`${j.name}/${s.name.replace(/-\$\{\{.*$/, "")}`, s] as const
+      )
+    ),
+  );
+}
+
+/** nox's spelling: the overlay is inputs.overlay, the VM inputs.name. */
+const fromNox = (v: unknown) =>
+  JSON.stringify(v ?? null).replaceAll("inputs.overlay", "inputs.network");
+/** lb's spelling: the overlay is inputs.network, the VM lb-<inputs.name>. */
+const fromLb = (v: unknown) =>
+  JSON.stringify(v ?? null).replaceAll(
+    '\\"lb-\\" + inputs.name',
+    "inputs.name",
+  );
+/** nox's step off an overlay network, which lb's never are. */
+const OFF = /'?\$\{\{ inputs\.overlay == "" (\|\||\? \[\] :) /;
+const onOverlay = (v: string) => v.replace(OFF, "${{ ").replace(/'$/, "");
+
+Deno.test("lb-create: the LB VM's overlay steps are nox create-vm's on an overlay network", async () => {
+  const nox = await stepsOf("./workflows/create-vm.yaml");
+  const lb = await stepsOf("../lb/workflows/lb-create.yaml");
+  const pairs = [
+    ["provision/ovlease", "vm/ovlease"],
+    ["provision/ovmember", "vm/ovmember"],
+    ["provision/ovbridge", "vm/ovbridge"],
+    ["overlay/apply", "members/apply"],
+  ];
+  for (const [ours, theirs] of pairs) {
+    const name = theirs;
+    const [a, b] = [nox.get(ours)!, lb.get(theirs)!];
+    assert(a && b, `${name} in both`);
+    for (const k of ["behaviorType", "methodName", "globalArgs"] as const) {
+      assertEquals(fromLb(b.task[k]), fromNox(a.task[k]), `${name} ${k}`);
+    }
+    assertEquals(fromLb(b.task.expr), fromNox(a.task.expr), `${name} expr`);
+    for (const k of ["target", "queueTimeout", "allowFailure"] as const) {
+      if (name === "members/apply") {
+        assertEquals(fromLb(b[k]), fromNox(a[k]), `${name} ${k}`);
+      }
+    }
+  }
+  assertEquals(
+    fromLb(lb.get("vm/ovmember")!.guard),
+    fromNox(onOverlay(nox.get("provision/ovmember")!.guard!)),
+  );
+  assertEquals(
+    fromLb(lb.get("members/apply")!.forEach!.in),
+    fromNox(onOverlay(nox.get("overlay/apply")!.forEach!.in)),
+  );
+  const create = lb.get("vm/create")!;
+  assertEquals(create.task.workflowIdOrName, "@ehazlett/vm/create-vm");
+  assertEquals(create.task.inputs?.network, "");
+  assertEquals(create.task.inputs?.nic, "${{ steps.ovlease.outputs }}");
+  assertEquals(lb.get("vm/ovlease")!.task.inputs?.tags, ["lb"]);
+});
+
+Deno.test("lb-delete: the LB VM's overlay steps are nox delete-vm's on an overlay network", async () => {
+  const nox = await stepsOf("./workflows/delete-vm.yaml");
+  const lb = await stepsOf("../lb/workflows/lb-delete.yaml");
+  const pairs = [
+    ["teardown/ovlease-release", "vm/ovlease-release"],
+    ["overlay/apply", "members/apply"],
+  ];
+  for (const [ours, theirs] of pairs) {
+    const name = theirs;
+    const [a, b] = [nox.get(ours)!, lb.get(theirs)!];
+    assert(a && b, `${name} in both`);
+    for (const k of ["behaviorType", "methodName", "globalArgs"] as const) {
+      assertEquals(fromLb(b.task[k]), fromNox(a.task[k]), `${name} ${k}`);
+    }
+    for (const k of ["target", "queueTimeout", "allowFailure"] as const) {
+      if (name === "members/apply") {
+        assertEquals(fromLb(b[k]), fromNox(a[k]), `${name} ${k}`);
+      }
+    }
+  }
+  assertEquals(
+    fromLb(lb.get("members/apply")!.forEach!.in),
+    fromNox(onOverlay(nox.get("overlay/apply")!.forEach!.in)),
+  );
+  const del = lb.get("vm/delete")!;
+  assertEquals(del.task.workflowIdOrName, "@ehazlett/vm/delete-vm");
+  assertEquals(del.task.inputs?.network, "", "no NAT lease to release");
+});
+
+Deno.test("lb's workflows call nothing of nox but the gateway and lb workflows still named @ehazlett/nox/", async () => {
+  for await (
+    const e of Deno.readDir(new URL("../lb/workflows/", import.meta.url))
+  ) {
+    const text = await Deno.readTextFile(
+      new URL(`../lb/workflows/${e.name}`, import.meta.url),
+    );
+    for (const m of text.matchAll(/"@ehazlett\/nox\/([a-z-]+)"/g)) {
+      assert(
+        /^(gateway|lb)-/.test(m[1]),
+        `${e.name} calls @ehazlett/nox/${m[1]}`,
+      );
+    }
+    assert(!text.includes("nox/enrollment"), e.name);
+  }
+});

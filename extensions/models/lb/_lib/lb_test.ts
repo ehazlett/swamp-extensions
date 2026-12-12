@@ -1,7 +1,7 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
 import { compile, LbSpecSchema, publishedPorts } from "./lb.ts";
-import { setPorts } from "../gateway-routes.ts";
-import { renderConfig } from "./gateway.ts";
+import { setPorts } from "../../gateway/gateway-routes.ts";
+import { renderConfig } from "../../gateway/_lib/gateway.ts";
 
 const spec = LbSpecSchema.parse({
   name: "shop",

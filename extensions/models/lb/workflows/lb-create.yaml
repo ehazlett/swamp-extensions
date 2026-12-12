@@ -92,14 +92,78 @@ jobs:
           inputs:
             spec: '${{ {"name": inputs.name, "network": inputs.network, "vm": "lb-" + inputs.name, "hostnames": inputs.hostnames, "pools": inputs.pools, "routes": inputs.routes, "listeners": inputs.listeners} }}'
   - name: vm
+    description: >-
+      The LB VM on the overlay network: lease its address there, have its host apply its membership,
+      create it with @ehazlett/vm/create-vm (the lease as its NIC), then bring every member in line.
+      The same steps as nox's create-vm with an overlay (overlay_steps_test keeps them in step).
     dependsOn:
       - job: spec
         condition: { type: succeeded }
     steps:
+      - name: ovlease
+        description: Lease the LB VM's address on the overlay network
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay"
+          behaviorName: ${{ "overlay-" + inputs.network }}
+          methodName: allocate
+          globalArgs:
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+            host: ${{ inputs.host }}
+            tags: ["lb"]
+      - name: ovmember
+        description: The host applies its overlay membership before the VM is written, so a host whose links still have their old names (rz-) has the lease's ov- bridge (skipped once it has moved)
+        target: ${{ inputs.host }}
+        dependsOn:
+          - step: ovlease
+            condition: { type: succeeded }
+        guard: '${{ data.latest("overlay-" + inputs.network + "-" + inputs.host, "member").?attributes.?ifaces.?bridge.orValue("").startsWith("ov-") }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + inputs.host }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ inputs.host }}
+      - name: ovbridge
+        description: The host must have the bridge the lease gives the VM (a kernel without altnames stays on rz-)
+        dependsOn:
+          - step: ovlease
+            condition: { type: succeeded }
+          - step: ovmember
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            data.latest("overlay-" + inputs.network + "-" + inputs.host, "member") != null &&
+            data.latest("overlay-" + inputs.network + "-" + inputs.host, "member").?attributes.?ifaces.?bridge.orValue("") == steps.ovlease.outputs.bridge
+          message: >-
+            ${{ inputs.host }} doesn't have overlay ${{ inputs.network }}'s bridge for lb-${{ inputs.name }}: its kernel refuses altnames
+            (Linux 5.5+ has them), so it stays on its old link names (rz-). Upgrade its kernel and apply it (network-relink), then
+            create the load balancer again, or run lb-delete to release the lease this run made
       - name: create
+        description: The VM itself (@ehazlett/vm/create-vm), with the overlay lease as its NIC
+        dependsOn:
+          - step: ovbridge
+            condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/create-vm"
+          workflowIdOrName: "@ehazlett/vm/create-vm"
           inputs:
             name: ${{ "lb-" + inputs.name }}
             host: ${{ inputs.host }}
@@ -109,12 +173,38 @@ jobs:
             image: alpine-3-23
             imageUrls: ${{ inputs.imageUrls }}
             loginUser: alpine
-            overlay: ${{ inputs.network }}
-            tags: ["lb"]
+            network: ""
+            nic: ${{ steps.ovlease.outputs }}
+  - name: members
+    description: Bring every member of the network in line (routes, WireGuard peers, DNS and tags now include the LB VM)
+    dependsOn:
+      - job: vm
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
   - name: rules
     dependsOn:
       - job: vm
         condition: { type: succeeded }
+      - job: members
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
     steps:
       - name: rules-${{ self.r.network }}
         description: The LB's rules (edge → LB, LB → its pools)

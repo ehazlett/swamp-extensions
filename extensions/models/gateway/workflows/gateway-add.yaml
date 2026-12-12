@@ -1,0 +1,84 @@
+id: 93e0c780-57af-47aa-9dc7-e7bb8ff41f18
+name: "@ehazlett/gateway/gateway-add"
+description: >-
+  Make a host an edge: install nox-gateway (its own unprivileged user, allowed
+  to bind low ports) with these listen addresses, then serve the current route
+  table. Re-running it with new addresses restarts the gateway on them.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  required: [host]
+  properties:
+    host: { type: string, description: Worker name of the edge host }
+    http: {
+      type: string,
+      default: ":80",
+      description: Plain HTTP listen address (redirects and passthrough); empty for none,
+    }
+    https: { type: string, default: ":443", description: TLS listen address }
+    status: {
+      type: string,
+      default: "127.0.0.1:7491",
+      description: Loopback address for nox-gateway status,
+    }
+    upgrade: {
+      type: boolean,
+      default: false,
+      description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses),
+    }
+    edgeNetworks:
+      type: array
+      default: []
+      items: {
+        type: object,
+        properties: { network: { type: string }, host: { type: string } },
+      }
+      description: "Edges to give an address on an overlay network first (a route's upstream is on it): [{network, host}]"
+    networkRules:
+      type: array
+      default: []
+      items: {
+        type: object,
+        properties: { network: { type: string }, rules: { type: array } },
+      }
+      description: "Overlay networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+writes: true
+vaults: [nox-gateway]
+jobs:
+  - name: install
+    steps:
+      - name: install
+        target: ${{ inputs.host }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/edge"
+          behaviorName: ${{ "gateway-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            http: '${{ inputs.http != "" ? inputs.http : null }}'
+            https: ${{ inputs.https }}
+            status: ${{ inputs.status }}
+            upgrade: ${{ inputs.upgrade }}
+  - name: apply
+    dependsOn:
+      - job: install
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/gateway-apply"
+          inputs:
+            skipMembers: ${{ inputs.skipMembers }}
+            host: ${{ inputs.host }}
+            edgeNetworks: ${{ inputs.edgeNetworks }}
+            networkRules: ${{ inputs.networkRules }}
+version: 1

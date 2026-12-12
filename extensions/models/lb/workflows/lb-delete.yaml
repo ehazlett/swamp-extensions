@@ -92,17 +92,65 @@ jobs:
         }
     steps:
       - name: delete
+        description: The VM and its root volume (@ehazlett/vm/delete-vm; its address is the overlay's, released below)
         guard: ${{ data.latest("lb-" + inputs.name, "vm") == null }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          workflowIdOrName: "@ehazlett/vm/delete-vm"
           inputs:
             name: ${{ "lb-" + inputs.name }}
             host: ${{ data.latest("lb-" + inputs.name, "vm").attributes.worker }}
-            overlay: ${{ inputs.network }}
-  - name: rules
+            network: ""
+      - name: ovlease-release
+        description: Release the LB VM's address on the overlay network (skipped when it has none)
+        dependsOn:
+          - step: delete
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        guard: ${{ data.latest("overlay-" + inputs.network, "lease-lb-" + inputs.name) == null }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay"
+          behaviorName: ${{ "overlay-" + inputs.network }}
+          methodName: release
+          globalArgs:
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
+          inputs:
+            name: ${{ "lb-" + inputs.name }}
+  - name: members
+    description: Drop the LB VM's route, WireGuard entry and DNS name on every member
     dependsOn:
       - job: vm
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.m.attributes.worker }}
+        forEach:
+          item: m
+          in: '${{ data.query(''modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "'' + inputs.network + ''"'').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}'
+        target: ${{ self.m.attributes.worker }}
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+  - name: rules
+    dependsOn:
+      - job: members
         condition: {
           type: or,
           conditions: [{ type: succeeded }, { type: skipped }],

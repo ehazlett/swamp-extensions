@@ -1,17 +1,39 @@
 # @ehazlett/nox
 
-Nox's fleet layer, on top of `@ehazlett/vm` (VMs on Linux KVM hosts, see its
-README): host enrollment, VMs on overlay networks (`@ehazlett/network/overlay`)
-and with durable Strata volumes (`@ehazlett/volume/strata`), the gateway (edges,
-routes, domains, with certificates from `@ehazlett/pki`) and load balancers.
+nox is the composition package. The fleet's parts are packages of their own:
 
-| Type                        | Owns                                                          |
-| --------------------------- | ------------------------------------------------------------- |
-| `@ehazlett/nox/enrollment`  | One host joining nox: asked, joined, removed, kept as history |
-| `@ehazlett/gateway/edge`    | nox-gateway on one edge host, where every connection lands    |
-| `@ehazlett/gateway/routes`  | The routes every edge serves                                  |
-| `@ehazlett/gateway/domains` | Custom domains and their certificates                         |
-| `@ehazlett/lb/balancer`     | A load balancer: a small overlay VM routing to pools of VMs   |
+| Package                     | What it brings                                                  |
+| --------------------------- | --------------------------------------------------------------- |
+| `@ehazlett/vm`              | VMs on Linux KVM hosts: hosts, images, disks, NAT networks, VMs |
+| `@ehazlett/network/overlay` | WireGuard overlay networks across hosts, with DNS and tag rules |
+| `@ehazlett/volume/strata`   | Durable Strata block volumes, attached on any Strata node       |
+| `@ehazlett/pki`             | A private CA, server certificates, ACME certificates            |
+| `@ehazlett/gateway`         | Edges, the route table they serve, managed domains              |
+| `@ehazlett/lb`              | Load balancers: a small overlay VM routing to pools of VMs      |
+
+nox depends on all of them. It adds what only makes sense once they are
+combined: host enrollment (hosts joining and leaving nox from its UI), VMs on
+overlay networks and with Strata volumes, edges connected from the UI, the
+fleet's checks and type migrations, and the end-to-end suites that cross
+packages. Use the packages on their own for one part, and nox for the whole
+fleet.
+
+| Type                       | Owns                                                          |
+| -------------------------- | ------------------------------------------------------------- |
+| `@ehazlett/nox/enrollment` | One host joining nox: asked, joined, removed, kept as history |
+
+| Workflow                                                 | What it does                                                                 |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `host-add`, `host-connect`, `host-update`, `host-remove` | A hypervisor host is connected, set up, updated or taken out of nox          |
+| `gateway-add`                                            | `@ehazlett/gateway/gateway-add`, then the enrollment records the edge joined |
+| `gateway-disconnect`                                     | Take an edge-only machine out of nox (nox-bootstrap leave), record it        |
+| `console-agent`, `check-hosts`, `type-migrate`           | The UI's console agent, the scheduled fleet check, moving data to a new type |
+| `create-vm`, `delete-vm`, `rename-vm`, `vm-action`       | vm's workflows with overlay networks and Strata volumes (below)              |
+| `migrate-vm`, `migrate-vm-offline`                       | Move an overlay VM to another host, live or while stopped                    |
+| `network-relink`, `network-resize`                       | Move an overlay network onto new link names; resize its subnet in place      |
+| `volume-attach`, `volume-detach`                         | Attach or detach a Strata volume on a VM                                     |
+
+All are `@ehazlett/nox/<name>`.
 
 ## VMs on overlay networks and with volumes
 
@@ -25,14 +47,15 @@ them after a stop, and `rename-vm` records the new name on them. `migrate-vm`
 and `migrate-vm-offline` (overlay VMs), `network-relink`, `network-resize`,
 `volume-attach` and `volume-detach` stay here whole. The image, NAT network,
 key, resize, NAT migration and host-configure/upgrade workflows moved to vm with
-their `@ehazlett/nox/` names, until the split's final rename.
+their `@ehazlett/nox/` names, until the split's final rename; so did the
+gateway's and the load balancers' workflows to `@ehazlett/gateway` and
+`@ehazlett/lb`.
 
 ## End-to-end tests
 
 The suites that cross packages ship here until they get a test-only
-`@ehazlett/e2e` package, so production packages don't depend on gateway, lb or
-overlay. They run vm's `@ehazlett/vm/e2e-preflight` first; test hosts, the
-`e2e: vm` label, local mode and cleanup are as in vm's README.
+`@ehazlett/e2e` package. They run vm's `@ehazlett/vm/e2e-preflight` first; test
+hosts, the `e2e: vm` label, local mode and cleanup are as in vm's README.
 
 | Workflow                      | What it covers                                                                                                            | Hosts                  |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
@@ -56,15 +79,14 @@ deno task check:nox
 deno task test:nox
 ```
 
-nox is splitting into `@ehazlett/pki`, `@ehazlett/volume/strata`,
-`@ehazlett/vm`, `@ehazlett/gateway`, `@ehazlett/lb` and a thin `@ehazlett/nox`.
-pki (`extensions/models/pki/`), volume/strata
-(`extensions/models/volume/strata/`) and vm (`extensions/models/vm/`) are their
-own packages already; nox declares them as dependencies.
-`package_boundaries_test.ts` lists each file's package and fails when a file
-imports from a package its own doesn't depend on. Host-side helpers they all
-need live in `extensions/models/_lib/host/`. A new file goes in the test's
-table.
+`package_boundaries_test.ts` lists every file of the family and its package. It
+fails when a file imports from a package its own doesn't depend on, when a
+package's workflows call a package that its manifest doesn't list, or when a
+manifest ships other behaviors than its own (nox's only enrollment). Host-side
+helpers every package needs live in `extensions/models/_lib/host/`. A new file
+goes in the test's table. `wrapper_workflow_test.ts` checks that nox's wrappers
+pass vm's and gateway's workflows what they share, and that lb's overlay VM
+steps match nox's `create-vm` and `delete-vm`.
 
 ## License
 

@@ -21,7 +21,7 @@ import {
   Name,
   PUBLIC_PORTS,
   publishedPorts,
-} from "./edgeports.ts";
+} from "../../gateway/_lib/edgeports.ts";
 
 export {
   type EdgePort,
