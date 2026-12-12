@@ -3,8 +3,8 @@ name: "@ehazlett/lb/lb-metrics"
 description: >-
   Read one load balancer's last 24 h of traffic history from nox-gateway in
   its VM (requests, status codes, latency and top clients per bucket) and
-  record it as the balancer's metrics data. nox-ui runs it when the LB page
-  opens; a failed read fails the run and leaves the last good record.
+  record it as the balancer's metrics data (a UI can run it when it shows the
+  balancer). A failed read fails the run and leaves the last good record.
 tags:
   domain: lb
 inputs:

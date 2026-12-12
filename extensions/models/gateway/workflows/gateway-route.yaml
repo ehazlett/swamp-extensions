@@ -58,8 +58,7 @@ inputs:
     system: {
       type: boolean,
       default: false,
-      description: A system route (nox-ui,
-      an old ingress),
+      description: "A system route (e.g. a management UI's own, an old ingress)",
     }
     edgeNetworks:
       type: array

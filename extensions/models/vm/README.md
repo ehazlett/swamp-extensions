@@ -6,9 +6,10 @@ with IP leases, SSH keys, and VMs, with live and cold migration between hosts.
 Host, image, disk and network types don't depend on any hypervisor. Each
 hypervisor gets its own VM type;
 [cloud-hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor) is the
-first. vm stands alone: it depends on no other package, and its workflows put
-VMs on a host's NAT network. `@ehazlett/nox` builds its fleet on it (overlay
-networks, Strata volumes, the gateway and load balancers).
+first. vm stands alone: it depends on no other package, needs no server besides
+swamp, and its workflows put VMs on a host's NAT network. Other packages can
+bring their own networks and volumes through a few workflow inputs (see below);
+see "Using with nox" for one that does.
 
 Methods are meant to run on the hypervisor host itself, as workflow steps placed
 on a `swamp worker` running there. Anything that touches the host refuses to run
@@ -42,11 +43,7 @@ anywhere else.
 | `@ehazlett/vm/ssh-key`                                  | Save, share/unshare or delete a key in the SSH key library (on serve)                              |
 | `@ehazlett/vm/host-configure`, `host-upgrade`           | Set a host's storage path and oversubscription; upgrade its cloud-hypervisor, firmware and helpers |
 
-nox's workflows named like vm's NAT-only `create-vm`, `delete-vm`, `rename-vm`
-and `vm-action` wrap them: they lease the VM's address on an overlay network, or
-start and stop its Strata volumes, around one call to vm's.
-
-Another network provider plugs in through two inputs: `create-vm` with
+A network or volume provider plugs in through two inputs: `create-vm` with
 `network: ""` takes the VM's NIC as `nic` (the fields a lease has: `mac`, `ip`,
 `bridge`, ...), and `delete-vm` and `rename-vm` with `network: ""` leave the
 address to the caller. `rename-vm` with `cleanup: false` keeps the old name's
@@ -58,9 +55,10 @@ reach, when the route to the source isn't the one.
 
 ## Host helpers
 
-vm runs three small Go programs on each host, built in the nox repo. They keep
-nox's names (they call themselves that) and install under `/opt/vm`, e.g.
-`/opt/vm/nox-host/nox-host`:
+vm runs three small Go programs on each host. They come from nox's source: this
+repository's `vm-helpers-<date>` releases are built reproducibly from a pinned
+nox commit. The binaries keep the names they were built with and install under
+`/opt/vm`, e.g. `/opt/vm/nox-host/nox-host`:
 
 | Helper        | What vm uses it for                                                                | Needed             |
 | ------------- | ---------------------------------------------------------------------------------- | ------------------ |
@@ -68,38 +66,37 @@ nox's names (they call themselves that) and install under `/opt/vm`, e.g.
 | `nox-migrate` | Live and cold migration, image copies between hosts                                | To move VMs/images |
 | `nox-agent`   | The in-guest agent new VMs get at first boot: SSH key sync and the console key     | For key sync       |
 
-(`nox-gateway` is `@ehazlett/gateway`'s and `nox-console-agent` is nox's; vm
-uses neither.)
+(`nox-gateway` is `@ehazlett/gateway`'s, and `nox-console-agent` is nox's
+optional web console agent; vm uses neither.)
 
 `@ehazlett/vm/host` `install` puts the host's helper release in place, and
 `upgrade` moves it to the newest release vm pins. They come pinned and
 checksummed like cloud-hypervisor: every file is checked against a SHA-256
 before it replaces the old one, a mismatch is refused, and the host keeps what
-it had. No nox server is involved. By default they come from this repository's
-releases (`vm-helpers-<version>`), built by `scripts/release-vm-helpers.sh` from
-a nox commit; the builds are reproducible, so the same commit built anywhere
-with the same Go toolchain gives the same bytes.
+it had. No server besides the download is involved. By default they come from
+this repository's releases (`vm-helpers-<version>`), built by
+`scripts/release-vm-helpers.sh` from a pinned commit of nox's source; the builds
+are reproducible, so the same commit built anywhere with the same Go toolchain
+gives the same bytes.
 
 Where they come from is up to the host (`install` / `upgrade` arguments, kept in
 the host's `host.json` for later runs):
 
-- `helperSource`: `default` (the public release), `nox:<nox UI URL>` (a nox UI's
-  `/api/v1/agent/download/<kind>/<arch>`, the mirror nox serves), or any URL
-  template with `{version}`, `{helper}` (`nox-host`, ...), `{kind}` (`host`,
-  `migrate`, `guest`) and `{arch}` (`x86_64`, `aarch64`), e.g.
-  `https://mirror.lan/vm-helpers/{version}/{helper}-linux-{arch}`.
+- `helperSource`: `default` (the public release), any URL template with
+  `{version}`, `{helper}` (`nox-host`, ...), `{kind}` (`host`, `migrate`,
+  `guest`) and `{arch}` (`x86_64`, `aarch64`), e.g.
+  `https://mirror.lan/vm-helpers/{version}/{helper}-linux-{arch}`, or, with nox,
+  `nox:<nox UI URL>` (see "Using with nox").
 - `helperChecksums`: for builds of your own, the SHA-256 of each file, keyed
   `<helper>-linux-<arch>`. Without them, files must match vm's pins.
 - `helperVersion`: the release (`{version}`); one vm doesn't pin needs
   `helperChecksums`.
 - `helperCaCert`: the PEM of a private CA your mirror's certificate is signed
-  by. A `nox:` source on a host with nox's console agent trusts that agent's CA
-  without it.
+  by.
 
-On a host nox-bootstrap manages (it joined through a nox UI), `install` and
-`upgrade` leave the helpers to nox-bootstrap unless a `helperSource` is given.
 The host's facts show the state in `components.helpers`: the release, the
-source, and each file as `pinned`, `other` or `missing`.
+source, each file as `pinned`, `other` or `missing`, and `managedBy` when
+something other than `install` and `upgrade` keeps them (see "Using with nox").
 
 ## Host layout
 
@@ -186,89 +183,135 @@ The VMM process is owned by a pluggable supervisor (`supervisor: systemd` is the
 only one so far). The handle is stored in the VM's data, so a VM keeps the
 supervisor it was created with even if the default changes.
 
-## End-to-end tests
+## Vaults
+
+vm keeps one kind of secret: each VM's console SSH private key (root on the
+guest), which the host uses to log in when the guest agent can't do a job. It
+goes in the vault `vm-keys`, as the `consoleKey` resource's `vaultName`. Create
+it once per repository:
+
+```sh
+swamp vault create local_encryption vm-keys
+```
+
+To keep the keys in another vault, set swamp's per-behavior override in the VM's
+behavior definition:
+
+```yaml
+resources:
+  consoleKey:
+    vaultName: <name>
+```
+
+or a workflow step's `dataOutputOverrides`:
+
+```yaml
+dataOutputOverrides:
+  - { specName: consoleKey, vaultName: <name> }
+```
+
+The workflows that declare the vaults they read keys from (`rename-vm` and
+`migrate-vm-nat-offline`, in `vaults:`) allow `vm-keys` and the old
+`nox-vm-keys`; a third name needs adding there too.
+
+### Upgrading: the vault rename
+
+The vault used to be `nox-vm-keys`. Keys stored before the rename stay there and
+keep resolving (each stored secret is a reference naming its vault), so keep
+that vault. New keys go to `vm-keys`, which must exist.
+`scripts/vault-rename.sh` creates the new vaults (`local_encryption`) and copies
+the old keys into them; it leaves the old vaults in place.
+
+## Running the e2e suites
 
 vm's own suites drive its workflows against real hosts and assert on the data
-they leave. They never create their test hosts. The suites across packages
-(Strata, gateway, LB, overlay and two-host) ship with nox for now.
+they leave. They never create their test hosts. Suites for the packages built on
+vm live with those packages: `@ehazlett/volume/strata/e2e` and
+`@ehazlett/lb/e2e` (pki, gateway and LB) have their own; the gateway, LB,
+Strata, two-host and in-place upgrade suites under `@ehazlett/e2e/` (and
+`@ehazlett/e2e/sweep` and `@ehazlett/e2e/teardown`) ship with nox for now.
 
 | Workflow                     | What it covers                                                                                               | Hosts |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------ | ----- |
 | `@ehazlett/vm/e2e-preflight` | One host is fit: `vm/host sync`, `/dev/kvm`, nested KVM, memory, disk, tools                                 | 1     |
 | `@ehazlett/vm/e2e-lifecycle` | Image import, create on a NAT network, resize, stop, start, delete                                           | 1     |
-| `@ehazlett/vm/e2e-helpers`   | Helpers without nox: a checksum mismatch is refused, install, upgrade; with `noxMirror`, the nox mirror too  | 1     |
+| `@ehazlett/vm/e2e-helpers`   | Helpers: a checksum mismatch is refused, install, upgrade; with `noxMirror`, a nox UI mirror too             | 1     |
 | `@ehazlett/vm/e2e-teardown`  | Deletes the vm family's resources under a prefix (VMs, NAT networks, images)                                 | -     |
-| `@ehazlett/vm/e2e`           | vm alone, no nox: host install, import, create, resize, live and offline migration (with `hostB`), delete    | 1–2   |
+| `@ehazlett/vm/e2e`           | vm alone: host install, import, create, resize, live and offline migration (with `hostB`), delete            | 1–2   |
 | `@ehazlett/vm/e2e-nonox`     | The hosts can't reach nox (no nox-bootstrap or console agent, no `noxUrls` answering); `isolate` blocks them | 1–2   |
 
 ### Test hosts: the `e2e: vm` label
 
 A test host is a Linux KVM host with nested KVM and vm's helpers
-(`vm/host
-install` puts them in place; `e2e-helpers` does it too), running a
-swamp worker labelled `e2e=vm`. Nothing in the suites names a nox server (only
-`e2e-helpers`' optional `noxMirror` does), so any such host works. Someone
-brings it up out of band, for example as a big VM on Nox. The operator binds the
-label to the worker's token and reserves the key on the serve, so only such a
-token can carry it:
+(`vm/host install` puts them in place; `e2e-helpers` does it too), running a
+swamp worker labelled `e2e: vm`. Someone brings it up out of band (a big VM with
+nested KVM works); the suites never create one. The operator binds the label to
+the worker's token and reserves the key on the serve, so only such a token can
+carry it:
 
 ```sh
 swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
 # serve.yaml: reserved-worker-labels: [e2e]   (needs a serve restart)
 ```
 
-- **Fleet hosts never get test work.** Every step a suite places itself requires
-  `e2e: vm` along with the host's name, so a fleet host (which can't carry the
-  reserved label) can't take it: the preflight fails within its `queueTimeout`
-  instead. The nested nox workflows then run only on hosts that passed it.
-- **Test workers never get fleet work.** Run the suites through a serve that
-  doesn't run the nox fleet (for this repo, glyph's project serve). nox's
-  scheduled `check-hosts` and `gateway-status` work through every host and edge
-  record on their serve, and `gateway-apply` pushes routes to every edge, so a
-  test host must not share a serve with fleet hosts. `@ehazlett/e2e/gateway`
-  refuses to run when the serve has an edge that isn't a connected `e2e=vm`
-  worker.
+- **Other workers never get test work.** The suites change the host (VMs,
+  bridges, nftables, units). Every step a suite places itself requires `e2e: vm`
+  along with the host's name, so a worker without the reserved label can't take
+  it: the preflight fails within its `queueTimeout` instead.
+- **Test workers never get production work.** Run the suites through a serve
+  that doesn't manage production hosts: scheduled jobs that work through every
+  host record on a serve would reach the test hosts too.
 
-### Without nox: the standalone suites
+### Running
 
-`@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e` and `@ehazlett/lb/e2e` run
-their packages (and the ones they depend on) without nox. They call no
-`@ehazlett/nox/` workflow or type at any depth (nox's `e2e_workflows_test.ts`
-checks it), and their first step, `@ehazlett/vm/e2e-nonox`, checks on each test
-host (with `@ehazlett/e2e/testhost noxCheck`) that nox-bootstrap and nox's
-console agent are absent and that none of `noxUrls` accepts a connection. A test
-host that could reach a nox server (e.g. a VM on Nox, which reaches its UI) can
-still run them with `isolate: true`: the suite first blocks the host's traffic
-to `noxUrls`' addresses with an nft table (`inet e2e_nonox`) and its teardown
-removes it.
+1. Run `swamp worker list --json` and keep the workers whose labels have
+   `e2e: vm`. Never pass any other worker.
+2. Pass the matches as the suites' host inputs: `host` for one-host suites, and
+   `hostB` too for `@ehazlett/vm/e2e`'s migrations (a second worker of the same
+   architecture; with one match they're skipped). Every suite runs
+   `e2e-preflight` first, so an unfit host fails in seconds. On a small disk,
+   lower each suite's `minDiskGb` (default 20).
+3. With none, the fallback is local mode: empty host inputs and `local: true`.
+   An empty host means no placement, so the steps run on this machine (swamp's
+   rule for an unplaced step). Only from a local swamp (never through a serve:
+   there an empty host runs on the orchestrator), only on Linux with `/dev/kvm`
+   and nested KVM, and only with the operator's OK: it changes the machine (a
+   bridge `e2<8 characters>`, an nftables table, `vm@e2e-*` / `vm-net@e2e-*`
+   units and files under vm's data directory, all named after the run's prefix
+   and removed by its teardown). Local mode doesn't work yet: per-host record
+   names end in `-` with an empty host, and swamp refuses them (tracked as
+   swamp-extens-15).
+
+```sh
+swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input host=e2e-1
+swamp workflow run '@ehazlett/vm/e2e' --input host=e2e-1 --input hostB=e2e-2
+```
+
+With `hostB`, `@ehazlett/vm/e2e` first upgrades both hosts to the newest
+cloud-hypervisor their kernels run, since migration needs matched versions.
+
+When a suite fails, read its `@swamp/workflow-summary` report before re-running:
+
+```sh
+swamp report get @swamp/workflow-summary --workflow '@ehazlett/vm/e2e' --json
+```
+
+### Hosts that must not reach nox: `e2e-nonox`
+
+`@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e` and `@ehazlett/lb/e2e` also
+prove their packages run without nox. They call no `@ehazlett/nox/` workflow or
+type at any depth (nox's `e2e_workflows_test.ts` checks it), and their first
+step, `@ehazlett/vm/e2e-nonox`, checks on each test host (with
+`@ehazlett/e2e/testhost noxCheck`) that nox-bootstrap and nox's console agent
+are absent and that none of `noxUrls` accepts a connection. With no nox around,
+leave `noxUrls` empty. A test host that could reach a nox server (e.g. a VM on a
+nox fleet, which reaches its UI) can still run them with `isolate: true`: the
+suite first blocks the host's traffic to `noxUrls`' addresses with an nft table
+(`inet e2e_nonox`) and its teardown removes it.
 
 ```sh
 swamp workflow run '@ehazlett/vm/e2e' --input host=e2e-1 --input hostB=e2e-2 \
   --input 'noxUrls=["https://nox.example.test:7444"]' --input isolate=true
-```
-
-### Running
-
-1. Take the test host from the project's `E2E_VM_HOST` variable when it is set
-   (this repo: `e2e-host-01`); otherwise `swamp worker list --json`, and keep
-   the workers whose labels have `e2e: vm`.
-2. Pass them as the suites' host inputs: `host` for one-host suites, `hostA` and
-   `hostB` for `two-host`. Every suite runs `e2e-preflight` first, so an unfit
-   host fails in seconds.
-3. With none, run locally: an empty host input means no placement, so the steps
-   run on this machine (swamp's rule for an unplaced step). Only from a local
-   swamp (never through a serve: there an empty host runs on the orchestrator),
-   only on Linux with `/dev/kvm` and nested KVM, with `local: true`. Local mode
-   changes the machine: it creates a bridge (`e2<8 characters>`), an nftables
-   table, `vm@e2e-*` / `vm-net@e2e-*` units and files under vm's data directory,
-   all named after the run's prefix and removed by its teardown. The machine
-   needs vm's helpers (preflight checks for nox-host; `e2e-helpers` installs
-   them).
-
-```sh
-swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input host=e2e-1
-swamp workflow run '@ehazlett/e2e/two-host' --input hostA=e2e-1 --input hostB=e2e-2
-swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input local=true   # local swamp only
 ```
 
 ### Isolation and cleanup
@@ -280,21 +323,22 @@ it runs after a failure too (swamp runs an `always` dependent whatever the
 earlier jobs did, and the run still reports the failure). It finds the prefix's
 resources from their data and deletes only those. A cancelled run
 (`swamp workflow cancel`, `--timeout`) stops without its teardown, and so does a
-crashed orchestrator: `@ehazlett/e2e/sweep` removes what such runs left.
-`keep: true` skips the teardown for debugging; delete the run's resources later
-with `@ehazlett/e2e/teardown` and its prefix.
+crashed orchestrator: after one, run `@ehazlett/e2e/sweep` (it ships with nox
+for now; without it, `@ehazlett/vm/e2e-teardown` with `prefix: e2e-` and
+`olderThanHours` sweeps vm's resources). `keep: true` skips the teardown for
+debugging; delete the run's resources later with `@ehazlett/vm/e2e-teardown` (or
+`@ehazlett/e2e/teardown`, across packages) and its prefix.
 
-Left in place by design: the gateway suite's CA and certificate (data on serve,
-no delete method) and the LB's Alpine image (`alpine-3-23`, removed by the lb
-suite's own teardown, not by the sweep). The sweep's orphan check reports an
-`e2e-` VM unit or directory a host has without VM data; remove those by hand.
+The sweep's orphan check reports an `e2e-` VM unit or directory a host has
+without VM data; remove those by hand.
 
-The suites take one run per host at a time: the NAT and overlay subnets and the
-WireGuard ports are inputs with fixed defaults.
+The suites take one run per host at a time: the NAT subnets are inputs with
+fixed defaults.
 
 ## Upgrading: host-side names (2026.12.12.3)
 
-Hosts used to carry nox's names. They now have vm's own:
+Hosts used to carry the names vm had while it was part of `@ehazlett/nox`. They
+now have vm's own:
 
 | Before                       | Now                        |
 | ---------------------------- | -------------------------- |
@@ -316,9 +360,10 @@ running:
 
 - `/var/lib/nox` and `/opt/nox` are renamed, and each old path stays as a
   symlink to the new one, so whatever still names it (a behavior with an
-  explicit `dataDir: /var/lib/nox`, a running VM's unit, nox's console agent and
-  nox-bootstrap) still finds it. A data dir that is a mount point can't be
-  renamed: it stays, and `/var/lib/vm` becomes a symlink to it.
+  explicit `dataDir: /var/lib/nox`, a running VM's unit, and, on a host nox
+  manages, its console agent and nox-bootstrap) still finds it. A data dir that
+  is a mount point can't be renamed: it stays, and `/var/lib/vm` becomes a
+  symlink to it.
 - Each NAT network moves live: its bridge is renamed (the VMs' taps stay on it)
   and keeps `nox0` as an altname, its nft table is swapped for the new one in
   one transaction, and its unit is switched without running its stop (which
@@ -356,6 +401,26 @@ short name, inputs and outputs (`@ehazlett/nox/image-import` is now
 runs stay recorded under the old names. Behaviors, their types and their data
 are unchanged.
 
+## Using with nox
+
+nox (`@ehazlett/nox`) builds its fleet on vm and adds overlay networks, Strata
+volumes, the gateway and load balancers. vm doesn't need it. Where both are in
+use:
+
+- nox's workflows named like vm's NAT-only `create-vm`, `delete-vm`, `rename-vm`
+  and `vm-action` wrap them: they lease the VM's address on an overlay network,
+  or start and stop its Strata volumes, around one call to vm's (through the
+  provider inputs above).
+- On a host nox-bootstrap manages (it joined through a nox UI), `install` and
+  `upgrade` leave the helpers to nox-bootstrap unless a `helperSource` is given;
+  `components.helpers.managedBy` says `nox-bootstrap`. The host behavior's
+  `bootstrapUpdate`, `bootstrapLeave` and `installConsoleAgent` methods only
+  apply on such hosts.
+- `helperSource: nox:<nox UI URL>` installs the helpers from a nox UI's mirror
+  (`/api/v1/agent/download/<kind>/<arch>`), checked against the same pins. On a
+  host running nox's console agent, that agent's CA is trusted without
+  `helperCaCert`.
+
 ## Development
 
 From the repository root:
@@ -366,8 +431,8 @@ deno task test:vm
 ```
 
 Host-side helpers shared with the other packages live in
-`extensions/models/_lib/host/`; nox's `package_boundaries_test.ts` lists each
-file's package.
+`extensions/models/_lib/host/`; `package_boundaries_test.ts` (under
+`extensions/models/nox/`) lists each file's package.
 
 ## License
 

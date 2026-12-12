@@ -1,6 +1,6 @@
 /**
- * Install nox-console-agent on a host: the binary (downloaded from the nox UI
- * that will use it), its config, a one-time enrollment token, the CA for the
+ * Install nox-console-agent, nox's web console agent, on a host that a nox UI
+ * uses (optional; vm runs without it): the binary (downloaded from that UI), its config, a one-time enrollment token, the CA for the
  * UI's certificate, and a hardened systemd unit.
  *
  * @module
@@ -134,7 +134,7 @@ export async function installAgent(
       })`,
     );
   }
-  // nox-migrate, for live migration (optional: a nox-ui without it still installs the agent).
+  // nox-migrate, for live migration (optional: a UI without it still installs the agent).
   await Deno.mkdir(MIGRATE_BIN.replace(/\/[^/]+$/, ""), {
     recursive: true,
     mode: 0o755,

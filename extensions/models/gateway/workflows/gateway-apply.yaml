@@ -1,7 +1,7 @@
 id: 7e81f7d5-48f5-474e-834a-0a636acbf601
 name: "@ehazlett/gateway/gateway-apply"
 description: >-
-  Push the gateway route table and the certificates its routes use (the nox CA's and managed domains' ACME wildcards) to every
+  Push the gateway route table and the certificates its routes use (the gateway CA's and managed domains' ACME wildcards) to every
   edge (or one), each of which checks the config and reloads in place. An
   edge that refuses the config keeps serving its old one.
 tags:
@@ -85,7 +85,7 @@ jobs:
           item: w
           in: '${{ inputs.host != "" ? [inputs.host] : data.query(''modelType == "@ehazlett/gateway/edge" && name == "gateway" && attributes.installed == true'').map(g, g.attributes.worker) }}'
         target: ${{ self.w }}
-        # An offline edge gives up fast instead of holding the run; nox-ui pushes to it alone once it's
+        # An offline edge gives up fast instead of holding the run; push to it alone (e.g. gateway-apply with host) once it's
         # back and its check shows it out of sync.
         queueTimeout: 30
         allowFailure: true

@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.12.3
+version: 2026.12.12.4
 license: AGPL-3.0-only
-description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs nox-gateway with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
+description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -29,15 +29,11 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@ehazlett/e2e"
 releaseNotes: >-
-  New e2e suite @ehazlett/lb/e2e: pki, gateway and lb without nox, on a test
-  host that can't reach nox (a CA, an edge from gateway's own gateway-add, a
-  route with a CA-issued certificate; an overlay network, two backend VMs, an
-  LB with both backends healthy), with its teardown
-  @ehazlett/lb/e2e-teardown and helpers @ehazlett/lb/e2e-overlay-vm and
-  e2e-overlay-vm-delete (a VM on an overlay network without nox). Depends on
-  @ehazlett/e2e for the suites' test hooks. Earlier: the workflows that came
-  from @ehazlett/nox carry this package's name (@ehazlett/nox/<name> is
-  @ehazlett/lb/<name>).
+  Vaults renamed: lb's workflows use the gateway and vm-keys vaults (were
+  nox-gateway and nox-vm-keys) and allow the old names, so earlier records
+  still resolve; see gateway's and vm's notes and scripts/vault-rename.sh.
+  Docs no longer assume nox. Earlier (2026.12.12.3): the e2e suite
+  @ehazlett/lb/e2e.
 platforms:
   - linux-x86_64
   - linux-aarch64

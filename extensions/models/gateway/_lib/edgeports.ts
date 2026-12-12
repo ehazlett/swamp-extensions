@@ -34,7 +34,7 @@ export const ListenerSpecSchema = z.object({
   ),
   publicPort: z.number().int().min(PUBLIC_PORTS.min).max(PUBLIC_PORTS.max)
     .nullish().describe(
-      "The edges' port for it (nox-ui picks one and keeps it)",
+      "The edges' port for it (the caller picks one and keeps it)",
     ),
   proxyProtocol: z.boolean().default(false).describe(
     "Send backends a PROXY v2 header with the client's address (they must parse it)",

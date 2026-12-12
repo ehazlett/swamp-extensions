@@ -1,7 +1,7 @@
 id: 51e16888-c22c-4838-bfb3-573afae436c2
 name: "@ehazlett/lb/e2e-overlay-vm-delete"
 description: >-
-  For the lb suites: delete a VM on an overlay network without nox: vm's
+  For the lb suites: delete a VM on an overlay network: vm's
   delete-vm, then its overlay lease released, then every member applied.
 tags:
   domain: e2e

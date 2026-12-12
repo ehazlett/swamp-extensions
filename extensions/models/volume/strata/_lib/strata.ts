@@ -1,6 +1,7 @@
 /**
  * The Strata console API, as `@ehazlett/volume/strata` uses it: console
- * volumes (create, read, grow, delete) found by their nox labels. A token
+ * volumes (create, read, grow, delete) found by their labels (`nox/prefix`, `nox/volume`: the keys volumes made under
+ * `@ehazlett/nox` carry, kept so they're still found). A token
  * (Bearer sck_…) reaches it; a console with a private CA is trusted through
  * `caCert`.
  *
@@ -51,7 +52,7 @@ export interface StrataSnapshot {
   generation: number;
 }
 
-/** A node attachment (node API), as much of it as nox reads. */
+/** A node attachment (node API), as much of it as this package reads. */
 export interface NodeAttachment {
   metadata: { id: string; name: string; generation: number };
   spec: { volume: string; state: string; [k: string]: unknown };
@@ -342,7 +343,11 @@ export class StrataConsole {
   }
 }
 
-/** Labels nox puts on its Strata volumes; `nox/prefix` keeps two nox installs on one console apart. */
+/**
+ * Labels this package puts on its Strata volumes; `nox/prefix` keeps two
+ * installs on one console apart. The keys are the ones `@ehazlett/nox` used,
+ * so volumes made before the split are still found.
+ */
 export function noxLabels(
   prefix: string,
   volume: string,

@@ -2,8 +2,8 @@
 
 Durable block volumes on a Strata console, with their own lifecycle: a volume
 outlives any VM. One gets attached as a block device on any host that is a
-Strata node, and moves between such hosts with its data. nox uses it for its
-VMs' durable volumes.
+Strata node, and moves between such hosts with its data. Volumes attach to
+`@ehazlett/vm` VMs with `volume-attach` and `volume-detach`.
 
 ## Behavior
 
@@ -27,7 +27,7 @@ methods only call the console's API, so they run on serve.
 It follows the volume contract in `_lib/volumeprovider.ts`: every volume
 provider has the same methods and writes the same `volume` data, so callers
 treat every provider alike. `attach` doesn't touch any VM; a hypervisor's own
-method gives the device to the VM (nox's `@ehazlett/vm/cloud-hypervisor`
+method gives the device to the VM (`@ehazlett/vm/cloud-hypervisor`'s
 `attachVolume`, then `bind`).
 
 The console's API token is a method argument, never stored in the behavior's
@@ -49,29 +49,67 @@ definition. Workflows read it from a vault.
 
 They take `name` (the volume), `provider` (`strata`) and `strata`: the console's
 `url`, `caCert`, `prefix`, `source`, `class` and `extentKib`. The token comes
-from the `nox-providers` vault, key `strata-token`. `volume-attach` and
-`volume-detach` also take `vm` and `host` (the VM's worker): their VM step is
-`@ehazlett/vm/cloud-hypervisor`'s, so this package depends on `@ehazlett/vm`.
-They moved here from `@ehazlett/nox` in 2026.12.12.2; nox's names still work and
-run these.
+from the `providers` vault, key `strata-token` (see "Vaults"). `volume-attach`
+and `volume-detach` also take `vm` and `host` (the VM's worker): their VM step
+is `@ehazlett/vm/cloud-hypervisor`'s, so this package depends on `@ehazlett/vm`.
+They moved here from `@ehazlett/nox` in 2026.12.12.2.
 
 ```sh
-swamp vault create local_encryption nox-providers
-swamp vault put nox-providers strata-token    # prompts for the console token
+swamp vault create local_encryption providers
+swamp vault put providers strata-token    # prompts for the console token
 swamp workflow run @ehazlett/volume/strata/volume-create \
   --input '{"name": "data-1", "provider": "strata", "sizeGb": 20,
             "strata": {"url": "https://strata.example.test", "source": "src_abc"}}'
 ```
 
-## End-to-end test
+Each volume's console labels are `nox/prefix` and `nox/volume`, and `prefix`
+defaults to `nox`: the names volumes made under `@ehazlett/nox` already carry,
+kept so they're still found. Set `prefix` to keep your installs apart on a
+shared console.
 
-`@ehazlett/volume/strata/e2e` runs this package without nox: on a test host that
-can't reach a nox server (`@ehazlett/vm/e2e-nonox` checks it first), a VM from
+## Vaults
+
+The workflows read the console token from the `providers` vault, key
+`strata-token`. `volume-attach` and `volume-detach` also reach the VM with its
+console key, from `@ehazlett/vm`'s `vm-keys` vault. Each workflow's `vaults:`
+list allows those and the old names (`nox-providers`, `nox-vm-keys`), so records
+written before the rename still resolve. To read the token from a different
+vault, change the `vault.get` and `vaults:` lines of your copy of the workflows:
+swamp's `vaults:` allow-lists are fixed names.
+
+**Upgrading from the nox-named vaults:** before 2026.12.12.3 the token was in
+`nox-providers`. Create `providers` and copy the token, or run
+`scripts/vault-rename.sh` from this repository, which copies all three of the
+family's vaults and keeps the old ones.
+
+## Running the e2e suites
+
+`@ehazlett/volume/strata/e2e` runs this package on a test host that can't reach
+a nox server (`@ehazlett/vm/e2e-nonox` checks it first): a VM from
 `@ehazlett/vm/create-vm`, then a volume created, attached, detached and deleted.
 It is skipped, saying why, without a Strata console (`strata.url` and the host's
-`instance`). Test hosts, local mode, `noxUrls`/`isolate` and cleanup are as in
-vm's README; `@ehazlett/volume/strata/e2e-teardown` removes a run's resources by
-prefix.
+`instance`).
+
+- **Test hosts:** swamp workers labelled `e2e: vm`, brought up out of band (a
+  Linux machine or VM with KVM). Run `swamp worker list --json`, keep the
+  workers with that label, and pass one as `host`. Never pass any other worker:
+  the suite changes the host (VMs, bridges, nftables, units).
+- **No nox:** a host that could reach a nox server (for example a VM on Nox) is
+  cut off from it for the run with `noxUrls` and `isolate: true`.
+- **Local fallback:** with no such worker, the suites can run on the machine
+  running swamp (empty `host`, `local: true`), only with a local swamp (never
+  through a serve), on Linux with `/dev/kvm` and nested KVM, run as root, and
+  only with the operator's OK. It doesn't work yet: with an empty host, the
+  per-host record names end in `-` and swamp refuses them.
+- **Cleanup:** `@ehazlett/volume/strata/e2e-teardown` with the run's prefix
+  removes its resources (`keep: true` leaves them for debugging). When the suite
+  fails, read its `@swamp/workflow-summary` report before running it again.
+
+```sh
+swamp workflow run @ehazlett/volume/strata/e2e --input host=<e2e worker> \
+  --input 'strata={"url": "https://strata.example.test", "source": "src_abc"}' \
+  --input instance=<the host's Strata instance>
+```
 
 ## Upgrading from `@ehazlett/nox`
 

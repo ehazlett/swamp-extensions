@@ -6,7 +6,7 @@
  * acmeHttp01), so the request can land on any edge.
  *
  * Swamp keeps all of lego's state (the ACME account and the certificate, keys
- * in the nox-gateway vault): each run restores it into a fresh temporary
+ * in the gateway vault): each run restores it into a fresh temporary
  * directory, runs lego (which issues, or renews only when due), saves what
  * changed and deletes the directory. Managed domains' wildcards use DNS-01
  * through @zts/lego-certificate instead; it has no HTTP-01.
@@ -35,7 +35,7 @@ const CertSchema = z.object({
   http01: z.string(),
   chain: z.string().describe("PEM: the certificate, then its issuers"),
   key: z.string().meta({ sensitive: true }).describe(
-    "The certificate's key; stored in the nox-gateway vault",
+    "The certificate's key; stored in the gateway vault",
   ),
   legoFiles: z.string().meta({ sensitive: true }).describe(
     "lego's account and certificate files (JSON, path → content); stored in the vault",
@@ -156,7 +156,7 @@ export const behavior = {
   resources: {
     certificate: {
       description:
-        "A custom hostname's certificate from ACME (HTTP-01); its key and lego's files are in the nox-gateway vault",
+        "A custom hostname's certificate from ACME (HTTP-01); its key and lego's files are in the gateway vault",
       schema: CertSchema,
       vaultName: GATEWAY_VAULT,
       lifetime: "infinite",
@@ -175,7 +175,7 @@ export const behavior = {
         const prev = CertSchema.safeParse(
           await ctx.readResource("certificate"),
         );
-        const dir = await Deno.makeTempDir({ prefix: "nox-acme-" });
+        const dir = await Deno.makeTempDir({ prefix: "pki-acme-" });
         try {
           await Deno.chmod(dir, 0o700);
           if (prev.success) {

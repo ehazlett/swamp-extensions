@@ -2,7 +2,7 @@ id: 08fa5d43-2832-408b-b40a-89c19a18f4eb
 name: "@ehazlett/volume/strata/volume-move"
 description: >-
   Move a VM's durable volumes to another host, keeping them attached to the
-  VM: nox runs it inside a live migration's pause, once the source has let go
+  VM: run it inside a live migration's pause (nox does), once the source has let go
   of their devices (the target maps them in). Runs on serve.
 tags:
   domain: volume

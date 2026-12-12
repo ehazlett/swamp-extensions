@@ -117,7 +117,7 @@ async function fileSha256(path: string): Promise<string | null> {
   }
 }
 
-/** nox-bootstrap on a host that joined through the UI's Connect. */
+/** nox-bootstrap, on a host nox manages (it joined through a nox UI's Connect); optional. */
 const BOOTSTRAP_BIN = "/usr/local/bin/nox-bootstrap";
 import { agentActive, agentSource, installAgent } from "./_lib/consoleagent.ts";
 
@@ -135,7 +135,7 @@ const GlobalArgsSchema = z.object({
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-/** Tools the nox types shell out to. */
+/** Tools vm's types shell out to. */
 export const REQUIRED_TOOLS = [
   "ip",
   "nft",
@@ -225,22 +225,22 @@ const HostSchema = z.object({
     }),
     migration: z.object({
       version: z.string().nullable().describe(
-        "nox-migrate's version (null: not installed; the console agent install adds it)",
+        "nox-migrate's version (null: not installed; install puts the helpers in place)",
       ),
     }).optional().describe("Live migration in or out of this host"),
     bootstrap: z.object({
       version: z.string().nullable().describe(
-        "nox-bootstrap's version (null: the host joined before nox-bootstrap)",
+        "nox-bootstrap's version, on a host nox manages (null: it joined before nox-bootstrap)",
       ),
     }).optional().describe(
-      "nox-bootstrap, which joined this host and updates or removes its nox components",
+      "nox-bootstrap, on a host nox manages (optional): it joined the host and updates or removes the components nox installs",
     ),
     noxHost: z.object({
       version: z.string().nullable().describe(
-        "nox-host's version (null: not installed yet; host update adds it)",
+        "nox-host's version (null: not installed yet; install adds it)",
       ),
       scriptUnits: z.array(z.string()).optional().describe(
-        "Units still running the shell scripts from before nox-host (host update moves them to it)",
+        "Units still running the shell scripts from before nox-host (install moves them to it)",
       ),
     }).optional().describe(
       "nox-host, which applies networks and runs the steps around VMs",
@@ -536,7 +536,7 @@ export async function checkVms(
   }
   try {
     for await (const e of Deno.readDir(vmsDir)) {
-      // Dot-dirs are nox's own bookkeeping (e.g. .moved, notes of VMs that migrated away), not VMs.
+      // Dot-dirs are vm's own bookkeeping (e.g. .moved, notes of VMs that migrated away), not VMs.
       if (
         e.isDirectory && !e.name.startsWith(".") && !known.has(e.name) &&
         !(await moving(e.name))
@@ -821,7 +821,7 @@ const InstallArgs = z.object({
     "Install the host's selected cloud-hypervisor + firmware (see upgrade for newer ones)",
   ),
   helpers: z.boolean().default(true).describe(
-    "Install the host's helper release (nox-host, nox-migrate, nox-agent), checksums verified. Skipped on a host nox-bootstrap manages unless a helperSource is chosen",
+    "Install the host's helper release (nox-host, nox-migrate, nox-agent), checksums verified. Skipped on a host nox-bootstrap manages (optional nox interop) unless a helperSource is chosen",
   ),
 }).extend(HelperArgsShape());
 type InstallArgs = z.infer<typeof InstallArgs>;
@@ -830,7 +830,7 @@ type InstallArgs = z.infer<typeof InstallArgs>;
 function HelperArgsShape() {
   return {
     helperSource: z.string().default("").describe(
-      "Where the helpers come from, kept for later installs and upgrades: 'default' (the public release), 'nox:<nox UI URL>' (a nox UI mirror; its console agent's CA is trusted), or a URL template with {version}, {helper} (nox-host…), {kind} (host/migrate/guest) and {arch} (x86_64/aarch64). Empty: unchanged",
+      "Where the helpers come from, kept for later installs and upgrades: 'default' (the public release), 'nox:<nox UI URL>' (optional, where nox is in use: a nox UI's mirror; its console agent's CA is trusted), or a URL template with {version}, {helper} (nox-host…), {kind} (host/migrate/guest) and {arch} (x86_64/aarch64). Empty: unchanged",
     ),
     helperChecksums: HelperChecksumsSchema.nullish().describe(
       "SHA-256 per file for builds of one's own, keyed <helper>-linux-<arch> (e.g. nox-host-linux-x86_64); kept for later installs. Empty: unchanged (vm's pins unless set before)",
@@ -839,7 +839,7 @@ function HelperArgsShape() {
       "Helper release to install ({version} in the template); needs helperChecksums unless vm pins it. Empty: the host's (install) or the newest pin (upgrade)",
     ),
     helperCaCert: z.string().default("").describe(
-      "PEM of a private CA the helper source's certificate is signed by; kept for later installs. Empty: unchanged ('default' as helperSource clears it). A nox: source on a host with nox's console agent trusts that agent's CA without it",
+      "PEM of a private CA the helper source's certificate is signed by; kept for later installs. Empty: unchanged ('default' as helperSource clears it). With nox (optional), a nox: source on a host running nox's console agent trusts that agent's CA without it",
     ),
   };
 }
@@ -866,7 +866,7 @@ type UpgradeArgs = z.infer<typeof UpgradeArgs>;
 
 const ConsoleAgentArgs = z.object({
   url: z.string().url().describe(
-    "nox UI URL the agent dials (it also serves the agent binary)",
+    "URL of the nox UI the agent dials (it also serves the agent binary)",
   ),
   enrollToken: z.string().min(16).meta({ sensitive: true }).describe(
     "One-time enrollment token from the nox UI",
@@ -878,7 +878,7 @@ const ConsoleAgentArgs = z.object({
     [],
   )
     .describe(
-      "VM subnets the agent may relay SSH to, besides the VMs it finds routed on this host's nox bridges (may be empty)",
+      "VM subnets the agent may relay SSH to, besides the VMs it finds routed on this host's VM bridges (may be empty)",
     ),
 });
 type ConsoleAgentArgs = z.infer<typeof ConsoleAgentArgs>;
@@ -936,8 +936,8 @@ async function provision(
  * Plan the host's helper release (or, on upgrade, the newest pin) from its
  * chosen source; refuses a release with no checksum for some file. The
  * returned step puts every file in place, verified, and keeps the choice in
- * host.json. On a host nox-bootstrap manages, without a chosen source, it
- * leaves them to nox-bootstrap. The step returns what changed.
+ * host.json. On a host nox-bootstrap manages (optional nox interop), without
+ * a chosen source, it leaves them to nox-bootstrap. The step returns what changed.
  */
 async function prepareHelpers(
   ctx: Ctx,
@@ -963,7 +963,7 @@ async function prepareHelpers(
     const changed: string[] = [];
     if (managed) {
       ctx.logger.info(
-        "Helpers: nox-bootstrap manages nox-host, nox-migrate and nox-agent here (host update); pass helperSource to install them from a release instead",
+        "Helpers: nox-bootstrap manages nox-host, nox-migrate and nox-agent on this host (bootstrapUpdate); pass helperSource to install them from a release instead",
       );
     } else {
       changed.push(
@@ -981,8 +981,8 @@ async function prepareHelpers(
 
 /**
  * The CA file curl trusts for the helper source: the host's helperCaCert
- * (written beside host.json), or, for a nox UI mirror, the CA its console
- * agent trusts; null when the source is publicly trusted.
+ * (written beside host.json), or, for a nox UI mirror (optional), the CA
+ * nox's console agent trusts; null when the source is publicly trusted.
  */
 async function helperCaFile(
   dataDir: string,
@@ -1127,7 +1127,7 @@ async function prepareStorage(runner: Runner, dir: string): Promise<void> {
   for (const d of [S.images, S.volumes]) {
     await Deno.mkdir(d, { recursive: true, mode: 0o755 });
   }
-  const probe = `${S.volumes}/.nox-write-probe-${
+  const probe = `${S.volumes}/.vm-write-probe-${
     crypto.randomUUID().slice(0, 8)
   }`;
   try {
@@ -1659,7 +1659,7 @@ export const behavior = {
     {
       toVersion: "2026.11.15.2",
       description:
-        "check lists a VM in keysDue when its keys changed or the guest's authorized_keys (read through nox-agent) lost nox's section, not hourly; arguments and data unchanged",
+        "check lists a VM in keysDue when its keys changed or the guest's authorized_keys (read through nox-agent) lost the managed section, not hourly; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
@@ -1762,7 +1762,7 @@ export const behavior = {
     },
     upgrade: {
       description:
-        "Install the newest cloud-hypervisor this host's kernel can run and the newest firmware nox has pinned (next to the current ones) and select them for new and re-applied VM configs. Never selects an older cloud-hypervisor. Running VMs keep their binary until restarted.",
+        "Install the newest cloud-hypervisor this host's kernel can run and the newest firmware vm has pinned (next to the current ones) and select them for new and re-applied VM configs. Never selects an older cloud-hypervisor. Running VMs keep their binary until restarted.",
       arguments: UpgradeArgs,
       execute: async (args: UpgradeArgs, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -1833,7 +1833,7 @@ export const behavior = {
     },
     installConsoleAgent: {
       description:
-        "Install (or update and re-enroll) nox-console-agent, which relays SSH to this host's VMs for the nox UI's web console. Downloads the agent from the UI.",
+        "Optional, for use with nox: install (or update and re-enroll) nox-console-agent, which relays SSH to this host's VMs for a nox UI's web console. Downloads the agent from that UI. vm doesn't need it.",
       arguments: ConsoleAgentArgs,
       execute: async (args: ConsoleAgentArgs, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -1855,7 +1855,7 @@ export const behavior = {
     },
     bootstrapUpdate: {
       description:
-        "Refresh this host's nox components (console agent, nox-migrate, nox-agent, nox-host, nox-bootstrap) from the nox UI it joined through (nox-bootstrap update)",
+        "On a host nox manages: refresh the components nox-bootstrap keeps (console agent, nox-migrate, nox-agent, nox-host, nox-bootstrap) from the nox UI it joined through (nox-bootstrap update). Elsewhere use install or upgrade.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -1900,7 +1900,7 @@ export const behavior = {
     },
     bootstrapLeave: {
       description:
-        "Take this machine out of nox: in a few seconds (so this step can report), nox-bootstrap leave stops and removes the worker and the console agent. VM disks and /opt/vm stay. Refused while VMs run here.",
+        "On a host nox manages: take this machine out of nox. In a few seconds (so this step can report), nox-bootstrap leave stops and removes the worker and the console agent. VM disks and /opt/vm stay. Refused while VMs run here.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();

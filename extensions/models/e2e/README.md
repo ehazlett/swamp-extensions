@@ -18,6 +18,24 @@ suites `@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e`, `@ehazlett/lb/e2e`),
 and the in-place upgrade suites `@ehazlett/e2e/upgrade-setup` and
 `@ehazlett/e2e/upgrade` (shipped with nox).
 
+A suite calls it as a step placed on the test host's worker, for example the
+check `@ehazlett/vm/e2e-nonox` runs:
+
+```yaml
+- name: host
+  target: ${{ inputs.host }}
+  labels: { e2e: vm }
+  task:
+    type: behavior
+    behaviorType: "@ehazlett/e2e/testhost"
+    behaviorName: ${{ "testhost-" + inputs.host }}
+    methodName: noxCheck
+    globalArgs:
+      worker: ${{ inputs.host }}
+    inputs:
+      urls: ${{ inputs.noxUrls }}
+```
+
 The host commands it runs: `nft` (isolate, release), `getent` (names
 `Deno.resolveDns` doesn't find, e.g. from `/etc/hosts`), `systemd-run`,
 `systemctl` and `ping` (watch), `systemctl daemon-reload` (resetOldLayout).

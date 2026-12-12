@@ -40,7 +40,7 @@ inputs:
     certificate: {
       type: string,
       default: "",
-      description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the nox CA",
+      description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the gateway's CA",
     }
     networkRules:
       type: array

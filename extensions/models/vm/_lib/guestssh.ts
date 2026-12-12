@@ -120,4 +120,4 @@ export async function guestRun(
 
 export const READ_KEYS = "cat ~/.ssh/authorized_keys 2>/dev/null || true";
 export const WRITE_KEYS =
-  "umask 077 && mkdir -p ~/.ssh && cat > ~/.ssh/.authorized_keys.nox && mv -f ~/.ssh/.authorized_keys.nox ~/.ssh/authorized_keys";
+  "umask 077 && mkdir -p ~/.ssh && cat > ~/.ssh/.authorized_keys.vm && mv -f ~/.ssh/.authorized_keys.vm ~/.ssh/authorized_keys";

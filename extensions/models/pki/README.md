@@ -3,11 +3,11 @@
 Certificates kept in swamp: a private CA, server certificates it signs, and
 certificates from an ACME server (Let's Encrypt) through HTTP-01. Keys are made
 in swamp and kept in a vault. `@ehazlett/gateway` uses these types for its
-edges' certificates; pki depends on neither it nor nox.
+edges' certificates; pki depends on nothing else in the family.
 
 | Type                        | One per                                  | Methods                  |
 | --------------------------- | ---------------------------------------- | ------------------------ |
-| `@ehazlett/pki/ca`          | CA (behavior `ca-<name>`, e.g. `ca-nox`) | `create`, `adopt`        |
+| `@ehazlett/pki/ca`          | CA (behavior `ca-<name>`, e.g. `ca-int`) | `create`, `adopt`        |
 | `@ehazlett/pki/certificate` | server certificate (`cert-<name>`)       | `issue`, `adopt`         |
 | `@ehazlett/pki/acme`        | ACME certificate (`host-<slug>`)         | `run`, `delete`, `adopt` |
 
@@ -24,19 +24,38 @@ edges' certificates; pki depends on neither it nor nox.
   temporary directory, runs lego, saves what changed and deletes the directory.
   `delete` forgets the certificate and its lego account.
 - **`adopt`** writes another behavior's latest data as this one's, for a type
-  migration (nox's `type-migrate` workflow calls it).
+  migration (for example from the `@ehazlett/nox/*` types these replaced).
 
 All three are data only: their methods run on serve, never on a host.
 
 ## Vault
 
-Keys, and lego's account and files, are stored in the `nox-gateway` vault (the
-name is kept from nox, so existing data loads unchanged). Create it before the
-first run:
+Keys, and lego's account and files, are stored in the `gateway` vault (named for
+`@ehazlett/gateway`, which keeps its own secrets there too). Create it before
+the first run:
 
 ```sh
-swamp vault create local_encryption nox-gateway
+swamp vault create local_encryption gateway
 ```
+
+The vault is the resources' `vaultName` (`ca` on `ca`, `certificate` on
+`certificate` and `acme`). To keep a behavior's keys in another vault, use
+swamp's per-behavior override in its definition
+(`resources: { ca: { vaultName: <name> } }`) or a workflow step's
+`dataOutputOverrides: [{ specName: ca, vaultName: <name> }]`. A workflow that
+names its vaults (`vaults:`) has to list that vault too.
+
+**Upgrading from `nox-gateway`:** before 2026.12.12.1 keys went to the
+`nox-gateway` vault. Records written then name that vault and keep resolving, so
+keep it. New keys go to `gateway`, which has to exist: `scripts/vault-rename.sh`
+from this repository creates it and copies the old keys.
+
+## Running the e2e suites
+
+pki has no suite of its own. `@ehazlett/lb/e2e` exercises it (a CA and the
+certificates the gateway and the load balancer use) on a test host that can't
+reach nox. See lb's README, "Running the e2e suites", for test hosts (swamp
+workers labelled `e2e: vm`) and the local fallback.
 
 ## Requirements
 

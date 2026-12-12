@@ -2,11 +2,12 @@
 
 Load balancers on overlay networks. A load balancer is a small `@ehazlett/vm` VM
 (`lb-<name>`, Alpine, 1 vCPU, 256 MiB) on an `@ehazlett/network/overlay`
-network, running `nox-gateway --role lb`. It routes HTTP by host and path, and
-TCP/UDP listeners, to pools of the network's attachments, which are picked by
-tag (or `vm:<name>`) and health-checked. The `@ehazlett/gateway` edges end TLS
-for its hostnames and forward plain HTTP to it. Published listeners are also
-relayed from the edges' ports.
+network, running `nox-gateway --role lb` (the gateway binary, built from nox's
+source). It routes HTTP by host and path, and TCP/UDP listeners, to pools of the
+network's attachments, which are picked by tag (or `vm:<name>`) and
+health-checked. The `@ehazlett/gateway` edges end TLS for its hostnames and
+forward plain HTTP to it. Published listeners are also relayed from the edges'
+ports.
 
 | Type                    | Owns                                                                             | Methods                                                |
 | ----------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------ |
@@ -14,9 +15,10 @@ relayed from the edges' ports.
 
 `set` and `delete` only write data. `apply` runs on the VM's host: it compiles
 the spec against the network's current leases (so a VM tagged into a pool joins
-it), sends nox-gateway and the config to the guest over vsock (nox-agent), and
-records what the LB reports. `metrics` runs `nox-gateway metrics` in the VM and
-records its last 24 h of per-minute history.
+it), sends nox-gateway and the config to the guest over vsock (through the guest
+agent, nox-agent, that `@ehazlett/vm` VMs run), and records what the LB reports.
+`metrics` runs `nox-gateway metrics` in the VM and records its last 24 h of
+per-minute history.
 
 ## Workflows
 
@@ -53,37 +55,63 @@ imageUrls:
 VM's address on the overlay network, has the host apply its membership, checks
 the host has the lease's bridge, creates the VM with `@ehazlett/vm/create-vm`
 (with the lease as its NIC), and brings every member in line. The delete does
-the reverse with `@ehazlett/vm/delete-vm` and the lease's release. These are the
-same steps nox's `create-vm` and `delete-vm` take on an overlay network, and
-nox's `wrapper_workflow_test.ts` keeps the two in step. lb doesn't depend on
-nox.
+the reverse with `@ehazlett/vm/delete-vm` and the lease's release. lb doesn't
+depend on nox. (nox's own `create-vm` and `delete-vm` take the same steps on an
+overlay network; its `wrapper_workflow_test.ts` keeps the two in step.)
 
-## End-to-end test
+## Running the e2e suites
 
-`@ehazlett/lb/e2e` runs `@ehazlett/pki`, `@ehazlett/gateway` and this package
-without nox, on a test host that can't reach a nox server
-(`@ehazlett/vm/e2e-nonox` checks it first): a CA (`gateway-ca`), an edge on test
-ports (`@ehazlett/gateway/gateway-add`), an http route with a certificate the CA
+`@ehazlett/lb/e2e` runs `@ehazlett/pki`, `@ehazlett/gateway` and this package on
+a test host that can't reach a nox server (`@ehazlett/vm/e2e-nonox` checks it
+first): a CA (`gateway-ca`), an edge on test ports
+(`@ehazlett/gateway/gateway-add`), an http route with a certificate the CA
 issued, the route's removal; then an overlay network the host joins, two backend
 VMs on it, an LB in front of them with both backends healthy, and `lb-delete`.
 `@ehazlett/lb/e2e-overlay-vm` and `e2e-overlay-vm-delete` make and delete a VM
-on an overlay network the way `lb-create` does; `@ehazlett/lb/e2e-teardown`
-removes a run's resources by prefix. Test hosts, local mode, `noxUrls`/`isolate`
-and cleanup are as in vm's README.
+on an overlay network the way `lb-create` does.
+
+- **Test hosts:** swamp workers labelled `e2e: vm`, brought up out of band (a
+  Linux machine or VM with KVM, `@ehazlett/vm`'s helpers and the `nox-gateway`
+  binary, see `@ehazlett/gateway`'s requirements). Run
+  `swamp worker list --json`, keep the workers with that label, and pass one as
+  `host`. Never pass any other worker: the suite changes the host (VMs, bridges,
+  nftables, units, an edge on its test ports).
+- **No nox:** a host that could reach a nox server (for example a VM on Nox) is
+  cut off from it for the run with `noxUrls` and `isolate: true`.
+- **Local fallback:** with no such worker, the suite can run on the machine
+  running swamp (empty `host`, `local: true`), only with a local swamp (never
+  through a serve), on Linux with `/dev/kvm` and nested KVM, run as root, and
+  only with the operator's OK. It doesn't work yet: with an empty host, the
+  per-host record names end in `-` and swamp refuses them.
+- **Disk:** on a small disk lower `minDiskGb` (default 20).
+- **Cleanup:** the suite's teardown job removes its resources whether it passed
+  or not (`keep: true` leaves them for debugging); `@ehazlett/lb/e2e-teardown`
+  with the run's prefix removes them later. When the suite fails, read its
+  `@swamp/workflow-summary` report before running it again.
 
 ```sh
-swamp workflow run '@ehazlett/lb/e2e' --input host=e2e-1
+swamp workflow run '@ehazlett/lb/e2e' --input host=<e2e worker> \
+  --input 'noxUrls=["https://nox.example.test:7444"]' --input isolate=true
 ```
 
 ## Requirements
 
 - Overlay networks from `@ehazlett/network/overlay`, with the LB VM's host and
   the edges joined to the network.
-- Hosts set up by `@ehazlett/vm`, with its host helpers (the guest's nox-agent,
-  which `@ehazlett/vm/create-vm` installs at first boot, is how `apply` and
-  `metrics` reach the VM) and the `nox-gateway` binary on the host (fetched as
-  for an edge, see `@ehazlett/gateway`).
-- The `nox-gateway` vault (edge routes) and `nox-vm-keys` (the VM's SSH keys).
+- Hosts set up by `@ehazlett/vm`, with its host helpers (the guest agent,
+  nox-agent, which `@ehazlett/vm/create-vm` installs at first boot, is how
+  `apply` and `metrics` reach the VM) and the `nox-gateway` binary on the host
+  (see `@ehazlett/gateway`'s requirements; on a host nox manages, `apply`
+  fetches it from the nox UI the console agent uses).
+
+## Vaults
+
+lb's workflows use the `gateway` vault (edge routes and certificates,
+`@ehazlett/gateway`) and `vm-keys` (the LB VM's console key, `@ehazlett/vm`).
+Their `vaults:` lists also allow the old names, `nox-gateway` and `nox-vm-keys`,
+so records written before 2026.12.12.4 still resolve. See those packages'
+READMEs for using other names and for `scripts/vault-rename.sh`, which moves an
+install from the old names.
 
 ## Upgrading from `@ehazlett/nox`
 

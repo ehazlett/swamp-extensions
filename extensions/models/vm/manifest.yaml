@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.12.4
+version: 2026.12.12.5
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -40,17 +40,13 @@ workflows:
   - workflows/e2e/nonox.yaml
   - workflows/e2e/e2e.yaml
 releaseNotes: >-
-  Host data's layout gains staged: running VMs whose unit move waits for
-  their next start (still on nox-vm@, with vm@ in place) are listed there
-  instead of in pending, since install has nothing left to do for them, and a
-  host whose only remaining moves are such VMs reports names vm; install no
-  longer re-reports them as moved. New e2e suites: @ehazlett/vm/e2e (vm alone
-  on a host that can't reach nox: install, import, create, resize, live and
-  offline migration with a second host, delete) and @ehazlett/vm/e2e-nonox
-  (the check the standalone suites run first). The e2e suites use
-  @ehazlett/e2e's test hooks, now a dependency. Earlier (2026.12.12.3):
-  host-side names without nox, existing hosts moved in place by host install;
-  see the README's "Upgrading: host-side names".
+  Vaults renamed: new VM console keys go to the vm-keys vault (was
+  nox-vm-keys; create it before upgrading, or run scripts/vault-rename.sh,
+  which also copies the old keys). Keys stored before stay in nox-vm-keys and
+  keep resolving; the workflows allow both names. Docs and descriptions no
+  longer assume nox: README sections on vaults, running the e2e suites and
+  using vm with nox. Earlier (2026.12.12.4): host data's layout.staged and the
+  standalone e2e suites @ehazlett/vm/e2e and e2e-nonox.
 dependencies:
   - "@ehazlett/e2e"
 platforms:

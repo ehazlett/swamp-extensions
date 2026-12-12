@@ -3,7 +3,8 @@ name: "@ehazlett/vm/vm-keys"
 description: >-
   Add or remove a labelled SSH public key on a VM's default user, or re-sync
   its keys. The host logs into the guest with the VM's console key (from the
-  nox-vm-keys vault) and rewrites nox's section of authorized_keys. A stopped
+  vm-keys vault, or nox-vm-keys for keys stored before the rename) and
+  rewrites vm's managed section of authorized_keys. A stopped
   VM records the change and gets it on the next key sync after it starts.
 tags:
   domain: vm
@@ -67,7 +68,7 @@ jobs:
             key: ${{ inputs.key }}
             consoleKey: ${{ data.latest(inputs.name, "consoleKey").attributes.privateKey }}
       - name: sync
-        description: Check the guest now and put nox's section back if it differs
+        description: Check the guest now and put the managed section back if it differs
         guard: ${{ inputs.action != "sync" }}
         task:
           type: behavior

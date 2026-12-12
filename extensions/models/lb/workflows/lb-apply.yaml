@@ -3,9 +3,9 @@ name: "@ehazlett/lb/lb-apply"
 description: >-
   Send every load balancer (or one) its config compiled against its network's
   current leases, so VMs tagged into a pool join it and deleted ones leave, and
-  record the backends' health. Unchanged configs aren't reloaded. nox-ui runs
-  it for a load balancer when what it should pick has changed (or it isn't
-  serving its config); check-hosts refreshes health when that changes.
+  record the backends' health. Unchanged configs aren't reloaded. Run it for a
+  load balancer when what it should pick has changed (or it isn't serving its
+  config); nox runs it that way and refreshes health from its check-hosts.
 tags:
   domain: lb
 inputs:
@@ -24,7 +24,7 @@ inputs:
     refresh: {
       type: boolean,
       default: false,
-      description: "Fetch nox-gateway again from the nox UI and send it to the LB (a rolling update)",
+      description: "Fetch nox-gateway again (from the nox UI the host's console agent uses) and send it to the LB (a rolling update)",
     }
     failOnError: {
       type: boolean,

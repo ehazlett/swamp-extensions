@@ -6,8 +6,8 @@ description: >-
   its network connections reset: it gets a lease on the target's local network,
   with the same address when it's free there, and otherwise a new one that the
   guest's nox-agent moves it to. On any failure before the hand-over it keeps
-  running where it was. VMs on an overlay network keep their connections; use nox's
-  migrate-vm for those.
+  running where it was. VMs on an overlay network keep their connections; move those with
+  their network provider's migration workflow (e.g. nox's migrate-vm).
 tags:
   domain: vm
 inputs:

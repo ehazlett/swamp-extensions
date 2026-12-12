@@ -25,7 +25,7 @@ inputs:
     upgrade: {
       type: boolean,
       default: false,
-      description: Fetch nox-gateway again from the nox UI and restart onto it (pass the edge's current addresses),
+      description: "Fetch nox-gateway again (on a host nox manages: from nox-bootstrap or its console agent's nox UI) and restart onto it (pass the edge's current addresses)",
     }
     edgeNetworks:
       type: array

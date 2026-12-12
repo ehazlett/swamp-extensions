@@ -1,6 +1,7 @@
 # @ehazlett/nox
 
-nox is the composition package. The fleet's parts are packages of their own:
+nox builds a fleet out of standalone packages. It is one consumer of them; each
+works without nox:
 
 | Package                     | What it brings                                                  |
 | --------------------------- | --------------------------------------------------------------- |
@@ -55,6 +56,18 @@ and the gateway's and the load balancers' workflows to `@ehazlett/gateway` and
 `@ehazlett/nox/gateway-route` is now `@ehazlett/gateway/gateway-route`, and so
 on; same short names, inputs and outputs). Update callers by name; past runs
 stay under the old names.
+
+## Vaults
+
+nox uses the packages' vaults: `vm-keys` (VM console keys, `@ehazlett/vm`),
+`gateway` (pki and gateway secrets) and `providers` (the Strata token,
+`@ehazlett/volume/strata`). Before vm 2026.12.12.5, pki 2026.12.12.1, strata
+2026.12.12.3 and gateway 2026.12.12.4 they were `nox-vm-keys`, `nox-gateway` and
+`nox-providers`. nox's workflows allow both names, so records written before the
+rename still resolve; `scripts/vault-rename.sh` creates the new vaults and
+copies the old keys (give the new vaults the old ones' serve grants). The
+`migrate-signal-<vm>` secrets that nox's UI writes for live migrations with
+volumes stay in `nox-providers`, which is nox's own.
 
 ## End-to-end tests
 

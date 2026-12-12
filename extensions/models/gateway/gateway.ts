@@ -10,7 +10,9 @@
  *   gateway refuses is never put in place.
  * - `status`, `remove`.
  *
- * The binary comes with the host's nox components (nox-bootstrap update).
+ * The binary (nox-gateway, built from nox's source) is fetched on a host
+ * nox manages: from nox-bootstrap, else from the nox UI its console agent
+ * uses. On any other host it has to be in place at GATEWAY_BIN already.
  *
  * @module
  */
@@ -91,7 +93,7 @@ type Ctx = {
 
 const InstallArgs = z.object({
   upgrade: z.boolean().default(false).describe(
-    "Fetch nox-gateway again from the nox UI and restart onto it",
+    "Fetch nox-gateway again (nox-bootstrap or the console agent's nox UI) and restart onto it",
   ),
   http: z.string().nullable().default(":80"),
   https: z.string().default(":443"),
@@ -251,7 +253,7 @@ async function ensureBinary(ctx: Ctx, runner: Runner, refresh: boolean) {
     const src = await agentSource();
     if (!src) {
       throw new Error(
-        `${GATEWAY_BIN} is missing, and neither nox-bootstrap nor the console agent is here to fetch it`,
+        `${GATEWAY_BIN} is missing, and neither nox-bootstrap nor nox's console agent is here to fetch it (put the binary there first)`,
       );
     }
     ctx.logger.info("{line}", {
@@ -678,7 +680,7 @@ export const behavior = {
     },
     disconnect: {
       description:
-        "Take an edge-only machine out of nox: remove nox-gateway, then in a few seconds (so this step can report) nox-bootstrap leave stops and removes the worker. Refused while VMs run here (a hypervisor host leaves through host-remove).",
+        "On a host nox manages, take an edge-only machine out of nox: remove nox-gateway, then in a few seconds (so this step can report) nox-bootstrap leave stops and removes the worker. Refused while VMs run here (a hypervisor host leaves through host-remove).",
       arguments: z.object({}),
       execute: async (_a: Record<string, never>, ctx: Ctx) => {
         requireLinux();
