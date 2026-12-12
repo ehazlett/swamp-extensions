@@ -4,8 +4,8 @@ description: >-
   e2e: vm's host helpers (nox-host, nox-migrate, nox-agent) without a nox
   server. On one test host: an install whose checksums don't match is refused
   and changes nothing; install puts the pinned release in place from the
-  public release; upgrade keeps it at the newest pin. Run it on a worker that
-  can't reach a nox server to show a host needs none. With noxMirror, it also
+  public release; upgrade keeps it at the newest pin. Nothing in it names a
+  nox server unless noxMirror is given, so it runs on any vm host. With noxMirror, it also
   installs them from that nox UI (its mirror path), then goes back to the
   public release. It leaves the test host on the public release with the
   newest pins, the way host.install sets up any vm host. An empty host runs on
