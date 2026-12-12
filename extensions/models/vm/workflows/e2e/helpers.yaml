@@ -1,0 +1,252 @@
+id: 0cb7041d-5ded-417a-9e2f-8ef42eec81d4
+name: "@ehazlett/vm/e2e-helpers"
+description: >-
+  e2e: vm's host helpers (nox-host, nox-migrate, nox-agent) without a nox
+  server. On one test host: an install whose checksums don't match is refused
+  and changes nothing; install puts the pinned release in place from the
+  public release; upgrade keeps it at the newest pin. Run it on a worker that
+  can't reach a nox server to show a host needs none. With noxMirror, it also
+  installs them from that nox UI (its mirror path), then goes back to the
+  public release. It leaves the test host on the public release with the
+  newest pins, the way host.install sets up any vm host. An empty host runs on
+  this machine (local mode, local: true, a local swamp only).
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); empty runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host empty); only with a local swamp
+    noxMirror:
+      type: string
+      default: ""
+      description: A nox UI URL to also install the helpers from (its /api/v1/agent/download mirror); empty skips that job
+    noxMirrorCaCert:
+      type: string
+      default: ""
+      description: PEM of the CA for noxMirror's certificate (empty when publicly trusted)
+jobs:
+  - name: mode
+    steps:
+      - name: local-mode
+        description: An empty host runs every step on this machine; refuse it unless the caller said local
+        task:
+          type: assert
+          expr: inputs.host != "" || inputs.local == true
+          message: >-
+            host is empty, which runs every step on this machine (local mode). Pass a worker labelled e2e=vm,
+            or local: true from a local swamp on a Linux machine. Never through a serve: there an empty host
+            runs on the orchestrator.
+  - name: refuse
+    description: Checksums that match nothing are refused; the host's files and settings stay as they were
+    dependsOn:
+      - job: mode
+        condition: { type: succeeded }
+    steps:
+      - name: before
+        description: The host's facts before anything changes
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        queueTimeout: 30
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: mismatch
+        description: Install from the public release against checksums no file has; must fail
+        dependsOn:
+          - step: before
+            condition: { type: succeeded }
+        allowFailure: true
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            packages: false
+            cloudHypervisor: false
+            helperSource: default
+            helperChecksums:
+              nox-host-linux-x86_64: "0000000000000000000000000000000000000000000000000000000000000000"
+              nox-host-linux-aarch64: "0000000000000000000000000000000000000000000000000000000000000000"
+              nox-migrate-linux-x86_64: "0000000000000000000000000000000000000000000000000000000000000000"
+              nox-migrate-linux-aarch64: "0000000000000000000000000000000000000000000000000000000000000000"
+              nox-agent-linux-x86_64: "0000000000000000000000000000000000000000000000000000000000000000"
+              nox-agent-linux-aarch64: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: refused
+        dependsOn:
+          - step: mismatch
+            condition: { type: completed }
+        task:
+          type: assert
+          expr: steps.mismatch.status == "failed"
+          message: an install whose checksums match no file wasn't refused
+      - name: after
+        description: The host's facts after the refusal
+        dependsOn:
+          - step: refused
+            condition: { type: succeeded }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: sync
+          globalArgs:
+            worker: ${{ inputs.host }}
+      - name: unchanged
+        dependsOn:
+          - step: after
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.customChecksums == false &&
+            data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?version.orValue("none") ==
+            steps.before.outputs.capabilities.?noxHost.?version.orValue("none")
+          message: >-
+            the refused install changed the host: its settings now hold the bad checksums, or nox-host changed
+  - name: install
+    description: install puts the pinned helpers in place from the public release
+    dependsOn:
+      - job: refuse
+        condition: { type: succeeded }
+    steps:
+      - name: install
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            helperSource: default
+      - name: pinned
+        dependsOn:
+          - step: install
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.managedBy == null &&
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files.all(h,
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files[h] == "pinned")
+          message: >-
+            after install the helpers aren't all the pinned builds:
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.components.?helpers.?files.orValue({})) }}
+  - name: mirror
+    description: With noxMirror, install them from that nox UI (pins still checked), then back to the public release
+    dependsOn:
+      - job: install
+        condition: { type: succeeded }
+    steps:
+      - name: nox
+        guard: ${{ inputs.noxMirror == "" }}
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            packages: false
+            cloudHypervisor: false
+            helperSource: ${{ "nox:" + inputs.noxMirror }}
+            helperCaCert: ${{ inputs.noxMirrorCaCert }}
+      - name: fromnox
+        guard: ${{ inputs.noxMirror == "" }}
+        dependsOn:
+          - step: nox
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.source.startsWith(inputs.noxMirror) &&
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files.all(h,
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files[h] == "pinned")
+          message: the helpers from the nox mirror aren't the pinned builds
+      - name: back
+        guard: ${{ inputs.noxMirror == "" }}
+        description: Back to the public release (it also drops the mirror's CA)
+        dependsOn:
+          - step: fromnox
+            condition: { type: completed }
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: install
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            packages: false
+            cloudHypervisor: false
+            helperSource: default
+  - name: upgrade
+    description: upgrade keeps the host on the newest pinned helpers (and cloud-hypervisor/firmware)
+    dependsOn:
+      - job: mirror
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
+    steps:
+      - name: upgrade
+        target: ${{ inputs.host }}
+        labels:
+          e2e: '${{ inputs.host == "" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/host"
+          behaviorName: ${{ "host-" + inputs.host }}
+          methodName: upgrade
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            packages: false
+      - name: latest
+        dependsOn:
+          - step: upgrade
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.selected ==
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.latest &&
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.source != null &&
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files.all(h,
+            data.latest("host-" + inputs.host, "host").attributes.components.helpers.files[h] == "pinned") &&
+            data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?version.orValue(null) != null
+          message: >-
+            after upgrade the host isn't on the newest pinned helpers:
+            ${{ string(data.latest("host-" + inputs.host, "host").attributes.components.?helpers.orValue({})) }}
+version: 1

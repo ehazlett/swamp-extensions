@@ -1,7 +1,8 @@
 /**
  * `@ehazlett/vm/host` — one instance per hypervisor host. `install` prepares
- * the host (data dirs, OS packages, pinned cloud-hypervisor + firmware for the
- * host's architecture); both methods report capacity, storage, tooling,
+ * the host (data dirs, OS packages, pinned cloud-hypervisor + firmware and the
+ * pinned helpers nox-host, nox-migrate and nox-agent for the host's
+ * architecture); both methods report capacity, storage, tooling,
  * capabilities, and what VM data says is placed on the host.
  *
  * @module
@@ -71,6 +72,21 @@ import {
 } from "./_lib/hostconfig.ts";
 import { ensureArtifact, ensurePackages } from "./_lib/install.ts";
 import {
+  chooseHelpers,
+  HELPER_PATHS as HELPER_DEST,
+  type HelperArgs,
+  HelperChecksumsSchema,
+  helperPlan,
+  HELPERS,
+  type HelperSettings,
+  helpersManagedElsewhere,
+  type HelperState,
+  installHelpers,
+  LATEST_HELPER_VERSION,
+  originOf,
+  resolveHelperSource,
+} from "./_lib/helpers.ts";
+import {
   type Supervisor,
   supervisorFor,
   type SupervisorHandle,
@@ -92,7 +108,7 @@ async function fileSha256(path: string): Promise<string | null> {
 
 /** nox-bootstrap on a host that joined through the UI's Connect. */
 const BOOTSTRAP_BIN = "/usr/local/bin/nox-bootstrap";
-import { agentActive, installAgent } from "./_lib/consoleagent.ts";
+import { agentActive, agentSource, installAgent } from "./_lib/consoleagent.ts";
 
 /** The types whose records check compares with what it sees here. */
 const MEMBER_TYPE = "@ehazlett/network/overlay/member";
@@ -249,6 +265,28 @@ const HostSchema = z.object({
       installed: z.array(z.string()),
       updateAvailable: z.boolean(),
     }),
+    helpers: z.object({
+      selected: z.string().describe(
+        "Helper release the host keeps (install puts it in place)",
+      ),
+      latest: z.string().describe("Newest pinned helper release"),
+      source: z.string().nullable().describe(
+        "URL template chosen for this host (null: none chosen; the public release, or nox-bootstrap's on a host it manages)",
+      ),
+      customChecksums: z.boolean().describe(
+        "Checked against checksums given for builds of one's own, not vm's pins",
+      ),
+      managedBy: z.string().nullable().describe(
+        "What keeps the helpers instead of install/upgrade (nox-bootstrap), or null",
+      ),
+      files: z.record(z.string(), z.enum(["pinned", "other", "missing"]))
+        .describe(
+          "Each helper against the selected release's checksum: pinned, another build, or missing",
+        ),
+      updateAvailable: z.boolean(),
+    }).optional().describe(
+      "nox-host, nox-migrate and nox-agent: vm's host helpers",
+    ),
   }),
   ready: z.boolean(),
   worker: z.string(),
@@ -328,6 +366,10 @@ type Ctx = {
   _supervisor?: Supervisor;
   /** The host's kernel release, for tests; Deno.osRelease() otherwise. */
   _kernel?: string;
+  /** nox-bootstrap's path, for tests. */
+  _bootstrapBin?: string;
+  /** Where helpers go, for tests; HELPER_PATHS otherwise. */
+  _helperDests?: Partial<Record<(typeof HELPERS)[number], string>>;
 };
 
 /** A VM as recorded in data, before checking the host. */
@@ -488,6 +530,14 @@ export function healthIssues(h: Omit<HostData, "health">): string[] {
   if (!h.capabilities.cloudHypervisor.usable) {
     issues.push("cloud-hypervisor not usable; run host.install");
   }
+  const helpers = h.components.helpers;
+  if (helpers?.files["nox-host"] === "missing") {
+    issues.push(
+      helpers.managedBy
+        ? `nox-host isn't installed (${helpers.managedBy} manages the helpers here; update it, or run host.install with a helperSource); VMs can't start without it`
+        : "nox-host isn't installed; run host.install (VMs can't start without it)",
+    );
+  }
   const unsupported = h.components.cloudHypervisor.unsupported;
   if (unsupported) {
     issues.push(
@@ -537,6 +587,58 @@ export function healthIssues(h: Omit<HostData, "health">): string[] {
     issues.push(`orphaned VM ${o.kind} ${o.name} (no VM data)`);
   }
   return issues;
+}
+
+/**
+ * The helpers' state on this host: the release it keeps, where from, and each
+ * file against the checksum it should have. Exported for tests (`paths`).
+ */
+export async function helperComponent(
+  s: HelperSettings,
+  arch: ReturnType<typeof hostArch>,
+  bootstrapPresent: boolean,
+  paths?: Partial<Record<(typeof HELPERS)[number], string>>,
+): Promise<NonNullable<HostData["components"]["helpers"]>> {
+  const managed = helpersManagedElsewhere(s, bootstrapPresent);
+  let expected: Record<string, string> = {};
+  let dests: Record<string, string> = {};
+  try {
+    for (
+      const d of helperPlan({
+        version: s.helperVersion,
+        template: s.helperSource ?? resolveHelperSource("default"),
+        arch,
+        checksums: s.helperChecksums,
+        dests: paths,
+      })
+    ) {
+      expected[d.helper] = d.sha256;
+      dests[d.helper] = d.dest;
+    }
+  } catch {
+    // No checksum for some file (a release of one's own without them): every file reads as another build.
+    expected = {};
+    dests = {};
+  }
+  const files: Record<string, HelperState> = {};
+  for (const h of HELPERS) {
+    const sha = await fileSha256(dests[h] ?? paths?.[h] ?? HELPER_DEST[h]);
+    files[h] = sha === null
+      ? "missing"
+      : sha === expected[h]
+      ? "pinned"
+      : "other";
+  }
+  return {
+    selected: s.helperVersion,
+    latest: LATEST_HELPER_VERSION,
+    source: s.helperSource,
+    customChecksums: s.helperChecksums !== null,
+    managedBy: managed ? "nox-bootstrap" : null,
+    files,
+    updateAvailable: !managed && s.helperChecksums === null &&
+      chooseHelpers(s, {}, true).helperVersion !== s.helperVersion,
+  };
 }
 
 /** Gather host facts. Exported for tests. */
@@ -607,6 +709,11 @@ export async function collectHost(
   const chInstalled = await installedVersions("cloud-hypervisor");
   const ch = chComponent(kernel, settings.cloudHypervisorVersion);
   const fwInstalled = await installedVersions("firmware");
+  const helpers = await helperComponent(
+    settings,
+    arch,
+    await pathExists(BOOTSTRAP_BIN),
+  );
 
   const active = vms.filter((v) => ACTIVE.has(v.state));
   const host: Omit<HostData, "health"> = {
@@ -657,6 +764,7 @@ export async function collectHost(
         installed: fwInstalled,
         updateAvailable: settings.firmwareTag !== LATEST_FW_TAG,
       },
+      helpers,
     },
     ready: kvm && missingTools.length === 0 && rootExists && storeExists,
     worker: g.worker ?? Deno.hostname(),
@@ -684,8 +792,29 @@ const InstallArgs = z.object({
   cloudHypervisor: z.boolean().default(true).describe(
     "Install the host's selected cloud-hypervisor + firmware (see upgrade for newer ones)",
   ),
-});
+  helpers: z.boolean().default(true).describe(
+    "Install the host's helper release (nox-host, nox-migrate, nox-agent), checksums verified. Skipped on a host nox-bootstrap manages unless a helperSource is chosen",
+  ),
+}).extend(HelperArgsShape());
 type InstallArgs = z.infer<typeof InstallArgs>;
+
+/** The helper source arguments install and upgrade share (empty: the host's current choice). */
+function HelperArgsShape() {
+  return {
+    helperSource: z.string().default("").describe(
+      "Where the helpers come from, kept for later installs and upgrades: 'default' (the public release), 'nox:<nox UI URL>' (a nox UI mirror; its console agent's CA is trusted), or a URL template with {version}, {helper} (nox-host…), {kind} (host/migrate/guest) and {arch} (x86_64/aarch64). Empty: unchanged",
+    ),
+    helperChecksums: HelperChecksumsSchema.nullish().describe(
+      "SHA-256 per file for builds of one's own, keyed <helper>-linux-<arch> (e.g. nox-host-linux-x86_64); kept for later installs. Empty: unchanged (vm's pins unless set before)",
+    ),
+    helperVersion: z.string().default("").describe(
+      "Helper release to install ({version} in the template); needs helperChecksums unless vm pins it. Empty: the host's (install) or the newest pin (upgrade)",
+    ),
+    helperCaCert: z.string().default("").describe(
+      "PEM of a private CA the helper source's certificate is signed by; kept for later installs. Empty: unchanged ('default' as helperSource clears it). A nox: source on a host with nox's console agent trusts that agent's CA without it",
+    ),
+  };
+}
 
 const ConfigureArgs = z.object({
   storageDir: z.string().nullish().describe(
@@ -704,7 +833,7 @@ const UpgradeArgs = z.object({
   packages: z.boolean().default(true).describe(
     "Also install missing OS packages",
   ),
-});
+}).extend(HelperArgsShape());
 type UpgradeArgs = z.infer<typeof UpgradeArgs>;
 
 const ConsoleAgentArgs = z.object({
@@ -734,6 +863,10 @@ async function provision(
   versions?: { ch: string; fw: string },
 ): Promise<string[]> {
   const g = ctx.globalArgs;
+  // Settle the helpers first, so a release without checksums is refused before anything changes.
+  const helpers = args.helpers
+    ? await prepareHelpers(ctx, runner, args, !!versions)
+    : null;
   const changed: string[] = [];
   const L = layout(g.dataDir);
   const cfg = await readHostConfig(g.dataDir);
@@ -766,7 +899,96 @@ async function provision(
       ),
     );
   }
+  if (helpers) changed.push(...await helpers());
   return changed;
+}
+
+/**
+ * Plan the host's helper release (or, on upgrade, the newest pin) from its
+ * chosen source; refuses a release with no checksum for some file. The
+ * returned step puts every file in place, verified, and keeps the choice in
+ * host.json. On a host nox-bootstrap manages, without a chosen source, it
+ * leaves them to nox-bootstrap. The step returns what changed.
+ */
+async function prepareHelpers(
+  ctx: Ctx,
+  runner: Runner,
+  args: HelperArgs,
+  upgrade: boolean,
+): Promise<() => Promise<string[]>> {
+  const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+  const next = chooseHelpers(cfg, args, upgrade);
+  const managed = helpersManagedElsewhere(
+    next,
+    await pathExists(ctx._bootstrapBin ?? BOOTSTRAP_BIN),
+  );
+  const template = next.helperSource ?? resolveHelperSource("default");
+  const plan = managed ? [] : helperPlan({
+    version: next.helperVersion,
+    template,
+    arch: hostArch(),
+    checksums: next.helperChecksums,
+    dests: ctx._helperDests,
+  });
+  return async () => {
+    const changed: string[] = [];
+    if (managed) {
+      ctx.logger.info(
+        "Helpers: nox-bootstrap manages nox-host, nox-migrate and nox-agent here (host update); pass helperSource to install them from a release instead",
+      );
+    } else {
+      changed.push(
+        ...await installHelpers(
+          runner,
+          plan,
+          await helperCaFile(ctx.globalArgs.dataDir, next, template),
+        ),
+      );
+    }
+    await keepHelperChoice(ctx, next);
+    return changed;
+  };
+}
+
+/**
+ * The CA file curl trusts for the helper source: the host's helperCaCert
+ * (written beside host.json), or, for a nox UI mirror, the CA its console
+ * agent trusts; null when the source is publicly trusted.
+ */
+async function helperCaFile(
+  dataDir: string,
+  s: HelperSettings,
+  template: string,
+): Promise<string | null> {
+  if (s.helperCaCert) {
+    const path = `${layout(dataDir).root}/helpers-ca.crt`;
+    await writeIfChanged(path, s.helperCaCert, 0o644);
+    return path;
+  }
+  const agent = await agentSource();
+  return agent && originOf(agent.url) === originOf(template)
+    ? agent.caFile
+    : null;
+}
+
+/** Record the helper settings in host.json when they changed. */
+async function keepHelperChoice(ctx: Ctx, next: HelperSettings): Promise<void> {
+  const cfg = await readHostConfig(ctx.globalArgs.dataDir);
+  if (
+    next.helperVersion !== cfg.helperVersion ||
+    next.helperSource !== cfg.helperSource ||
+    JSON.stringify(next.helperChecksums) !==
+      JSON.stringify(cfg.helperChecksums) ||
+    next.helperCaCert !== cfg.helperCaCert
+  ) {
+    await writeHostConfig(ctx.globalArgs.dataDir, { ...cfg, ...next });
+    if (next.helperVersion !== cfg.helperVersion) {
+      ctx.logger.info("Selected helpers {from} -> {to}", {
+        from: cfg.helperVersion,
+        to: next.helperVersion,
+      });
+    }
+  }
 }
 
 /** Put a cloud-hypervisor release and firmware build in place (verified); returns what changed. */
@@ -1441,6 +1663,11 @@ export const behavior = {
         const changed = await provision(ctx, runner, {
           packages: args.packages,
           cloudHypervisor: true,
+          helpers: true,
+          helperSource: args.helperSource,
+          helperChecksums: args.helperChecksums,
+          helperVersion: args.helperVersion,
+          helperCaCert: args.helperCaCert,
         }, {
           ch: ch.target,
           fw: LATEST_FW_TAG,
@@ -1452,8 +1679,9 @@ export const behavior = {
           ch.target !== cfg.cloudHypervisorVersion ||
           cfg.firmwareTag !== LATEST_FW_TAG
         ) {
+          // Re-read: installing the helpers may have changed their settings.
           await writeHostConfig(ctx.globalArgs.dataDir, {
-            ...cfg,
+            ...(await readHostConfig(ctx.globalArgs.dataDir)),
             cloudHypervisorVersion: ch.target,
             firmwareTag: LATEST_FW_TAG,
           });

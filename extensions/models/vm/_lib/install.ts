@@ -109,12 +109,14 @@ export async function fileSha256(
 /**
  * Put `art` at `dest` if it is missing or has the wrong checksum.
  * Downloads to a temp file, verifies, then renames. Returns true when changed.
+ * `caFile` trusts a private CA for the download (a nox UI mirror's).
  */
 export async function ensureArtifact(
   runner: Runner,
   art: Artifact,
   dest: string,
   mode: number,
+  caFile: string | null = null,
 ): Promise<boolean> {
   if (
     (await pathExists(dest)) && (await fileSha256(runner, dest)) === art.sha256
@@ -126,7 +128,15 @@ export async function ensureArtifact(
   const tmp = `${dest}.partial`;
   await Deno.remove(tmp).catch(() => {});
   try {
-    await runner.run("curl", ["-fsSL", "--retry", "3", "-o", tmp, art.url]);
+    await runner.run("curl", [
+      "-fsSL",
+      "--retry",
+      "3",
+      ...(caFile ? ["--cacert", caFile] : []),
+      "-o",
+      tmp,
+      art.url,
+    ]);
     const got = await fileSha256(runner, tmp);
     if (got !== art.sha256) {
       throw new Error(

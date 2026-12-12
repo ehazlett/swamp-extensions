@@ -1,13 +1,20 @@
 /**
  * Per-host settings, kept on the host in `<dataDir>/host.json`: where new VM
  * disks and base images go, and which cloud-hypervisor and firmware builds new
- * or re-applied VM configs use. The host behavior writes it (configure,
- * upgrade); VM configs read it. A host without the file runs the defaults.
+ * or re-applied VM configs use, and which helper release (nox-host,
+ * nox-migrate, nox-agent) from which source the host keeps. The host behavior
+ * writes it (configure, install, upgrade); VM configs read it. A host without
+ * the file runs the defaults.
  *
  * @module
  */
 import { z } from "npm:zod@4";
 import { DEFAULT_CH_VERSION, DEFAULT_FW_TAG } from "./artifacts.ts";
+import {
+  HelperChecksumsSchema,
+  HelperVersionSchema,
+  LATEST_HELPER_VERSION,
+} from "./helpers.ts";
 import { writeFileAtomic } from "../../_lib/host/exec.ts";
 import { AbsPath, layout } from "../../_lib/host/paths.ts";
 
@@ -35,6 +42,18 @@ export const HostConfigSchema = z.object({
   ),
   cloudHypervisorVersion: z.string(),
   firmwareTag: z.string(),
+  helperVersion: HelperVersionSchema.describe(
+    "Helper release (nox-host, nox-migrate, nox-agent) the host keeps",
+  ),
+  helperSource: z.string().nullable().describe(
+    "URL template the helpers come from (null: the public release)",
+  ),
+  helperChecksums: HelperChecksumsSchema.nullable().describe(
+    "Checksums for helper builds of one's own (null: vm's pins)",
+  ),
+  helperCaCert: z.string().nullable().describe(
+    "PEM of the private CA the helper source's certificate is signed by (null: none)",
+  ),
   overcommit: OvercommitSchema.describe(
     "Oversubscription ratios: how much VMs may be given relative to the hardware",
   ),
@@ -52,6 +71,10 @@ export async function readHostConfig(dataDir: string): Promise<HostConfig> {
     storageDir: layout(dataDir).root,
     cloudHypervisorVersion: DEFAULT_CH_VERSION,
     firmwareTag: DEFAULT_FW_TAG,
+    helperVersion: LATEST_HELPER_VERSION,
+    helperSource: null,
+    helperChecksums: null,
+    helperCaCert: null,
     overcommit: { cpu: 1, memory: 1 },
     updatedAt: null,
   };

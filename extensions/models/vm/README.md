@@ -14,33 +14,33 @@ Methods are meant to run on the hypervisor host itself, as workflow steps placed
 on a `swamp worker` running there. Anything that touches the host refuses to run
 anywhere else.
 
-| Type                            | Owns                                                                                                                                       | Methods                                                                                                            |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `@ehazlett/vm/host`             | One host: data dirs, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `sync`                                                                                                  |
-| `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                   | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`                             |
-| `@ehazlett/vm/disk`             | A VM disk as a sparse raw file, cloned from an image or blank                                                                              | `create`, `resize`, `compact`, `sync`, `delete`                                                                    |
-| `@ehazlett/vm/network`          | A Linux bridge (default `nox0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                           | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                  |
-| `@ehazlett/vm/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process                                                                   | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
+| Type                            | Owns                                                                                                                                                                                      | Methods                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `@ehazlett/vm/host`             | One host: data dirs, pinned cloud-hypervisor, firmware and helpers, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `upgrade`, `configure`, `sync`                                                                          |
+| `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                                                                  | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`                             |
+| `@ehazlett/vm/disk`             | A VM disk as a sparse raw file, cloned from an image or blank                                                                                                                             | `create`, `resize`, `compact`, `sync`, `delete`                                                                    |
+| `@ehazlett/vm/network`          | A Linux bridge (default `nox0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                                                                          | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                  |
+| `@ehazlett/vm/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process                                                                                                                  | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete` |
 
 `@ehazlett/vm/ssh-key` keeps the SSH key library (public keys) on serve; see the
 `ssh-key` and `vm-keys` workflows.
 
 ## Workflows
 
-| Workflow                                                | What it does                                                                                  |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `@ehazlett/vm/create-vm`                                | Prepare the host, get the image, lease an address on a NAT network, clone the root disk, boot |
-| `@ehazlett/vm/delete-vm`                                | Delete the VM and its root disk, release its NAT lease                                        |
-| `@ehazlett/vm/rename-vm`                                | Rename a stopped VM: unit, dir, root disk and NAT lease take the new name                     |
-| `@ehazlett/vm/vm-action`                                | start, stop, restart, reboot, pause, resume, sync or console                                  |
-| `@ehazlett/vm/vm-resize`                                | Change vCPUs, memory, the root disk's size or nested virtualization, then restart             |
-| `@ehazlett/vm/vm-keys`                                  | Add or remove a labelled SSH key on a VM's default user, or re-sync its keys                  |
-| `@ehazlett/vm/migrate-vm-nat`, `migrate-vm-nat-offline` | Move a VM on a NAT network to another host, live or while stopped                             |
-| `@ehazlett/vm/image-import`, `image-distribute`         | Pull an image on a seed host per architecture, copy it to the others                          |
-| `@ehazlett/vm/image-delete`                             | Delete an image's file from hosts                                                             |
-| `@ehazlett/vm/nat-network-apply`                        | Re-apply a host's NAT network (bridge, gateway, NAT, unit) from its recorded settings         |
-| `@ehazlett/vm/ssh-key`                                  | Save, share/unshare or delete a key in the SSH key library (on serve)                         |
-| `@ehazlett/vm/host-configure`, `host-upgrade`           | Set a host's storage path and oversubscription; upgrade its cloud-hypervisor and firmware     |
+| Workflow                                                | What it does                                                                                       |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `@ehazlett/vm/create-vm`                                | Prepare the host, get the image, lease an address on a NAT network, clone the root disk, boot      |
+| `@ehazlett/vm/delete-vm`                                | Delete the VM and its root disk, release its NAT lease                                             |
+| `@ehazlett/vm/rename-vm`                                | Rename a stopped VM: unit, dir, root disk and NAT lease take the new name                          |
+| `@ehazlett/vm/vm-action`                                | start, stop, restart, reboot, pause, resume, sync or console                                       |
+| `@ehazlett/vm/vm-resize`                                | Change vCPUs, memory, the root disk's size or nested virtualization, then restart                  |
+| `@ehazlett/vm/vm-keys`                                  | Add or remove a labelled SSH key on a VM's default user, or re-sync its keys                       |
+| `@ehazlett/vm/migrate-vm-nat`, `migrate-vm-nat-offline` | Move a VM on a NAT network to another host, live or while stopped                                  |
+| `@ehazlett/vm/image-import`, `image-distribute`         | Pull an image on a seed host per architecture, copy it to the others                               |
+| `@ehazlett/vm/image-delete`                             | Delete an image's file from hosts                                                                  |
+| `@ehazlett/vm/nat-network-apply`                        | Re-apply a host's NAT network (bridge, gateway, NAT, unit) from its recorded settings              |
+| `@ehazlett/vm/ssh-key`                                  | Save, share/unshare or delete a key in the SSH key library (on serve)                              |
+| `@ehazlett/vm/host-configure`, `host-upgrade`           | Set a host's storage path and oversubscription; upgrade its cloud-hypervisor, firmware and helpers |
 
 nox's workflows named like vm's NAT-only `create-vm`, `delete-vm`, `rename-vm`
 and `vm-action` wrap them: they lease the VM's address on an overlay network, or
@@ -56,8 +56,48 @@ behavior's `volume` data); starting and stopping the devices is their provider's
 part. `migrate-vm-nat` takes `endpoint`, an address of the target the source can
 reach, when the route to the source isn't the one.
 
-The host helpers (nox-host, nox-migrate, the guest's nox-agent) still come from
-the nox server: `@ehazlett/vm/host` `install` downloads them from there.
+## Host helpers
+
+vm runs three small Go programs on each host, built in the nox repo:
+
+| Helper        | What vm uses it for                                                                | Needed             |
+| ------------- | ---------------------------------------------------------------------------------- | ------------------ |
+| `nox-host`    | The steps around every VM's cloud-hypervisor (systemd supervisor) and NAT networks | Yes                |
+| `nox-migrate` | Live and cold migration, image copies between hosts                                | To move VMs/images |
+| `nox-agent`   | The in-guest agent new VMs get at first boot: SSH key sync and the console key     | For key sync       |
+
+(`nox-gateway` is `@ehazlett/gateway`'s and `nox-console-agent` is nox's; vm
+uses neither.)
+
+`@ehazlett/vm/host` `install` puts the host's helper release in place, and
+`upgrade` moves it to the newest release vm pins. They come pinned and
+checksummed like cloud-hypervisor: every file is checked against a SHA-256
+before it replaces the old one, a mismatch is refused, and the host keeps what
+it had. No nox server is involved. By default they come from this repository's
+releases (`vm-helpers-<version>`), built by `scripts/release-vm-helpers.sh` from
+a nox commit; the builds are reproducible, so the same commit built anywhere
+with the same Go toolchain gives the same bytes.
+
+Where they come from is up to the host (`install` / `upgrade` arguments, kept in
+the host's `host.json` for later runs):
+
+- `helperSource`: `default` (the public release), `nox:<nox UI URL>` (a nox UI's
+  `/api/v1/agent/download/<kind>/<arch>`, the mirror nox serves), or any URL
+  template with `{version}`, `{helper}` (`nox-host`, ...), `{kind}` (`host`,
+  `migrate`, `guest`) and `{arch}` (`x86_64`, `aarch64`), e.g.
+  `https://mirror.lan/vm-helpers/{version}/{helper}-linux-{arch}`.
+- `helperChecksums`: for builds of your own, the SHA-256 of each file, keyed
+  `<helper>-linux-<arch>`. Without them, files must match vm's pins.
+- `helperVersion`: the release (`{version}`); one vm doesn't pin needs
+  `helperChecksums`.
+- `helperCaCert`: the PEM of a private CA your mirror's certificate is signed
+  by. A `nox:` source on a host with nox's console agent trusts that agent's CA
+  without it.
+
+On a host nox-bootstrap manages (it joined through a nox UI), `install` and
+`upgrade` leave the helpers to nox-bootstrap unless a `helperSource` is given.
+The host's facts show the state in `components.helpers`: the release, the
+source, and each file as `pinned`, `other` or `missing`.
 
 ## Host layout
 
@@ -149,19 +189,22 @@ vm's own suites drive its workflows against real hosts and assert on the data
 they leave. They never create their test hosts. The suites across packages
 (Strata, gateway, LB, overlay and two-host) ship with nox for now.
 
-| Workflow                     | What it covers                                                               | Hosts |
-| ---------------------------- | ---------------------------------------------------------------------------- | ----- |
-| `@ehazlett/vm/e2e-preflight` | One host is fit: `vm/host sync`, `/dev/kvm`, nested KVM, memory, disk, tools | 1     |
-| `@ehazlett/vm/e2e-lifecycle` | Image import, create on a NAT network, resize, stop, start, delete           | 1     |
-| `@ehazlett/vm/e2e-teardown`  | Deletes the vm family's resources under a prefix (VMs, NAT networks, images) | -     |
+| Workflow                     | What it covers                                                                                              | Hosts |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- | ----- |
+| `@ehazlett/vm/e2e-preflight` | One host is fit: `vm/host sync`, `/dev/kvm`, nested KVM, memory, disk, tools                                | 1     |
+| `@ehazlett/vm/e2e-lifecycle` | Image import, create on a NAT network, resize, stop, start, delete                                          | 1     |
+| `@ehazlett/vm/e2e-helpers`   | Helpers without nox: a checksum mismatch is refused, install, upgrade; with `noxMirror`, the nox mirror too | 1     |
+| `@ehazlett/vm/e2e-teardown`  | Deletes the vm family's resources under a prefix (VMs, NAT networks, images)                                | -     |
 
 ### Test hosts: the `e2e: vm` label
 
-A test host is a nox host (nox-host, nox-migrate and nox-gateway come with
-nox-bootstrap) with nested KVM, running a swamp worker labelled `e2e=vm`.
-Someone brings it up out of band, for example as a big VM on Nox. The operator
-binds the label to the worker's token and reserves the key on the serve, so only
-such a token can carry it:
+A test host is a Linux KVM host with nested KVM and vm's helpers
+(`vm/host
+install` puts them in place; `e2e-helpers` does it too), running a
+swamp worker labelled `e2e=vm`. Run `e2e-helpers` on one that can't reach a nox
+server. Someone brings it up out of band, for example as a big VM on Nox. The
+operator binds the label to the worker's token and reserves the key on the
+serve, so only such a token can carry it:
 
 ```sh
 swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
@@ -193,7 +236,8 @@ swamp worker token create e2e-1 --duration 720h --label e2e=vm --server <serve>
    changes the machine: it creates a bridge (`e2<8 characters>`), an nftables
    table, `nox-vm@e2e-*` / `nox-net@e2e-*` units and files under nox's data
    directory, all named after the run's prefix and removed by its teardown. The
-   machine must be a nox host itself (preflight checks for nox-host).
+   machine needs vm's helpers (preflight checks for nox-host; `e2e-helpers`
+   installs them).
 
 ```sh
 swamp workflow run '@ehazlett/vm/e2e-lifecycle' --input host=e2e-1

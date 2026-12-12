@@ -70,6 +70,8 @@ export const PACKAGES: Record<string, Package> = {
       "vm/_lib/fakeagent_testing.ts",
       "vm/_lib/guestgateway.ts",
       "vm/_lib/guestssh.ts",
+      "vm/_lib/helpers.ts",
+      "vm/_lib/helpers_test.ts",
       "vm/_lib/hostconfig.ts",
       "vm/_lib/hostwatch.ts",
       "vm/_lib/hostwatch_test.ts",
