@@ -61,7 +61,7 @@ if curl -fsS -o /dev/null -H "$auth" "$api/repos/$repo/releases/tags/$tag" 2>/de
   echo "release $tag already exists on $repo; not replacing it" >&2
   exit 1
 fi
-target=$(git rev-parse origin/main)
+target=$(git -C "$(dirname "$0")/.." rev-parse origin/main)
 body="vm host helpers built from nox $full with $(go env GOVERSION). Checksums: SHA256SUMS."
 id=$(curl -fsS -H "$auth" -H "Content-Type: application/json" \
   -d "{\"tag_name\":\"$tag\",\"target_commitish\":\"$target\",\"name\":\"$tag\",\"body\":\"$body\"}" \
