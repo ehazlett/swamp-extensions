@@ -1,3 +1,4 @@
+import { LATEST_HELPER_VERSION } from "./_lib/helpers.ts";
 import {
   assert,
   assertEquals,
@@ -448,6 +449,10 @@ Deno.test("host: health issues", () => {
       storageDir: "/var/lib/nox",
       cloudHypervisorVersion: "v52.0",
       firmwareTag: "ch-97eeb7b09",
+      helperVersion: LATEST_HELPER_VERSION,
+      helperSource: null,
+      helperChecksums: null,
+      helperCaCert: null,
       overcommit: { cpu: 1, memory: 1 },
       updatedAt: null,
     },
@@ -770,6 +775,10 @@ Deno.test("hostconfig: defaults without host.json, values from it", async () => 
       storageDir: dir,
       cloudHypervisorVersion: DEFAULT_CH_VERSION,
       firmwareTag: DEFAULT_FW_TAG,
+      helperVersion: LATEST_HELPER_VERSION,
+      helperSource: null,
+      helperChecksums: null,
+      helperCaCert: null,
       overcommit: { cpu: 1, memory: 1 },
       updatedAt: null,
     });

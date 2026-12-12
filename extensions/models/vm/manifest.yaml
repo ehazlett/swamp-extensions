@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.12.1
+version: 2026.12.12.2
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -35,15 +35,20 @@ workflows:
   - workflows/host-upgrade.yaml
   - workflows/e2e/preflight.yaml
   - workflows/e2e/vm-lifecycle.yaml
+  - workflows/e2e/helpers.yaml
   - workflows/e2e/teardown.yaml
 releaseNotes: >-
-  Workflows that came from @ehazlett/nox now carry this package's name:
-  @ehazlett/nox/<name> is @ehazlett/vm/<name>, same short name, inputs and
-  outputs. Renamed: host-configure, host-upgrade, image-delete,
-  image-distribute, image-import, migrate-vm-nat, migrate-vm-nat-offline,
-  nat-network-apply, ssh-key, vm-keys, vm-resize. Update callers by name
-  (swamp workflow run, nested workflowIdOrName, scripts, UIs); past runs keep
-  the old names. Behaviors and data are unchanged.
+  Host helpers without a nox server: host install and upgrade now put
+  nox-host, nox-migrate and nox-agent in place from a pinned, checksummed
+  release (vm-helpers-<version>), refusing any file whose SHA-256 doesn't
+  match. New install/upgrade arguments choose the source and keep it in
+  host.json: helperSource ('default', 'nox:<nox UI URL>' or a URL template),
+  helperChecksums for builds of one's own, helperVersion and helperCaCert.
+  Hosts nox-bootstrap manages keep getting them from nox-bootstrap unless a
+  helperSource is given. Host facts gain components.helpers and a health
+  issue when nox-host is missing. New suite: @ehazlett/vm/e2e-helpers.
+  Earlier: workflows that came from @ehazlett/nox carry this package's name
+  (@ehazlett/nox/<name> is @ehazlett/vm/<name>).
 platforms:
   - linux-x86_64
   - linux-aarch64

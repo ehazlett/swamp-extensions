@@ -116,8 +116,8 @@ jobs:
           expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?noxHost.?version.orValue(null) != null
           message: >-
             ${{ inputs.host == "" ? "this machine" : inputs.host }} has no nox-host
-            (/opt/nox/nox-host/nox-host); bring the test host up as a nox host first (its components come with
-            nox-bootstrap)
+            (/opt/nox/nox-host/nox-host); run vm/host install on it (it installs the pinned helpers), or the
+            e2e-helpers suite
       - name: nox-migrate
         guard: ${{ inputs.migration == false }}
         task:
