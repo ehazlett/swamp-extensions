@@ -1,17 +1,13 @@
 /**
- * What the host's check notices besides its VMs, so the status steps after it
- * run only for what changed: overlay network memberships whose record no
- * longer matches the host's links (overlayDue), and load balancers whose
- * record no longer matches what their gateway reports (lbsDue).
- *
- * Both compare what the record says with what the host sees now, on the
- * fields that matter (up, DNS, each peer's handshake fresh or not; serving,
- * reload error, version, each backend's health, listener errors), never on
- * counters or ages that change on every look.
+ * Which of a host's overlay memberships have a record out of date: the
+ * member record says up, DNS and each peer's handshake fresh or not; the host
+ * shows its links, WireGuard handshakes and DNS units now. Compared on those
+ * fields only, never on handshake ages or counters that change on every look,
+ * so `@ehazlett/network/overlay/watch` lists a network only when its member's
+ * sync would record something new.
  *
  * @module
  */
-import type { LbGatewayStatus } from "./guestgateway.ts";
 
 /** An overlay member record, as much of it as the check reads. */
 export interface MemberLike {
@@ -97,55 +93,4 @@ export function overlayDue(
     if (was !== JSON.stringify({ up, dns, peers })) due.push(m.network);
   }
   return [...new Set(due)].sort();
-}
-
-/** A load balancer's state record, as much of it as the check reads. */
-export interface LbStateLike {
-  name: string;
-  vm: string;
-  configHash: string;
-  serving: boolean;
-  reloadError: string | null;
-  gatewayVersion: string | null;
-  pools: {
-    name: string;
-    backends: { address: string; healthy: boolean | null }[];
-  }[];
-  listeners?: { name: string; error: string | null }[];
-}
-
-/** The fields of an LB's state that status refreshes, as `record` derives them from the gateway's report. */
-function lbView(rec: LbStateLike, st: LbGatewayStatus | null | "recorded") {
-  if (st === "recorded") {
-    return {
-      serving: rec.serving,
-      reloadError: rec.reloadError ?? null,
-      version: rec.gatewayVersion ?? null,
-      pools: rec.pools.map((p) => p.backends.map((b) => b.healthy ?? null)),
-      listeners: (rec.listeners ?? []).map((l) => l.error ?? null),
-    };
-  }
-  return {
-    serving: st?.config === rec.configHash,
-    reloadError: st?.reloadError ?? null,
-    version: st?.version ?? null,
-    pools: rec.pools.map((p) => {
-      const live = st?.pools.find((x) => x.name === p.name);
-      return p.backends.map((b) =>
-        live?.backends.find((x) => x.address === b.address)?.healthy ?? null
-      );
-    }),
-    listeners: (rec.listeners ?? []).map((l) =>
-      st?.listeners?.find((x) => x.name === l.name)?.error ?? null
-    ),
-  };
-}
-
-/** Does the gateway report something the LB's record doesn't say (health, serving, errors, version)? */
-export function lbStatusChanged(
-  rec: LbStateLike,
-  st: LbGatewayStatus | null,
-): boolean {
-  return JSON.stringify(lbView(rec, "recorded")) !==
-    JSON.stringify(lbView(rec, st));
 }

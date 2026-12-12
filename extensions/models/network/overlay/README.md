@@ -29,10 +29,16 @@ NIC) and keep their address wherever they run.
 | ---------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `@ehazlett/network/overlay`        | network (`overlay-<net>`)                 | `create`, `allocate`, `place`, `tag`, `setRules`, `rename`, `relink`, `release`, `delete`, `sync`, `adopt`: data only, run anywhere |
 | `@ehazlett/network/overlay/member` | network × host (`overlay-<net>-<worker>`) | `join`, `apply`, `check`, `checkPort`, `leave`, `sync` on that host, as root; `forget` on serve; `adopt`                            |
+| `@ehazlett/network/overlay/watch`  | host (`overlay-watch-<worker>`)           | `check` on that host                                                                                                                |
 
 `create` and `join` refuse a behavior that isn't named this way. `check` says
 what `apply` would change on the host, changing nothing; `checkPort` checks that
 a UDP port is free for the network on the host.
+
+`@ehazlett/network/overlay/watch`'s `check` reads the host's links, WireGuard
+handshakes and DNS units once and records (`due`) the networks whose member
+record for the host no longer matches them, so a scheduled fleet check (nox's
+`check-hosts`) runs only those members' `sync`. It changes nothing.
 
 ## Workflows
 

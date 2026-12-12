@@ -74,15 +74,12 @@ export const PACKAGES: Record<string, Package> = {
       "vm/_lib/disk.ts",
       "vm/_lib/dm.ts",
       "vm/_lib/fakeagent_testing.ts",
-      "vm/_lib/guestgateway.ts",
       "vm/_lib/guestssh.ts",
       "vm/_lib/helpers.ts",
       "vm/_lib/helpers_test.ts",
       "vm/_lib/hostconfig.ts",
       "vm/_lib/hostmove.ts",
       "vm/_lib/hostmove_test.ts",
-      "vm/_lib/hostwatch.ts",
-      "vm/_lib/hostwatch_test.ts",
       "vm/_lib/install.ts",
       "vm/_lib/install_test.ts",
       "vm/_lib/ipam.ts",
@@ -129,6 +126,10 @@ export const PACKAGES: Record<string, Package> = {
       "lb/_lib/lb.ts",
       "lb/_lib/lb_test.ts",
       "lb/_lib/lb_metrics_test.ts",
+      "lb/_lib/guestgateway.ts",
+      "lb/_lib/watch.ts",
+      "lb/watch_test.ts",
+      "lb/watch.ts",
     ],
   },
   nox: {
@@ -410,4 +411,18 @@ Deno.test("package boundaries: static, re-exported and dynamic imports are all r
   if (JSON.stringify(got) !== JSON.stringify(want)) {
     throw new Error(`got ${got}`);
   }
+});
+
+Deno.test("package boundaries: vm's sources name no lb or overlay types (vm stands alone)", async () => {
+  const root = new URL("../", import.meta.url);
+  const files = new Map<string, string[]>();
+  await walk(root, "vm/", files);
+  const hits: string[] = [];
+  for (const f of files.keys()) {
+    const text = await Deno.readTextFile(new URL(f, root));
+    for (const t of ["@ehazlett/lb", "@ehazlett/network/overlay"]) {
+      if (text.includes(t)) hits.push(`${f}: ${t}`);
+    }
+  }
+  assertEquals(hits, []);
 });

@@ -21,15 +21,6 @@ import {
   agentHomeOf,
 } from "./_lib/noxagent.ts";
 import { worthWriting } from "../_lib/host/worthwriting.ts";
-import {
-  type LbStateLike,
-  lbStatusChanged,
-  type MemberLike,
-  overlayDue as dueNetworks,
-  parseLinks,
-  parseWgAllDump,
-} from "./_lib/hostwatch.ts";
-import { gatewayStatus } from "./_lib/guestgateway.ts";
 import { INCOMING_MARKER, MIGRATE_DIR } from "./_lib/migrate.ts";
 import { z } from "npm:zod@4";
 import { adoptMethod } from "../_lib/host/adopt.ts";
@@ -120,10 +111,6 @@ async function fileSha256(path: string): Promise<string | null> {
 /** nox-bootstrap, on a host nox manages (it joined through a nox UI's Connect); optional. */
 const BOOTSTRAP_BIN = "/usr/local/bin/nox-bootstrap";
 import { agentActive, agentSource, installAgent } from "./_lib/consoleagent.ts";
-
-/** The types whose records check compares with what it sees here. */
-const MEMBER_TYPE = "@ehazlett/network/overlay/member";
-const LB_TYPE = "@ehazlett/lb/balancer";
 
 const GlobalArgsSchema = z.object({
   worker: z.string().optional().describe(
@@ -332,12 +319,6 @@ const HostSchema = z.object({
   health: z.object({ ok: z.boolean(), issues: z.array(z.string()) }),
   keysDue: z.array(z.string()).optional().describe(
     "Running VMs here whose SSH keys need a sync (check works it out; check-hosts runs syncKeys on them)",
-  ),
-  overlayDue: z.array(z.string()).optional().describe(
-    "Overlay networks whose member record for this host is out of date (check-hosts runs the member's sync on them)",
-  ),
-  lbsDue: z.array(z.string()).optional().describe(
-    "Load balancers here whose record no longer matches what their gateway reports (check-hosts runs their status)",
   ),
   layout: z.object({
     names: z.enum(["vm", "nox", "partial"]).describe(
@@ -1378,10 +1359,6 @@ async function check(ctx: Ctx) {
     restartRequired: observed.get(v.name)?.restartRequired ?? v.restartRequired,
   }));
   const { vms, orphans } = await checkVms(sup, L.vms, now);
-  const worker = ctx.globalArgs.worker ??
-    ctx.definition.name.replace(/^host-/, "");
-  const rz = await overlayDue(ctx, runner, worker);
-  const lbs = await lbsDueHere(ctx, observed);
   const data = {
     ...(await collectHost(
       runner,
@@ -1391,88 +1368,22 @@ async function check(ctx: Ctx) {
       orphans,
     )),
     keysDue: keysDueList.sort(),
-    overlayDue: rz,
-    lbsDue: lbs,
     layout: await hostLayout(moveEnv(ctx, runner)),
   };
   for (const issue of data.health.issues) {
     ctx.logger.info("Issue: {issue}", { issue });
   }
   ctx.logger.info(
-    "Host {hostname}: {n} VM(s) checked, {w} changed, {k} need a key sync, {r} network status(es) and {l} load balancer status(es) to refresh",
+    "Host {hostname}: {n} VM(s) checked, {w} changed, {k} need a key sync",
     {
       hostname: data.hostname,
       n: observed.size,
       w: writes.length,
       k: keysDueList.length,
-      r: rz.length,
-      l: lbs.length,
     },
   );
   handles.push(await ctx.writeResource("host", "host", data));
   return { dataHandles: handles };
-}
-
-/**
- * This host's overlay memberships whose record is out of date: its links, WireGuard handshakes and DNS
- * units read once for all of them, against what each member record (which names them) says.
- */
-async function overlayDue(
-  ctx: Ctx,
-  runner: Runner,
-  worker: string,
-): Promise<string[]> {
-  const recs =
-    (await ctx.queryData(`modelType == "${MEMBER_TYPE}" && name == "member"`)
-      .catch(() => [])) as DataRecord[];
-  const members = recs.map((r) => r.attributes as unknown as MemberLike).filter(
-    (m) => m && typeof m.network === "string",
-  );
-  const mine = members.filter((m) => m.worker === worker);
-  if (!mine.length) return [];
-  const units = [
-    ...new Set(mine.flatMap((m) => (m.ifaces ? [m.ifaces.dnsUnit] : []))),
-  ];
-  const active = new Set<string>();
-  if (units.length) {
-    const out = (await runner.run("systemctl", ["is-active", ...units], {
-      allowFailure: true,
-    })).stdout.split("\n");
-    units.forEach((u, i) => out[i]?.trim() === "active" && active.add(u));
-  }
-  return dueNetworks(worker, members, {
-    links: parseLinks(
-      (await runner.run("ip", ["-o", "link", "show"], { allowFailure: true }))
-        .stdout,
-    ),
-    handshakes: parseWgAllDump(
-      (await runner.run("wg", ["show", "all", "dump"], { allowFailure: true }))
-        .stdout,
-    ),
-    activeUnits: active,
-    nowSeconds: Math.floor(Date.now() / 1000),
-  });
-}
-
-/** Load balancers whose VM runs here and whose gateway reports something their record doesn't say. */
-async function lbsDueHere(
-  ctx: Ctx,
-  observed: Map<string, VmData>,
-): Promise<string[]> {
-  const recs =
-    (await ctx.queryData(`modelType == "${LB_TYPE}" && name == "state"`).catch(
-      () => [],
-    )) as DataRecord[];
-  const due: string[] = [];
-  for (const r of recs) {
-    const rec = r.attributes as unknown as LbStateLike;
-    const vm = rec && observed.get(rec.vm);
-    if (!vm || vm.state !== "running" || !vm.vsockSocket) continue;
-    if (lbStatusChanged(rec, await gatewayStatus(vm.vsockSocket))) {
-      due.push(rec.name);
-    }
-  }
-  return due.sort();
 }
 
 /** Host behavior definition. */
@@ -1516,7 +1427,7 @@ export async function unitsOnScripts(
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.12.12.2",
+  version: "2026.12.12.3",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1692,6 +1603,12 @@ export const behavior = {
         "layout.staged: running VMs whose unit move waits for their next start (nox-vm@ still running, vm@ in place) are listed there, not in pending, since install has nothing left to do for them; a host whose only remaining moves are such VMs reports names vm. Arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.3",
+      description:
+        "check no longer reads load balancer or overlay data: host data drops lbsDue and overlayDue (the load balancer and overlay packages each record what is due on a host themselves, and nox's check-hosts reads those; host records written before keep the old fields, which nothing reads now); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -1714,7 +1631,7 @@ export const behavior = {
     adopt: adoptMethod,
     check: {
       description:
-        "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), the overlay memberships and load balancers here whose records are out of date (overlayDue, lbsDue), and refresh the host's facts. check-hosts runs it each minute.",
+        "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), and refresh the host's facts. check-hosts runs it each minute.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) =>
         await check(ctx),

@@ -11,7 +11,7 @@ import {
   gatewayStatus,
   type LbGatewayStatus,
   LbGatewayStatusSchema,
-} from "../../vm/_lib/guestgateway.ts";
+} from "./guestgateway.ts";
 import {
   type EdgePort,
   EdgePortSchema,
