@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.12.6
+version: 2026.12.13.1
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -35,7 +35,11 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  The host name local is this machine (local mode): records are named with it
+  gateway-add takes binarySource, binaryCaCert, binaryVersion and
+  binarySha256 (optional, default empty: unchanged) and hands them to the
+  edge's install, so one run puts a mirror's nox-gateway on a host; the edge
+  keeps the source for later runs. Earlier (2026.12.12.6): the host name local
+  is this machine (local mode): records are named with it
   (host-local, <network>-local) instead of ending in '-', and every workflow
   step placed on a host runs unplaced, here, when that host is local; a worker
   named local can't be placed on. Earlier (2026.12.12.5): edge install puts

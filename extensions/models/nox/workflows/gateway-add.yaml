@@ -29,6 +29,26 @@ inputs:
       default: false,
       description: "Fetch nox-gateway again (on a host nox manages: from nox-bootstrap or its console agent's nox UI) and restart onto it (pass the edge's current addresses)",
     }
+    binarySource: {
+      type: string,
+      default: "",
+      description: "Where the edge's install takes nox-gateway from, kept on the edge for later installs: 'default' (the public vm-helpers release), 'nox:<nox UI URL>' (a nox UI's mirror), or a URL template with {version}, {helper}, {kind} and {arch}. Empty: the one the edge kept, else nox on a host nox manages, else the public release",
+    }
+    binaryCaCert: {
+      type: string,
+      default: "",
+      description: "PEM of a private CA the source's certificate is signed by, kept on the edge. Empty: unchanged ('default' as binarySource clears it)",
+    }
+    binaryVersion: {
+      type: string,
+      default: "",
+      description: "Helper release to take nox-gateway from; needs binarySha256 unless it is pinned. Empty: the newest pinned release with nox-gateway",
+    }
+    binarySha256: {
+      type: string,
+      default: "",
+      description: "SHA-256 of a nox-gateway build of one's own (with binaryVersion). Empty: the release's pin",
+    }
     edgeNetworks:
       type: array
       default: []
@@ -66,6 +86,10 @@ jobs:
             https: ${{ inputs.https }}
             status: ${{ inputs.status }}
             upgrade: ${{ inputs.upgrade }}
+            binarySource: ${{ inputs.binarySource }}
+            binaryCaCert: ${{ inputs.binaryCaCert }}
+            binaryVersion: ${{ inputs.binaryVersion }}
+            binarySha256: ${{ inputs.binarySha256 }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
             networkRules: ${{ inputs.networkRules }}
             skipMembers: ${{ inputs.skipMembers }}

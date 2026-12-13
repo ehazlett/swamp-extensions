@@ -68,8 +68,16 @@ reach.
   template with `{version}`, `{helper}` (`nox-gateway`), `{kind}` (`gateway`)
   and `{arch}`; `binaryCaCert` trusts a private CA. The edge keeps both
   (`/etc/nox/gateway/binary-source.json`), so later installs and `gateway-add`
-  use them; `binarySource: default` goes back to the public release.
-  `binaryVersion` with `binarySha256` installs a build of one's own.
+  runs without them use them; `binarySource: default` goes back to the public
+  release. `binaryVersion` with `binarySha256` installs a build of one's own.
+  `gateway-add` (and nox's `@ehazlett/nox/gateway-add`) takes all four and hands
+  them to `install`; left empty (the default), they change nothing:
+
+  ```sh
+  swamp workflow run '@ehazlett/gateway/gateway-add' --input host=edge-1 \
+    --input binarySource=nox:https://nox.example.internal:7444 \
+    --input "binaryCaCert=$(cat nox-ca.pem)"
+  ```
 - **On a host nox manages** (with `nox-bootstrap` or nox's console agent), and
   no source chosen, `install` keeps fetching it from nox as before:
   `nox-bootstrap update`, or the nox UI the console agent uses.

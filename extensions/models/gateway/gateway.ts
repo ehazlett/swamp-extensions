@@ -250,7 +250,7 @@ async function keptSource(): Promise<BinarySource | null> {
  * one ('default' also drops a kept CA unless a new one comes with it); a
  * given CA replaces the kept one. Null: none chosen, ever.
  */
-function chooseSource(
+export function chooseSource(
   kept: BinarySource | null,
   a: z.infer<typeof InstallArgs>,
 ): BinarySource | null {

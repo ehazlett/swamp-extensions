@@ -115,6 +115,7 @@ export const PACKAGES: Record<string, Package> = {
       "gateway/_lib/gateway_test.ts",
       "gateway/_lib/domains.ts",
       "gateway/_lib/domains_test.ts",
+      "gateway/_lib/workflow_test.ts",
       "gateway/_lib/edgeports.ts",
     ],
   },
