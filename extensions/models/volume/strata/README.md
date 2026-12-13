@@ -100,6 +100,14 @@ It is skipped, saying why, without a Strata console (`strata.url` and the host's
   running swamp (`host: local`, `local: true`), only with a local swamp (never
   through a serve), on Linux with `/dev/kvm` and nested KVM, run as root, and
   only with the operator's OK.
+- **A throwaway Strata:** without a console to test against,
+  `scripts/e2e-strata.sh up <user>@<test host> --strata <Strata checkout>
+  --silo <SILO binary>`
+  (in this repository) puts one on the test host itself: a SILO S3 bucket, a
+  Strata node and a console with the node registered on it. It writes the
+  suite's `strata` and `instance` inputs and a one-day console token for
+  `strata-token`. `scripts/e2e-strata.sh down <user>@<test host>` removes all of
+  it. The script's header lists what it installs.
 - **Cleanup:** `@ehazlett/volume/strata/e2e-teardown` with the run's prefix
   removes its resources (`keep: true` leaves them for debugging). When the suite
   fails, read its `@swamp/workflow-summary` report before running it again.
