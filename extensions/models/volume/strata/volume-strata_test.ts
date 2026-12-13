@@ -17,6 +17,7 @@ function fakeConsole() {
         phase: string;
         reason?: string;
         device?: { path: string; ublk_id: number };
+        refusals?: { code: string; detail: string; guardrail: string }[];
       };
     }
   >();
@@ -35,6 +36,10 @@ function fakeConsole() {
   const opState = { value: "succeeded" };
   // How many polls a release stays failed (device_in_use) before the node's retry succeeds.
   const releaseFails = { value: 0 };
+  // A refusal the node gives a new attachment (a guardrail), or none.
+  const attachRefusal: {
+    value: { code: string; detail: string; guardrail: string } | null;
+  } = { value: null };
   let n = 0;
   const calls: string[] = [];
   // A fake of fetch: async to match its signature, though it awaits nothing.
@@ -105,7 +110,10 @@ function fakeConsole() {
         );
         if (!a) return Response.json({ code: "not_found" }, { status: 404 });
         if (m === "GET") {
-          if (a.status.phase === "failed" && --releaseFails.value <= 0) {
+          if (
+            a.spec.state === "released" && a.status.phase === "failed" &&
+            --releaseFails.value <= 0
+          ) {
             a.status = { phase: "released" };
           }
           return Response.json(a);
@@ -257,10 +265,12 @@ function fakeConsole() {
           generation: 1,
         },
         spec: { volume: `vol_${vol.id.slice(4)}`, state: "running" },
-        status: {
-          phase: "running",
-          device: { path: "/dev/ublkb1", ublk_id: 1 },
-        },
+        status: attachRefusal.value
+          ? { phase: "failed", refusals: [attachRefusal.value] }
+          : {
+            phase: "running",
+            device: { path: "/dev/ublkb1", ublk_id: 1 },
+          },
       });
       return Response.json({
         ok: true,
@@ -319,6 +329,7 @@ function fakeConsole() {
     snaps,
     opState,
     releaseFails,
+    attachRefusal,
     calls,
     fetch,
   };
@@ -626,6 +637,26 @@ Deno.test("volume/strata: delete waits through a failed release the node retries
     "device_in_use",
   );
   assertEquals(g.atts.size, 1, "the attachment stays for a later retry");
+});
+
+Deno.test("volume/strata: an attach the node refuses fails with the refusal's reason", async () => {
+  const f = fakeConsole();
+  const { ctx } = ctxFor(f);
+  await behavior.methods.create.execute({}, ctx);
+  f.attachRefusal.value = {
+    code: "guardrail_failed",
+    guardrail: "journal_on_root_filesystem",
+    detail: "/var/lib/strata/journals is on the root filesystem",
+  };
+  await assertRejects(
+    () =>
+      behavior.methods.attach.execute(
+        { host: "hv-1", instance: "ins_a" },
+        ctx,
+      ),
+    Error,
+    "refused: guardrail_failed (journal_on_root_filesystem): /var/lib/strata/journals is on the root filesystem",
+  );
 });
 
 Deno.test("volume/strata: stop stops the device and forgets it; attach on the same host starts it again", async () => {

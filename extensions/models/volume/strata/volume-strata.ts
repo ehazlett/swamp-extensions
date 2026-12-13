@@ -115,11 +115,20 @@ async function until<T>(
 
 const BAD_PHASES = new Set(["failed", "crash_loop", "poisoned", "unverified"]);
 const why = (a: NodeAttachment) =>
-  (a.status.conditions ?? []).filter((c) => c.status !== "True").map((c) =>
-    `${c.type}${c.reason ? ` (${c.reason})` : ""}${
-      c.message ? `: ${c.message}` : ""
-    }`
-  ).join("; ") || a.status.reason || a.status.phase;
+  [
+    ...(a.status.conditions ?? []).filter((c) => c.status !== "True").map((
+      c,
+    ) =>
+      `${c.type}${c.reason ? ` (${c.reason})` : ""}${
+        c.message ? `: ${c.message}` : ""
+      }`
+    ),
+    ...(a.status.refusals ?? []).map((r) =>
+      `refused: ${r.code}${r.guardrail ? ` (${r.guardrail})` : ""}${
+        r.detail ? `: ${r.detail}` : ""
+      }`
+    ),
+  ].join("; ") || a.status.reason || a.status.phase;
 
 /** Wait for the attachment's device to run; its block device path. */
 async function deviceOf(

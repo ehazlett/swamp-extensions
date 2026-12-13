@@ -66,6 +66,12 @@ export interface NodeAttachment {
       reason?: string;
       message?: string;
     }[];
+    /** Why the node won't act on the spec (a guardrail, say): `phase` is then `failed`. */
+    refusals?: {
+      code: string;
+      detail?: string;
+      guardrail?: string;
+    }[];
   };
 }
 
