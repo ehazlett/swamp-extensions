@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/volume/strata"
-version: 2026.12.12.4
+version: 2026.12.13.1
 license: AGPL-3.0-only
 description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -28,7 +28,9 @@ dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/e2e"
 releaseNotes: >-
-  The host name local is this machine (local mode): records are named with it
+  An attach the Strata node refuses (a guardrail, such as journals on the root
+  filesystem) now fails with the node's reason instead of "failed". Earlier
+  (2026.12.12.4): The host name local is this machine (local mode): records are named with it
   (host-local, <network>-local) instead of ending in '-', and every workflow
   step placed on a host runs unplaced, here, when that host is local; a worker
   named local can't be placed on. @ehazlett/volume/strata/e2e takes host: local
