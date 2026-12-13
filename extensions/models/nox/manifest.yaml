@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.12.9
+version: 2026.12.13.1
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -50,7 +50,10 @@ dependencies:
   - "@ehazlett/e2e"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  The host name local is this machine (local mode): records are named with it
+  gateway-add takes @ehazlett/gateway/gateway-add's new binarySource,
+  binaryCaCert, binaryVersion and binarySha256 (optional, default empty) and
+  passes them through. Needs gateway 2026.12.13.1. Earlier (2026.12.12.9): the
+  host name local is this machine (local mode): records are named with it
   (host-local, <network>-local) instead of ending in '-', and every workflow
   step placed on a host runs unplaced, here, when that host is local; a worker
   named local can't be placed on. The e2e suites take host: local with local:
