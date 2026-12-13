@@ -507,3 +507,13 @@ Deno.test({
     await Deno.remove(src.dir, { recursive: true });
   }
 });
+
+Deno.test("image copies protect the receiver token in the transfer and each sender target", () => {
+  const { transfer } = image.resources;
+  assertEquals(transfer.vaultName, "vm-keys");
+  assert(transfer.schema.shape.token.meta()?.sensitive);
+  assert(
+    image.methods.copyOut.arguments.shape.targets.element.shape.token.meta()
+      ?.sensitive,
+  );
+});

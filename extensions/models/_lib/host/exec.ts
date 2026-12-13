@@ -57,6 +57,7 @@ export const denoRunner: Runner = {
   async run(cmd, args, opts = {}) {
     let result: CommandResult;
     try {
+      // swamp-quality-ignore deno-command: host tools need a subprocess with separate argv, stdin and exit status
       const child = new Deno.Command(cmd, {
         args,
         stdin: opts.stdin !== undefined ? "piped" : "null",

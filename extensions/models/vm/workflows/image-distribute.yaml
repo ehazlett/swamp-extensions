@@ -28,6 +28,7 @@ inputs:
       default: 2
       description: Targets the source sends to at once
 writes: true
+vaults: [vm-keys, nox-vm-keys]
 jobs:
   - name: export
     steps:

@@ -11,6 +11,9 @@ swamp, and its workflows put VMs on a host's NAT network. Other packages can
 bring their own networks and volumes through a few workflow inputs (see below);
 see "Using with nox" for one that does.
 
+Use a swamp client, serve and workers that support `export const behavior`. Both
+vm and its test dependency `@ehazlett/e2e` use that spelling.
+
 Methods are meant to run on the hypervisor host itself, as workflow steps placed
 on a `swamp worker` running there. Anything that touches the host refuses to run
 anywhere else.
@@ -18,9 +21,9 @@ anywhere else.
 | Type                            | Owns                                                                                                                                                                                      | Methods                                                                                                                      |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `@ehazlett/vm/host`             | One host: data dirs, pinned cloud-hypervisor, firmware and helpers, capacity, storage, tools, capabilities, placed VMs and health (recorded vs observed VM state, orphaned VM units/dirs) | `install`, `upgrade`, `configure`, `sync`                                                                                    |
-| `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                                                                  | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`                                       |
+| `@ehazlett/vm/image`            | A base image converted to a sparse raw file, with its digest; copies of it between hosts                                                                                                  | `pull`, `sync`, `delete`, `copyExport`, `copyIn`, `copyOut`, `copyFinish`, `copyAbort`, `forgetTransfer`                     |
 | `@ehazlett/vm/disk`             | A VM disk as a sparse raw file, cloned from an image or blank                                                                                                                             | `create`, `resize`, `compact`, `sync`, `delete`                                                                              |
-| `@ehazlett/vm/network`          | A Linux bridge (default `vm0`, `10.210.0.0/24`) with gateway and NAT, plus per-VM IP/MAC leases                                                                                           | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                            |
+| `@ehazlett/vm/network`          | A Linux bridge (default `vm0`, configurable subnet) with gateway and NAT, plus per-VM IP/MAC leases                                                                                       | `ensure`, `allocate`, `release`, `sync`, `delete`                                                                            |
 | `@ehazlett/vm/cloud-hypervisor` | One cloud-hypervisor VM: config, cloud-init seed, supervised VMM process                                                                                                                  | `create`, `update`, `resize`, `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `delete`, `forget` |
 
 `@ehazlett/vm/ssh-key` keeps the SSH key library (public keys) on serve; see the
@@ -59,6 +62,11 @@ A workflow's `host` (and `from`, `to`) is the swamp worker it runs on. The name
 (`host-local`, `<network>-local`), and the steps run without placement, there.
 Use it only from a local swamp: through a serve, those steps run on the
 orchestrator. A worker named `local` can't be placed on.
+
+Host methods run local tools such as `systemctl`, `ip` and `qemu-img` with
+separate arguments. The migration helper streams progress on stdout and reads
+transfer tokens from private files. Only trusted operators should configure host
+paths, helper sources and programs on these workers.
 
 ## Host helpers
 
@@ -218,7 +226,15 @@ dataOutputOverrides:
   - { specName: consoleKey, vaultName: <name> }
 ```
 
-The workflows that declare the vaults they use (`delete-vm`, `rename-vm` and
+The `transfer` and `migration` resources also use `vm-keys` for one-time
+receiver tokens. Create the vault even when only copying images. Tokens expire
+when the receiver exits. Older records keep their original storage. After
+deletion the serve removes the tokens referenced by the retained records.
+`image-delete` calls `forgetTransfer` for image copies. The VM's `forget` method
+cleans up migration tokens along with the console key.
+
+The workflows that declare the vaults they use (`delete-vm`, `rename-vm`,
+`image-distribute`, `image-delete`, `migrate-vm-nat` and
 `migrate-vm-nat-offline`, in `vaults:`) allow `vm-keys` and the old
 `nox-vm-keys`; a third name needs adding there too.
 

@@ -1,0 +1,82 @@
+{
+  "extension": "@ehazlett/vm",
+  "version": "2026.12.13.1",
+  "reviewedAt": "2026-12-13T23:59:04Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "Fixed four unmarked one-time tokens. The migration and transfer resource schemas now put receiver tokens in vm-keys, and migrateOut and each copyOut target mark sender inputs sensitive. The helper reads private token files. Console private keys already use vm-keys. Existing records are unchanged and old tokens expire with the receiver."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Reviewed host checks, command errors, image transfer progress, VM state changes and cleanup. Progress identifies the host, target, VM or phase. The token file path can appear in argv, while the value is absent. Diagnostic console tails are separate files with limited retention."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Image copy checks run identity, helper exit and raw digest before committing. An incomplete copy records aborted and cleans up. A vault deletion error other than an absent key propagates before the transfer or migration history is removed, allowing retry."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "All six entry points have sibling tests. Coverage includes matching and changed helper binaries, busy requested and preferred leases, migration token validation, SSH key replacement refusal, disk growth and shrink refusal, image digest mismatch and token cleanup. The shared suite covers adoption and upgrade chains. Live worker validation is separate from this source review."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Reviewed existing disk and lease reuse, retry of a rename, transfer run guards, and delete/forget ordering. Workers leave token references available to the serve. Forget ignores an already absent key or record and refuses a still-recorded VM or image. Retry image-delete if a partial host failure prevented its cleanup job."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "The sender and receiver agree on address, fingerprint and one-time token. Image copies compare the raw digest. Helper binaries are pinned or require explicit checksums. All 21 packaged workflows validate against the local extensions, including both migration modes, image distribution and deletion."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Sparse files close in finally and failed clones remove partial files. Copy receivers are stopped on cleanup. The two subprocess sites use argv for host tooling and migration progress. The serve removes token references from retained histories on deletion, scoped to the token field so unrelated transfer metadata cannot select a vault key."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The manifest points to the source repository whose anonymous Git HEAD matched the checkout base and whose releases supply the helpers. The README describes the configurable NAT subnet and uses example names for test endpoints. The registry scorer cannot verify the self-hosted Git domain."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Compared resource writers and Zod fields for host (25), vmstatus and vm (29 each), image (14), transfer (10), volume (9), network (11), lease (9), consoleKey (4), migration (9), keys (10) and key (11). Checked conditional layout, keysDue, agent, storage and migration fields. There is no paginated list. Console is explicitly a tail file. NIC inputs allow provider details, while resource objects declare the persisted fields."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "All 12 resource specs have infinite lifetimes with version limits from 2 to 30. The console file keeps five versions for seven days. Deletion cleans up the vault keys named by retained versions."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": "VM create, update, sync and delete cover guest lifecycle. Image pull, disk create/resize, network ensure and their sync/delete paths cover host assets. Host install/configure/check and public key save/share/delete have no separate external host or private key to destroy."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "Guards are enforced in method code and workflow assertions. Host work requires Linux KVM, names are constrained, shrink and busy-file deletion are refused, and VM deletion checks state. Test placement requires a dedicated worker or explicit local mode. These guards are not skippable labeled checks."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Checked the write sites and spec names. Singletons use their own spec names, vmstatus uses vm-<name> and network leases use lease-<vm>. Multi-output VM creation, migration and image completion keep distinct handles. Adoption preserves source names and spec pairs."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "Methods read stored state with readResource, readModelData and queryData. Workflows use data.latest and step outputs. Cleanup queries every retained version for the exact behavior type, behavior name and resource name before deleting data."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "All six type versions and terminal upgrade entries match the manifest. Identity upgrades preserve existing arguments. Token sensitivity applies to future writes. The registry has no prior release to compare for version drift."
+    }
+  ]
+}

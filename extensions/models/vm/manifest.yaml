@@ -1,9 +1,9 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.12.9
+version: 2026.12.13.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
-repository: https://github.com/ehazlett/swamp-extensions
+repository: https://git.nytra.io/ehazlett/swamp-extensions
 paths:
   base: manifest
 additionalFiles:
@@ -40,6 +40,9 @@ workflows:
   - workflows/e2e/nonox.yaml
   - workflows/e2e/e2e.yaml
 releaseNotes: >-
+  The registry lists cloud-hypervisor and the arguments to adopt on all six
+  types. New image copy and migration tokens use the vm-keys vault. Create it
+  before copying images or moving VMs. Earlier (2026.12.12.9):
   The host name local is this machine (local mode): records are named with it
   (host-local, <network>-local) instead of ending in '-', and every workflow
   step placed on a host runs unplaced, here, when that host is local; a worker
