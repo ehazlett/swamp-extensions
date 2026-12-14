@@ -296,7 +296,7 @@ export interface NetRule {
 
 /**
  * A load balancer's own rules on its network, its owned rule set (owner
- * lb-<name>, set with network-owned-rules): edge → LB on HTTP (when it has
+ * lb-<name>, set with network-set-rules): edge → LB on HTTP (when it has
  * routes), any → each listener's port, and LB → each pool's backends on its
  * port over the protocols its routes and listeners use (a pool neither uses
  * gets none).

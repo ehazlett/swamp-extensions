@@ -38,7 +38,7 @@ releaseNotes: >-
   gateway-apply sets what the edges must reach on each overlay network itself
   (edge → each route's upstream there on its port, edge → the SSH jump host's
   targets on tcp 22) as the network's owned rule set gateway, through
-  @ehazlett/network/overlay/network-owned-rules (needs network/overlay
+  @ehazlett/network/overlay/network-set-rules (needs network/overlay
   2026.12.14.1 on every member). It's worked out from the whole route table
   (the new gateway-routes reach method), so a removed route's rule goes with it,
   and the network's other rules aren't touched. The networkRules inputs of

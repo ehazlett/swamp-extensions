@@ -77,7 +77,7 @@ jobs:
           in: '${{ data.latest("gateway-routes", "reach").attributes.networks }}'
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/network/overlay/network-owned-rules"
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}

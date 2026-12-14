@@ -229,16 +229,13 @@ const TagArgs = z.object({
 });
 const RulesArgs = z.object({
   rules: z.array(RuleSchema).describe(
-    "The network's allow rules (replaces them): {from, to, ports, note?}",
+    "The allow rules (replace the list or set): {from, to, ports, note?}",
   ),
-});
-const OwnedRulesArgs = z.object({
   owner: z.string().regex(
-    OWNER_RE,
-    "lowercase letters, digits and dashes (lb-<name>, gateway)",
-  ).describe("Whose set: lb-<name>, gateway"),
-  rules: z.array(RuleSchema).describe(
-    "The owner's allow rules (replaces its set; empty removes it): {from, to, ports, note?}",
+    new RegExp(`^$|${OWNER_RE.source}`),
+    "empty, or lowercase letters, digits and dashes (lb-<name>, gateway)",
+  ).default("").describe(
+    "Empty: the network's own rules. Otherwise whose owned rule set (lb-<name>, gateway); empty rules remove it",
   ),
 });
 const PlaceArgs = z.object({ name: ResourceName, host: z.string().min(1) });
@@ -315,7 +312,7 @@ export const behavior = {
     {
       toVersion: "2026.12.14.1",
       description:
-        "Owned rule sets: setOwnedRules keeps one owner's rules (a load balancer's, the gateway's) apart from the network's own (ownedRules resource, owned-<owner>); rename and delete cover them; arguments and data otherwise unchanged",
+        "Owned rule sets: setRules with owner keeps one owner's rules (a load balancer's, the gateway's) apart from the network's own (ownedRules resource, owned-<owner>); rename and delete cover them; arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -520,60 +517,49 @@ export const behavior = {
     },
     setRules: {
       description:
-        "Replace the network's allow rules (checked first); members' apply compiles them into the firewall",
+        "Replace the network's own allow rules, or with owner one owner's rule set (empty rules remove it), leaving the rest alone; rules are checked first. Members' apply compiles them into the firewall, each owner's set in a chain of its own",
       arguments: RulesArgs,
       execute: async (args: z.infer<typeof RulesArgs>, ctx: Ctx) => {
+        const net = ctx.globalArgs.name;
         const rules = checkRules(args.rules);
+        const who = args.owner ? `${args.owner}: ` : "";
         for (const r of rules) {
-          ctx.logger.info("allow {from} -> {to} : {ports}", {
+          ctx.logger.info("{who}allow {from} -> {to} : {ports}", {
+            who,
             from: r.from,
             to: r.to,
             ports: r.ports,
           });
         }
+        if (args.owner) {
+          const inst = `owned-${args.owner}`;
+          if (!rules.length) {
+            await ctx.deleteResource(inst).catch(() => {});
+            ctx.logger.info("{owner} has no rules on {net} now", {
+              owner: args.owner,
+              net,
+            });
+            return { dataHandles: [] };
+          }
+          return {
+            dataHandles: [
+              await ctx.writeResource("ownedRules", inst, {
+                owner: args.owner,
+                rules,
+                updatedAt: new Date().toISOString(),
+              }),
+            ],
+          };
+        }
         if (!rules.length) {
           ctx.logger.info(
-            "No rules: nothing on {net} can reach anything else on it",
-            { net: ctx.globalArgs.name },
+            "No rules: nothing on {net} can reach anything else on it (owned rule sets aside)",
+            { net },
           );
         }
         return {
           dataHandles: [
             await ctx.writeResource("rules", "rules", {
-              rules,
-              updatedAt: new Date().toISOString(),
-            }),
-          ],
-        };
-      },
-    },
-    setOwnedRules: {
-      description:
-        "Replace one owner's rule set (checked first), leaving the network's own rules and every other owner's alone; empty removes it. Members' apply compiles each set into a chain of its own",
-      arguments: OwnedRulesArgs,
-      execute: async (args: z.infer<typeof OwnedRulesArgs>, ctx: Ctx) => {
-        const net = ctx.globalArgs.name, inst = `owned-${args.owner}`;
-        const rules = checkRules(args.rules);
-        if (!rules.length) {
-          await ctx.deleteResource(inst).catch(() => {});
-          ctx.logger.info("{owner} has no rules on {net} now", {
-            owner: args.owner,
-            net,
-          });
-          return { dataHandles: [] };
-        }
-        for (const r of rules) {
-          ctx.logger.info("{owner}: allow {from} -> {to} : {ports}", {
-            owner: args.owner,
-            from: r.from,
-            to: r.to,
-            ports: r.ports,
-          });
-        }
-        return {
-          dataHandles: [
-            await ctx.writeResource("ownedRules", inst, {
-              owner: args.owner,
               rules,
               updatedAt: new Date().toISOString(),
             }),

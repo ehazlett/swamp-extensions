@@ -13,11 +13,10 @@
  * (gateway edges proxying into the network); nothing else matches them. `ports`: `all`, `icmp`, or `tcp|udp` with a list of ports or
  * ranges (`tcp 80,443`, `udp 53`, `tcp 8000-8100`).
  *
- * Besides the network's own list (which people set with network-rules), an
- * extension that needs rules for something it manages keeps its own set under
- * an owner name (a load balancer's `lb-<name>`, the gateway's `gateway`):
- * network-owned-rules replaces one owner's set and nothing else, so no one
- * edits another's rules. Each set compiles into its own chain (`own_<owner>`),
+ * Besides the network's own list, an extension that needs rules for something
+ * it manages keeps its own set under an owner name (a load balancer's
+ * `lb-<name>`, the gateway's `gateway`): network-set-rules with owner replaces
+ * that owner's set and nothing else, so no one edits another's rules. Each set compiles into its own chain (`own_<owner>`),
  * jumped to from `to_vm`; rules only allow, so where they live doesn't change
  * what they do.
  *

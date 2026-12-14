@@ -216,7 +216,7 @@ Overlay networks drop traffic between attachments unless a rule allows it. Every
 `gateway-apply` (which `gateway-route`, `gateway-route-remove`, `gateway-ssh`
 and the others run) works out what the edges must reach on each overlay network
 and sets it as that network's owned rule set `gateway`
-(`@ehazlett/network/overlay/network-owned-rules`):
+(`@ehazlett/network/overlay/network-set-rules`):
 
 - `edge` → `vm:<name>` on the upstream's port, for each route (or
   `httpUpstream`) whose address is an attachment on the network, by IP or
@@ -225,10 +225,9 @@ and sets it as that network's owned rule set `gateway`
   while the jump host is on.
 
 The set is worked out from the whole route table each time, so removing a route
-removes its rule. The network's own rules (`network-rules`) and other owners'
-sets, such as a load balancer's, aren't touched, and nothing is applied on a
-network whose set didn't change. `gateway-routes`' `reach` method records the
-result as its `reach` data.
+removes its rule. The network's own rules and other owners' sets, such as a load
+balancer's, aren't touched, and nothing is applied on a network whose set didn't
+change. `gateway-routes`' `reach` method records the result as its `reach` data.
 
 ### Routes
 

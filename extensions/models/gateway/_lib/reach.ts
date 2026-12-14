@@ -1,7 +1,7 @@
 /**
  * What the edges need to reach on overlay networks: the gateway's owned rule
  * set on each network (owner `gateway`, set with
- * @ehazlett/network/overlay/network-owned-rules). Worked out from the whole
+ * @ehazlett/network/overlay/network-set-rules). Worked out from the whole
  * route table and the SSH jump host every time, so a removed route's rule goes
  * with it and the network's other rules are never touched.
  *

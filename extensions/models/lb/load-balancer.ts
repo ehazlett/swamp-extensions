@@ -444,7 +444,7 @@ export const behavior = {
     },
     rules: {
       description:
-        "Work out the LB's own rules from its spec (edge → LB on HTTP when it has routes, any → each listener's port, LB → each pool's backends on its port) and record them; lb-create and lb-update set them as the network's owned rule set lb-<name> (network-owned-rules), leaving the network's other rules alone",
+        "Work out the LB's own rules from its spec (edge → LB on HTTP when it has routes, any → each listener's port, LB → each pool's backends on its port) and record them; lb-create and lb-update set them as the network's owned rule set lb-<name> (network-set-rules), leaving the network's other rules alone",
       arguments: z.object({}),
       execute: async (_a: Record<string, never>, ctx: Ctx) => {
         const s = await spec(ctx);

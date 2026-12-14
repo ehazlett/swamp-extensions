@@ -29,18 +29,17 @@ VMs to them.
 
 ## At a glance
 
-| Workflow                                        | Does                                                                 |
-| ----------------------------------------------- | -------------------------------------------------------------------- |
-| `@ehazlett/network/overlay/network-create`      | Create a network, or change its settings, then apply on every member |
-| `@ehazlett/network/overlay/network-join`        | Join a host, then apply on every member                              |
-| `@ehazlett/network/overlay/network-edge`        | Give a host its own address on the network and join it               |
-| `@ehazlett/network/overlay/network-rules`       | Replace the firewall's allow rules, then apply                       |
-| `@ehazlett/network/overlay/network-owned-rules` | Replace one owner's rule set (an extension's), then apply            |
-| `@ehazlett/network/overlay/network-tag`         | Set an attachment's tags, then apply                                 |
-| `@ehazlett/network/overlay/network-apply`       | Bring every member in line with the data (after any change)          |
-| `@ehazlett/network/overlay/network-leave`       | Take a host off the network, cleaning it up                          |
-| `@ehazlett/network/overlay/network-forget`      | Drop a host that's gone, without touching it                         |
-| `@ehazlett/network/overlay/network-delete`      | Delete a network: every host leaves, then its data goes              |
+| Workflow                                      | Does                                                                 |
+| --------------------------------------------- | -------------------------------------------------------------------- |
+| `@ehazlett/network/overlay/network-create`    | Create a network, or change its settings, then apply on every member |
+| `@ehazlett/network/overlay/network-join`      | Join a host, then apply on every member                              |
+| `@ehazlett/network/overlay/network-edge`      | Give a host its own address on the network and join it               |
+| `@ehazlett/network/overlay/network-set-rules` | Replace the network's allow rules, or one owner's set, then apply    |
+| `@ehazlett/network/overlay/network-tag`       | Set an attachment's tags, then apply                                 |
+| `@ehazlett/network/overlay/network-apply`     | Bring every member in line with the data (after any change)          |
+| `@ehazlett/network/overlay/network-leave`     | Take a host off the network, cleaning it up                          |
+| `@ehazlett/network/overlay/network-forget`    | Drop a host that's gone, without touching it                         |
+| `@ehazlett/network/overlay/network-delete`    | Delete a network: every host leaves, then its data goes              |
 
 | Type                               | Name it                  | Runs                     |
 | ---------------------------------- | ------------------------ | ------------------------ |
@@ -79,7 +78,7 @@ swamp workflow run @ehazlett/network/overlay/network-join \
 
 # Allow web servers to reach the database. Everything else between
 # attachments stays blocked
-swamp workflow run @ehazlett/network/overlay/network-rules \
+swamp workflow run @ehazlett/network/overlay/network-set-rules \
   --input '{"network": "lab", "rules": [{"from": "web", "to": "db", "ports": "tcp 5432"}]}'
 
 # See the network, its leases and rules, and one host's member record
@@ -115,7 +114,7 @@ Workflows that apply on every member take `skipMembers`. The rest are updated
 now; run `network-apply` again once the host is back:
 
 ```sh
-swamp workflow run @ehazlett/network/overlay/network-rules \
+swamp workflow run @ehazlett/network/overlay/network-set-rules \
   --input '{"network": "lab", "skipMembers": ["host-b"], "rules": [{"from": "any", "to": "web", "ports": "tcp 80,443"}]}'
 swamp workflow run @ehazlett/network/overlay/network-apply --input network=lab
 ```
@@ -166,14 +165,15 @@ inside it.
 The other workflows take `network` and, where they act on one host, `host` (a
 worker name). `network-join` and `network-edge` also take `address`: the address
 other members reach this host on (default: the source of its default route).
-`network-join`, `network-edge`, `network-apply`, `network-tag`, `network-rules`,
-`network-owned-rules` and `network-forget` take `skipMembers`; the host being
+`network-join`, `network-edge`, `network-apply`, `network-tag`,
+`network-set-rules` and `network-forget` take `skipMembers`; the host being
 joined is always applied.
 
 ### Firewall rules
 
 Rules are allow-only, stateful (replies are allowed) and unordered. Each is
-`{from, to, ports, note?}`. `network-rules` replaces them all.
+`{from, to, ports, note?}`. `network-set-rules` replaces them all (nothing is
+applied when they're already the same).
 
 - `from`, `to`: a tag (`web` or `tag:web`), `vm:<name>`, or `any` (any address
   in the subnet, members' edge addresses included). `from` may also be `edge`:
@@ -188,13 +188,13 @@ DNS, and the outside when `internet` is on.
 
 Extensions that need rules for what they manage keep them apart from the
 network's own list, each under an owner name: a load balancer uses `lb-<name>`
-and the gateway uses `gateway`. `network-owned-rules` (inputs `network`,
-`owner`, `rules`, `skipMembers`) replaces one owner's set and applies it on
-every member; an empty `rules` removes the set. It's skipped when the set is
-already the same, or the network is gone.
+and the gateway uses `gateway`. `network-set-rules` with `owner` replaces that
+owner's set instead of the network's own rules, and applies it on every member;
+an empty `rules` removes the set. It's skipped when the set is already the same,
+or the network is gone.
 
-- `network-rules` never touches owned sets, and an owner never touches the
-  network's rules or another owner's set, so nobody has to read and rewrite
+- Without `owner` it never touches owned sets, and with one it never touches the
+  network's own rules or another owner's set, so nobody has to read and rewrite
   someone else's rules.
 - Each set compiles into a firewall chain of its own (`own_<owner>`, dashes as
   underscores), which `to_vm` jumps to before its final drop. Rules only allow,
@@ -205,7 +205,7 @@ already the same, or the network is gone.
   member ignores them, so update the members before an extension relies on them.
 
 ```sh
-swamp workflow run @ehazlett/network/overlay/network-owned-rules \
+swamp workflow run @ehazlett/network/overlay/network-set-rules \
   --input '{"network": "lab", "owner": "backup", "rules": [{"from": "vm:backup-01", "to": "db", "ports": "tcp 5432"}]}'
 swamp data query 'behavior("overlay-lab") && name == "owned-backup"' --select content
 ```
@@ -227,9 +227,9 @@ workflows, for instance), with the network behavior's methods followed by
 A lease holds what a NIC needs: `bridge`, `mac`, `ip`, `prefix`, `gateway`,
 `nameservers`, `mtu`, and `isolated` (isolate its bridge port). `kind` is
 `attachment` (the default) or `edge`. The other network methods are `create`,
-`setRules`, `setOwnedRules`, `delete` (refused while anything is attached or any
-host is a member), `sync` and `relink` (moves leases from the old `rz-<id>`
-bridge name to `ov-<id>` once every member has applied).
+`setRules` (with `owner` for an owned set), `delete` (refused while anything is
+attached or any host is a member), `sync` and `relink` (moves leases from the
+old `rz-<id>` bridge name to `ov-<id>` once every member has applied).
 
 ### Member methods
 

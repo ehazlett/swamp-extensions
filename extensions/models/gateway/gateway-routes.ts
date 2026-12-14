@@ -95,7 +95,7 @@ const NetRuleSchema = z.object({
   note: z.string().optional(),
 });
 
-/** The gateway's owned rule set (owner gateway) on each overlay network, for network-owned-rules. */
+/** The gateway's owned rule set (owner gateway) on each overlay network, for network-set-rules. */
 const ReachSchema = z.object({
   owner: z.literal(GATEWAY_OWNER),
   networks: z.array(z.object({

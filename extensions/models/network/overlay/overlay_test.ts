@@ -1857,7 +1857,7 @@ function ownedCtx(
   };
 }
 
-Deno.test("setOwnedRules replaces one owner's set and nothing else; empty removes it; rename and delete cover the sets", async () => {
+Deno.test("setRules with owner replaces one owner's set and nothing else; without, only the network's own; empty removes it; rename and delete cover the sets", async () => {
   const store = new Map<
     string,
     { spec: string; data: Record<string, unknown> }
@@ -1874,8 +1874,8 @@ Deno.test("setOwnedRules replaces one owner's set and nothing else; empty remove
   const ctx = ownedCtx(store);
   // deno-lint-ignore no-explicit-any
   const set = (a: any) =>
-    network.methods.setOwnedRules.execute(
-      network.methods.setOwnedRules.arguments.parse(a),
+    network.methods.setRules.execute(
+      network.methods.setRules.arguments.parse(a),
       ctx as never,
     );
   await set({
@@ -1894,6 +1894,12 @@ Deno.test("setOwnedRules replaces one owner's set and nothing else; empty remove
     (store.get("rules")!.data.rules as unknown[]).length,
     1,
   );
+  // Without owner: the network's own list is replaced, the sets aren't.
+  await set({ rules: [{ from: "c", to: "d", ports: "icmp" }] });
+  assertEquals(store.get("rules")!.data.rules, [
+    { from: "c", to: "d", ports: "icmp" },
+  ]);
+  assertEquals((store.get("owned-gateway")!.data.rules as unknown[]).length, 1);
   await assertRejects(
     () =>
       set({
@@ -1904,7 +1910,7 @@ Deno.test("setOwnedRules replaces one owner's set and nothing else; empty remove
     "source only",
   );
   assertThrows(() =>
-    network.methods.setOwnedRules.arguments.parse({ owner: "LB_x", rules: [] })
+    network.methods.setRules.arguments.parse({ owner: "LB_x", rules: [] })
   );
 
   // rename: the sets naming vm:<old> follow.

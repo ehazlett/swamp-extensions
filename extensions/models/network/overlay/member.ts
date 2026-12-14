@@ -231,7 +231,7 @@ async function rulesOf(ctx: Ctx): Promise<Rule[]> {
   return Array.isArray(r?.rules) ? r.rules : [];
 }
 
-/** The owned rule sets on the network (network-owned-rules: a load balancer's, the gateway's). */
+/** The owned rule sets on the network (network-set-rules: a load balancer's, the gateway's). */
 async function ownedRulesOf(ctx: Ctx): Promise<OwnedRules[]> {
   const recs = await ctx.readModelData(
     networkBehavior(ctx.globalArgs.network),

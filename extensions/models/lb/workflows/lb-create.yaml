@@ -214,7 +214,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/network/overlay/network-owned-rules"
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ inputs.network }}

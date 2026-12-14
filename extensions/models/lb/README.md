@@ -195,7 +195,7 @@ swamp workflow run @ehazlett/lb/lb-delete --input name=shop --input network=apps
 
 The overlay firewall drops traffic between attachments unless a rule allows it,
 so `lb-create` and `lb-update` set the LB's own rules as the network's owned
-rule set `lb-<name>` (`@ehazlett/network/overlay/network-owned-rules`):
+rule set `lb-<name>` (`@ehazlett/network/overlay/network-set-rules`):
 
 | Rule                                                      | When                                                                               |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -205,10 +205,10 @@ rule set `lb-<name>` (`@ehazlett/network/overlay/network-owned-rules`):
 
 The set is replaced whole on each `lb-update` and removed by `lb-delete`. It
 compiles into a firewall chain of its own, so the network's own rules (set with
-`network-rules`) and other owners' sets are never touched, and you don't need to
-keep the LB's rules when you change the network's. Nothing is applied when the
-set hasn't changed. The balancer's `rules` method works out the set and records
-it as its `rules` data.
+`network-set-rules` without an owner) and other owners' sets are never touched,
+and you don't need to keep the LB's rules when you change the network's. Nothing
+is applied when the set hasn't changed. The balancer's `rules` method works out
+the set and records it as its `rules` data.
 
 The LB VM is also tagged `lb` on the network.
 

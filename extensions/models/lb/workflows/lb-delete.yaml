@@ -153,7 +153,7 @@ jobs:
         description: "Remove its owned rule set lb-<name> from the network (the network's other rules are left alone)"
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/network/overlay/network-owned-rules"
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ inputs.network }}

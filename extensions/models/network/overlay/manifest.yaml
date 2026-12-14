@@ -22,17 +22,18 @@ workflows:
   - workflows/network-leave.yaml
   - workflows/network-forget.yaml
   - workflows/network-tag.yaml
-  - workflows/network-rules.yaml
-  - workflows/network-owned-rules.yaml
+  - workflows/network-set-rules.yaml
   - workflows/network-delete.yaml
 releaseNotes: >-
-  Owned rule sets: network-owned-rules (the network's new setOwnedRules)
-  replaces one owner's rules (a load balancer's lb-<name>, the gateway's)
-  without touching the network's own list or any other owner's, so extensions
-  no longer rewrite the whole list to add theirs. Members' apply compiles each
-  set into its own firewall chain (own_<owner>), jumped to from to_vm. Members
-  need this version before an owner relies on it: an older member ignores the
-  sets. rename and delete cover them. Earlier (2026.12.12.2): The host name local is this machine (local mode): records are named with it
+  network-rules is now network-set-rules, and it can also set an owned rule
+  set: with owner (a load balancer's lb-<name>, the gateway's) it replaces that
+  owner's rules (setRules' new owner argument) without touching the network's
+  own list or any other owner's, so extensions no longer rewrite the whole
+  list to add theirs; empty rules remove the set. Nothing is applied when the
+  rules are already the same. Members' apply compiles each set into its own
+  firewall chain (own_<owner>), jumped to from to_vm. Members need this version
+  before an owner relies on it: an older member ignores the sets. rename and
+  delete cover them. Earlier (2026.12.12.2): The host name local is this machine (local mode): records are named with it
   (host-local, <network>-local) instead of ending in '-', and every workflow
   step placed on a host runs unplaced, here, when that host is local; a worker
   named local can't be placed on. Earlier (2026.12.12.1): New

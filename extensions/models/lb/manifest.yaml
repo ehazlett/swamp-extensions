@@ -33,7 +33,7 @@ dependencies:
 releaseNotes: >-
   lb-create and lb-update set the load balancer's own firewall rules (edge →
   LB on HTTP, any → its listeners, LB → each pool's port) as its network's
-  owned rule set lb-<name>, through @ehazlett/network/overlay/network-owned-rules
+  owned rule set lb-<name>, through @ehazlett/network/overlay/network-set-rules
   (needs network/overlay 2026.12.14.1 on every member); lb-delete removes it.
   The network's other rules aren't touched, and nothing is applied when the set
   is unchanged. The new balancer method rules works out the set. The
