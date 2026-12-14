@@ -16,20 +16,9 @@ const NOT_FOUND = 113;
 /** The launchd label prefix of this extension's jobs. */
 export const LABEL_PREFIX = "dev.ehazlett.tart";
 
-/**
- * The prefix earlier versions used. Jobs and plists under it are still found,
- * stopped and removed, and move to `LABEL_PREFIX` when next started.
- */
-export const LEGACY_LABEL_PREFIX = "com.ehazlett.tart";
-
 /** The launchd label of a VM's job. */
 export function jobLabel(vm: string): string {
   return `${LABEL_PREFIX}.${vm}`;
-}
-
-/** The label a VM's job had under earlier versions. */
-export function legacyJobLabel(vm: string): string {
-  return `${LEGACY_LABEL_PREFIX}.${vm}`;
 }
 
 /** What `launchctl print <domain>/<label>` says of a job. */

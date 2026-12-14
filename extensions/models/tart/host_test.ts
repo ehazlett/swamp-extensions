@@ -142,28 +142,6 @@ for (const how of ["fails", "hangs"] as const) {
   });
 }
 
-Deno.test("the volume check clears a probe an earlier version left behind", async () => {
-  const mac = mac4tb();
-  const old = "com.ehazlett.tart._probe";
-  const dir = `${mac.host.home}/Library/Application Support/com.ehazlett.tart`;
-  const plist = `${dir}/launchd/${old}.plist`;
-  mac.files.set(plist, "");
-  mac.files.set(`${dir}/logs/_probe.log`, "");
-  mac.jobs.set(old, {
-    domain: "gui/501",
-    plist,
-    state: "running",
-    pid: 77,
-    lastExit: "(never exited)",
-  });
-  const c = ctx({ tartHome: HOME4TB });
-  await run("sync", {}, mac, c);
-  assertEquals(c.last().tartHome.volumeAccess, "ok");
-  assert(!mac.jobs.has(old));
-  assert(!mac.files.has(plist));
-  assert(!mac.files.has(`${dir}/logs/_probe.log`));
-});
-
 Deno.test("sync names an unmounted volume, missing tart, and non-APFS disks", async () => {
   const c = ctx({ tartHome: "/Volumes/gone/tart" });
   await run("sync", {}, fakeMac(), c);

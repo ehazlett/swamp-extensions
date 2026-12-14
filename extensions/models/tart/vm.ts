@@ -16,18 +16,12 @@
 import { z } from "npm:zod@4";
 import { unset } from "./_lib/args.ts";
 import { liveHost, type TartHost } from "./_lib/host.ts";
-import {
-  legacyLogPath,
-  legacyStateDir,
-  logPath,
-  stateDir,
-} from "./_lib/paths.ts";
+import { logPath, stateDir } from "./_lib/paths.ts";
 import {
   type Domain,
   jobLabel,
   type JobState,
   Launchd,
-  legacyJobLabel,
   renderPlist,
   resolveDomain,
 } from "./_lib/launchd.ts";
@@ -356,7 +350,7 @@ type Context = {
   ) => Promise<{ name: string }>;
 };
 
-export { legacyLogPath, legacyStateDir, logPath, stateDir };
+export { logPath, stateDir };
 
 /** Where a VM's launchd job's property list goes. */
 export function plistPath(
@@ -369,18 +363,6 @@ export function plistPath(
   return autostart
     ? `${home}/Library/LaunchAgents/${file}`
     : `${stateDir(home)}/launchd/${file}`;
-}
-
-/** Where earlier versions put a VM's launchd job's property list. */
-export function legacyPlistPath(
-  home: string,
-  vm: string,
-  autostart: boolean,
-): string {
-  const file = `${legacyJobLabel(vm)}.plist`;
-  return autostart
-    ? `${home}/Library/LaunchAgents/${file}`
-    : `${legacyStateDir(home)}/launchd/${file}`;
 }
 
 /** The arguments the VM's job passes to tart. */
@@ -399,10 +381,7 @@ type Session = {
   tart: Tart;
   /** The domain of the VM's job, or where it would be loaded. */
   launchd: Launchd;
-  /**
-   * The VM's job's label: the new one, or the one an earlier version loaded
-   * it under, until `launch` moves it.
-   */
+  /** The VM's job's label. */
   label: string;
   /** Other jobs of this VM's that are loaded (a move cut off half way). */
   others: { launchd: Launchd; label: string }[];
@@ -448,26 +427,22 @@ async function open(ctx: Context, host: TartHost): Promise<Session> {
   );
   // auto picks gui/ while someone is logged in and user/ otherwise, so a job
   // loaded before a login or after a logout is in the other domain; it is
-  // followed there rather than left running unseen. A job an earlier version
-  // loaded under the old label is followed the same way. The job that runs
-  // the VM (it has a pid) wins, then a loaded one under the new label, then
-  // any loaded one, then the new label in the resolved domain.
+  // followed there rather than left running unseen. The job that runs the VM
+  // (it has a pid) wins, then a loaded one, then the resolved domain.
   const domains: Domain[] = g.launchdDomain === "auto" &&
       domain === `gui/${uid}`
     ? [domain, `user/${uid}`]
     : [domain];
-  const pairs = domains.flatMap((d) =>
-    [jobLabel(vm), legacyJobLabel(vm)].map((label) => ({
-      launchd: new Launchd(host.run, d, t),
-      label,
-    }))
-  );
+  const pairs = domains.map((d) => ({
+    launchd: new Launchd(host.run, d, t),
+    label: jobLabel(vm),
+  }));
   const states = await Promise.all(
     pairs.map((p) => p.launchd.print(p.label)),
   );
   const loaded = pairs.filter((_, i) => states[i].loaded);
-  const pick = pairs.find((_, i) => states[i].pid !== null) ??
-    loaded.find((p) => p.label === jobLabel(vm)) ?? loaded[0] ?? pairs[0];
+  const pick = pairs.find((_, i) => states[i].pid !== null) ?? loaded[0] ??
+    pairs[0];
   return {
     vm,
     g,
@@ -521,14 +496,9 @@ const POLL_MS = 1000;
 export const VOLUME_ACCESS_HINT =
   "launchd jobs cannot reach an external volume until macOS allows it: on the Mac, open System Settings → Privacy & Security → Full Disk Access and add tart.app (/opt/homebrew/opt/tart/libexec/tart.app), then start again";
 
-/**
- * The plist paths this VM's job could have been written to, the old names
- * first, so the new ones are found last and win.
- */
+/** The plist paths this VM's job could have been written to. */
 function plists(s: Session): string[] {
   return [
-    legacyPlistPath(s.host.home, s.vm, true),
-    legacyPlistPath(s.host.home, s.vm, false),
     plistPath(s.host.home, s.vm, true),
     plistPath(s.host.home, s.vm, false),
   ];
@@ -555,20 +525,10 @@ async function launch(s: Session): Promise<void> {
     s.host.mkdir(path.slice(0, path.lastIndexOf("/"))),
     s.host.mkdir(log.slice(0, log.lastIndexOf("/"))),
   ]);
-  // Rewritten each start, so a changed tartPath, TART_HOME, or flag applies;
-  // a job an earlier version loaded under the old label moves to the new one.
+  // Rewritten each start, so a changed tartPath, TART_HOME, or flag applies.
   for (const p of plists(s)) if (p !== path) await s.host.remove(p);
   const label = jobLabel(s.vm);
   await bootoutOthers(s);
-  if (s.label !== label) {
-    await s.launchd.bootout(s.label);
-    s.log.info("Moving {vm}'s launchd job from {old} to {label}", {
-      vm: s.vm,
-      old: s.label,
-      label,
-    });
-    s.label = label;
-  }
   await s.host.writeFile(
     path,
     renderPlist({
@@ -593,13 +553,6 @@ async function unload(s: Session, keepPlist: boolean): Promise<boolean> {
   await bootoutOthers(s);
   if (!keepPlist || !s.g.autostart) {
     for (const p of plists(s)) await s.host.remove(p);
-  } else {
-    // An autostart VM keeps its LaunchAgent, so it starts at the next login:
-    // the old one until the VM moves, never both, which would start it twice.
-    const agent = plistPath(s.host.home, s.vm, true);
-    if ((await s.host.kind(agent)) === "file") {
-      await s.host.remove(legacyPlistPath(s.host.home, s.vm, true));
-    }
   }
   return before.loaded || others;
 }
@@ -1156,7 +1109,7 @@ async function guestOf(
 /** The target of a scanned worker; its user's uid is -1 when the user is gone. */
 async function targetOf(g: Guest, w: ScannedWorker): Promise<WorkerTarget> {
   if (w.user === g.agent.user) {
-    return { id: w.id, user: g.agent, daemon: w.daemon, legacy: w.legacy };
+    return { id: w.id, user: g.agent, daemon: w.daemon };
   }
   const l = await lookupUser(g.sh, g.os, w.user);
   return {
@@ -1165,7 +1118,6 @@ async function targetOf(g: Guest, w: ScannedWorker): Promise<WorkerTarget> {
       ? { home: l.home, uid: l.uid, user: w.user }
       : { home: "/nonexistent", uid: -1, user: w.user },
     daemon: w.daemon,
-    legacy: w.legacy,
   };
 }
 
@@ -1250,9 +1202,7 @@ async function connectWorker(
   const ush = g.as(user);
   let changed = created;
   // The same id under another user, or run another way, moves: its old
-  // service and files go first. Under an earlier version's label, the same
-  // user's service moves to the new label and keeps its token and cache,
-  // whose paths are the same. No other id is touched.
+  // service and files go first. No other id is touched.
   const { workers } = await scanWorkers(g.sh, os, g.agent);
   for (const w of workers.filter((w) => w.id === a.id)) {
     if (w.user !== user.user || w.daemon !== t.daemon) {
@@ -1263,15 +1213,8 @@ async function connectWorker(
         from: w.user,
         to: user.user,
       });
-    } else if (w.legacy) {
-      await removeService(g.sh, os, await targetOf(g, w));
-      s.log.info("Moving worker {id} in {vm} from {old} to its new label", {
-        id: a.id || "(default)",
-        vm: s.vm,
-        old: w.service.name,
-      });
-    } else continue;
-    changed = true;
+      changed = true;
+    }
   }
   const p = targetPaths(t);
   const sw = await ensureSwamp(
@@ -1350,8 +1293,8 @@ async function disconnectWorker(
   const g = await guestOf(ctx, host);
   const { s, os } = g;
   const { workers } = await scanWorkers(g.sh, os, g.agent);
-  // An id's old-label service sorts first, so `w` is its newest; any other
-  // (a move cut off half way) goes too.
+  // An id has more than one service only when a move was cut off half way:
+  // `w` is the last, and any other goes too.
   const mine = workers.filter((x) => x.id === a.id);
   const w = mine.at(-1);
   if (w && a.user !== "" && a.user !== w.user) {
@@ -1395,7 +1338,6 @@ async function disconnectWorker(
       id: a.id,
       user: userName,
       daemon: os === "darwin" && userName !== g.agent.user,
-      legacy: false,
       service: { kind: "launchd", name: "", path: "" },
       url: null,
       labels: {},
@@ -1630,7 +1572,6 @@ async function remove(ctx: Context, host: TartHost) {
   }
   let changed = await unload(s, false);
   await s.host.remove(logPath(s.host.home, s.vm));
-  await s.host.remove(legacyLogPath(s.host.home, s.vm));
   if (vm !== null) {
     await s.tart.delete(s.vm);
     s.log.info("Deleted VM {vm} from {node}", { vm: s.vm, node: s.node });

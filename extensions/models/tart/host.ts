@@ -14,18 +14,12 @@ import {
   type Domain,
   jobLabel,
   Launchd,
-  legacyJobLabel,
   renderPlist,
   resolveDomain,
 } from "./_lib/launchd.ts";
 import { macFacts, volumeOf } from "./_lib/mac.ts";
 import { readImages } from "./_lib/oci.ts";
-import {
-  legacyLogPath,
-  legacyStateDir,
-  logPath,
-  stateDir,
-} from "./_lib/paths.ts";
+import { logPath, stateDir } from "./_lib/paths.ts";
 import { Tart } from "./_lib/tart.ts";
 import {
   claimHostDir,
@@ -227,11 +221,6 @@ async function probeAccess(
       runAtLoad: true,
     }),
   );
-  // A probe an earlier version left behind (cut off mid-check) goes too.
-  const old = legacyJobLabel(PROBE);
-  await launchd.bootout(old);
-  await host.remove(`${legacyStateDir(host.home)}/launchd/${old}.plist`);
-  await host.remove(legacyLogPath(host.home, PROBE));
   await launchd.bootout(label);
   await launchd.bootstrap(plist);
   try {

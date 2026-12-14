@@ -20,13 +20,6 @@ export const GUEST_LABEL = "dev.ehazlett.tart.guest-worker";
 export const GUEST_UNIT = "swamp-worker.service";
 
 /**
- * The guest worker's label under earlier versions. A service under it is
- * still found, listed, stopped and removed; connectWorker moves it to
- * `GUEST_LABEL`.
- */
-export const LEGACY_GUEST_LABEL = "com.ehazlett.tart.guest-worker";
-
-/**
  * The launchd label prefix of a project's worker on the Mac itself. A VM
  * name cannot start with `_`, so no VM's job (`dev.ehazlett.tart.<vm>`)
  * ever shares it.
@@ -134,22 +127,14 @@ const REWRITE_GROUPS =
 /** Whether a worker runs in a Tart guest or on the Mac itself. */
 export type WorkerKind = "guest" | "host";
 
-/**
- * The launchd label and systemd unit of worker `id`; `legacy`, the label an
- * earlier version gave a guest's worker.
- */
-export function serviceNames(
-  id: string,
-  kind: WorkerKind = "guest",
-  legacy = false,
-) {
+/** The launchd label and systemd unit of worker `id`. */
+export function serviceNames(id: string, kind: WorkerKind = "guest") {
   if (kind === "host") {
     return { label: `${HOST_LABEL}.${id}`, unit: "" };
   }
-  const base = legacy ? LEGACY_GUEST_LABEL : GUEST_LABEL;
   return id === ""
-    ? { label: base, unit: GUEST_UNIT }
-    : { label: `${base}.${id}`, unit: `swamp-worker-${id}.service` };
+    ? { label: GUEST_LABEL, unit: GUEST_UNIT }
+    : { label: `${GUEST_LABEL}.${id}`, unit: `swamp-worker-${id}.service` };
 }
 
 /**
@@ -166,12 +151,11 @@ export function workerPaths(
   daemon = false,
   kind: WorkerKind = "guest",
   domain?: Domain,
-  legacy = false,
 ) {
   const dir = id === ""
     ? `${home}/.swamp-worker`
     : `${home}/.swamp-worker/${id}`;
-  const { label, unit } = serviceNames(id, kind, legacy);
+  const { label, unit } = serviceNames(id, kind);
   const agent = `${home}/Library/LaunchAgents/${label}.plist`;
   const plist = daemon
     ? `/Library/LaunchDaemons/${label}.plist`
@@ -207,13 +191,11 @@ export type WorkerTarget = {
    * session is used when there is one, else the background domain.
    */
   domain?: Domain;
-  /** A macOS guest's service under the label an earlier version gave it. */
-  legacy?: boolean;
 };
 
 /** The paths of a worker target. */
 export const targetPaths = (t: WorkerTarget) =>
-  workerPaths(t.user.home, t.id, t.daemon, t.kind, t.domain, t.legacy);
+  workerPaths(t.user.home, t.id, t.daemon, t.kind, t.domain);
 
 /** What the guest worker connects with; no secrets. */
 export type WorkerSpec = {
@@ -1155,8 +1137,6 @@ export type ScannedWorker = {
   id: string;
   user: string;
   daemon: boolean;
-  /** Under the label an earlier version gave it (macOS guests only). */
-  legacy: boolean;
   service: { kind: "launchd" | "systemd"; name: string; path: string };
   url: string | null;
   labels: Record<string, string>;
@@ -1184,9 +1164,8 @@ export function parseConnect(
 
 /** The id in a worker's launchd label or unit name; null for anything else. */
 export function idOf(name: string): string | null {
-  const m =
-    /^(?:dev|com)\.ehazlett\.tart\.guest-worker(?:\.(.+))?$/.exec(name) ??
-      /^swamp-worker(?:-(.+))?\.service$/.exec(name);
+  const m = /^dev\.ehazlett\.tart\.guest-worker(?:\.(.+))?$/.exec(name) ??
+    /^swamp-worker(?:-(.+))?\.service$/.exec(name);
   if (!m) return null;
   const id = m[1] ?? "";
   return id !== "" && !WorkerId.safeParse(id).success ? null : id;
@@ -1205,7 +1184,7 @@ export async function scanWorkers(
   const r = await sh(
     os === "darwin"
       ? `# tart: worker scan
-for f in "$1"/Library/LaunchAgents/dev.ehazlett.tart.guest-worker*.plist /Library/LaunchDaemons/dev.ehazlett.tart.guest-worker*.plist "$1"/Library/LaunchAgents/com.ehazlett.tart.guest-worker*.plist /Library/LaunchDaemons/com.ehazlett.tart.guest-worker*.plist; do
+for f in "$1"/Library/LaunchAgents/dev.ehazlett.tart.guest-worker*.plist /Library/LaunchDaemons/dev.ehazlett.tart.guest-worker*.plist; do
   [ -f "$f" ] || continue; printf '\\n@@file %s\\n' "$f"; cat "$f"
 done; true`
       : `# tart: worker scan
@@ -1256,18 +1235,13 @@ done; true`,
       id,
       user,
       daemon,
-      legacy: os === "darwin" && name.startsWith(`${LEGACY_GUEST_LABEL}`),
       service: os === "darwin"
         ? { kind: "launchd", name, path }
         : { kind: "systemd", name, path },
       ...parseConnect(args),
     });
   }
-  // An id's old-label service before its new one, so a record written for
-  // each in turn ends with the new one.
-  workers.sort((a, b) =>
-    a.id.localeCompare(b.id) || Number(b.legacy) - Number(a.legacy)
-  );
+  workers.sort((a, b) => a.id.localeCompare(b.id));
   return { workers, skipped };
 }
 
