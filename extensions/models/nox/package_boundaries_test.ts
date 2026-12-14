@@ -155,6 +155,7 @@ export const PACKAGES: Record<string, Package> = {
       "nox/wrapper_workflow_test.ts",
       "nox/vault_names_test.ts",
       "nox/local_target_test.ts",
+      "nox/serve_placement_test.ts",
     ],
   },
 };

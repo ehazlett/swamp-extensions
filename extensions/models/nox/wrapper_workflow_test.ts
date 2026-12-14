@@ -27,7 +27,7 @@ type Step = {
 type Workflow = {
   name: string;
   inputs: { required?: string[]; properties: Record<string, unknown> };
-  jobs: { name: string; steps: Step[] }[];
+  jobs: { name: string; dependsOn?: { job: string }[]; steps: Step[] }[];
 };
 
 const read = async (rel: string) =>
@@ -162,18 +162,24 @@ Deno.test("create-vm: on an overlay network nothing is leased before nested-chec
 
 Deno.test("rename-vm: the old name's data goes only after the overlay lease moved (vm/rename-vm runs with cleanup off)", async () => {
   const wf = await read("./workflows/rename-vm.yaml");
-  const steps = wf.jobs.flatMap((j) => j.steps);
-  const call = steps.find((s) => s.name === "vm")!;
+  const job = (n: string) => wf.jobs.find((j) => j.name === n)!;
+  const names = (n: string) => job(n).steps.map((s) => s.name);
+  const after = (n: string) => job(n).dependsOn?.map((d) => d.job);
+  const call = job("rename").steps.find((s) => s.name === "vm")!;
   assertEquals(call.task.inputs?.cleanup, false);
-  assertEquals(
-    steps.find((s) => s.name === "forget")!.dependsOn?.map((d) => d.step),
-    ["vm", "ovlease"],
-  );
+  assertEquals(names("rename"), ["vm", "ovlease"]);
+  // renameCleanup once the VM and its overlay lease moved; the key after it.
+  assertEquals(names("cleanup"), ["forget"]);
+  assertEquals(after("cleanup"), ["rename"]);
+  assertEquals(names("forget-key"), ["forget-key"]);
+  assertEquals(after("forget-key"), ["cleanup"]);
+  assertEquals(after("volumes"), ["cleanup"]);
+  assertEquals(after("overlay"), ["cleanup"]);
   const inner = await read("../vm/workflows/rename-vm.yaml");
-  const forget = inner.jobs.flatMap((j) => j.steps).find((s) =>
-    s.name === "forget"
-  )!;
-  assertEquals(forget.guard, "${{ !inputs.cleanup }}");
+  for (const n of ["forget", "forget-key"]) {
+    const s = inner.jobs.flatMap((j) => j.steps).find((s) => s.name === n)!;
+    assertEquals(s.guard, "${{ !inputs.cleanup }}", n);
+  }
 });
 
 Deno.test("gateway-add: nox's wraps @ehazlett/gateway/gateway-add with the same inputs, then records the enrollment", async () => {

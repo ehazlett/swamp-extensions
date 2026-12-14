@@ -350,9 +350,13 @@ vault name needs adding there too.
 
 Only the serve can delete a vault key. So a VM's `delete` and `renameCleanup`,
 which run on the host, leave the key record behind, and `forget` deletes the key
-on the serve. `delete-vm` and `rename-vm` run it for you. For a VM deleted by
-hand, run `swamp behavior run my-vm forget` on the serve; it is refused while
-the VM's record still exists.
+on the serve. `delete-vm` and `rename-vm` run it for you, in a job of its own
+with no placement. Call them from a step with no placement (`target`, `labels`
+or `platform` on the step, its job or its workflow): a nested workflow takes its
+caller's placement, and on some swamp versions that sends `forget` to the host,
+where it is refused. For a VM deleted by hand, run
+`swamp behavior run my-vm forget` on the serve; it is refused while the VM's
+record still exists.
 
 ### Using with nox
 

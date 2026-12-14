@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.13.1
+version: 2026.12.14.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://git.nytra.io/ehazlett/swamp-extensions
@@ -40,7 +40,12 @@ workflows:
   - workflows/e2e/nonox.yaml
   - workflows/e2e/e2e.yaml
 releaseNotes: >-
-  The registry lists cloud-hypervisor and the arguments to adopt on all six
+  delete-vm and rename-vm forget the console key in a job of its own with no
+  placement, after the host's job: delete-vm places its host on the teardown
+  job, not the workflow. A caller runs them from a step with no placement, so
+  nothing passes a host down to the forget (on nox's serve a nested delete-vm's
+  forget ran on the host and was refused, leaving the key in the vault).
+  Earlier (2026.12.13.1): The registry lists cloud-hypervisor and the arguments to adopt on all six
   types. New image copy and migration tokens use the vm-keys vault. Create it
   before copying images or moving VMs. Earlier (2026.12.12.9):
   The host name local is this machine (local mode): records are named with it

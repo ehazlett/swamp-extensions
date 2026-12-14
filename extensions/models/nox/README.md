@@ -214,7 +214,10 @@ VM's address there, pass vm's workflow `network: ""` (and the lease as its NIC
 on a create), and bring every member in line afterwards. With Strata volumes,
 `vm-action` starts them before a start and stops them after a stop, and
 `rename-vm` records the new name on them. `rename-vm` also forgets the old
-name's console key in `vm-keys`. Every step is idempotent, so re-running a
+name's console key in `vm-keys`. The step that calls vm's workflow has no
+placement: vm's workflow places its host steps itself and forgets the console
+key on the serve, and a host passed down from the wrapper would send that forget
+to the host, where it is refused. Every step is idempotent, so re-running a
 failed workflow converges.
 
 ### Moving VMs and networks
