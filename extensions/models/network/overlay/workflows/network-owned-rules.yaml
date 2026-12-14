@@ -1,0 +1,81 @@
+id: be68e586-991e-43d7-bbfa-5b95ef194ffe
+name: "@ehazlett/network/overlay/network-owned-rules"
+description: >-
+  Replace one owner's rule set on an overlay network (a load balancer's
+  lb-<name>, the gateway's), then apply it on every member host. The
+  network's own rules (network-rules) and every other owner's set are left
+  alone; each set gets a firewall chain of its own. Empty rules remove the set.
+  Nothing is applied when the set is already this, or the network is gone.
+tags:
+  domain: overlay
+inputs:
+  type: object
+  required: [network, owner]
+  properties:
+    network:
+      type: string
+    owner:
+      type: string
+      description: "Whose set: lb-<name>, gateway (lowercase letters, digits, dashes)"
+    rules:
+      type: array
+      default: []
+      items:
+        type: object
+        required: [from, to, ports]
+        properties:
+          from: { type: string }
+          to: { type: string }
+          ports: { type: string }
+          note: { type: string }
+      description: The owner's whole set (same rule form as network-rules); empty removes it
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+writes: true
+jobs:
+  - name: change
+    steps:
+      - name: set
+        description: The owner's set (skipped when it's already this, or the network is gone)
+        guard: '${{ data.latest("overlay-" + inputs.network, "network") == null || cel.bind(o, data.latest("overlay-" + inputs.network, "owned-" + inputs.owner), o == null ? size(inputs.rules) == 0 : o.attributes.rules == inputs.rules) }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay"
+          behaviorName: ${{ "overlay-" + inputs.network }}
+          methodName: setOwnedRules
+          globalArgs:
+            name: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.name }}
+            domain: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.domain }}
+            subnet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.subnet }}
+            port: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.port }}
+            mtu: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.mtu }}
+            internet: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.internet }}
+            nameservers: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.nameservers }}
+            reserved: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.reserved }}
+            dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
+          inputs:
+            owner: ${{ inputs.owner }}
+            rules: ${{ inputs.rules }}
+      - name: apply-${{ self.m.attributes.worker }}
+        description: Every member compiles the sets into its firewall (only when the set changed)
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        forEach:
+          item: m
+          in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}
+        target: '${{ self.m.attributes.worker == "local" ? "" : self.m.attributes.worker }}'
+        queueTimeout: 120
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.network + "-" + self.m.attributes.worker }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.network }}
+            worker: ${{ self.m.attributes.worker }}
+version: 1

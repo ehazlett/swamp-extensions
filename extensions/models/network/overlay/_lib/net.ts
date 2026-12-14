@@ -253,13 +253,20 @@ export function renderFirewall(
   cfg: NetConfig,
   rules: string[] = [],
   sets: string[] = [],
+  chains: { name: string; owner: string; rules: string[] }[] = [],
 ): string {
   const t = tableOf(cfg.name), br = bridgeOf(cfg.name);
   return `# Managed by @ehazlett/network/overlay — do not edit.
 table inet ${t}
 delete table inet ${t}
 table inet ${t} {
-${sets.map((x) => `  ${x}\n`).join("")}  chain forward {
+${sets.map((x) => `  ${x}\n`).join("")}${
+    chains.map((c) =>
+      `  # rules owned by ${c.owner}\n  chain ${c.name} {\n${
+        c.rules.map((r) => `    ${r}\n`).join("")
+      }  }\n`
+    ).join("")
+  }  chain forward {
     type filter hook forward priority filter; policy accept;
     oifname "${br}" ip daddr ${cfg.subnet} ct state established,related accept
     oifname "${br}" ip daddr ${cfg.subnet} jump to_vm

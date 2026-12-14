@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/network/overlay"
-version: 2026.12.12.2
+version: 2026.12.14.1
 license: AGPL-3.0-only
 description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, and a default-deny firewall with tag-based allow rules."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -23,9 +23,16 @@ workflows:
   - workflows/network-forget.yaml
   - workflows/network-tag.yaml
   - workflows/network-rules.yaml
+  - workflows/network-owned-rules.yaml
   - workflows/network-delete.yaml
 releaseNotes: >-
-  The host name local is this machine (local mode): records are named with it
+  Owned rule sets: network-owned-rules (the network's new setOwnedRules)
+  replaces one owner's rules (a load balancer's lb-<name>, the gateway's)
+  without touching the network's own list or any other owner's, so extensions
+  no longer rewrite the whole list to add theirs. Members' apply compiles each
+  set into its own firewall chain (own_<owner>), jumped to from to_vm. Members
+  need this version before an owner relies on it: an older member ignores the
+  sets. rename and delete cover them. Earlier (2026.12.12.2): The host name local is this machine (local mode): records are named with it
   (host-local, <network>-local) instead of ending in '-', and every workflow
   step placed on a host runs unplaced, here, when that host is local; a worker
   named local can't be placed on. Earlier (2026.12.12.1): New

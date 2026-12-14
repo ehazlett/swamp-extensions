@@ -21,7 +21,7 @@ import {
   networkBehavior,
 } from "./_lib/net.ts";
 import { ResourceName } from "./_lib/host.ts";
-import { checkRules, RuleSchema, TAG_RE } from "./_lib/rules.ts";
+import { checkRules, OWNER_RE, RuleSchema, TAG_RE } from "./_lib/rules.ts";
 
 const GlobalArgsSchema = z.object({
   name: NetName.describe(
@@ -102,6 +102,14 @@ export const RulesSchema = z.object({
   updatedAt: z.string(),
 });
 
+/** One owner's rule set (instance owned-<owner>; see _lib/rules.ts). */
+export const OwnedRulesSchema = z.object({
+  owner: z.string().regex(OWNER_RE),
+  rules: z.array(RuleSchema),
+  updatedAt: z.string(),
+});
+type OwnedRulesRec = z.infer<typeof OwnedRulesSchema>;
+
 type Ctx = {
   globalArgs: GlobalArgs;
   definition: { name: string };
@@ -119,6 +127,15 @@ type Ctx = {
   ) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
   queryData: (predicate: string) => Promise<unknown[]>;
 };
+
+/** The network's owned rule sets. */
+async function readOwned(ctx: Ctx): Promise<OwnedRulesRec[]> {
+  const recs = await ctx.readModelData(ctx.definition.name, "ownedRules");
+  return recs.flatMap((r) => {
+    const o = OwnedRulesSchema.safeParse(r.attributes);
+    return o.success ? [o.data] : [];
+  });
+}
 
 function config(g: GlobalArgs) {
   const cidr = checkSubnet(g.subnet);
@@ -215,6 +232,15 @@ const RulesArgs = z.object({
     "The network's allow rules (replaces them): {from, to, ports, note?}",
   ),
 });
+const OwnedRulesArgs = z.object({
+  owner: z.string().regex(
+    OWNER_RE,
+    "lowercase letters, digits and dashes (lb-<name>, gateway)",
+  ).describe("Whose set: lb-<name>, gateway"),
+  rules: z.array(RuleSchema).describe(
+    "The owner's allow rules (replaces its set; empty removes it): {from, to, ports, note?}",
+  ),
+});
 const PlaceArgs = z.object({ name: ResourceName, host: z.string().min(1) });
 const ReleaseArgs = z.object({ name: ResourceName });
 const RenameArgs = z.object({
@@ -225,7 +251,7 @@ const RenameArgs = z.object({
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/network/overlay",
-  version: "2026.11.30.7",
+  version: "2026.12.14.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -286,6 +312,12 @@ export const behavior = {
         "The network's links are named ov-<id>/ovw-<id> (were rz-<id>/rzw-<id>): new leases name ov-<id>; relink moves every lease to it, and allocate returns an existing lease with it; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.14.1",
+      description:
+        "Owned rule sets: setOwnedRules keeps one owner's rules (a load balancer's, the gateway's) apart from the network's own (ownedRules resource, owned-<owner>); rename and delete cover them; arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -308,6 +340,13 @@ export const behavior = {
       schema: RulesSchema,
       lifetime: "infinite",
       garbageCollection: 50,
+    },
+    ownedRules: {
+      description:
+        "One owner's allow rules (instance owned-<owner>: a load balancer's lb-<name>, the gateway's), kept apart from the network's own and compiled into a chain of their own",
+      schema: OwnedRulesSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
     },
   },
   methods: {
@@ -508,6 +547,40 @@ export const behavior = {
         };
       },
     },
+    setOwnedRules: {
+      description:
+        "Replace one owner's rule set (checked first), leaving the network's own rules and every other owner's alone; empty removes it. Members' apply compiles each set into a chain of its own",
+      arguments: OwnedRulesArgs,
+      execute: async (args: z.infer<typeof OwnedRulesArgs>, ctx: Ctx) => {
+        const net = ctx.globalArgs.name, inst = `owned-${args.owner}`;
+        const rules = checkRules(args.rules);
+        if (!rules.length) {
+          await ctx.deleteResource(inst).catch(() => {});
+          ctx.logger.info("{owner} has no rules on {net} now", {
+            owner: args.owner,
+            net,
+          });
+          return { dataHandles: [] };
+        }
+        for (const r of rules) {
+          ctx.logger.info("{owner}: allow {from} -> {to} : {ports}", {
+            owner: args.owner,
+            from: r.from,
+            to: r.to,
+            ports: r.ports,
+          });
+        }
+        return {
+          dataHandles: [
+            await ctx.writeResource("ownedRules", inst, {
+              owner: args.owner,
+              rules,
+              updatedAt: new Date().toISOString(),
+            }),
+          ],
+        };
+      },
+    },
     rename: {
       description:
         "An attachment (a VM) was renamed: its lease moves to the new name, keeping its address and MAC, and rules naming vm:<old> name vm:<new>. Members' apply updates DNS. Done already: a no-op.",
@@ -571,6 +644,26 @@ export const behavior = {
             });
           }
         }
+        for (const o of await readOwned(ctx)) {
+          const [from, to] = [`vm:${args.name}`, `vm:${args.to}`];
+          if (!o.rules.some((x) => x.from === from || x.to === from)) continue;
+          handles.push(
+            await ctx.writeResource("ownedRules", `owned-${o.owner}`, {
+              owner: o.owner,
+              rules: o.rules.map((x) => ({
+                ...x,
+                from: x.from === from ? to : x.from,
+                to: x.to === from ? to : x.to,
+              })),
+              updatedAt: new Date().toISOString(),
+            }),
+          );
+          ctx.logger.info("{owner}'s rules on {net} name {to} now", {
+            owner: o.owner,
+            net,
+            to,
+          });
+        }
         handles.push(await snapshot(ctx));
         return { dataHandles: handles };
       },
@@ -620,7 +713,7 @@ export const behavior = {
     },
     delete: {
       description:
-        "Forget the network (its config and rules). Refused while anything is attached or any host is still a member (network-delete takes them off first).",
+        "Forget the network (its config, rules and owned rule sets). Refused while anything is attached or any host is still a member (network-delete takes them off first).",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const net = ctx.globalArgs.name;
@@ -643,6 +736,9 @@ export const behavior = {
               members.map((m) => m.attributes?.worker ?? "?").join(", ")
             } still joined to ${net}; take them off first (@ehazlett/network/overlay/network-leave)`,
           );
+        }
+        for (const o of await readOwned(ctx)) {
+          await ctx.deleteResource(`owned-${o.owner}`);
         }
         await ctx.deleteResource("rules");
         await ctx.deleteResource("network");

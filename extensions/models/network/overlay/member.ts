@@ -74,7 +74,7 @@ import {
 } from "./_lib/hostnet.ts";
 import { Systemd, SYSTEMD_UNIT_DIR } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
-import { compileRules, type Rule } from "./_lib/rules.ts";
+import { compileRules, type OwnedRules, type Rule } from "./_lib/rules.ts";
 
 const GlobalArgsSchema = z.object({
   network: NetName.describe("The network (its behavior is overlay-<network>)"),
@@ -229,6 +229,17 @@ async function rulesOf(ctx: Ctx): Promise<Rule[]> {
   );
   const r = recs[0]?.attributes as { rules?: Rule[] } | undefined;
   return Array.isArray(r?.rules) ? r.rules : [];
+}
+
+/** The owned rule sets on the network (network-owned-rules: a load balancer's, the gateway's). */
+async function ownedRulesOf(ctx: Ctx): Promise<OwnedRules[]> {
+  const recs = await ctx.readModelData(
+    networkBehavior(ctx.globalArgs.network),
+    "ownedRules",
+  );
+  return recs.map((r) => r.attributes as Partial<OwnedRules>).filter((o) =>
+    typeof o?.owner === "string" && Array.isArray(o.rules)
+  ) as OwnedRules[];
 }
 
 async function membersOf(ctx: Ctx): Promise<Member[]> {
@@ -471,8 +482,18 @@ async function desired(ctx: Ctx, endpointOverride?: string) {
     endpoint: withPort(m.endpoint, cfg.port),
     ips: leases.filter((l) => l.host === m.worker).map((l) => l.ip),
   }));
-  const compiled = compileRules(await rulesOf(ctx), leases, cfg.subnet);
-  const firewall = renderFirewall(cfg, compiled.rules, compiled.sets);
+  const compiled = compileRules(
+    await rulesOf(ctx),
+    leases,
+    cfg.subnet,
+    await ownedRulesOf(ctx),
+  );
+  const firewall = renderFirewall(
+    cfg,
+    compiled.rules,
+    compiled.sets,
+    compiled.chains,
+  );
   const netJson = renderNetJson(
     cfg,
     dir,
@@ -583,7 +604,8 @@ async function apply(
       edge: edgeIp ? `, edge address ${edgeIp}` : "",
       vms: local.length,
       peers: peers.length,
-      rules: compiled.rules.filter((r) => !r.startsWith("#")).length,
+      rules: [...compiled.rules, ...compiled.chains.flatMap((c) => c.rules)]
+        .filter((r) => !r.startsWith("#") && !r.startsWith("jump ")).length,
     },
   );
   return member;

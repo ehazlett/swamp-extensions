@@ -784,7 +784,13 @@ import { FakeHost, fakeKey, fakePub } from "./_lib/fakehost_testing.ts";
 function memberCtx(
   root: string,
   h: FakeHost,
-  data: { cfg: NetConfig; leases: unknown[]; others: unknown[] },
+  data: {
+    cfg: NetConfig;
+    leases: unknown[];
+    others: unknown[];
+    rules?: unknown[];
+    owned?: unknown[];
+  },
   stateDir = `${root}/var/lib/overlay`,
 ) {
   const store = new Map<string, Record<string, unknown>>();
@@ -814,6 +820,13 @@ function memberCtx(
           ? [{ name: "network", attributes: data.cfg }]
           : spec === "lease"
           ? data.leases.map((attributes) => ({ name: "lease", attributes }))
+          : spec === "rules" && data.rules
+          ? [{ name: "rules", attributes: { rules: data.rules } }]
+          : spec === "ownedRules"
+          ? (data.owned ?? []).map((attributes) => ({
+            name: "owned",
+            attributes,
+          }))
           : [],
       ),
     queryData: () =>
@@ -1759,6 +1772,189 @@ Deno.test("member apply whose links moved but whose boot.sh can't be rewritten a
     const boot = await Deno.readTextFile(`${dir}/boot.sh`);
     assert(boot.includes("dev ov-lab") && !boot.includes("old-names"), boot);
     assert(!(await exists(`${dir}/fw.old-names.nft`)));
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("owned rule sets: each owner's rules compile into its own chain, jumped to from to_vm ahead of the drop", () => {
+  const leases = [
+    { name: "web1", ip: "10.250.0.11", tags: ["web"] },
+    { name: "lb-shop", ip: "10.250.0.5", tags: ["lb"] },
+    { name: "edge-hv1", ip: "10.250.0.3", kind: "edge" },
+  ];
+  const c = compileRules(
+    [{ from: "web", to: "web", ports: "tcp 22" }],
+    leases,
+    "10.250.0.0/16",
+    [
+      {
+        owner: "lb-shop",
+        rules: [
+          { from: "edge", to: "vm:lb-shop", ports: "tcp 80" },
+          { from: "vm:lb-shop", to: "web", ports: "tcp 8080" },
+        ],
+      },
+      {
+        owner: "gateway",
+        rules: [{ from: "edge", to: "any", ports: "tcp 22" }],
+      },
+      { owner: "empty", rules: [] },
+    ],
+  );
+  // The network's own rule, then one jump per owner with rules (sorted).
+  assert(c.rules[0].includes("@tag_web ip daddr @tag_web"));
+  assertEquals(c.rules.slice(1), ["jump own_gateway", "jump own_lb_shop"]);
+  assertEquals(c.chains.map((x) => x.name), ["own_gateway", "own_lb_shop"]);
+  assert(c.chains[1].rules[0].startsWith(
+    "ip saddr @edge_addrs ip daddr 10.250.0.5 tcp dport { 80 } accept",
+  ));
+  // Sets are shared: the owned rules' tags and edges are declared once.
+  assert(c.sets.some((x) => x.startsWith("set edge_addrs ")));
+  assertEquals(c.sets.filter((x) => x.startsWith("set tag_web ")).length, 1);
+
+  const fw = renderFirewall(NET, c.rules, c.sets, c.chains);
+  // Declared before the chain that jumps to them, after the sets.
+  assert(fw.indexOf("set tag_web") < fw.indexOf("chain own_gateway {"));
+  assert(fw.indexOf("chain own_lb_shop {") < fw.indexOf("chain to_vm {"));
+  assert(fw.includes("# rules owned by lb-shop\n  chain own_lb_shop {\n"));
+  assert(
+    fw.indexOf("jump own_lb_shop") <
+      fw.indexOf('counter drop comment "default deny"'),
+  );
+});
+
+function ownedCtx(
+  store: Map<string, { spec: string; data: Record<string, unknown> }>,
+) {
+  return {
+    globalArgs: {
+      name: "apps",
+      subnet: "10.251.0.0/24",
+      port: 51820,
+      mtu: 1420,
+      reserved: [],
+      nameservers: [],
+      dns: true,
+      internet: true,
+      domain: "apps.internal",
+    },
+    definition: { name: "overlay-apps" },
+    logger: { info() {} },
+    readResource: (n: string) => Promise.resolve(store.get(n)?.data ?? null),
+    writeResource: (s: string, n: string, d: Record<string, unknown>) =>
+      Promise.resolve(void store.set(n, { spec: s, data: d })).then(() => ({
+        name: n,
+      })),
+    deleteResource: (n: string) => Promise.resolve(void store.delete(n)),
+    readModelData: (_m: string, spec?: string) =>
+      Promise.resolve(
+        [...store].filter(([, v]) => !spec || v.spec === spec).map((
+          [name, v],
+        ) => ({ name, attributes: v.data })),
+      ),
+    queryData: () => Promise.resolve([]),
+  };
+}
+
+Deno.test("setOwnedRules replaces one owner's set and nothing else; empty removes it; rename and delete cover the sets", async () => {
+  const store = new Map<
+    string,
+    { spec: string; data: Record<string, unknown> }
+  >([
+    ["rules", {
+      spec: "rules",
+      data: { rules: [{ from: "a", to: "b", ports: "all" }], updatedAt: "" },
+    }],
+    ["lease-web", {
+      spec: "lease",
+      data: { name: "web", ip: "10.251.0.2", mac: "02:00:00:00:00:07" },
+    }],
+  ]);
+  const ctx = ownedCtx(store);
+  // deno-lint-ignore no-explicit-any
+  const set = (a: any) =>
+    network.methods.setOwnedRules.execute(
+      network.methods.setOwnedRules.arguments.parse(a),
+      ctx as never,
+    );
+  await set({
+    owner: "lb-shop",
+    rules: [{ from: "Edge", to: "vm:web", ports: "TCP  80" }],
+  });
+  await set({
+    owner: "gateway",
+    rules: [{ from: "edge", to: "any", ports: "tcp 22" }],
+  });
+  assertEquals(store.get("owned-lb-shop")!.data.rules, [
+    { from: "edge", to: "vm:web", ports: "tcp 80" },
+  ]);
+  // The network's own rules weren't touched.
+  assertEquals(
+    (store.get("rules")!.data.rules as unknown[]).length,
+    1,
+  );
+  await assertRejects(
+    () =>
+      set({
+        owner: "lb-shop",
+        rules: [{ from: "a", to: "edge", ports: "all" }],
+      }),
+    Error,
+    "source only",
+  );
+  assertThrows(() =>
+    network.methods.setOwnedRules.arguments.parse({ owner: "LB_x", rules: [] })
+  );
+
+  // rename: the sets naming vm:<old> follow.
+  await network.methods.rename.execute(
+    { name: "web", to: "shop" },
+    ctx as never,
+  );
+  assertEquals(
+    (store.get("owned-lb-shop")!.data.rules as { to: string }[])[0].to,
+    "vm:shop",
+  );
+
+  // Empty removes the set.
+  await set({ owner: "lb-shop", rules: [] });
+  assertEquals(store.has("owned-lb-shop"), false);
+  await set({ owner: "lb-shop", rules: [] }); // already gone: fine
+
+  // delete forgets the remaining sets.
+  store.delete("lease-shop");
+  await network.methods.delete.execute({}, ctx as never);
+  assertEquals(store.has("owned-gateway"), false);
+});
+
+Deno.test("member apply writes each owned rule set as its own chain in fw.nft", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const h = new FakeHost();
+    const { ctx, logs } = memberCtx(root, h, {
+      cfg: LAB,
+      leases: LEASES,
+      others: [OTHER],
+      rules: [{ from: "any", to: "vm:db1", ports: "icmp" }],
+      owned: [{
+        owner: "lb-shop",
+        rules: [{ from: "vm:web1", to: "vm:db1", ports: "tcp 5432" }],
+        updatedAt: "",
+      }, { owner: "bad name", rules: [], updatedAt: "" }],
+    });
+    await run("join", ctx, { address: "192.168.1.10" });
+    const fw = await Deno.readTextFile(`${root}/var/lib/overlay/lab/fw.nft`);
+    assert(fw.includes("chain own_lb_shop {"), fw);
+    assert(
+      fw.includes(
+        'ip saddr 10.250.0.11 ip daddr 10.250.0.20 tcp dport { 5432 } accept comment "vm:web1 -> vm:db1 : tcp 5432"',
+      ),
+      fw,
+    );
+    assert(fw.indexOf("chain own_lb_shop {") < fw.indexOf("chain to_vm {"));
+    assert(fw.includes("    jump own_lb_shop\n"), fw);
+    assert(logs.some((l) => l.includes("2 rule(s)")), logs.join("\n"));
   } finally {
     await Deno.remove(root, { recursive: true });
   }
