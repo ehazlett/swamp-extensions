@@ -2,7 +2,8 @@ id: a062bf4b-e159-483b-b3f4-00e223a3e5ad
 name: "@ehazlett/lb/lb-delete"
 description: >-
   Delete a load balancer: remove its edge route and published ports, delete
-  its VM, set the network's rules without its own, and forget it.
+  its VM, remove its owned rule set lb-<name> from the network (the other
+  rules aren't touched), and forget it.
 tags:
   domain: lb
 inputs:
@@ -16,14 +17,6 @@ inputs:
       default: []
       items: { type: string }
       description: Its custom hostnames' routes (h-<slug>), removed with it
-    networkRules:
-      type: array
-      default: []
-      items: {
-        type: object,
-        properties: { network: { type: string }, rules: { type: array } },
-      }
-      description: "The network's rule list without the LB's: [{network, rules}]"
     skipMembers:
       type: array
       items: { type: string }
@@ -156,18 +149,16 @@ jobs:
           conditions: [{ type: succeeded }, { type: skipped }],
         }
     steps:
-      - name: rules-${{ self.r.network }}
-        description: The LB's rules (edge → LB, LB → its pools)
-        forEach:
-          item: r
-          in: ${{ inputs.networkRules }}
+      - name: clear
+        description: "Remove its owned rule set lb-<name> from the network (the network's other rules are left alone)"
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/network/overlay/network-rules"
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
-            network: ${{ self.r.network }}
-            rules: ${{ self.r.rules }}
+            network: ${{ inputs.network }}
+            owner: ${{ "lb-" + inputs.name }}
+            rules: []
   - name: forget
     dependsOn:
       - job: rules

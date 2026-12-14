@@ -13,11 +13,20 @@
  * (gateway edges proxying into the network); nothing else matches them. `ports`: `all`, `icmp`, or `tcp|udp` with a list of ports or
  * ranges (`tcp 80,443`, `udp 53`, `tcp 8000-8100`).
  *
+ * Besides the network's own list, an extension that needs rules for something
+ * it manages keeps its own set under an owner name (a load balancer's
+ * `lb-<name>`, the gateway's `gateway`): network-set-rules with owner replaces
+ * that owner's set and nothing else, so no one edits another's rules. Each set compiles into its own chain (`own_<owner>`),
+ * jumped to from `to_vm`; rules only allow, so where they live doesn't change
+ * what they do.
+ *
  * @module
  */
 import { z } from "npm:zod@4";
 
 export const TAG_RE = /^[a-z0-9][a-z0-9-]{0,30}$/;
+/** An owned rule set's owner: `lb-<name>`, `gateway`. */
+export const OWNER_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export const RuleSchema = z.object({
   from: z.string().min(1),
@@ -106,11 +115,23 @@ export const tagSet = (tag: string) => `tag_${tag.replaceAll("-", "_")}`;
 /** nft set of the member hosts' edge addresses. */
 export const EDGE_SET = "edge_addrs";
 
+/** nft chain for an owner's rule set. */
+export const ownerChain = (owner: string) =>
+  `own_${owner.replaceAll("-", "_")}`;
+
+/** One owner's rule set. */
+export interface OwnedRules {
+  owner: string;
+  rules: Rule[];
+}
+
 export interface Compiled {
   /** `set` declarations for the table. */
   sets: string[];
-  /** Lines for the `to_vm` chain, ahead of its final drop. */
+  /** Lines for the `to_vm` chain, ahead of its final drop (the network's own rules, then a jump to each owner's chain). */
   rules: string[];
+  /** Each owner's chain (sorted by owner) and its lines. */
+  chains: { name: string; owner: string; rules: string[] }[];
 }
 
 /**
@@ -122,9 +143,9 @@ export function compileRules(
   rules: Rule[],
   leases: { name: string; ip: string; tags?: string[]; kind?: string }[],
   subnet: string,
+  owned: OwnedRules[] = [],
 ): Compiled {
   const tags = new Set<string>();
-  const out: string[] = [];
   let edge = false;
   const addr = (e: Endpoint): string | null => {
     if (e.kind === "any") return subnet;
@@ -138,23 +159,28 @@ export function compileRules(
     }
     return leases.find((l) => l.name === e.vm && l.kind !== "edge")?.ip ?? null;
   };
-  for (const r of rules) {
-    const from = addr(parseEndpoint(r.from)), to = addr(parseEndpoint(r.to));
-    const label = `${r.from} -> ${r.to} : ${r.ports}`.replace(/"/g, "");
-    if (!from || !to) {
-      out.push(`# skipped (no such attachment): ${label}`);
-      continue;
-    }
-    const p = parsePorts(r.ports);
-    const match = p.kind === "all"
-      ? ""
-      : p.kind === "icmp"
-      ? " meta l4proto icmp"
-      : ` ${p.proto} dport { ${p.ports.join(", ")} }`;
-    out.push(
-      `ip saddr ${from} ip daddr ${to}${match} accept comment "${label}"`,
-    );
-  }
+  const lines = (list: Rule[]) =>
+    list.map((r) => {
+      const from = addr(parseEndpoint(r.from)), to = addr(parseEndpoint(r.to));
+      const label = `${r.from} -> ${r.to} : ${r.ports}`.replace(/"/g, "");
+      if (!from || !to) return `# skipped (no such attachment): ${label}`;
+      const p = parsePorts(r.ports);
+      const match = p.kind === "all"
+        ? ""
+        : p.kind === "icmp"
+        ? " meta l4proto icmp"
+        : ` ${p.proto} dport { ${p.ports.join(", ")} }`;
+      return `ip saddr ${from} ip daddr ${to}${match} accept comment "${label}"`;
+    });
+  const out = lines(rules);
+  const chains = owned.filter((o) => o.rules.length && OWNER_RE.test(o.owner))
+    .sort((a, b) => a.owner.localeCompare(b.owner))
+    .map((o) => ({
+      name: ownerChain(o.owner),
+      owner: o.owner,
+      rules: lines(o.rules),
+    }));
+  for (const c of chains) out.push(`jump ${c.name}`);
   const sets = [...tags].sort().map((t) => {
     const ips = leases.filter((l) => l.tags?.includes(t)).map((l) => l.ip)
       .sort();
@@ -170,5 +196,5 @@ export function compileRules(
       }  }`,
     );
   }
-  return { sets, rules: out };
+  return { sets, rules: out, chains };
 }

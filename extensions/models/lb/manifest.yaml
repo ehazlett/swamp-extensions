@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.12.8
+version: 2026.12.14.1
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -31,6 +31,14 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@ehazlett/e2e"
 releaseNotes: >-
+  lb-create and lb-update set the load balancer's own firewall rules (edge →
+  LB on HTTP, any → its listeners, LB → each pool's port) as its network's
+  owned rule set lb-<name>, through @ehazlett/network/overlay/network-set-rules
+  (needs network/overlay 2026.12.14.1 on every member); lb-delete removes it.
+  The network's other rules aren't touched, and nothing is applied when the set
+  is unchanged. The new balancer method rules works out the set. The
+  networkRules inputs (and lb-rename's finalRules) are gone: callers no
+  longer build the LB's rules. Earlier (2026.12.12.8):
   lb-create, lb-update and lb-rename accept a listener without publish (the
   ports step's guard read it as required). The host name local is this machine
   (local mode): records are named with it (host-local, <network>-local) instead

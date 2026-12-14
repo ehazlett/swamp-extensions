@@ -13,8 +13,6 @@ import {
   ExecSchema,
   type GlobalArgs,
   GlobalArgsSchema,
-  legacyLogPath,
-  legacyPlistPath,
   logPath,
   model,
   plistPath,
@@ -24,7 +22,6 @@ import {
   VmSchema,
 } from "./vm.ts";
 import { GlobalArgsSchema as HostArgs } from "./host.ts";
-import { renderPlist } from "./_lib/launchd.ts";
 import { GlobalArgsSchema as ImageArgs } from "./image.ts";
 
 const IMAGE = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
@@ -773,43 +770,7 @@ Deno.test("optional global arguments read null as unset, for workflows", () => {
   assertEquals(ImageArgs.parse({ worker: null }).worker, undefined);
 });
 
-// An install made by an earlier version, under com.ehazlett.tart.
-
-const OLD = "com.ehazlett.tart.dev";
-
-/**
- * VM `dev`'s job as an earlier version wrote it: its plist under the old
- * label and state directory (or the old LaunchAgent), loaded in `domain`,
- * which starts the VM.
- */
-async function oldJob(
-  mac: ReturnType<typeof fakeMac>,
-  { autostart = false, domain = "gui/501", label = OLD } = {},
-) {
-  const path = label === OLD
-    ? legacyPlistPath(HOME, "dev", autostart)
-    : plistPath(HOME, "dev", autostart);
-  mac.files.set(
-    path,
-    renderPlist({
-      label,
-      program: "/opt/homebrew/bin/tart",
-      args: ["run", "dev", "--no-graphics"],
-      env: {},
-      log: label === OLD ? legacyLogPath(HOME, "dev") : logPath(HOME, "dev"),
-      runAtLoad: true,
-    }),
-  );
-  const r = await mac.host.run(
-    "/bin/launchctl",
-    ["bootstrap", domain, path],
-    1000,
-  );
-  assertEquals(r.code, 0);
-  return path;
-}
-
-Deno.test("the new names are spelled out", () => {
+Deno.test("the names are spelled out", () => {
   assertEquals(LABEL, "dev.ehazlett.tart.dev");
   assertEquals(
     plistPath(HOME, "dev", false),
@@ -823,157 +784,4 @@ Deno.test("the new names are spelled out", () => {
     logPath(HOME, "dev"),
     `${HOME}/Library/Application Support/dev.ehazlett.tart/logs/dev.log`,
   );
-  assertEquals(
-    legacyPlistPath(HOME, "dev", false),
-    `${HOME}/Library/Application Support/com.ehazlett.tart/launchd/com.ehazlett.tart.dev.plist`,
-  );
-  assertEquals(
-    legacyLogPath(HOME, "dev"),
-    `${HOME}/Library/Application Support/com.ehazlett.tart/logs/dev.log`,
-  );
-});
-
-Deno.test("an old-label VM is seen running by sync and left as is by start", async () => {
-  const { mac } = await created();
-  const path = await oldJob(mac);
-  const c = ctx();
-  await exec("sync", {}, mac, c);
-  assertEquals(c.last().state, "running");
-  assertEquals(c.last().supervisor.label, OLD);
-  assertEquals(c.last().supervisor.plist, path);
-  assertEquals(c.last().supervisor.state, "running");
-  // start does nothing to a running VM: only a restart moves it.
-  const before = mac.calls.length;
-  const s = ctx();
-  await exec("start", {}, mac, s);
-  assertEquals([s.last().changed, s.last().supervisor.label], [false, OLD]);
-  assertEquals(s.warnings, []);
-  assert(!mac.calls.slice(before).some((x) => / (bootstrap|bootout) /.test(x)));
-  assert(mac.jobs.has(OLD));
-});
-
-Deno.test("stop of an old-label VM presses its power button and removes its plist", async () => {
-  const { mac } = await created();
-  const path = await oldJob(mac);
-  const c = ctx();
-  await exec("stop", { confirm: true }, mac, c);
-  assert(mac.calls.includes(`/bin/launchctl kill SIGUSR2 gui/501/${OLD}`));
-  assert(!mac.calls.some((x) => x.includes("tart stop")));
-  assertEquals(mac.vms.get("dev")!.state, "stopped");
-  assertEquals(mac.jobs.size, 0);
-  assert(!mac.files.has(path));
-  assertEquals(c.last().supervisor.loaded, false);
-});
-
-Deno.test("stop and suspend keep an old autostart VM's LaunchAgent", async () => {
-  const { mac } = await created({}, { autostart: true });
-  const agent = await oldJob(mac, { autostart: true });
-  assertEquals(agent, `${HOME}/Library/LaunchAgents/${OLD}.plist`);
-  await exec("stop", { confirm: true }, mac, ctx({ autostart: true }));
-  assert(mac.files.has(agent));
-  assertEquals(mac.jobs.size, 0);
-  // A login loads it again under the old label; suspend keeps it too.
-  await oldJob(mac, { autostart: true });
-  const args = { autostart: true, suspendable: true };
-  await exec("suspend", { confirm: true }, mac, ctx(args));
-  assertEquals(mac.vms.get("dev")!.state, "suspended");
-  assert(mac.files.has(agent));
-  assertEquals(mac.jobs.size, 0);
-  // The next start moves it to the new LaunchAgent.
-  const c = ctx(args);
-  await exec("start", {}, mac, c);
-  assert(!mac.files.has(agent));
-  assert(mac.files.has(plistPath(HOME, "dev", true)));
-  assertEquals([...mac.jobs.keys()], [LABEL]);
-  assertEquals(c.last().supervisor.label, LABEL);
-});
-
-Deno.test("restart of a running old-label VM moves it to the new label", async () => {
-  const { mac } = await created();
-  const old = await oldJob(mac);
-  const c = ctx();
-  await exec("restart", { confirm: true }, mac, c);
-  assertEquals(c.last().state, "running");
-  assertEquals([...mac.jobs.keys()], [LABEL]);
-  assertEquals(c.last().supervisor.label, LABEL);
-  assertEquals(c.last().supervisor.plist, plistPath(HOME, "dev", false));
-  assert(!mac.files.has(old));
-  assertStringIncludes(
-    mac.files.get(plistPath(HOME, "dev", false))!,
-    `<string>${logPath(HOME, "dev")}</string>`,
-  );
-});
-
-Deno.test("an old-label job in the user domain is followed there", async () => {
-  const { mac } = await created();
-  await oldJob(mac, { domain: "user/501" });
-  const c = ctx({ stopTimeoutSeconds: 5 });
-  await exec("stop", { confirm: true }, mac, c);
-  assertEquals(c.last().supervisor.domain, "user/501");
-  assert(mac.calls.includes(`/bin/launchctl kill SIGUSR2 user/501/${OLD}`));
-  assertEquals(mac.jobs.size, 0);
-  assert(!mac.calls.some((x) => / stop dev /.test(x)));
-});
-
-Deno.test("with jobs under both labels, the one running the VM is acted on", async () => {
-  const { mac } = await created();
-  // A new job loaded in gui/ that never ran, and the old one running in user/.
-  await oldJob(mac, { domain: "user/501" });
-  mac.files.set(plistPath(HOME, "dev", false), "");
-  mac.jobs.set(LABEL, {
-    domain: "gui/501",
-    plist: plistPath(HOME, "dev", false),
-    state: "not running",
-    pid: null,
-    lastExit: "1",
-  });
-  const sync = ctx();
-  await exec("sync", {}, mac, sync);
-  assertEquals(
-    [sync.last().supervisor.label, sync.last().supervisor.domain],
-    [OLD, "user/501"],
-  );
-  await exec("stop", { confirm: true }, mac, ctx({ stopTimeoutSeconds: 5 }));
-  assert(mac.calls.includes(`/bin/launchctl kill SIGUSR2 user/501/${OLD}`));
-  assert(!mac.calls.some((x) => / stop dev /.test(x)));
-  assertEquals(mac.jobs.size, 0);
-  // Both loaded, neither running: the new label is acted on and reported.
-  // The old one first in domain order (gui/), the new one in user/.
-  await oldJob(mac);
-  await oldJob(mac, { label: LABEL, domain: "user/501" });
-  for (const j of mac.jobs.values()) {
-    Object.assign(j, { state: "not running", pid: null, lastExit: "0" });
-  }
-  mac.vms.get("dev")!.state = "stopped";
-  const both = ctx();
-  await exec("sync", {}, mac, both);
-  assertEquals(
-    [both.last().supervisor.label, both.last().supervisor.domain],
-    [LABEL, "user/501"],
-  );
-  await exec("stop", { confirm: true }, mac, ctx());
-  assertEquals(mac.jobs.size, 0);
-  // With neither loaded, the new label is reported.
-  const after = ctx();
-  await exec("sync", {}, mac, after);
-  assertEquals(after.last().supervisor.label, LABEL);
-});
-
-Deno.test("delete of an old-label VM removes its job, plists, and logs in both places", async () => {
-  const { mac } = await created();
-  const old = await oldJob(mac);
-  mac.files.set(legacyLogPath(HOME, "dev"), "old log\n");
-  mac.files.set(logPath(HOME, "dev"), "new log\n");
-  mac.files.set(legacyPlistPath(HOME, "dev", true), "");
-  await exec("delete", { confirm: true }, mac, ctx());
-  assertEquals(mac.vms.size, 0);
-  assertEquals(mac.jobs.size, 0);
-  for (
-    const p of [
-      old,
-      legacyPlistPath(HOME, "dev", true),
-      legacyLogPath(HOME, "dev"),
-      logPath(HOME, "dev"),
-    ]
-  ) assert(!mac.files.has(p), p);
 });

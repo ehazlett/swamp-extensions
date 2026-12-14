@@ -1,11 +1,15 @@
 id: 0f757edf-a16f-429f-ac14-0cecba9a1395
-name: "@ehazlett/network/overlay/network-rules"
+name: "@ehazlett/network/overlay/network-set-rules"
 description: >-
   Replace an overlay network's allow rules, then apply them on every member
-  host. Traffic between attachments is denied unless a rule allows it. A rule is
-  {from, to, ports}: from/to a tag (web), vm:<name> or any; ports all, icmp,
-  or tcp/udp with ports or ranges (tcp 80,443). Rules are stateful (replies are
-  allowed) and unordered.
+  host. Without owner it sets the network's own rules; with owner (a load
+  balancer's lb-<name>, the gateway's) it sets that owner's rule set instead,
+  and empty rules remove it. Either way nothing else is touched, and nothing is
+  applied when the rules are already these or the network is gone. Traffic
+  between attachments is denied unless a rule allows it. A rule is {from, to,
+  ports}: from/to a tag (web), vm:<name> or any (from may also be edge); ports
+  all, icmp, or tcp/udp with ports or ranges (tcp 80,443). Rules are stateful
+  (replies are allowed) and unordered.
 tags:
   domain: overlay
 inputs:
@@ -24,6 +28,10 @@ inputs:
           to: { type: string }
           ports: { type: string }
           note: { type: string }
+    owner:
+      type: string
+      default: ""
+      description: "Empty: the network's own rules. Otherwise whose rule set: lb-<name>, gateway (lowercase letters, digits, dashes); each owner's set is kept apart and gets a firewall chain of its own"
     skipMembers:
       type: array
       items: { type: string }
@@ -33,7 +41,9 @@ writes: true
 jobs:
   - name: change
     steps:
-      - name: rules
+      - name: set
+        description: The rules (skipped when they're already these, or the network is gone)
+        guard: '${{ data.latest("overlay-" + inputs.network, "network") == null || cel.bind(o, data.latest("overlay-" + inputs.network, inputs.owner == "" ? "rules" : "owned-" + inputs.owner), o == null ? size(inputs.rules) == 0 : o.attributes.rules == inputs.rules) }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
@@ -51,12 +61,12 @@ jobs:
             dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
           inputs:
             rules: ${{ inputs.rules }}
-  - name: apply
-    dependsOn:
-      - job: change
-        condition: { type: succeeded }
-    steps:
+            owner: ${{ inputs.owner }}
       - name: apply-${{ self.m.attributes.worker }}
+        description: Every member compiles the rules into its firewall (only when they changed)
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
         forEach:
           item: m
           in: ${{ data.query('modelType == "@ehazlett/network/overlay/member" && name == "member" && attributes.network == "' + inputs.network + '"').filter(x, !(x.attributes.worker in inputs.skipMembers)) }}

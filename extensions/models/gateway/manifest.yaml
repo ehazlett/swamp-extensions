@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.13.1
+version: 2026.12.14.1
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -35,7 +35,15 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  gateway-add takes binarySource, binaryCaCert, binaryVersion and
+  gateway-apply sets what the edges must reach on each overlay network itself
+  (edge → each route's upstream there on its port, edge → the SSH jump host's
+  targets on tcp 22) as the network's owned rule set gateway, through
+  @ehazlett/network/overlay/network-set-rules (needs network/overlay
+  2026.12.14.1 on every member). It's worked out from the whole route table
+  (the new gateway-routes reach method), so a removed route's rule goes with it,
+  and the network's other rules aren't touched. The networkRules inputs of
+  gateway-add, gateway-apply, gateway-route and gateway-ssh are gone (extra
+  inputs are ignored). Earlier (2026.12.13.1): gateway-add takes binarySource, binaryCaCert, binaryVersion and
   binarySha256 (optional, default empty: unchanged) and hands them to the
   edge's install, so one run puts a mirror's nox-gateway on a host; the edge
   keeps the source for later runs. Earlier (2026.12.12.6): the host name local

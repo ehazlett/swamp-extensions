@@ -1,9 +1,10 @@
 id: eee9c7a1-13a6-481c-a154-75e6c8a1b16f
 name: "@ehazlett/lb/lb-update"
 description: >-
-  Change a load balancer: record its spec, set the network's rules, send the
-  new config to the LB VM, and route its hostnames to it (removing the route
-  when it has none).
+  Change a load balancer: record its spec, replace its owned rule set
+  lb-<name> with the rules the new spec needs (as lb-create; the network's
+  other rules aren't touched), send the new config to the LB VM, and route its
+  hostnames to it (removing the route when it has none).
 tags:
   domain: lb
 inputs:
@@ -42,14 +43,6 @@ inputs:
       default: "",
       description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the gateway's CA",
     }
-    networkRules:
-      type: array
-      default: []
-      items: {
-        type: object,
-        properties: { network: { type: string }, rules: { type: array } },
-      }
-      description: "The network's whole rule list with the LB's (edge → LB, LB → pools): [{network, rules}]"
     edgeNetworks:
       type: array
       default: []
@@ -81,18 +74,26 @@ jobs:
       - job: spec
         condition: { type: succeeded }
     steps:
-      - name: rules-${{ self.r.network }}
-        description: The LB's rules (edge → LB, LB → its pools)
-        forEach:
-          item: r
-          in: ${{ inputs.networkRules }}
+      - name: compute
+        description: "The LB's own rules (edge → LB, any → its listeners, LB → its pools)"
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/lb/balancer"
+          behaviorName: ${{ "loadbalancer-" + inputs.name }}
+          methodName: rules
+      - name: set
+        description: "Its owned rule set lb-<name> on the network, applied on every member (skipped when unchanged); the network's other rules are left alone"
+        dependsOn:
+          - step: compute
+            condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/network/overlay/network-rules"
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
-            network: ${{ self.r.network }}
-            rules: ${{ self.r.rules }}
+            network: ${{ inputs.network }}
+            owner: ${{ "lb-" + inputs.name }}
+            rules: ${{ data.latest("loadbalancer-" + inputs.name, "rules").attributes.rules }}
   - name: apply
     dependsOn:
       - job: rules

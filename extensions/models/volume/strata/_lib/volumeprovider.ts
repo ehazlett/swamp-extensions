@@ -9,9 +9,12 @@
  * - `resize`: grow to `sizeGb`; never shrinks.
  * - `attach`: make it a block device on `host` (a swamp worker) and record the
  *   device path; it doesn't touch any VM (cloud-hypervisor's attachVolume does).
- * - `detach`: stop the device on its host, keeping it placed there, so a
- *   reattach on the same host is quick. Refused while a VM holds it open.
- * - `move`: release it on its host and attach it on `host` (moveBetweenHosts).
+ *   On a volume placed on another host it moves it there (moveBetweenHosts).
+ * - `bind`, `unbind`: record the VM using it, or that none does (after
+ *   cloud-hypervisor's attachVolume / detachVolume). The device stays placed
+ *   on its host, so a reattach there is quick.
+ * - `stop`: stop the device while its VM is stopped; `attach` starts it again.
+ * - `renameVm`: record that its VM was renamed.
  * - `snapshot`, `clone`, `deleteSnapshot`: if the provider has snapshots.
  * - `delete`: remove it and its data. Refused while attached.
  * - `sync`: refresh the data from the provider (written on change).

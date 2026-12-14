@@ -1,74 +1,122 @@
 # swamp-extensions
 
-Swamp extensions published under the `@ehazlett` collective. One package per
-directory; each is versioned, scored, and published on its own.
+**Swamp extensions for monitoring hosts, managing nodes, and running a fleet of
+VMs, published under the `@ehazlett` collective.**
 
-| Package                     | What it does                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------ |
-| `@ehazlett/probe/system`    | Read-only host probe: CPU, load, memory, swap, disk by path                    |
-| `@ehazlett/alert/rules`     | Threshold, status, and staleness alerting over probe samples                   |
-| `@ehazlett/notify/webhook`  | Deliver alerts as signed JSON, Slack, Discord, or ntfy messages                |
-| `@ehazlett/notify/pushover` | Deliver alerts to phones, with emergencies cancelled on resolve                |
-| `@ehazlett/node/inventory`  | Read-only node inventory: OS, distro, kernel, CPU, memory, boot time           |
-| `@ehazlett/node/services`   | Status, start, stop, restart, enable, disable via systemd, OpenRC, launchd     |
-| `@ehazlett/node/packages`   | Survey and apply updates via apt, dnf, Homebrew, with confirm-guarded upgrades |
-| `@ehazlett/vm`              | VMs on Linux KVM hosts: hosts, images, disks, NAT networks, migration          |
-| `@ehazlett/network/overlay` | WireGuard overlay networks across hosts, with DNS and tag-based rules          |
-| `@ehazlett/volume/strata`   | Durable Strata block volumes, attached on any Strata node                      |
-| `@ehazlett/pki`             | A private CA, server certificates it renews, ACME certificates                 |
-| `@ehazlett/gateway`         | Edge gateways: one route table pushed to every edge, managed domains           |
-| `@ehazlett/lb`              | Load balancers: a small overlay VM routing to health-checked pools             |
-| `@ehazlett/nox`             | One consumer of the above: host enrollment and a fleet built from them         |
+[Swamp](https://github.com/swamp-club/swamp) automates infrastructure with
+_behaviors_ (typed resources with methods you can run), _workflows_ (steps that
+chain behaviors together), and _data_ (the versioned results those methods
+record). Each package here adds behavior types, and often workflows, for one
+job. Every package is versioned and published on its own, so install only the
+ones you need.
 
-## Families
+## Which package do I want?
 
-- **`probe/*`** — read a system and write one normalized sample
-  (`ehazlett.probe.sample/v1`). A probe never changes what it observes.
-- **`alert/*`** — evaluate samples against rules and track alert state.
-- **`notify/*`** — deliver one message (Pushover, webhooks, …).
-- **`node/*`** — what a node is and what can be done to it: inventory, services,
-  packages. Inventory is read-only; the others change the node and guard
-  anything disruptive behind an explicit `confirm`.
-- **The nox family** (`vm`, `network/overlay`, `volume/strata`, `pki`,
-  `gateway`, `lb`, `nox`): a fleet of VM hosts and edges run through swamp
-  workers. Each package works on its own. Dependencies only point down: `lb` →
-  `gateway`, `vm`, `network/overlay`; `gateway` → `pki`, `network/overlay`.
-  `nox` is the composition package that depends on all of them.
+| I want to…                                            | Package                                                          |
+| ----------------------------------------------------- | ---------------------------------------------------------------- |
+| Measure CPU, memory and disk usage on a host          | [`@ehazlett/probe/system`](extensions/models/probe/system)       |
+| Raise alerts when those numbers cross a line          | [`@ehazlett/alert/rules`](extensions/models/alert/rules)         |
+| Send alerts to Slack, Discord, ntfy or any webhook    | [`@ehazlett/notify/webhook`](extensions/models/notify/webhook)   |
+| Send alerts to my phone                               | [`@ehazlett/notify/pushover`](extensions/models/notify/pushover) |
+| Know what OS, kernel and hardware a node has          | [`@ehazlett/node/inventory`](extensions/models/node/inventory)   |
+| Start, stop and restart services (systemd, launchd …) | [`@ehazlett/node/services`](extensions/models/node/services)     |
+| Check for and apply package updates (apt, dnf, brew)  | [`@ehazlett/node/packages`](extensions/models/node/packages)     |
+| Run VMs on Linux KVM hosts                            | [`@ehazlett/vm`](extensions/models/vm)                           |
+| Run macOS or Linux VMs on Apple silicon Macs          | [`@ehazlett/tart`](extensions/models/tart)                       |
+| Connect hosts with a private WireGuard network        | [`@ehazlett/network/overlay`](extensions/models/network/overlay) |
+| Give VMs durable block volumes                        | [`@ehazlett/volume/strata`](extensions/models/volume/strata)     |
+| Run a private CA or get Let's Encrypt certificates    | [`@ehazlett/pki`](extensions/models/pki)                         |
+| Route public traffic to services through edge hosts   | [`@ehazlett/gateway`](extensions/models/gateway)                 |
+| Load-balance across a pool of backends                | [`@ehazlett/lb`](extensions/models/lb)                           |
+| Run a whole VM fleet built from the packages above    | [`@ehazlett/nox`](extensions/models/nox)                         |
 
-## Layout
+`@ehazlett/e2e` holds test-only hooks for the VM family's end-to-end suites.
+Never use it on a real host.
+
+## Getting started
+
+Every package follows the same pattern: install it, create a behavior from one
+of its types, run a method, and read the result.
+
+```sh
+# Install a package
+swamp extension pull @ehazlett/probe/system
+
+# Create a behavior from one of its types
+swamp behavior create @ehazlett/probe/system host-probe
+
+# Run one of its methods
+swamp behavior run host-probe sample
+
+# Read what it recorded
+swamp data query 'behavior("host-probe")' --select content
+```
+
+Packages that manage hosts (`vm`, `tart`, `network/overlay` and the rest of the
+fleet family) are mostly driven through their workflows, which send each step to
+a swamp worker running on the right machine:
+
+```sh
+swamp workflow run @ehazlett/vm/create-vm --input host=host-a --input name=my-vm
+```
+
+Each package's README has a quick start and examples.
+
+## How the packages fit together
+
+- **Monitoring:** `probe/*` → `alert/*` → `notify/*`. A probe reads a system and
+  writes a sample (`ehazlett.probe.sample/v1`) without changing anything. An
+  alert behavior checks samples against rules and tracks what is firing. A
+  notifier delivers each alert.
+- **Node operations:** `node/inventory` only reads. `node/services` and
+  `node/packages` change the node, and anything disruptive needs an explicit
+  `confirm: true`.
+- **The VM fleet family:** `vm`, `network/overlay`, `volume/strata`, `pki`,
+  `gateway`, `lb` and `nox`. Each works on its own, and dependencies only point
+  down:
+
+  ```
+  nox ──► lb ──► gateway ──► pki
+          │        └───────► network/overlay
+          ├────► vm
+          └────► network/overlay
+  (nox uses all of them, plus volume/strata)
+  ```
+
+- **Macs:** `tart` stands alone.
+
+## Developing
+
+This directory is itself a swamp repo, so every package loads as a local type
+without installing anything.
 
 ```
 extensions/models/
-  _lib/sample.ts         the sample contract, bundled into every probe
-  _lib/command.ts        bounded, shell-free command runner for node/*
-  _lib/privilege.ts      sudo -n escalation from trusted system paths
-  _lib/node.ts           a node's name (macOS: scutil, never DHCP)
-  _lib/host/             host-side helpers every nox-family package bundles
-  vm/ pki/ gateway/ lb/  nox-family packages (also network/overlay/,
-  volume/strata/, nox/)
-  probe/system/          one package: manifest.yaml, source, tests, README
+  _lib/                 shared code bundled into the packages that import it
+  probe/system/         one package: manifest.yaml, sources, tests, README
+  vm/ pki/ gateway/ …   the rest, one directory each
+scripts/                helpers for releases and end-to-end tests
 ```
 
 Each package sets `paths.base: manifest`. Shared modules under `_lib/` are
-imported relatively and packed into each package's archive by
-`swamp extension push`.
-
-## Develop
-
-This directory is a swamp repo, so packages load as local types:
+imported with relative paths, and `swamp extension push` packs them into each
+package's archive.
 
 ```sh
-deno task check      # type-check every package
-deno task test       # run every package's tests
+deno task check       # type-check the monitoring and node packages
+deno task test        # run their tests
+deno task check:all   # type-check every package
+deno task test:all    # test every package
+deno task verify      # fmt check, lint, check and test
 swamp extension fmt extensions/models/probe/system/manifest.yaml
 swamp extension quality extensions/models/probe/system/manifest.yaml --isolated
 ```
 
-## Quality bar
+### Quality bar
 
-Every package must score grade A on `swamp extension quality --isolated`, carry
-sibling `_test.ts` files covering success and failure paths, and have a recorded
-adversarial review before it is pushed.
+Before a package is pushed it must score grade A on
+`swamp extension quality --isolated`, have `_test.ts` files covering success and
+failure paths, and have a recorded adversarial review (see `reviews/`).
 
 ## License
 

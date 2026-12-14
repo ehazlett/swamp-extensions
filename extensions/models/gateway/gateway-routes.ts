@@ -15,6 +15,7 @@ import {
   SshConfigSchema,
 } from "./_lib/gateway.ts";
 import { generateSshKeypair } from "../_lib/host/sshkey.ts";
+import { GATEWAY_OWNER, gatewayRules, type LeaseLike } from "./_lib/reach.ts";
 import {
   type EdgePort,
   EdgePortSchema,
@@ -81,7 +82,34 @@ type Ctx = {
     data: Record<string, unknown>,
   ) => Promise<{ name: string }>;
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
+  readModelData?: (
+    model: string,
+    spec?: string,
+  ) => Promise<Array<{ name: string; attributes: Record<string, unknown> }>>;
 };
+
+const NetRuleSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  ports: z.string(),
+  note: z.string().optional(),
+});
+
+/** The gateway's owned rule set (owner gateway) on each overlay network, for network-set-rules. */
+const ReachSchema = z.object({
+  owner: z.literal(GATEWAY_OWNER),
+  networks: z.array(z.object({
+    network: z.string(),
+    rules: z.array(NetRuleSchema).describe("Empty: none needed there"),
+  })),
+  computedAt: z.string(),
+});
+
+const ReachArgs = z.object({
+  networks: z.array(z.string().min(1)).describe(
+    "The overlay networks to work it out for (every one: a network the gateway no longer needs gets an empty set)",
+  ),
+});
 
 /** Add or replace a route; refused when another route already has one of its hosts. Exported for tests. */
 export function setRoute(
@@ -171,7 +199,7 @@ const RenameArgs = z.object({
 /** The `@ehazlett/gateway/routes` behavior: the route table every edge serves. */
 export const behavior = {
   type: "@ehazlett/gateway/routes",
-  version: "2026.11.12.1",
+  version: "2026.12.14.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -212,6 +240,12 @@ export const behavior = {
         "Renamed from @ehazlett/nox/gateway-routes; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.14.1",
+      description:
+        "reach method and resource: the gateway's owned rule set on each overlay network (edge → each route's upstream, edge → SSH targets), which gateway-apply sets; arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -243,6 +277,13 @@ export const behavior = {
       vaultName: GATEWAY_VAULT,
       lifetime: "infinite",
       garbageCollection: 5,
+    },
+    reach: {
+      description:
+        "What the edges must reach on each overlay network: the gateway's owned rule set there (owner gateway), as reach last worked it out",
+      schema: ReachSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
     },
   },
   methods: {
@@ -368,6 +409,51 @@ export const behavior = {
           routes,
           `renamed ${a.from} to ${a.to} (→ ${a.upstream})`,
         );
+      },
+    },
+    reach: {
+      description:
+        "Work out, for each overlay network, the rules the edges need there (edge → each route's upstream on that network, on its port; edge → each SSH jump host target on tcp 22) from the whole route table and SSH settings, and record them; gateway-apply sets each as the network's owned rule set gateway, so a removed route's rule goes and the network's other rules aren't touched",
+      arguments: ReachArgs,
+      execute: async (a: z.infer<typeof ReachArgs>, ctx: Ctx) => {
+        if (!ctx.readModelData) throw new Error("no data access");
+        const routes = (await load(ctx))?.routes ?? [];
+        const sshRec = SshSchema.safeParse(await ctx.readResource("ssh"));
+        const ssh = sshRec.success ? sshRec.data : null;
+        const networks = [];
+        for (const name of [...new Set(a.networks)].sort()) {
+          const cfg = (await ctx.readModelData(`overlay-${name}`, "network"))[0]
+            ?.attributes as { name?: string; domain?: string } | undefined;
+          const leases = (await ctx.readModelData(`overlay-${name}`, "lease"))
+            .map((r) => r.attributes as unknown as LeaseLike)
+            .filter((l) => typeof l?.ip === "string");
+          const rules = cfg
+            ? gatewayRules(
+              { name, domain: cfg.domain ?? "" },
+              leases,
+              routes,
+              ssh,
+            )
+            : [];
+          ctx.logger.info("{net}: the edges need {n} rule(s)", {
+            net: name,
+            n: rules.length,
+          });
+          networks.push({ network: name, rules });
+        }
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "reach",
+              "reach",
+              ReachSchema.parse({
+                owner: GATEWAY_OWNER,
+                networks,
+                computedAt: new Date().toISOString(),
+              }),
+            ),
+          ],
+        };
       },
     },
     remove: {

@@ -1,145 +1,262 @@
 # @ehazlett/volume/strata
 
-Durable block volumes on a Strata console, with their own lifecycle: a volume
-outlives any VM. One gets attached as a block device on any host that is a
-Strata node, and moves between such hosts with its data. Volumes attach to
-`@ehazlett/vm` VMs with `volume-attach` and `volume-detach`.
+**Create durable block volumes on a Strata console, attach them to VMs, and move
+them between hosts with their data.**
 
-## Behavior
+## Overview
 
-`@ehazlett/volume/strata`, one behavior per volume, named `vol-<volume>`. Its
-methods only call the console's API, so they run on serve.
+A volume made with this package lives on its own, apart from any VM. You can
+create it, grow it, snapshot it and clone it, then attach it to a VM as a block
+device on any host that is a Strata node. When the VM moves to another host, the
+volume moves with it. When the VM is deleted, the volume stays until you delete
+it.
 
-| Method           | Does                                                                                                                       |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `create`         | Create the console volume at `sizeGb` (no host yet). Adopts one already labelled for this volume, so a rerun is safe       |
-| `resize`         | Grow the volume; never shrinks. An attached volume grows live where its host's kernel can; the guest grows its filesystem  |
-| `attach`         | Make it a block device on `host` (placing it there on its first attach, moving it from another host) and record the device |
-| `bind`, `unbind` | Record the VM now using it, or that none does. The device stays on its host after `unbind`, so a reattach there is quick   |
-| `renameVm`       | Record that its VM was renamed                                                                                             |
-| `stop`           | Stop its device while its VM is stopped; it stays placed there. `attach` starts it again                                   |
-| `snapshot`       | A crash-consistent snapshot; copies no data. `deleteSnapshot` deletes one                                                  |
-| `clone`          | A new volume from one of its snapshots; no data is copied and the clone doesn't depend on the snapshot afterwards          |
-| `sync`           | Refresh from the console (placement, size); records the volume as gone if the console no longer has it                     |
-| `delete`         | Delete it and its data (released from its host first). Refused while a VM uses it                                          |
-| `adopt`          | Write another behavior's latest data as this one's, for a type migration                                                   |
+Each volume is one behavior, named `vol-<volume>`. Its methods only call the
+Strata console's API, so they run on `swamp serve` (or a local repository) and
+change nothing on a host themselves. The console's API token is kept in the
+`providers` vault, and the workflows read it from there at run time. It is never
+stored in a definition.
 
-It follows the volume contract in `_lib/volumeprovider.ts`: every volume
-provider has the same methods and writes the same `volume` data, so callers
-treat every provider alike. `attach` doesn't touch any VM; a hypervisor's own
-method gives the device to the VM (`@ehazlett/vm/cloud-hypervisor`'s
-`attachVolume`, then `bind`).
+Attaching a volume to a VM needs two more things: the VM's host must be a Strata
+node, and the VM must be an [`@ehazlett/vm`](../../vm/README.md)
+cloud-hypervisor VM. The `volume-attach` and `volume-detach` workflows run the
+VM's own `attachVolume`/`detachVolume` on that host's swamp worker, so this
+package depends on `@ehazlett/vm`. It is part of the VM fleet family, and
+[`@ehazlett/nox`](../../nox/README.md) uses it for its VMs' volumes.
 
-The console's API token is a method argument, never stored in the behavior's
-definition. Workflows read it from a vault.
+## At a glance
 
-## Workflows
+| Workflow                                  | Does                                                                   |
+| ----------------------------------------- | ---------------------------------------------------------------------- |
+| `@ehazlett/volume/strata/volume-create`   | Create a volume. A rerun finds the volume it made instead of a new one |
+| `@ehazlett/volume/strata/volume-attach`   | Attach a volume to a VM: a block device on its host, hot-plugged in    |
+| `@ehazlett/volume/strata/volume-detach`   | Detach a volume from its VM (the device stays on the host)             |
+| `@ehazlett/volume/strata/volume-resize`   | Grow a volume (never shrinks)                                          |
+| `@ehazlett/volume/strata/volume-snapshot` | Take a snapshot, or delete one                                         |
+| `@ehazlett/volume/strata/volume-clone`    | Make a new volume from a snapshot                                      |
+| `@ehazlett/volume/strata/volume-move`     | Move a VM's volumes to another host during a live migration            |
+| `@ehazlett/volume/strata/volume-sync`     | Refresh a volume's record from the console                             |
+| `@ehazlett/volume/strata/volume-delete`   | Delete a volume and its data. Refused while a VM uses it               |
+| `@ehazlett/volume/strata/e2e`             | End-to-end test suite on a test host (see [Testing](#testing))         |
+| `@ehazlett/volume/strata/e2e-teardown`    | Remove what a test run left behind                                     |
 
-| Workflow                                  | Does                                                                                       |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `@ehazlett/volume/strata/volume-create`   | Create a volume. Idempotent: a rerun adopts the volume it made                             |
-| `@ehazlett/volume/strata/volume-resize`   | Grow a volume                                                                              |
-| `@ehazlett/volume/strata/volume-snapshot` | Take a snapshot, or delete one                                                             |
-| `@ehazlett/volume/strata/volume-clone`    | Make a volume from a snapshot of another                                                   |
-| `@ehazlett/volume/strata/volume-move`     | Move a VM's volumes to another host, keeping them attached (inside a live migration pause) |
-| `@ehazlett/volume/strata/volume-sync`     | Refresh a volume's record                                                                  |
-| `@ehazlett/volume/strata/volume-delete`   | Delete a volume and its data. Refused while a VM uses it                                   |
-| `@ehazlett/volume/strata/volume-attach`   | Attach a volume to a VM: a block device on its host, hot-plugged into the VM               |
-| `@ehazlett/volume/strata/volume-detach`   | Detach a volume from its VM (its device stays on the host)                                 |
+## Before you start
 
-They take `name` (the volume), `provider` (`strata`) and `strata`: the console's
-`url`, `caCert`, `prefix`, `source`, `class` and `extentKib`. The token comes
-from the `providers` vault, key `strata-token` (see "Vaults"). `volume-attach`
-and `volume-detach` also take `vm` and `host` (the VM's worker): their VM step
-is `@ehazlett/vm/cloud-hypervisor`'s, so this package depends on `@ehazlett/vm`.
-They moved here from `@ehazlett/nox` in 2026.12.12.2.
+- **A Strata console** reachable over HTTPS from the machine running swamp, an
+  admin-scope API token for it, and the volume provider settings from the
+  console's Admin → Volume Providers page (at least the S3 source, `src_…`).
+- **The token in a vault:**
+
+  ```sh
+  swamp vault create local_encryption providers
+  swamp vault put providers strata-token    # prompts for the token
+  ```
+
+- **To attach:** hosts that are Strata nodes, each with its Strata instance id
+  (`ins_…`), running a swamp worker; VMs from `@ehazlett/vm`; and `vm`'s
+  `vm-keys` vault, which its VM steps read.
+
+## Quick start
 
 ```sh
+# Install the extension
+swamp extension pull @ehazlett/volume/strata
+
+# Store the console's API token
 swamp vault create local_encryption providers
-swamp vault put providers strata-token    # prompts for the console token
-swamp workflow run @ehazlett/volume/strata/volume-create \
-  --input '{"name": "data-1", "provider": "strata", "sizeGb": 20,
-            "strata": {"url": "https://strata.example.test", "source": "src_abc"}}'
+swamp vault put providers strata-token
+
+# Create a 20 GiB volume. It isn't on any host yet
+swamp workflow run @ehazlett/volume/strata/volume-create --input '{
+  "name": "data-1", "provider": "strata", "sizeGb": 20,
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
+
+# Attach it to a running VM on host-a. The guest sees it as
+# /dev/disk/by-id/virtio-nv-data-1
+swamp workflow run @ehazlett/volume/strata/volume-attach --input '{
+  "name": "data-1", "provider": "strata", "vm": "my-vm", "host": "host-a",
+  "instance": "ins_abc123",
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
+
+# Read the volume's record: state, size, host, device, VM, snapshots
+swamp data query 'behavior("vol-data-1")' --select content
 ```
 
-Each volume's console labels are `nox/prefix` and `nox/volume`, and `prefix`
-defaults to `nox`: the names volumes made under `@ehazlett/nox` already carry,
-kept so they're still found. Set `prefix` to keep your installs apart on a
-shared console.
+Every workflow takes `name`, `provider` (always `strata`) and the same `strata`
+settings object. Pass the same settings each time.
 
-## Vaults
+## Examples
 
-The workflows read the console token from the `providers` vault, key
-`strata-token`. `volume-attach` and `volume-detach` also reach the VM with its
-console key, from `@ehazlett/vm`'s `vm-keys` vault. Each workflow's `vaults:`
-list allows those and the old names (`nox-providers`, `nox-vm-keys`), so records
-written before the rename still resolve. To read the token from a different
-vault, change the `vault.get` and `vaults:` lines of your copy of the workflows:
-swamp's `vaults:` allow-lists are fixed names.
+### Grow a volume
 
-**Upgrading from the nox-named vaults:** before 2026.12.12.3 the token was in
-`nox-providers`. Create `providers` and copy the token, or run
-`scripts/vault-rename.sh` from this repository, which copies all three of the
-family's vaults and keeps the old ones.
-
-## Running the e2e suites
-
-`@ehazlett/volume/strata/e2e` runs this package on a test host that can't reach
-a nox server (`@ehazlett/vm/e2e-nonox` checks it first): a VM from
-`@ehazlett/vm/create-vm`, then a volume created, attached, detached and deleted.
-It is skipped, saying why, without a Strata console (`strata.url` and the host's
-`instance`).
-
-- **Test hosts:** swamp workers labelled `e2e: vm`, brought up out of band (a
-  Linux machine or VM with KVM). Run `swamp worker list --json`, keep the
-  workers with that label, and pass one as `host`. Never pass any other worker:
-  the suite changes the host (VMs, bridges, nftables, units).
-- **No nox:** a host that could reach a nox server (for example a VM on Nox) is
-  cut off from it for the run with `noxUrls` and `isolate: true`.
-- **Local fallback:** with no such worker, the suites can run on the machine
-  running swamp (`host: local`, `local: true`), only with a local swamp (never
-  through a serve), on Linux with `/dev/kvm` and nested KVM, run as root, and
-  only with the operator's OK.
-- **A throwaway Strata:** without a console to test against,
-  `scripts/e2e-strata.sh up <user>@<test host> --strata <Strata checkout>
-  --silo <SILO binary>`
-  (in this repository) puts one on the test host itself: a SILO S3 bucket, a
-  Strata node and a console with the node registered on it. It writes the
-  suite's `strata` and `instance` inputs and a one-day console token for
-  `strata-token`. `scripts/e2e-strata.sh down <user>@<test host>` removes all of
-  it. The script's header lists what it installs.
-- **Cleanup:** `@ehazlett/volume/strata/e2e-teardown` with the run's prefix
-  removes its resources (`keep: true` leaves them for debugging). When the suite
-  fails, read its `@swamp/workflow-summary` report before running it again.
+An attached volume grows live where the host's kernel allows it. Growing the
+filesystem inside the guest is up to you.
 
 ```sh
-swamp workflow run @ehazlett/volume/strata/e2e --input host=<e2e worker> \
-  --input 'strata={"url": "https://strata.example.test", "source": "src_abc"}' \
-  --input instance=<the host's Strata instance>
+swamp workflow run @ehazlett/volume/strata/volume-resize --input '{
+  "name": "data-1", "provider": "strata", "sizeGb": 50,
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
 ```
 
-## Upgrading from `@ehazlett/nox`
+### Snapshot a volume and clone it
 
-Before 2026.12.12.1 these workflows were named `@ehazlett/nox/<name>`; they are
-now `@ehazlett/volume/strata/<name>`, with the same short name, inputs and
-outputs (for example `@ehazlett/nox/volume-create` is now
-`@ehazlett/volume/strata/volume-create`). Update whatever calls them by name:
-`swamp workflow run`, a nested step's `workflowIdOrName`, scripts and UIs. Past
-runs stay recorded under the old names. Behaviors, their types and their data
-are unchanged.
-
-## Development
-
-From the repository root:
+A snapshot is crash-consistent and copies no data. Freeze the guest's filesystem
+first if you need more. Snapshot ids (32 hex digits) are listed in the volume's
+record under `details.snapshots`.
 
 ```sh
-deno task check:strata
-deno task test:strata
+swamp workflow run @ehazlett/volume/strata/volume-snapshot --input '{
+  "name": "data-1", "provider": "strata", "action": "create", "snapshot": "before-upgrade",
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
+
+swamp workflow run @ehazlett/volume/strata/volume-clone --input '{
+  "name": "data-1", "provider": "strata", "snapshot": "<snapshot id>", "to": "data-2",
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
 ```
 
-The package's files are listed in `nox/package_boundaries_test.ts`, which fails
-when one imports anything outside this package and the shared host helpers in
-`extensions/models/_lib/host/`.
+To delete a snapshot, run `volume-snapshot` with `"action": "delete"` and the
+snapshot's id as `snapshot`. Clones made from it are not affected.
+
+### Detach a volume
+
+Unmount it in the guest first. The device stays on the host, so attaching it to
+a VM there again is quick. If the VM has already been deleted, pass
+`"unplug": false` to only record that no VM uses the volume.
+
+```sh
+swamp workflow run @ehazlett/volume/strata/volume-detach --input '{
+  "name": "data-1", "provider": "strata", "vm": "my-vm", "host": "host-a",
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
+```
+
+### Delete a volume
+
+This deletes its data for good. It is refused while a VM uses the volume.
+
+```sh
+swamp workflow run @ehazlett/volume/strata/volume-delete --input '{
+  "name": "data-1", "provider": "strata",
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
+```
+
+## Reference
+
+### The `strata` settings
+
+| Field       | Default    | Meaning                                                                    |
+| ----------- | ---------- | -------------------------------------------------------------------------- |
+| `url`       | (required) | The console, `https://host[:port]`                                         |
+| `caCert`    | none       | PEM of the CA the console's certificate chains to, if not publicly trusted |
+| `prefix`    | `nox`      | Starts each console volume's name (`<prefix>-<volume>`) and labels it      |
+| `source`    | none       | The console's S3 source (`src_…`); required to create                      |
+| `class`     | none       | Catalogue class for its attachments (`cls_…`)                              |
+| `extentKib` | `1024`     | Extent size: 256, 512, 1024, 2048 or 4096. Fixed at create                 |
+
+Volume names are lowercase letters, digits and dashes, and `<prefix>-<volume>`
+must fit in 63 characters. A volume's size is capped by its extent size: at most
+262,144 extents, so 256 GiB with the default 1024 KiB.
+
+Each console volume carries the labels `nox/prefix` and `nox/volume`. That is
+how a volume is found again (so a rerun of `create` adopts the one it made), and
+why the default prefix is `nox`: volumes made by `@ehazlett/nox` carry the same
+labels. Use your own `prefix` to keep several installs apart on one console. Two
+console volumes with the same labels are an error; remove the extra.
+
+### Workflow inputs
+
+| Workflow          | Inputs besides `name`, `provider`, `strata`                                  |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `volume-create`   | `sizeGb`                                                                     |
+| `volume-attach`   | `vm`, `host` (the VM's worker), `instance` (that host's `ins_…`)             |
+| `volume-detach`   | `vm`, `host`, `unplug` (default `true`)                                      |
+| `volume-resize`   | `sizeGb` (the new size)                                                      |
+| `volume-snapshot` | `action` (`create` or `delete`), `snapshot` (create: a name; delete: the id) |
+| `volume-clone`    | `snapshot` (the id), `to` (the new volume's name)                            |
+| `volume-move`     | `volumes`, `vm`, `host`, `instance`; no `name` or `provider`                 |
+| `volume-sync`     | none                                                                         |
+| `volume-delete`   | none                                                                         |
+
+`volume-move` is for a live migration's pause, once the old host has let go of
+the devices (`@ehazlett/nox` runs it). Each volume is drained on the old host
+and started on the new one, still attached to the VM.
+
+### Methods
+
+The workflows call these on `vol-<volume>`. All run on serve.
+
+| Method           | Does                                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------------------- |
+| `create`         | Create the console volume at `sizeGb`. Adopts one already labelled for this volume                   |
+| `resize`         | Grow to `sizeGb`; never shrinks                                                                      |
+| `attach`         | Make it a block device on `host` (`instance`), moving it from another host if needed. No VM involved |
+| `bind`, `unbind` | Record the VM now using it, or that none does                                                        |
+| `renameVm`       | Record that its VM was renamed (`from`, `to`)                                                        |
+| `stop`           | Stop its device while its VM is stopped (`waitSeconds`); it stays placed. `attach` starts it again   |
+| `snapshot`       | Take a snapshot (`name`). The volume must have been attached once                                    |
+| `deleteSnapshot` | Delete a snapshot by id; final                                                                       |
+| `clone`          | Make a console volume for `name` from a snapshot; that volume's own `create` then adopts it          |
+| `sync`           | Refresh from the console; records the volume as gone if the console no longer has it                 |
+| `delete`         | Release it from its host (draining its journal), then delete it and purge its data                   |
+| `adopt`          | Write another behavior's latest data as this one's                                                   |
+
+Safety guards:
+
+- `attach` to another host is refused while a VM uses the volume, unless it is
+  that VM's migration (`vm` set to the same VM).
+- `delete` is refused while a VM uses the volume.
+- A device the Strata node refuses to start fails with the node's reason (for
+  example a guardrail it hit).
+
+### Data
+
+Each volume writes one `volume` record, the same shape every
+`@ehazlett/volume/*` provider uses:
+
+| Field            | Meaning                                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `state`          | `available`, `attached`, `deleting`, `error`, …                                                                    |
+| `sizeBytes`      | Current size                                                                                                       |
+| `host`, `device` | The worker it's placed on and its block device there (null when none)                                              |
+| `vm`             | The VM using it (null when none)                                                                                   |
+| `serial`         | virtio serial the guest sees, `/dev/disk/by-id/virtio-<serial>`: `nv-<name>`, shortened with a hash for long names |
+| `providerId`     | The console volume's id (`cvl_…`)                                                                                  |
+| `details`        | Strata name, source, class, extent size, instance, placement, `snapshots`                                          |
+| `capabilities`   | All true for Strata: move between hosts, snapshots, clone, live grow                                               |
+
+### Vaults
+
+- `providers`, key `strata-token`: the console token, for every workflow.
+- `vm-keys` (from `@ehazlett/vm`): read by the VM step of `volume-attach` and
+  `volume-detach`.
+
+swamp's `vaults:` allow-lists are fixed names: to read the token from another
+vault, edit the `vault.get` and `vaults:` lines in your own copy of the
+workflows.
+
+### Testing
+
+`@ehazlett/volume/strata/e2e` creates a VM with `@ehazlett/vm/create-vm`, then
+creates, attaches, detaches and deletes a volume through this package's
+workflows. It changes the test host (VMs, bridges, nftables, units), so pass
+only a worker set aside for tests (labelled `e2e: vm` in this repository's
+setup). Without `strata.url` and the host's `instance`, it is skipped and says
+why. Its resources are named `e2e-<8 characters>-…` and removed at the end; pass
+`keep: true` to leave them, and remove them later with
+`@ehazlett/volume/strata/e2e-teardown` and the run's `prefix`. If it fails, read
+its `@swamp/workflow-summary` report before running it again.
+
+```sh
+swamp workflow run @ehazlett/volume/strata/e2e --input '{
+  "host": "e2e-host-1", "instance": "ins_abc123",
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
+```
+
+Other inputs: `subnet` (the suite's NAT network, default `10.232.0.0/24`),
+`noxUrls` with `isolate: true` (block the host from reaching those nox servers
+during the run), and `host: local` with `local: true` to run on the machine
+running swamp (a local swamp only, as root, on Linux with nested KVM).
+`scripts/e2e-strata.sh` in this repository can stand up a throwaway Strata
+console and node on a test host.
 
 ## License
 

@@ -123,6 +123,8 @@ export const PACKAGES: Record<string, Package> = {
       "gateway/_lib/domains_test.ts",
       "gateway/_lib/workflow_test.ts",
       "gateway/_lib/edgeports.ts",
+      "gateway/_lib/reach.ts",
+      "gateway/_lib/reach_test.ts",
     ],
   },
   lb: {

@@ -57,14 +57,6 @@ inputs:
         properties: { network: { type: string }, host: { type: string } },
       }
       description: "Edges to give an address on an overlay network first (a route's upstream is on it): [{network, host}]"
-    networkRules:
-      type: array
-      default: []
-      items: {
-        type: object,
-        properties: { network: { type: string }, rules: { type: array } },
-      }
-      description: "Overlay networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array
       items: { type: string }
@@ -91,7 +83,6 @@ jobs:
             binaryVersion: ${{ inputs.binaryVersion }}
             binarySha256: ${{ inputs.binarySha256 }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
-            networkRules: ${{ inputs.networkRules }}
             skipMembers: ${{ inputs.skipMembers }}
   - name: joined
     description: Record in the machine's enrollment that it joined as an edge (machines connected from the UI have one)

@@ -68,14 +68,6 @@ inputs:
         properties: { network: { type: string }, host: { type: string } },
       }
       description: "Edges to give an address on an overlay network first (the upstream is on it): [{network, host}]"
-    networkRules:
-      type: array
-      default: []
-      items: {
-        type: object,
-        properties: { network: { type: string }, rules: { type: array } },
-      }
-      description: "Overlay networks' new allow rules (edge → the upstream), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array
       items: { type: string }
@@ -127,5 +119,4 @@ jobs:
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             edgeNetworks: ${{ inputs.edgeNetworks }}
-            networkRules: ${{ inputs.networkRules }}
 version: 1

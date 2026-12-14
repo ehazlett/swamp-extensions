@@ -5,8 +5,8 @@
  * `_lib/volumeprovider.ts`. One behavior per volume, named `vol-<volume>`;
  * its methods only call the console's API, so they run on serve.
  *
- * The console token is a step argument read from the providers vault by
- * the workflows (never stored in the definition).
+ * The console token is a sensitive global argument that each workflow step
+ * sets from the providers vault (never stored in the definition).
  *
  * @module
  */

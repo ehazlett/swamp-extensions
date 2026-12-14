@@ -286,6 +286,58 @@ export function compile(spec: LbSpec, leases: LeaseLike[]): Compiled {
   return { config: JSON.stringify(cfg, null, 2) + "\n", pools };
 }
 
+/** An overlay network rule (@ehazlett/network/overlay's rules: {from, to, ports, note?}). */
+export interface NetRule {
+  from: string;
+  to: string;
+  ports: string;
+  note?: string;
+}
+
+/**
+ * A load balancer's own rules on its network, its owned rule set (owner
+ * lb-<name>, set with network-set-rules): edge → LB on HTTP (when it has
+ * routes), any → each listener's port, and LB → each pool's backends on its
+ * port over the protocols its routes and listeners use (a pool neither uses
+ * gets none).
+ */
+export function lbRules(
+  name: string,
+  spec: Pick<LbSpec, "pools" | "routes" | "listeners">,
+): NetRule[] {
+  const vm = `vm:lb-${name}`;
+  const protos = (pool: string) => {
+    const p = new Set<string>();
+    if (spec.routes.some((r) => r.pool === pool)) p.add("tcp");
+    for (const l of spec.listeners) if (l.pool === pool) p.add(l.protocol);
+    return [...p].sort();
+  };
+  return [
+    ...(spec.routes.length
+      ? [{
+        from: "edge",
+        to: vm,
+        ports: `tcp ${LB_PORT}`,
+        note: `load balancer ${name}`,
+      }]
+      : []),
+    ...spec.listeners.map((l) => ({
+      from: "any",
+      to: vm,
+      ports: `${l.protocol} ${l.port}`,
+      note: `load balancer ${name}: listener ${l.name}`,
+    })),
+    ...spec.pools.flatMap((p) =>
+      protos(p.name).map((proto) => ({
+        from: vm,
+        to: p.select,
+        ports: `${proto} ${p.port}`,
+        note: `load balancer ${name}: pool ${p.name}`,
+      }))
+    ),
+  ];
+}
+
 // ---- Metrics history: nox-gateway's `metrics` command (GET /metrics on the status port)
 
 /** One client in a bucket's rankings. */

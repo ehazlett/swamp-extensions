@@ -1,166 +1,294 @@
 # @ehazlett/network/overlay
 
-Networks that span hosts, set up and kept in line by swamp workers.
+**Build private networks that span several Linux hosts over WireGuard. Anything
+attached to one, such as a VM, keeps its address whichever host it runs on.**
 
-An overlay network has a **name**, a DNS **domain** and a **subnet**. Hosts
-(swamp workers) join it; things attach to it on any member host (e.g. a VM's
-NIC) and keep their address wherever they run.
+## Overview
 
-- **WireGuard mesh.** Each member host makes its own key (the private key never
-  leaves the host) and publishes its public key and endpoint. Each member has a
-  WireGuard link `ovw-<id>` whose peers' allowed IPs are the addresses each host
-  currently holds, so moving an attachment to another host is a route change.
-- **Same gateway on every host.** Each member has a bridge `ov-<id>` with the
-  network's gateway address (the subnet's first) and the same MAC everywhere.
-  Ports are isolated and the bridge answers ARP for the subnet, so all traffic
-  goes through the host's router. `<id>` is the network's name when it is a
-  letter followed by up to 10 letters or digits, else `x-` and a 7-character
-  hash of the name (Linux limits interface names to 15 characters).
-- **Default-deny firewall.** Traffic between attachments is dropped unless an
-  allow rule permits it (see [Rules](#rules)). Outbound internet access is on by
-  default (NAT through the attachment's host).
-- **DNS.** Each member answers `<name>.<domain>` (and `<name>`) on the gateway
-  and forwards everything else. Change the domain by re-running
-  `@ehazlett/network/overlay/network-create`.
+An overlay network has a name, a DNS domain and an IPv4 subnet. Hosts join it,
+and things attach to it on any member host. Each host gets the same gateway
+address, a WireGuard tunnel to every other member, a firewall that denies
+traffic between attachments unless a rule allows it, and a small DNS server that
+answers `<name>.<domain>` for everything attached. When an attachment moves to
+another host, only routes change: its address, MAC and DNS name stay.
 
-## Behaviors
+The work is split in two. The network itself (settings, address leases, tags and
+firewall rules) is plain swamp data, with nothing on any host. Each host's part
+runs on that host's swamp worker, as root: `join` makes the host's WireGuard key
+(the private key never leaves the host), and `apply` brings the host's bridge,
+tunnel, routes, firewall and DNS in line with the data. The package's workflows
+do both halves for you: change the data, then apply on every member.
 
-| Type                               | One per                                   | Methods                                                                                                                             |
-| ---------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `@ehazlett/network/overlay`        | network (`overlay-<net>`)                 | `create`, `allocate`, `place`, `tag`, `setRules`, `rename`, `relink`, `release`, `delete`, `sync`, `adopt`: data only, run anywhere |
-| `@ehazlett/network/overlay/member` | network × host (`overlay-<net>-<worker>`) | `join`, `apply`, `check`, `checkPort`, `leave`, `sync` on that host, as root; `forget` on serve; `adopt`                            |
-| `@ehazlett/network/overlay/watch`  | host (`overlay-watch-<worker>`)           | `check` on that host                                                                                                                |
+It needs a swamp worker on each host and `swamp serve` to place steps on those
+workers. It needs no vault. Or use the machine running swamp itself as a host
+named `local`. It is part of the VM fleet family but stands alone.
+[`@ehazlett/gateway`](../../gateway/README.md) gives its edges addresses on
+these networks to proxy into them, [`@ehazlett/lb`](../../lb/README.md) puts
+load balancers on them, and [`@ehazlett/nox`](../../nox/README.md) attaches its
+VMs to them.
 
-`create` and `join` refuse a behavior that isn't named this way. `check` says
-what `apply` would change on the host, changing nothing; `checkPort` checks that
-a UDP port is free for the network on the host.
+## At a glance
 
-`@ehazlett/network/overlay/watch`'s `check` reads the host's links, WireGuard
-handshakes and DNS units once and records (`due`) the networks whose member
-record for the host no longer matches them, so a scheduled fleet check (nox's
-`check-hosts`) runs only those members' `sync`. It changes nothing.
+| Workflow                                      | Does                                                                 |
+| --------------------------------------------- | -------------------------------------------------------------------- |
+| `@ehazlett/network/overlay/network-create`    | Create a network, or change its settings, then apply on every member |
+| `@ehazlett/network/overlay/network-join`      | Join a host, then apply on every member                              |
+| `@ehazlett/network/overlay/network-edge`      | Give a host its own address on the network and join it               |
+| `@ehazlett/network/overlay/network-set-rules` | Replace the network's allow rules, or one owner's set, then apply    |
+| `@ehazlett/network/overlay/network-tag`       | Set an attachment's tags, then apply                                 |
+| `@ehazlett/network/overlay/network-apply`     | Bring every member in line with the data (after any change)          |
+| `@ehazlett/network/overlay/network-leave`     | Take a host off the network, cleaning it up                          |
+| `@ehazlett/network/overlay/network-forget`    | Drop a host that's gone, without touching it                         |
+| `@ehazlett/network/overlay/network-delete`    | Delete a network: every host leaves, then its data goes              |
 
-## Workflows
+| Type                               | Name it                  | Runs                     |
+| ---------------------------------- | ------------------------ | ------------------------ |
+| `@ehazlett/network/overlay`        | `overlay-<net>`          | Anywhere (data only)     |
+| `@ehazlett/network/overlay/member` | `overlay-<net>-<worker>` | On that host, as root    |
+| `@ehazlett/network/overlay/watch`  | `overlay-watch-<worker>` | On that host (read-only) |
 
-| Workflow                                   | Does                                                                                                                                            |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@ehazlett/network/overlay/network-create` | Create or update a network (its port is checked free on every member first, with `checkPort`), then apply on every member                       |
-| `@ehazlett/network/overlay/network-join`   | Join a host, then apply on every member                                                                                                         |
-| `@ehazlett/network/overlay/network-edge`   | Give a host its own address on the network (lease `edge-<worker>`, kind `edge`): allocate it, join, apply on every member                       |
-| `@ehazlett/network/overlay/network-apply`  | Bring every member in line (after any change)                                                                                                   |
-| `@ehazlett/network/overlay/network-leave`  | Take a host off a network and release its `edge-<worker>` lease, then apply on the rest                                                         |
-| `@ehazlett/network/overlay/network-forget` | Drop a host that's gone without touching it, and release its `edge-<worker>` lease, then apply on the rest; refused while attachments run there |
-| `@ehazlett/network/overlay/network-tag`    | Set an attachment's tags, then apply                                                                                                            |
-| `@ehazlett/network/overlay/network-rules`  | Replace the allow rules (`setRules`), then apply                                                                                                |
-| `@ehazlett/network/overlay/network-delete` | Delete a network (refused while anything is attached): every host leaves, then its config and rules go                                          |
+## Before you start
 
-`network-apply`, `network-join`, `network-edge`, `network-tag`, `network-rules`
-and `network-forget` take `skipMembers`: members (workers) that are offline, to
-leave out of the applies. The caller applies them when they're back.
-`network-join` and `network-edge` always apply the host they join.
+- **Hosts:** Debian or Ubuntu Linux, each running a swamp worker as root
+  (`swamp worker connect`). The workflows' `host` input is the worker's name, as
+  `swamp worker list` shows it. Missing tools (`iproute2`, `wireguard-tools`,
+  `nftables`, `procps`, and `dnsmasq-base` when DNS is on) are installed on join
+  and apply.
+- **A UDP port per network:** members must reach each other on it (default
+  `51820`), and it must be free on every member. Each network needs its own.
+- **Serve:** run the workflows through your `swamp serve` so their steps reach
+  the workers. In a local repository without serve, use `host=local`: steps for
+  that host run on this machine.
 
-## Attaching
-
-`allocate {name, host, ip?, tags, kind}` returns a lease (an existing one if
-there is one) with the bridge, MAC, address, gateway, nameservers and MTU to
-configure the attachment with (`isolated: true`: isolate its bridge port). Then
-run `@ehazlett/network/overlay/network-apply`. The address and MAC stay the same
-wherever the attachment runs.
-
-- `place {name, host}`: the attachment now runs on another host (a migration).
-- `tag {name, tags}`: replace its tags (`network-tag`).
-- `rename {name, to}`: it was renamed; the lease keeps its address and MAC, and
-  rules naming `vm:<name>` name `vm:<to>`.
-- `release {name}`: detach it.
-
-Each is followed by `network-apply`, which moves routes, tag sets and DNS
-records on every member.
-
-## Rules
-
-Rules are allow-only, stateful and unordered: `{from, to, ports, note?}`, set
-with `setRules` (`network-rules`), which replaces them all.
-
-- `from`, `to`: a tag (`web` or `tag:web`), `vm:<name>`, or `any` (any address
-  in the subnet, the members' edge addresses included). `from` may also be
-  `edge`: only the members' edge addresses.
-- `ports`: `all`, `icmp`, or `tcp` or `udp` with ports and ranges (`tcp 5432`,
-  `tcp 80,443`, `udp 53`, `tcp 8000-8100`).
-
-For example `{from: web, to: db, ports: tcp 5432}`. With no rules, no attachment
-reaches another; each still reaches the gateway's DNS, and the outside when
-internet access is on.
-
-## On each member host
-
-| What                     | Name                                                                                                                       |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| Bridge, WireGuard link   | `ov-<id>`, `ovw-<id>`                                                                                                      |
-| Boot unit                | `overlay-<net>.service`: runs `boot.sh` at boot, before VMs start; no stop action                                          |
-| Resolver unit (DNS on)   | `overlay-<net>-dns.service` (dnsmasq)                                                                                      |
-| Firewall                 | nftables table `inet overlay_<id>` (dashes in `<id>` as underscores)                                                       |
-| Network files, root-only | `<stateDir>/<net>/` (`stateDir` is the member's argument, default `/var/lib/overlay`): `network.json`, `fw.nft`, `boot.sh` |
-| Resolver files           | `/etc/overlay/dns/<net>/`: `hosts`, `dnsmasq.conf`                                                                         |
-| WireGuard private key    | `/etc/wireguard/overlay/<net>.key`, root-only (where AppArmor's `wg` profile lets `wg` read keys)                          |
-
-Before 2026.12.01.1 the key was in `/etc/overlay/wg/`, which Ubuntu's AppArmor
-profile for `wg` (it allows `/etc/wireguard/**` only) refuses, so `boot.sh`
-stopped at `wg set … private-key` and the resolver unit never started. apply
-moves the key to `/etc/wireguard/overlay/` (same key, same public key) and
-removes the old file.
-
-## Host requirements
-
-Debian/Ubuntu with root (the swamp worker); nothing else. Missing tools are
-installed on join and apply: `iproute2`, `wireguard-tools`, `nftables`,
-`procps`, and `dnsmasq-base` when the network's DNS is on.
-
-A member applies its network itself with `ip`, `wg`, `nft` and `sysctl`, from
-the `network.json` it writes: it reads what the host has and changes only what
-differs (adding addresses and routes before removing stale ones), so WireGuard
-sessions and attached VMs' ports stay. The firewall is reloaded on every apply;
-the ruleset replaces the network's table atomically. At boot the network's unit
-runs `boot.sh`, the same steps from nothing. `check` reports what an apply would
-change, changing nothing. After applying, it reads the host again and fails if
-anything still differs, except a peer's endpoint: WireGuard follows a peer that
-roams (e.g. behind NAT), so that is logged as a warning. A peer with a handshake
-in the last 300 s keeps the endpoint WireGuard learned for it, even when its
-other settings change, and `check` doesn't report it; a peer without one is set
-back to its configured endpoint. `leave` takes down the links and table
-`network.json` names, or the network's own names when that file is missing or
-won't parse, so it always finishes and can run again.
-
-A host set up by an earlier version moves to these names on its next `apply`, in
-place and with the same WireGuard key; `leave` removes the old names too. Links
-still named `rz-<id>` (bridge) and `rzw-<id>` (WireGuard) are renamed to
-`ov-<id>` and `ovw-<id>`, keeping VMs attached, and every member keeps the old
-names as altnames, at boot too. A host whose kernel refuses altnames stays on
-its old names: it is brought in line on them (its firewall in
-`fw.old-names.nft`), its `boot.sh` brings it up on them after a reboot, it logs
-a warning, and it tries again on its next apply. Whatever names the old links
-(its VMs) keeps working there, but a lease's `ov-<id>` bridge doesn't exist on
-it: give it a kernel that takes altnames (Linux 5.5+) before putting a new VM
-there or moving one named `ov-<id>` there. A pre-5.5 host that joins after the
-rename is on `ov-<id>` without the `rz-<id>` altname, so a VM still naming
-`rz-<id>` can't move there until its spec names `ov-<id>`. Once every member's
-record shows `ifaces.bridge` as `ov-<id>` (`apply` and `sync` record what the
-host has), the network's `relink` moves every lease that still names the old
-bridge to `ov-<id>`. New leases, and leases `allocate` returns again, name
-`ov-<id>` already.
-
-Members must reach each other on the network's UDP port, and it must be free on
-every member: each network needs its own, and none may be one something else
-uses (e.g. another WireGuard tunnel). Hosts check before using it and refuse
-with a message naming the port and host.
-
-## Development
-
-From the repository root:
+## Quick start
 
 ```sh
-deno task check:overlay
-deno task test:overlay
+# Install the extension
+swamp extension pull @ehazlett/network/overlay
+
+# Create the network. This only records it; no host changes yet
+swamp workflow run @ehazlett/network/overlay/network-create \
+  --input name=lab --input domain=lab.internal --input subnet=10.250.0.0/16
+
+# Join two hosts. Each makes its own WireGuard key and peers with the others
+swamp workflow run @ehazlett/network/overlay/network-join \
+  --input network=lab --input host=host-a
+swamp workflow run @ehazlett/network/overlay/network-join \
+  --input network=lab --input host=host-b
+
+# Allow web servers to reach the database. Everything else between
+# attachments stays blocked
+swamp workflow run @ehazlett/network/overlay/network-set-rules \
+  --input '{"network": "lab", "rules": [{"from": "web", "to": "db", "ports": "tcp 5432"}]}'
+
+# See the network, its leases and rules, and one host's member record
+swamp data query 'behavior("overlay-lab")' --select content
+swamp data query 'behavior("overlay-lab-host-a")' --select content
 ```
+
+## Examples
+
+### Give a host its own address on the network
+
+A host normally only routes for what's attached to it. An edge address lets the
+host itself connect into the network, as a gateway or load balancer does. It is
+leased as `edge-<host>`, and only rules `from: edge` let it reach anything:
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-edge \
+  --input network=lab --input host=host-c
+```
+
+### Tag an attachment so rules cover it
+
+Tags replace the attachment's old tags:
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-tag \
+  --input '{"network": "lab", "name": "my-vm", "tags": ["web"]}'
+```
+
+### Make a change while a host is offline
+
+Workflows that apply on every member take `skipMembers`. The rest are updated
+now; run `network-apply` again once the host is back:
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-set-rules \
+  --input '{"network": "lab", "skipMembers": ["host-b"], "rules": [{"from": "any", "to": "web", "ports": "tcp 80,443"}]}'
+swamp workflow run @ehazlett/network/overlay/network-apply --input network=lab
+```
+
+### Remove a host
+
+`network-leave` cleans the host up. If the host is gone for good, use
+`network-forget`, which only drops its record so the others stop peering with
+it. Both refuse while anything attached still runs on that host.
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-leave \
+  --input network=lab --input host=host-b
+swamp workflow run @ehazlett/network/overlay/network-forget \
+  --input network=lab --input host=host-b
+```
+
+### Delete the network
+
+Refused while anything is attached. Every member leaves first:
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-delete --input network=lab
+```
+
+## Reference
+
+### `network-create` inputs
+
+Re-run it with new values to change a network; every member applies the change.
+
+| Input      | Default    | Meaning                                                                     |
+| ---------- | ---------- | --------------------------------------------------------------------------- |
+| `name`     | (required) | A DNS label: 1–63 lowercase letters, digits and dashes                      |
+| `domain`   | (required) | DNS domain; attachments resolve as `<name>.<domain>`                        |
+| `subnet`   | (required) | IPv4 CIDR for the whole network, e.g. `10.250.0.0/16`                       |
+| `port`     | `51820`    | WireGuard UDP port on every member (1024–65535); checked free on each first |
+| `mtu`      | `1420`     | MTU for attachments (1280–1500); WireGuard adds up to 80 bytes              |
+| `internet` | `true`     | Attachments may reach the outside, NAT'd through their host                 |
+| `dns`      | `true`     | Members answer `<name>.<domain>` (and `<name>`) on the gateway              |
+
+The network behavior also takes `nameservers` (default `1.1.1.1`, `9.9.9.9`,
+handed to attachments when DNS is off) and `reserved` (addresses never leased,
+for example load balancer addresses). The gateway is the subnet's first address.
+A subnet can be resized only if the gateway stays the same and every lease stays
+inside it.
+
+The other workflows take `network` and, where they act on one host, `host` (a
+worker name). `network-join` and `network-edge` also take `address`: the address
+other members reach this host on (default: the source of its default route).
+`network-join`, `network-edge`, `network-apply`, `network-tag`,
+`network-set-rules` and `network-forget` take `skipMembers`; the host being
+joined is always applied.
+
+### Firewall rules
+
+Rules are allow-only, stateful (replies are allowed) and unordered. Each is
+`{from, to, ports, note?}`. `network-set-rules` replaces them all (nothing is
+applied when they're already the same).
+
+- `from`, `to`: a tag (`web` or `tag:web`), `vm:<name>`, or `any` (any address
+  in the subnet, members' edge addresses included). `from` may also be `edge`:
+  only members' edge addresses.
+- `ports`: `all`, `icmp`, or `tcp`/`udp` with ports and ranges (`tcp 5432`,
+  `tcp 80,443`, `udp 53`, `tcp 8000-8100`).
+
+With no rules, no attachment reaches another. Each can still reach the gateway's
+DNS, and the outside when `internet` is on.
+
+### Owned rule sets
+
+Extensions that need rules for what they manage keep them apart from the
+network's own list, each under an owner name: a load balancer uses `lb-<name>`
+and the gateway uses `gateway`. `network-set-rules` with `owner` replaces that
+owner's set instead of the network's own rules, and applies it on every member;
+an empty `rules` removes the set. It's skipped when the set is already the same,
+or the network is gone.
+
+- Without `owner` it never touches owned sets, and with one it never touches the
+  network's own rules or another owner's set, so nobody has to read and rewrite
+  someone else's rules.
+- Each set compiles into a firewall chain of its own (`own_<owner>`, dashes as
+  underscores), which `to_vm` jumps to before its final drop. Rules only allow,
+  so this doesn't change what they do; it keeps them easy to tell apart in
+  `nft list ruleset`.
+- `rename` updates `vm:<name>` in every set too, and `delete` removes them.
+- A member needs this version (2026.12.14.1) to compile owned sets. An older
+  member ignores them, so update the members before an extension relies on them.
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-set-rules \
+  --input '{"network": "lab", "owner": "backup", "rules": [{"from": "vm:backup-01", "to": "db", "ports": "tcp 5432"}]}'
+swamp data query 'behavior("overlay-lab") && name == "owned-backup"' --select content
+```
+
+### Attaching things
+
+Attaching is done by whatever runs the attachment (the `@ehazlett/nox` VM
+workflows, for instance), with the network behavior's methods followed by
+`network-apply`:
+
+| Method     | Inputs                                        | Does                                                                                |
+| ---------- | --------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `allocate` | `name`, `host`; optional `ip`, `tags`, `kind` | Return the attachment's lease, making one if needed (next free address unless `ip`) |
+| `place`    | `name`, `host`                                | It now runs on another host (a migration)                                           |
+| `tag`      | `name`, `tags`                                | Replace its tags                                                                    |
+| `rename`   | `name`, `to`                                  | It was renamed: same address and MAC, and rules naming `vm:<name>` follow           |
+| `release`  | `name`                                        | Detach it (no-op if there's no lease)                                               |
+
+A lease holds what a NIC needs: `bridge`, `mac`, `ip`, `prefix`, `gateway`,
+`nameservers`, `mtu`, and `isolated` (isolate its bridge port). `kind` is
+`attachment` (the default) or `edge`. The other network methods are `create`,
+`setRules` (with `owner` for an owned set), `delete` (refused while anything is
+attached or any host is a member), `sync` and `relink` (moves leases from the
+old `rz-<id>` bridge name to `ov-<id>` once every member has applied).
+
+### Member methods
+
+Each runs on its own host; a member refuses to run on any other host than the
+one it joined from.
+
+| Method      | Does                                                                                                           |
+| ----------- | -------------------------------------------------------------------------------------------------------------- |
+| `join`      | Make the host's key, publish its public key and endpoint, bring the network up. `rotate: true` makes a new key |
+| `apply`     | Bring the host in line with the network's data. Idempotent                                                     |
+| `check`     | Say what `apply` would change, changing nothing                                                                |
+| `checkPort` | Check a UDP port is free for this network on the host                                                          |
+| `leave`     | Tear down the host's bridge, tunnel, firewall, DNS and key. Refused while attachments run there                |
+| `forget`    | Drop the member's record without touching the host. Runs on serve                                              |
+| `sync`      | Refresh the record (bridge up, WireGuard handshakes), changing nothing                                         |
+
+`join` refuses a behavior not named `overlay-<net>-<worker>`.
+
+`@ehazlett/network/overlay/watch` has one method, `check`. It runs on the host,
+compares the host's links, WireGuard handshakes and DNS units with its member
+records, and records (as `due`) the networks whose record is out of date, so a
+scheduled fleet check can run `sync` for just those. It changes nothing.
+
+### On each member host
+
+`<id>` is the network's name when that is a letter followed by up to 10 letters
+or digits; otherwise `x-` and a 7-character hash of the name (Linux limits
+interface names to 15 characters).
+
+| What                   | Name                                                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Bridge, WireGuard link | `ov-<id>`, `ovw-<id>`                                                                                                     |
+| Boot unit              | `overlay-<net>.service`: runs `boot.sh` at boot, before VMs start                                                         |
+| DNS unit (DNS on)      | `overlay-<net>-dns.service` (dnsmasq)                                                                                     |
+| Firewall               | nftables table `inet overlay_<id>` (dashes as underscores)                                                                |
+| Network files (root)   | `<stateDir>/<net>/`: `network.json`, `fw.nft`, `boot.sh`. `stateDir` is the member's argument, default `/var/lib/overlay` |
+| DNS files              | `/etc/overlay/dns/<net>/`: `hosts`, `dnsmasq.conf`                                                                        |
+| WireGuard private key  | `/etc/wireguard/overlay/<net>.key`, root only                                                                             |
+
+Every member's bridge has the gateway address and the same MAC. Bridge ports are
+isolated and the bridge answers ARP for the subnet, so all traffic between
+attachments goes through the host's router and firewall.
+
+### How apply behaves
+
+- It reads what the host has and changes only what differs, adding new addresses
+  and routes before removing stale ones, so WireGuard sessions and attached VMs
+  stay up.
+- The firewall is reloaded every time; the new ruleset replaces the network's
+  table atomically.
+- Afterwards it reads the host again and fails if anything still differs. The
+  exception is a peer's endpoint: WireGuard follows a peer that roams (behind
+  NAT, say), so that is only a warning. A peer with a handshake in the last 300
+  s keeps the endpoint WireGuard learned.
+- At boot, the network's unit runs the same steps from nothing.
+- `leave` always finishes and can run again, even if `network.json` is missing
+  or broken.
+- A port already used by another network, another WireGuard tunnel or any other
+  process is refused with a message naming the port and host.
 
 ## License
 
