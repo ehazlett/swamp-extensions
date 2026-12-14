@@ -284,7 +284,6 @@ jobs:
             pools: '${{ [{"name": "ssh", "select": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "port": 22}] }}'
             routes: []
             listeners: '${{ [{"name": "ssh", "protocol": "tcp", "port": 2222, "pool": "ssh"}] }}'
-            networkRules: '${{ [{"network": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "rules": [{"from": "lb", "to": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "ports": "tcp 22"}]}] }}'
       - name: status
         dependsOn:
           - step: create

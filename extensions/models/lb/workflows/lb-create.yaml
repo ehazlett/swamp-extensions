@@ -2,11 +2,10 @@ id: d97c96ea-6e95-4fc2-88d8-88a574948339
 name: "@ehazlett/lb/lb-create"
 description: >-
   Create a load balancer: record its spec, create its VM (lb-<name>, Alpine,
-  1 vCPU, 256 MiB) on the network, apply the rules given in networkRules, send
-  it nox-gateway and its config, then route its hostnames to it on the edges.
-  networkRules is each network's whole rule list and must include the LB's
-  (edge → LB, LB → pools): none are added for you, and with the default (none)
-  the overlay firewall keeps the LB from its edges and pools.
+  1 vCPU, 256 MiB) on the network, set its firewall rules (edge → LB on HTTP,
+  any → its listeners, LB → each pool's port) as the network's owned rule set
+  lb-<name>, send it nox-gateway and its config, then route its hostnames to
+  it on the edges. The network's other rules aren't touched.
 tags:
   domain: lb
 inputs:
@@ -45,14 +44,6 @@ inputs:
       default: "",
       description: "The edge certificate for the hostnames (a managed domain's wildcard); empty: issue one from the gateway's CA",
     }
-    networkRules:
-      type: array
-      default: []
-      items: {
-        type: object,
-        properties: { network: { type: string }, rules: { type: array } },
-      }
-      description: "The network's whole rule list with the LB's (edge → LB, LB → pools): [{network, rules}]"
     edgeNetworks:
       type: array
       default: []
@@ -209,18 +200,26 @@ jobs:
           conditions: [{ type: succeeded }, { type: skipped }],
         }
     steps:
-      - name: rules-${{ self.r.network }}
-        description: The LB's rules (edge → LB, LB → its pools)
-        forEach:
-          item: r
-          in: ${{ inputs.networkRules }}
+      - name: compute
+        description: "The LB's own rules (edge → LB, any → its listeners, LB → its pools)"
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/lb/balancer"
+          behaviorName: ${{ "loadbalancer-" + inputs.name }}
+          methodName: rules
+      - name: set
+        description: "Its owned rule set lb-<name> on the network, applied on every member (skipped when unchanged); the network's other rules are left alone"
+        dependsOn:
+          - step: compute
+            condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/network/overlay/network-rules"
+          workflowIdOrName: "@ehazlett/network/overlay/network-owned-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
-            network: ${{ self.r.network }}
-            rules: ${{ self.r.rules }}
+            network: ${{ inputs.network }}
+            owner: ${{ "lb-" + inputs.name }}
+            rules: ${{ data.latest("loadbalancer-" + inputs.name, "rules").attributes.rules }}
   - name: apply
     dependsOn:
       - job: rules

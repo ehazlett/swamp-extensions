@@ -12,6 +12,9 @@
  * (nox-agent), and records what the LB reports. `status` and `metrics` only
  * read: `metrics` runs `nox-gateway metrics` in the VM through nox-agent's exec
  * and records the gateway's last 24 h of per-minute history (`lb-metrics`).
+ * `rules` works out the LB's own rules (edge → LB, any → its listeners, LB →
+ * its pools), which lb-create and lb-update set as the network's owned rule
+ * set lb-<name>; it too only reads and writes data.
  *
  * @module
  */
@@ -38,6 +41,7 @@ import {
   gatewayStatus,
   type LbGatewayStatus,
   LbMetricsDocSchema,
+  lbRules,
   type LbSpec,
   LbSpecSchema,
   type LeaseLike,
@@ -100,6 +104,22 @@ const MetricsSchema = z.object({
   ),
 }).extend(LbMetricsDocSchema.omit({ version: true }).shape).passthrough();
 type Metrics = z.infer<typeof MetricsSchema>;
+
+const NetRuleSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  ports: z.string(),
+  note: z.string().optional(),
+});
+
+/** The LB's own rules, its owned rule set on the network (owner lb-<name>). */
+const RulesSchema = z.object({
+  name: z.string(),
+  network: z.string(),
+  owner: z.string().describe("The owned rule set's owner: lb-<name>"),
+  rules: z.array(NetRuleSchema),
+  computedAt: z.string(),
+});
 
 type Ctx = {
   definition: { name: string };
@@ -313,7 +333,7 @@ const ApplyArgs = VmArgs.extend({
 /** The `@ehazlett/lb/balancer` behavior: one load balancer and its VM. */
 export const behavior = {
   type: "@ehazlett/lb/balancer",
-  version: "2026.11.15.1",
+  version: "2026.12.14.1",
   upgrades: [
     {
       toVersion: "2026.11.06.1",
@@ -350,6 +370,12 @@ export const behavior = {
         "Adds the metrics method and resource (the gateway's 24h history); delete also forgets metrics; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.14.1",
+      description:
+        "Adds the rules method and resource (the LB's own rules, which lb-create and lb-update set as the network's owned rule set lb-<name>); delete also forgets rules; arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -373,6 +399,13 @@ export const behavior = {
       schema: MetricsSchema,
       lifetime: "infinite",
       // Refreshed whenever the LB page opens, and a record can be several MB.
+      garbageCollection: 5,
+    },
+    rules: {
+      description:
+        "The LB's own rules (its owned rule set lb-<name> on the network), as the rules method last worked them out",
+      schema: RulesSchema,
+      lifetime: "infinite",
       garbageCollection: 5,
     },
   },
@@ -406,6 +439,31 @@ export const behavior = {
         );
         return {
           dataHandles: [await ctx.writeResource("spec", "spec", a.spec)],
+        };
+      },
+    },
+    rules: {
+      description:
+        "Work out the LB's own rules from its spec (edge → LB on HTTP when it has routes, any → each listener's port, LB → each pool's backends on its port) and record them; lb-create and lb-update set them as the network's owned rule set lb-<name> (network-owned-rules), leaving the network's other rules alone",
+      arguments: z.object({}),
+      execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        const s = await spec(ctx);
+        const rules = lbRules(s.name, s);
+        ctx.logger.info("{name} on {net}: {n} rule(s) of its own", {
+          name: s.name,
+          net: s.network,
+          n: rules.length,
+        });
+        return {
+          dataHandles: [
+            await ctx.writeResource("rules", "rules", {
+              name: s.name,
+              network: s.network,
+              owner: `lb-${s.name}`,
+              rules,
+              computedAt: new Date().toISOString(),
+            }),
+          ],
         };
       },
     },
@@ -579,9 +637,10 @@ export const behavior = {
     },
     delete: {
       description:
-        "Forget the load balancer's spec, state and metrics (lb-delete removes its VM, edge route and rules first)",
+        "Forget the load balancer's spec, state, metrics and rules (lb-delete removes its VM, edge route and network rules first)",
       arguments: z.object({}),
       execute: async (_a: Record<string, never>, ctx: Ctx) => {
+        await ctx.deleteResource("rules").catch(() => {});
         await ctx.deleteResource("metrics").catch(() => {});
         await ctx.deleteResource("state").catch(() => {});
         await ctx.deleteResource("spec").catch(() => {});

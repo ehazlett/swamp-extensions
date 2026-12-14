@@ -26,13 +26,14 @@ of a fleet.
 Where things run: the workflows create the VM on the host you name, and the
 balancer's `apply`, `status` and `metrics` run on that host's swamp worker. They
 reach the gateway inside the VM over vsock, through the guest agent
-(`nox-agent`) that every vm VM runs. `set` and `delete` only write data.
+(`nox-agent`) that every vm VM runs. `set`, `rules` and `delete` only read and
+write data.
 
 ## At a glance
 
 | Type or workflow        | Purpose                                                                                |
 | ----------------------- | -------------------------------------------------------------------------------------- |
-| `@ehazlett/lb/balancer` | One load balancer (behavior `loadbalancer-<name>`): spec, state, metrics               |
+| `@ehazlett/lb/balancer` | One load balancer (behavior `loadbalancer-<name>`): spec, state, metrics, rules        |
 | `@ehazlett/lb/watch`    | One VM host (behavior `lb-watch-<worker>`): which of its LBs need a status refresh     |
 | `lb-create`             | Record the spec, create the LB VM, set rules, send its config, route it                |
 | `lb-update`             | Change the spec, rules, config and edge route                                          |
@@ -77,11 +78,6 @@ routes:
   - { name: all, path: /, pool: web }
 imageUrls:
   x86_64: https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-x86_64-uefi-cloudinit-r0.qcow2
-networkRules:
-  - network: apps
-    rules: # the network's whole rule list, including the LB's
-      - { from: edge, to: vm:lb-shop, ports: tcp 80 }
-      - { from: vm:lb-shop, to: web, ports: tcp 8080 }
 ```
 
 ```sh
@@ -130,12 +126,6 @@ listeners:
       publish: true,
       publicPort: 28432,
     }
-networkRules:
-  - network: apps
-    rules:
-      - { from: edge, to: vm:lb-shop, ports: "tcp 80,5432" }
-      - { from: vm:lb-shop, to: web, ports: tcp 8080 }
-      - { from: vm:lb-shop, to: vm:db-01, ports: tcp 5432 }
 ```
 
 ```sh
@@ -153,12 +143,10 @@ swamp data query 'behavior("loadbalancer-shop") && name == "metrics"' --select c
 
 ### Delete it
 
-Pass the network's rule list without the LB's rules. The list replaces all of
-the network's rules, so keep any others (here, one for SSH):
+This also takes the LB's rules out of the network's firewall:
 
 ```sh
-swamp workflow run @ehazlett/lb/lb-delete --input name=shop --input network=apps \
-  --input 'networkRules:json=[{"network":"apps","rules":[{"from":"admin","to":"web","ports":"tcp 22"}]}]'
+swamp workflow run @ehazlett/lb/lb-delete --input name=shop --input network=apps
 ```
 
 ## Reference
@@ -188,35 +176,55 @@ swamp workflow run @ehazlett/lb/lb-delete --input name=shop --input network=apps
 
 ### Workflow inputs
 
-| Workflow     | Required                                                        | Optional (default)                                                                                                                                       |
-| ------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lb-create`  | `name`, `network`, `host`, `pools`, `routes`, `imageUrls`       | `hostnames`, `listeners`, `certificate`, `networkRules`, `edgeNetworks`, `skipRoute` (false), `vcpus` (1), `memoryMb` (256), `diskGb` (1), `skipMembers` |
-| `lb-update`  | `name`, `network`, `pools`, `routes`                            | `hostnames`, `listeners`, `certificate`, `networkRules`, `edgeNetworks`, `skipMembers`                                                                   |
-| `lb-apply`   |                                                                 | `name` (empty: all), `bootSeconds` (20), `refresh` (false), `failOnError` (false)                                                                        |
-| `lb-metrics` | `name`                                                          | `step` (5 minutes: 1, 5, 15 or 60), `top` (10, 1–10), `since` (RFC 3339; empty: last 24 h)                                                               |
-| `lb-rename`  | `from`, `to`, `network`, `host`, `pools`, `routes`, `imageUrls` | `hostnames`, `listeners`, `certificate`, `networkRules` (both LBs'), `finalRules` (without the old one's), `edgeNetworks`, `skipMembers`                 |
-| `lb-delete`  | `name`, `network`                                               | `hostRoutes` (its custom hostnames' `h-<slug>` routes), `networkRules`, `skipMembers`                                                                    |
+| Workflow     | Required                                                        | Optional (default)                                                                                                                       |
+| ------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `lb-create`  | `name`, `network`, `host`, `pools`, `routes`, `imageUrls`       | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipRoute` (false), `vcpus` (1), `memoryMb` (256), `diskGb` (1), `skipMembers` |
+| `lb-update`  | `name`, `network`, `pools`, `routes`                            | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipMembers`                                                                   |
+| `lb-apply`   |                                                                 | `name` (empty: all), `bootSeconds` (20), `refresh` (false), `failOnError` (false)                                                        |
+| `lb-metrics` | `name`                                                          | `step` (5 minutes: 1, 5, 15 or 60), `top` (10, 1–10), `since` (RFC 3339; empty: last 24 h)                                               |
+| `lb-rename`  | `from`, `to`, `network`, `host`, `pools`, `routes`, `imageUrls` | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipMembers`                                                                   |
+| `lb-delete`  | `name`, `network`                                               | `hostRoutes` (its custom hostnames' `h-<slug>` routes), `skipMembers`                                                                    |
 
 - `imageUrls` is the Alpine cloud image per architecture: `{x86_64, aarch64}`.
 - `certificate` names the edge certificate for the hostnames (for example a
   managed domain's wildcard). Empty: one is issued from the gateway's CA.
-- `networkRules` is `[{network, rules}]`, and each list **replaces** the
-  network's whole rule list. Without rules the edges can't reach the LB and the
-  LB can't reach its pools: the overlay firewall is default-deny. The LB VM is
-  tagged `lb` on the network.
 - `edgeNetworks` (`[{network, host}]`) gives edges an address on the network
   first. `skipMembers` leaves offline overlay members out of member applies.
+
+### Firewall rules
+
+The overlay firewall drops traffic between attachments unless a rule allows it,
+so `lb-create` and `lb-update` set the LB's own rules as the network's owned
+rule set `lb-<name>` (`@ehazlett/network/overlay/network-owned-rules`):
+
+| Rule                                                      | When                                                                               |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `edge` → `vm:lb-<name>`, `tcp 80`                         | It has HTTP routes                                                                 |
+| `any` → `vm:lb-<name>`, each listener's protocol and port | For each listener                                                                  |
+| `vm:lb-<name>` → each pool's `select`, on the pool's port | For each pool, over `tcp` when a route uses it and each protocol its listeners use |
+
+The set is replaced whole on each `lb-update` and removed by `lb-delete`. It
+compiles into a firewall chain of its own, so the network's own rules (set with
+`network-rules`) and other owners' sets are never touched, and you don't need to
+keep the LB's rules when you change the network's. Nothing is applied when the
+set hasn't changed. The balancer's `rules` method works out the set and records
+it as its `rules` data.
+
+The LB VM is also tagged `lb` on the network.
 
 ### What the workflows do
 
 - **`lb-create`** records the spec, leases the VM's address on the overlay
   network, has the host apply its membership, checks the host has the network's
   bridge, creates the VM with `@ehazlett/vm/create-vm` (the lease as its NIC),
-  brings every member in line, sets the rules, sends the config, publishes its
-  ports and routes its hostnames (`gateway-route`, route `lb-<name>`).
-- **`lb-delete`** reverses it: removes the edge route and published ports,
-  deletes the VM with `@ehazlett/vm/delete-vm`, releases the lease, sets the
-  rules and forgets the balancer.
+  brings every member in line, sets its firewall rules, sends the config,
+  publishes its ports and routes its hostnames (`gateway-route`, route
+  `lb-<name>`).
+- **`lb-update`** records the new spec, replaces its owned rule set with the
+  rules the new spec needs, sends the config and updates the edge route.
+- **`lb-delete`** reverses `lb-create`: removes the edge route and published
+  ports, deletes the VM with `@ehazlett/vm/delete-vm`, releases the lease,
+  removes its owned rule set and forgets the balancer.
 - **`lb-apply`** compiles each spec against the network's current leases (so
   tagged VMs join and deleted ones leave), sends the binary when it differs and
   the config, and records backends' health. Unchanged configs aren't reloaded. A

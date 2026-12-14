@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
-import { compile, LbSpecSchema, publishedPorts } from "./lb.ts";
+import { compile, lbRules, LbSpecSchema, publishedPorts } from "./lb.ts";
 import { setPorts } from "../../gateway/gateway-routes.ts";
 import { renderConfig } from "../../gateway/_lib/gateway.ts";
 
@@ -259,4 +259,51 @@ Deno.test("published ports: one per published listener, kept across a rename, ne
     ],
   );
   assertEquals(JSON.parse(renderConfig(listen, [], [])).ports, undefined);
+});
+
+Deno.test("lbRules: edge → LB on HTTP, LB → each pool on its port", () => {
+  assertEquals(lbRules("shop", spec), [
+    {
+      from: "edge",
+      to: "vm:lb-shop",
+      ports: "tcp 80",
+      note: "load balancer shop",
+    },
+    {
+      from: "vm:lb-shop",
+      to: "web",
+      ports: "tcp 8080",
+      note: "load balancer shop: pool web",
+    },
+    {
+      from: "vm:lb-shop",
+      to: "vm:api1",
+      ports: "tcp 9000",
+      note: "load balancer shop: pool api",
+    },
+  ]);
+});
+
+Deno.test("lbRules: listeners open their port from any, pools get the listeners' protocols; no routes, no edge rule", () => {
+  const s = LbSpecSchema.parse({
+    ...spec,
+    hostnames: [],
+    routes: [],
+    listeners: [
+      { name: "dns", protocol: "udp", port: 53, pool: "web" },
+      { name: "pg", protocol: "tcp", port: 5432, pool: "api" },
+    ],
+  });
+  assertEquals(lbRules("shop", s).map((r) => `${r.from} ${r.to} ${r.ports}`), [
+    "any vm:lb-shop udp 53",
+    "any vm:lb-shop tcp 5432",
+    "vm:lb-shop web udp 8080",
+    "vm:lb-shop vm:api1 tcp 9000",
+  ]);
+  // A pool that's neither routed to nor listened for gets no rule.
+  const unused = LbSpecSchema.parse({
+    ...spec,
+    routes: [{ name: "all", path: "/", pool: "web" }],
+  });
+  assertEquals(lbRules("shop", unused).filter((r) => r.to === "vm:api1"), []);
 });

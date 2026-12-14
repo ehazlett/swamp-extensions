@@ -318,3 +318,25 @@ Deno.test("upgrade chains end at the type's version", () => {
   const ups = (lb.upgrades ?? []) as { toVersion: string }[];
   if (ups.length) assertEquals(ups.at(-1)!.toVersion, lb.version, lb.type);
 });
+
+// ---- load balancer: rules (its own, the network's owned rule set lb-<name>)
+
+Deno.test("balancer rules: records the LB's own rules from its spec; refused without one; delete forgets them", async () => {
+  const { ctx, store } = fakeCtx("loadbalancer-shop", {});
+  const run = () => lb.methods.rules.execute({} as never, ctx as never);
+  await assertRejects(run, Error, "has no spec");
+  await lb.methods.set.execute({ spec: LB_SPEC } as never, ctx as never);
+  await run();
+  const got = store.get("rules")!.data as {
+    owner: string;
+    network: string;
+    rules: { from: string; to: string; ports: string }[];
+  };
+  assertEquals([got.owner, got.network], ["lb-shop", "lab"]);
+  assertEquals(got.rules.map((r) => `${r.from} ${r.to} ${r.ports}`), [
+    "edge vm:lb-shop tcp 80",
+    "vm:lb-shop web tcp 8080",
+  ]);
+  await lb.methods.delete.execute({} as never, ctx as never);
+  assertEquals(store.has("rules"), false);
+});
