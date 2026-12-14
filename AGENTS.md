@@ -128,8 +128,9 @@ change to nox or a package split from it re-runs them. To run them:
    bridges, nftables, units).
 2. Pass the matches as host inputs: `host` for the one-host suites
    (`@ehazlett/vm/e2e-lifecycle`, `@ehazlett/e2e/volume-strata`,
-   `@ehazlett/e2e/gateway`, `@ehazlett/e2e/lb`), `hostA` and `hostB` for
-   `@ehazlett/e2e/two-host`. With one match, two-host is skipped and says why.
+   `@ehazlett/e2e/gateway`, `@ehazlett/e2e/lb`, `@ehazlett/e2e/vm-delete`),
+   `hostA` and `hostB` for `@ehazlett/e2e/two-host`. With one match, two-host is
+   skipped and says why.
 3. If there are none, run locally (`host: local` and `local: true`; an empty
    host is refused), but only with a local swamp (never through a serve: `local`
    runs on the orchestrator), only on Linux with `/dev/kvm` and nested KVM, and
