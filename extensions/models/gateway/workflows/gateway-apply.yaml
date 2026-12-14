@@ -3,7 +3,11 @@ name: "@ehazlett/gateway/gateway-apply"
 description: >-
   Push the gateway route table and the certificates its routes use (the gateway CA's and managed domains' ACME wildcards) to every
   edge (or one), each of which checks the config and reloads in place. An
-  edge that refuses the config keeps serving its old one.
+  edge that refuses the config keeps serving its old one. First it sets what
+  the edges must reach on each overlay network (edge → every route's upstream
+  there, edge → the SSH jump host's targets on tcp 22) as the network's owned
+  rule set gateway; a removed route's rule goes with it, and the network's
+  other rules aren't touched.
 tags:
   domain: gateway
 inputs:
@@ -22,14 +26,6 @@ inputs:
         properties: { network: { type: string }, host: { type: string } },
       }
       description: "Edges to give an address on an overlay network first (a route's upstream is on it): [{network, host}]"
-    networkRules:
-      type: array
-      default: []
-      items: {
-        type: object,
-        properties: { network: { type: string }, rules: { type: array } },
-      }
-      description: "Overlay networks' new allow rules (edge → an upstream), whole rule lists: [{network, rules}]"
     skipMembers:
       type: array
       items: { type: string }
@@ -52,7 +48,8 @@ jobs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.e.network }}
             host: ${{ self.e.host }}
-  - name: rules
+  - name: reach
+    description: What the edges must reach on each overlay network (every route's upstream there, the SSH jump host's targets)
     dependsOn:
       - job: edges
         condition: {
@@ -60,17 +57,31 @@ jobs:
           conditions: [{ type: succeeded }, { type: skipped }],
         }
     steps:
+      - name: reach
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: reach
+          inputs:
+            networks: '${{ data.query(''modelType == "@ehazlett/network/overlay" && name == "network"'').map(n, n.attributes.name) }}'
+  - name: rules
+    dependsOn:
+      - job: reach
+        condition: { type: succeeded }
+    steps:
       - name: rules-${{ self.r.network }}
-        description: Let the edges reach the upstreams (edge → each on its port)
+        description: "The gateway's owned rule set (owner gateway) on the network, applied on its members when it changed; the network's other rules aren't touched"
         forEach:
           item: r
-          in: ${{ inputs.networkRules }}
+          in: '${{ data.latest("gateway-routes", "reach").attributes.networks }}'
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/network/overlay/network-rules"
+          workflowIdOrName: "@ehazlett/network/overlay/network-owned-rules"
           inputs:
             skipMembers: ${{ inputs.skipMembers }}
             network: ${{ self.r.network }}
+            owner: gateway
             rules: ${{ self.r.rules }}
   - name: apply
     dependsOn:

@@ -16,8 +16,8 @@ Certificates come from [`@ehazlett/pki`](../pki/README.md): a private CA for
 internal names, and ACME (for example Let's Encrypt) for custom hostnames and
 for the wildcards of managed domains. When an upstream lives on an
 [`@ehazlett/network/overlay`](../network/overlay/README.md) network, the
-workflows can give the edges an address on that network first, so they can reach
-it.
+workflows can give the edges an address on that network first, and they let the
+edges through its firewall to the upstreams they route to.
 
 Dependencies only point down: gateway depends on pki and network/overlay.
 [`@ehazlett/lb`](../lb/README.md) builds on gateway (its load balancers are
@@ -31,24 +31,24 @@ In practice you drive everything through the workflows.
 
 ## At a glance
 
-| Type or workflow                          | Purpose                                                                        |
-| ----------------------------------------- | ------------------------------------------------------------------------------ |
-| `@ehazlett/gateway/edge`                  | The gateway service on one edge host (behavior `gateway-<worker>`)             |
-| `@ehazlett/gateway/routes`                | The route table, SSH jump host and published ports (behavior `gateway-routes`) |
-| `@ehazlett/gateway/domains`               | Managed domains and custom-hostname ACME settings (behavior `gateway-domains`) |
-| `gateway-add`                             | Make a host an edge and serve the current table                                |
-| `gateway-remove`                          | Stop being an edge: remove the service, config, certificates and user          |
-| `gateway-apply`                           | Push the table and its certificates to every edge (or one)                     |
-| `gateway-status`                          | Record each edge's state, traffic, errors and certificate expiry (every 5 min) |
-| `gateway-ca`                              | Make the private CA that signs internal names                                  |
-| `gateway-route`, `gateway-route-remove`   | Add, change or remove a route                                                  |
-| `gateway-route-rename`                    | Rename a route and repoint it, in one reload                                   |
-| `gateway-hostname`                        | Add a custom hostname to a route, with an ACME (HTTP-01) certificate           |
-| `gateway-custom`                          | Set the ACME contact, server and HTTP-01 forwarding for custom hostnames       |
-| `gateway-domain`, `gateway-domain-remove` | Add, change or remove a managed domain                                         |
-| `gateway-domain-cert`                     | Issue or renew a managed domain's wildcard (DNS-01)                            |
-| `gateway-ssh`                             | Turn the SSH jump host on or off and set who and what it reaches               |
-| `gateway-renew`                           | Renew every certificate that is due, then push (daily)                         |
+| Type or workflow                          | Purpose                                                                           |
+| ----------------------------------------- | --------------------------------------------------------------------------------- |
+| `@ehazlett/gateway/edge`                  | The gateway service on one edge host (behavior `gateway-<worker>`)                |
+| `@ehazlett/gateway/routes`                | The route table, SSH jump host, published ports and edge reach (`gateway-routes`) |
+| `@ehazlett/gateway/domains`               | Managed domains and custom-hostname ACME settings (behavior `gateway-domains`)    |
+| `gateway-add`                             | Make a host an edge and serve the current table                                   |
+| `gateway-remove`                          | Stop being an edge: remove the service, config, certificates and user             |
+| `gateway-apply`                           | Push the table and its certificates to every edge (or one)                        |
+| `gateway-status`                          | Record each edge's state, traffic, errors and certificate expiry (every 5 min)    |
+| `gateway-ca`                              | Make the private CA that signs internal names                                     |
+| `gateway-route`, `gateway-route-remove`   | Add, change or remove a route                                                     |
+| `gateway-route-rename`                    | Rename a route and repoint it, in one reload                                      |
+| `gateway-hostname`                        | Add a custom hostname to a route, with an ACME (HTTP-01) certificate              |
+| `gateway-custom`                          | Set the ACME contact, server and HTTP-01 forwarding for custom hostnames          |
+| `gateway-domain`, `gateway-domain-remove` | Add, change or remove a managed domain                                            |
+| `gateway-domain-cert`                     | Issue or renew a managed domain's wildcard (DNS-01)                               |
+| `gateway-ssh`                             | Turn the SSH jump host on or off and set who and what it reaches                  |
+| `gateway-renew`                           | Renew every certificate that is due, then push (daily)                            |
 
 Every workflow is named `@ehazlett/gateway/<name>`.
 
@@ -106,16 +106,15 @@ swamp workflow run @ehazlett/gateway/gateway-route --input name=git \
 
 ### Reach an upstream on an overlay network
 
-Give the edge an address on overlay network `apps` and allow it to reach the
-upstream before the route is pushed. `networkRules` replaces that network's
-whole rule list, so include its existing rules:
+Give the edge an address on overlay network `apps` before the route is pushed.
+The firewall rule that lets the edges reach the upstream is added for you (see
+[Overlay firewall rules](#overlay-firewall-rules)):
 
 ```sh
 swamp workflow run @ehazlett/gateway/gateway-route --input name=api \
   --input 'hosts:json=["api.example.com"]' \
   --input upstream=http://10.250.0.12:8080 \
-  --input 'edgeNetworks:json=[{"network":"apps","host":"web-01"}]' \
-  --input 'networkRules:json=[{"network":"apps","rules":[{"from":"edge","to":"vm:api-01","ports":"tcp 8080"}]}]'
+  --input 'edgeNetworks:json=[{"network":"apps","host":"web-01"}]'
 ```
 
 ### Add a public hostname with an ACME certificate
@@ -165,7 +164,7 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 | Type      | Methods                                                       | Runs on         |
 | --------- | ------------------------------------------------------------- | --------------- |
 | `edge`    | `install`, `apply`, `status`, `disconnect`, `remove`, `adopt` | The edge host   |
-| `routes`  | `set`, `rename`, `remove`, `ssh`, `ports`, `adopt`            | Anywhere (data) |
+| `routes`  | `set`, `rename`, `remove`, `ssh`, `ports`, `reach`, `adopt`   | Anywhere (data) |
 | `domains` | `set`, `remove`, `setCustom`, `release`, `adopt`              | Anywhere (data) |
 
 - `edge` takes one global argument, `worker` (the edge host's worker name).
@@ -202,17 +201,34 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 | `gateway-ssh`           | `enabled`                    | `listen` (`auto`: `:22` if free, else `:2222`), `users`, `targets`                                                                                                |
 | `gateway-renew`         |                              | `force` (false)                                                                                                                                                   |
 
-`gateway-add`, `gateway-apply`, `gateway-route` and `gateway-ssh` also take
-three overlay inputs, all defaulting to `[]`:
+`gateway-add`, `gateway-apply`, `gateway-route` and `gateway-ssh` also take two
+overlay inputs, both defaulting to `[]`:
 
 - `edgeNetworks`: `[{network, host}]`. Give these edges an address on an overlay
-  network first (runs `@ehazlett/network/overlay/network-edge`).
-- `networkRules`: `[{network, rules}]`. Set these networks' allow rules (runs
-  `network-rules`). Each list **replaces** the network's rules.
+  network first (runs `@ehazlett/network/overlay/network-edge`). Leave it empty
+  when the edges already have one there.
 - `skipMembers`: overlay members (workers) that are offline and should be left
   out of member applies. Re-apply them when they're back.
 
-Leave them empty when the edges can already reach the upstream.
+### Overlay firewall rules
+
+Overlay networks drop traffic between attachments unless a rule allows it. Every
+`gateway-apply` (which `gateway-route`, `gateway-route-remove`, `gateway-ssh`
+and the others run) works out what the edges must reach on each overlay network
+and sets it as that network's owned rule set `gateway`
+(`@ehazlett/network/overlay/network-owned-rules`):
+
+- `edge` → `vm:<name>` on the upstream's port, for each route (or
+  `httpUpstream`) whose address is an attachment on the network, by IP or
+  `<name>.<domain>`. A URL without a port uses 80 or 443.
+- `edge` → `vm:<name>` on `tcp 22`, for each SSH jump host target on the network
+  while the jump host is on.
+
+The set is worked out from the whole route table each time, so removing a route
+removes its rule. The network's own rules (`network-rules`) and other owners'
+sets, such as a load balancer's, aren't touched, and nothing is applied on a
+network whose set didn't change. `gateway-routes`' `reach` method records the
+result as its `reach` data.
 
 ### Routes
 
