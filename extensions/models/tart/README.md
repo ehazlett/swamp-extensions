@@ -1,52 +1,61 @@
 # @ehazlett/tart
 
-Run [Tart](https://tart.run) VMs on an Apple silicon Mac from swamp, either on
-the Mac running swamp or on a Mac that joins your swamp server as a **worker**:
-workflows send VM methods to it by worker name when given `host`, and run them
-locally when not. Each VM is one behavior: its name is the VM's name and its
-global arguments are the VM's specification.
+**Create, run and delete [Tart](https://tart.run) virtual machines on Apple
+silicon Macs from swamp.**
 
-- `create` clones the VM from an OCI image (pulling it if needed) or a local VM,
-  and applies cpu, memory, disk, and display. It does not start the VM.
-- `update` applies changed cpu, memory, disk, and display to a stopped VM.
-- `start` runs `tart run` under a launchd job of its own,
-  `dev.ehazlett.tart.<vm>`, so the VM keeps running after the method returns,
-  and waits for Tart to report it running.
-- `ip` waits for the running guest's address and records it.
-- `exec` runs one command or script in the guest; `bootstrap` runs a list of
-  steps there (installing tools, writing configuration), skipping those already
-  done. Both go through the Tart Guest Agent (`tart exec`).
-- `stop`, `restart`, `suspend`, and `delete` interrupt or destroy a VM, so they
-  refuse to run without `confirm: true`. `stop` asks the guest to shut down and
-  forces it off only if it has not after `stopTimeoutSeconds`.
-- Every method reads the VM first and does nothing that is already done, so
-  re-running one is safe. Each records the VM afterwards as
-  `ehazlett.tart.vm/v1` data.
+## Overview
 
-Guests can be macOS or Linux, whatever the image is.
+Tart runs macOS and Linux virtual machines (VMs) on Apple silicon using Apple's
+Virtualization.framework. This package drives it from swamp. Each VM is one
+behavior: the behavior's name is the VM's name, and its global arguments are the
+VM's specification (image, CPUs, memory, disk). Methods clone the VM from an OCI
+image (a container-registry image, such as the Cirrus Labs macOS and Linux
+images), start and stop it, find its IP address, run commands in it, and delete
+it.
 
-Two more types look after the Mac itself: `@ehazlett/tart/host` checks and
-installs Tart, and `@ehazlett/tart/image` manages the cache of OCI images VMs
-are cloned from. Workflows tie them together: see [Workflows](#workflows).
+A started VM keeps running after the method returns: each one runs under its own
+launchd job, `dev.ehazlett.tart.<vm>`. Methods that interrupt or destroy a VM
+refuse to run without `confirm: true`. Every method reads the VM first and skips
+what is already done, so re-running one is safe.
 
-## Install
+VMs run on a Mac: either the Mac running swamp, or a Mac joined to your swamp
+serve as a **worker**. The packaged workflows send each step to the Mac named by
+their `host` input, and run locally when `host` is empty. Only macOS on Apple
+silicon (`darwin-aarch64`) can be a Tart host; guests can be macOS or Linux.
 
-```sh
-swamp extension pull @ehazlett/tart
-```
+The package can also make a VM a swamp worker of its own, so one large Mac can
+offer both macOS and Linux workers, and several projects can share one VM, each
+as its own guest user.
 
-## Setting up the Mac
+## At a glance
 
-1. Install Tart from the `openai/tools` tap:
+| Type or workflow                    | Purpose                                                                        |
+| ----------------------------------- | ------------------------------------------------------------------------------ |
+| `@ehazlett/tart/vm`                 | One VM: create, start, stop, exec, bootstrap, guest workers, delete            |
+| `@ehazlett/tart/host`               | One Mac: check it is ready, install Tart, run a project's worker on the Mac    |
+| `@ehazlett/tart/image`              | One Mac's image cache: pull, list, delete, prune                               |
+| `@ehazlett/tart/create-vm`          | Check the Mac, pull the image, create, start, bootstrap, optionally add worker |
+| `@ehazlett/tart/vm-action`          | Run `start`, `stop`, `restart`, `suspend`, `sync` or `ip` on a VM              |
+| `@ehazlett/tart/delete-vm`          | Take down the VM's guest workers and delete the VM (needs `confirm=true`)      |
+| `@ehazlett/tart/attach-worker`      | Add one project's swamp worker to a running VM, as its own guest user          |
+| `@ehazlett/tart/detach-worker`      | Remove one guest worker by id (needs `confirm=true`)                           |
+| `@ehazlett/tart/attach-host-worker` | Run one project's swamp worker on the Mac itself                               |
+| `@ehazlett/tart/detach-host-worker` | Remove that worker (needs `confirm=true`)                                      |
+
+## Before you start
+
+On each Mac that will run VMs:
+
+1. Install Tart from the `openai/tools` tap (or run the host behavior's
+   `install` method, which does the same):
 
    ```sh
-   brew trust --formula openai/tools/tart   # Homebrew refuses untrusted taps
+   brew trust --formula openai/tools/tart
    brew install openai/tools/tart
    ```
-2. On the swamp server, mint an enrollment token:
-   `swamp worker token create mac-mini`.
-3. On the Mac, connect it as a worker, with labels that say what it is and a
-   cache directory that survives restarts:
+
+2. For a remote Mac, join it to your serve as a worker. Mint a token on the
+   serve with `swamp worker token create mac-a`, then on the Mac:
 
    ```sh
    swamp worker connect https://swamp.example.com \
@@ -57,635 +66,443 @@ swamp extension pull @ehazlett/tart
 
    `swamp worker daemon enable` installs the same thing as a launchd service.
 
-VMs run as the worker's user, in that user's launchd domain. With
-`launchdDomain: auto` (the default) that is the user's GUI session (`gui/<uid>`)
-when the user is logged in, else its background domain (`user/<uid>`).
-Virtualization.framework guests are most reliable in a GUI session, so on a
-dedicated Mac turn on automatic login for the worker user.
+VMs run as the user swamp (or the worker) runs as, in that user's launchd
+domain. Guests are most reliable in a logged-in GUI session, so on a dedicated
+Mac turn on automatic login for that user.
 
-## Example
+`exec`, `bootstrap` and the worker methods need the
+[Tart Guest Agent](https://github.com/cirruslabs/tart-guest-agent) in the guest.
+Cirrus Labs images have it, except the "vanilla" ones.
 
-```yaml
-# A macOS VM with 8 vCPUs and 16 GiB on the Mac worker "mac-mini".
-type: "@ehazlett/tart/vm"
-name: build-01
-globalArguments:
-  image: ghcr.io/cirruslabs/macos-sequoia-base:latest
-  worker: mac-mini
-  cpu: 8
-  memoryMb: 16384
-  diskGb: 100
-```
+## Quick start
+
+Run this on the Mac itself.
 
 ```sh
-swamp behavior run build-01 create
-swamp behavior run build-01 start
-swamp behavior run build-01 ip
-swamp behavior run build-01 exec --input 'command:json=["sw_vers"]'
-swamp behavior run build-01 stop --input confirm=true
+# Install the extension
+swamp extension pull @ehazlett/tart
+
+# Check the Mac is ready (Tart installed, data directory usable)
+swamp behavior create @ehazlett/tart/host mac-local
+swamp behavior run mac-local sync
+
+# Describe a VM: a macOS image with 4 vCPUs and 8 GiB of memory
+swamp behavior create @ehazlett/tart/vm my-vm \
+  --global-arg image=ghcr.io/cirruslabs/macos-tahoe-base:latest \
+  --global-arg cpu=4 --global-arg memoryMb=8192
+
+# Clone it (pulls the image the first time, which can take a while), start it,
+# and wait for its address
+swamp behavior run my-vm create
+swamp behavior run my-vm start
+swamp behavior run my-vm ip
+
+# Run a command in the guest
+swamp behavior run my-vm exec --input '{"command":["sw_vers"]}'
+
+# Read back the VM's state and address
+swamp data query 'behavior("my-vm")' --select content
+
+# Shut it down, then delete it and its disk
+swamp behavior run my-vm stop --input confirm=true
+swamp behavior run my-vm delete --input confirm=true
 ```
 
-## Running commands in the guest
+## Examples
 
-`exec` and `bootstrap` need the Tart Guest Agent in the guest. Cirrus Labs
-images other than the vanilla ones have it; for others, install
-[tart-guest-agent](https://github.com/cirruslabs/tart-guest-agent). Commands run
-as the agent's user (`admin` in Cirrus Labs images, which has password-less
-`sudo`). Both methods first wait up to `agentTimeoutMs` for the agent to answer,
-so they can run straight after `start`.
+### Create a VM on a remote Mac
 
-`exec` takes either `command`, an argv run without a shell, or `script`, run
-with `shell -c` (`/bin/sh` unless set). `env` sets variables for it. It records
-the exit code and the last 16384 characters of each output stream as
-`ehazlett.tart.exec/v1` (`stdoutTruncated` and `stderrTruncated` say whether one
-was cut), and fails on a non-zero exit unless `allowFailure: true`. The names of
-`env` variables are recorded; their values are not. Values are passed to
-`tart exec` as arguments, though, so anyone on the Mac or in the guest can see
-them in the process list while the command runs: don't put secrets in `env`.
+Run `create-vm` through the serve the Mac's worker is connected to. With `host`,
+every step runs on that worker, and the VM records the worker so later workflows
+find it without `host`:
 
 ```sh
-swamp behavior run build-01 exec \
-  --input script='brew --version' --input shell=/bin/zsh
-```
-
-`bootstrap` runs the behavior's `bootstrap` steps, or the method's `steps`
-instead when given, in order. Each step is a script, with:
-
-| Field            | Default   | Meaning                                              |
-| ---------------- | --------- | ---------------------------------------------------- |
-| `name`           | required  | Unique within the list; names the step in the record |
-| `run`            | required  | Script, run with `shell -c`                          |
-| `unless`         | unset     | Check script; when it exits 0 the step is skipped    |
-| `env`            | `{}`      | Variables for both scripts                           |
-| `shell`          | `/bin/sh` | Shell for both scripts                               |
-| `timeoutSeconds` | `1800`    | Upper bound on the step                              |
-
-The first step that fails or times out stops the rest. Each run records every
-step's status (`ran`, `skipped`, `failed`, `timedOut`, `notRun`), exit code, and
-output as `ehazlett.tart.bootstrap/v1`. With `unless` checks, running
-`bootstrap` again only does what is not done yet.
-
-```yaml
-globalArguments:
-  image: ghcr.io/cirruslabs/macos-tahoe-base:latest
-  bootstrap:
-    - name: xcodes
-      unless: command -v xcodes
-      shell: /bin/zsh
-      run: |
-        eval "$(/opt/homebrew/bin/brew shellenv)"
-        brew install xcodesorg/made/xcodes
-    - name: hostname
-      run: sudo scutil --set HostName build-01
-```
-
-A command that outlives its timeout is recorded as `timedOut`, but `tart exec`
-cannot stop it in the guest: it may still be running there.
-
-## A swamp worker in the guest
-
-`connectWorker` makes the VM a swamp worker of its own, so one large Mac can
-offer both macOS and Linux workers. In the running guest it:
-
-1. installs swamp in `~/.local/bin` with swamp's installer, unless it is there
-   (or is not `swampVersion`, when that names a release);
-2. writes the enrollment token, and the server token when given, to
-   `~/.swamp-worker/` readable by the guest user only. Tokens travel on
-   `tart exec`'s standard input, never as arguments, and records keep only the
-   token's name;
-3. runs `swamp worker connect` as a service: a LaunchAgent
-   (`dev.ehazlett.tart.guest-worker`) in a macOS guest, a systemd unit
-   (`swamp-worker.service`, as the agent's user, with `sudo`) in a Linux one. It
-   starts again when the VM boots;
-4. waits for the worker to enroll, and records its name, labels, and service as
-   `ehazlett.tart.worker/v1`.
-
-The worker is named after its enrollment token, so mint one per VM, named after
-it. A token the serve refuses (revoked, expired, or out of machines) fails the
-method at once, saying so, and leaves the service stopped.
-
-Its labels are `tart=guest`, `os=macos` or `os=linux`, `tart-host=<worker>` (the
-Mac's worker name, when the behavior's `worker` is set), and `tart-vm=<vm>`,
-under any `labels` given.
-
-```sh
-swamp behavior run build-01 connectWorker \
-  --input url=wss://swamp.example.com/ \
-  --input token='${{ vault.get(default, BUILD_01_WORKER_TOKEN) }}'
-```
-
-| Argument                | Default  | Meaning                                                         |
-| ----------------------- | -------- | --------------------------------------------------------------- |
-| `url`                   | required | The serve's worker address, or a proxy's in front of it         |
-| `token`                 | required | Enrollment token (sensitive)                                    |
-| `serverToken`           | unset    | Server access token, when the serve or proxy asks for one       |
-| `labels`                | `{}`     | More labels, or overrides of the defaults                       |
-| `id`                    | `""`     | The worker's id, one of several in the VM; empty = the original |
-| `user`                  | `""`     | Guest user to run it as, created if missing (needs `id`)        |
-| `allowAgentUser`        | `false`  | Let `user` name the agent's own user, which isolates nothing    |
-| `swampVersion`          | `stable` | Release to install; `stable` keeps whatever is installed        |
-| `installTimeoutSeconds` | `900`    | Upper bound on installing swamp                                 |
-| `enrollTimeoutSeconds`  | `90`     | How long the worker has to enroll                               |
-
-Running it again with the same arguments changes nothing; changed tokens,
-labels, or URL restart the worker. `disconnectWorker` (with `confirm: true`)
-stops it and removes its service and tokens. Neither it nor `delete` can revoke
-the token: revoke it on the serve, so it cannot enroll again.
-
-Without `id`, everything above is the VM's one original worker, exactly as it
-always was. With an `id`, a VM runs several workers, each connected to its own
-serve; see
-[A shared VM with several projects](#a-shared-vm-with-several-projects).
-
-## A shared VM with several projects
-
-macOS lets a Mac run only two macOS VMs at once, so one large macOS VM is better
-shared: each project attaches its own worker, connected to its own serve, and
-runs its jobs as its own guest user.
-
-```sh
-# In each project: mint an enrollment token on its own serve, named apart from
-# the VM (a token's name is the worker's name, and a VM behavior of the same
-# name would clash with the token's definition), and put it in a vault.
-swamp workflow run @ehazlett/tart/attach-worker \
-  --input name=macos-worker --input id=vmac --input user=vmac \
-  --input workerUrl=wss://vmac.example.com/ \
-  --input vault=default --input tokenKey=VAELIS_WORKER_TOKEN
-```
-
-Each `id` has its own of everything, and changing one never touches another:
-
-| What    | The original worker (no `id`)          | Worker `<id>`                                                 |
-| ------- | -------------------------------------- | ------------------------------------------------------------- |
-| Service | `dev.ehazlett.tart.guest-worker`       | `dev.ehazlett.tart.guest-worker.<id>`                         |
-|         | `swamp-worker.service`                 | `swamp-worker-<id>.service`                                   |
-| Files   | `~/.swamp-worker/{token,…,worker.log}` | `~/.swamp-worker/<id>/…`, in its user's home                  |
-| Record  | `worker`                               | `worker-<id>` (both `ehazlett.tart.worker/v1`, with `id`)     |
-| Label   | (none)                                 | `tart-worker=<id>`, beside `tart=guest`, `os`, `tart-host`, … |
-| Runs as | the Tart Guest Agent's user            | `user`, or the agent's user when `user` is empty              |
-
-An id is lower-case letters, digits and `-`; `token`, `server-token` and `cache`
-are refused, since an id's directory sits beside the original worker's files.
-
-**A project's guest user.** With `user`, `connectWorker` creates the user if it
-is missing: a standard account (not an admin, no `sudo`, no password, hidden
-from the login window) with a group of its own, a uid never given out before
-(the highest given out is kept in the guest, so a removed project's leftovers in
-`/tmp` or `/Users/Shared` never pass to a new one), and a home only it can read
-(`/Users/<user>` or `/home/<user>`, mode 700). It is marked as this extension's
-(`swamp tart worker` in its comment field). swamp is installed in that user's
-`~/.local/bin`, and the worker's tokens, cache and log are written as that user,
-mode 600; tokens still travel only on standard input. On macOS the worker is a
-LaunchDaemon (`/Library/LaunchDaemons/…`, `UserName` set to the user), so it
-starts at boot with no one logged in; on Linux, a systemd unit with `User=`. An
-existing user may run a worker too, unless it is a system account (uid below 500
-on macOS, 1000 on Linux), but it is never changed or removed, and
-`connectWorker` warns about it: its groups (an admin, say) and the modes of its
-home stay as they are, so it is only as isolated as they make it. For isolation,
-let `connectWorker` create the user. A user that only a directory service knows
-(LDAP or Active Directory on macOS; LDAP or sssd on Linux, a user
-`getent passwd` finds but `/etc/passwd` does not list) is refused, never used or
-removed. A worker an earlier version attached as such a Linux user can no longer
-be attached again, but `disconnectWorker` without `removeUser` still removes its
-service and files. `root`, `daemon` and `nobody` are always refused, and so is
-the agent's own user unless `allowAgentUser: true`. Connecting a project user
-also closes the agent's home to other users (`chmod go-rwx`): every local macOS
-account is in group `staff`, which owns homes, so a group of one's own is not
-enough.
-
-**What a user isolates.** Each project's home is closed to the others, and with
-it everything kept there: its keychains (`~/Library/Keychains`), Xcode's
-DerivedData, signing certificates and provisioning profiles, App Store Connect
-keys, caches and checkouts. One project's jobs cannot read another's. Xcode in
-`/Applications` and a Homebrew prefix stay readable by all. What it does **not**
-isolate:
-
-- the agent's user (`admin` in Cirrus Labs images). It is an admin with
-  password-less `sudo`, so it can read every home. Its own worker, the original
-  one, is in no way isolated: a project that needs isolation must use an `id`
-  and a `user`, and no project's jobs should run on the original worker of a
-  shared VM;
-- anything a project puts outside its home on purpose (`/tmp`, `/Users/Shared`).
-
-A LaunchDaemon has no login session: the user's login keychain is not unlocked,
-and there is no GUI session. A signing job makes its own keychain in its home
-and unlocks it with a password it holds:
-
-```sh
-security create-keychain -p "$KC_PASS" build.keychain
-security unlock-keychain -p "$KC_PASS" build.keychain
-security import cert.p12 -k build.keychain -P "$P12_PASS" -T /usr/bin/codesign
-security list-keychains -d user -s build.keychain
-```
-
-Whether the Simulator boots without a GUI session has not been checked on a live
-VM yet. If UI tests or `simctl boot` need one, give that project a macOS VM of
-its own and run them on its original worker there; on a shared VM, no project's
-jobs belong on the original worker.
-
-**Seeing and detaching.** `listWorkers` records every worker service in the
-guest as `ehazlett.tart.workers/v1`: id, user, url, labels, whether it runs, and
-what its log says it enrolled as, read from the services themselves rather than
-from records. A service file that names an id or user this extension would not
-write is listed under `skipped` and left alone. To detach one project:
-
-```sh
-swamp workflow run @ehazlett/tart/detach-worker \
-  --input name=macos-worker --input id=vmac --input confirm=true
-```
-
-`disconnectWorker` (which `detach-worker` runs) takes `id`, and with
-`removeUser: true` also deletes the worker's user, its group and its home, after
-killing its processes. It refuses a user it did not create, a user whose home is
-not `/Users/<user>` or `/home/<user>`, the agent's user, and a user another
-worker still runs as, all before changing anything. Once the service is gone,
-name the user to remove with `user`. `disconnectWorkers` (`confirm: true`) takes
-every worker down in one call and leaves the users; `delete-vm` runs it. None of
-them revokes tokens: revoke each on its serve.
-
-Linux guests' project users (`useradd`, `User=`, `userdel`) are covered by the
-unit tests only; they have not run on a live VM yet.
-
-## A project's worker on the Mac itself
-
-Some work cannot run in a Tart guest at all: a macOS guest cannot run VMs of its
-own, so a project that boots Linux VMs through Virtualization.framework (a
-microVM runner's macOS tests, say) needs a worker on the bare-metal Mac. Such a
-project gets a worker of its own on the Mac, enrolled with its own serve and
-kept apart from the Mac's existing worker. For anything a guest can do, use
-`attach-worker` instead: a guest user isolates a project, and this does not.
-
-```sh
-# In the project: mint an enrollment token on its own serve and put it in a
-# vault the Mac's serve can read. Run through the serve the Mac's worker is
-# connected to, naming the Mac's host behavior.
-swamp workflow run @ehazlett/tart/attach-host-worker \
-  --input host=mac-mini --input id=microvm \
-  --input workerUrl=wss://swamp.example.com/ \
-  --input vault=default --input tokenKey=MICROVM_WORKER_TOKEN \
-  --input concurrency=2 \
-  --input path=/Users/runner/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
-```
-
-The workflow's `check` job asserts that `id` is set, then `connectWorker` runs
-on the Mac the host record names (`worker` in the host behavior's arguments,
-recorded by `sync`; `affinity: true`), or locally when the record names no
-worker. Its inputs are `host`, `id`, `workerUrl`, `vault`, `tokenKey`,
-`serverTokenKey` (when the serve or its proxy asks for a server access token),
-`workerLabels`, `concurrency` (a positive integer or `auto`; empty keeps
-swamp's 1) and `path` (the jobs' `PATH`, for toolchains in the user's home such
-as `~/.cargo/bin`; empty keeps
-`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`).
-
-| What    | Worker `<id>` on the Mac                                                                            |
-| ------- | --------------------------------------------------------------------------------------------------- |
-| Service | LaunchAgent `dev.ehazlett.tart._host-worker.<id>`, in the Mac worker user's launchd domain          |
-| Files   | `~/.swamp-worker/<id>/` (700): `token`, `server-token`, `cache`, `worker.log` (600), and its marker |
-| Record  | `worker-<id>` on the host behavior (`ehazlett.tart.host-worker/v1`)                                 |
-| Labels  | `tart=host-worker`, `os=macos`, `tart-host=<Mac worker>`, `tart-host-worker=<id>`, then yours       |
-| Runs    | `~/.local/bin/swamp` (or `swampPath`), the swamp the Mac's worker has; it is not installed for you  |
-
-**Runs as the Mac worker's user, in its GUI session.** No macOS user is created:
-the worker is a LaunchAgent of the user the Mac's own worker runs as, in the
-domain the host behavior's `launchdDomain` gives (`auto` takes `gui/<uid>` when
-that user is logged in). That is on purpose: the GUI session is where
-Virtualization.framework guests run most reliably, and where a person can answer
-macOS permission prompts (Local Network, Full Disk Access) the first time a job
-needs them. In `gui/<uid>` its plist is in `~/Library/LaunchAgents`, so it
-starts again at login. In the background `user/<uid>` domain (no one logged in)
-the plist sits in the id's own directory, so a later login never loads a second
-copy, and the worker does not come back after a reboot by itself: run
-`attach-host-worker` again. A run in either domain first stops the worker in
-both.
-
-**What it can reach.** The worker runs with the Mac user's full rights, the same
-as the Mac's own worker: its home, its keychains, every Tart VM, and the other
-workers on the Mac. Several projects' host workers are not isolated from each
-other: a job from one can read another's tokens in `~/.swamp-worker/`, and the
-Mac's own worker's token, and enroll with them. Give a host worker only to
-projects you trust as much as the Mac's own serve; a project that needs
-isolation belongs in a VM, with `attach-worker` and its own guest user.
-
-**Never another worker's.** The Mac's own worker was installed by hand, perhaps
-in `~/.swamp-worker/global`. `connectWorker` writes into an id's directory only
-when it made it, which it marks with a `.tart-host-worker` file: a directory
-without the mark is refused, and left as it is, by both methods. The id is
-required; `token`, `server-token` and `cache` are refused, as for guest workers.
-The directory and its mark are made in one step, and a disconnect renames the
-directory away before deleting it, so a run cut off part way never leaves the id
-unusable.
-
-Re-running with the same inputs changes nothing; a new token, label, concurrency
-or path rewrites the files and plist and restarts only this worker. A worker the
-run started that does not enroll (a refused token, or no enrollment within
-`enrollTimeoutSeconds`) is stopped and its LaunchAgent removed, so no login
-starts it again with that token; its directory stays, and `attach-host-worker`
-with a good token brings it back. A swamp at `swampPath` whose `--version` fails
-is still used, its release recorded as `null` with a warning. Tokens are written
-from standard input and never appear in a command line or a log. To detach it:
-
-```sh
-swamp workflow run @ehazlett/tart/detach-host-worker \
-  --input host=mac-mini --input id=microvm --input confirm=true
-```
-
-`disconnectWorker` stops the job in both domains and removes its plist and
-`~/.swamp-worker/<id>/`, never another id's or the Mac's own worker. **The
-enrollment token stays valid**: revoke it on the project's serve, or anyone
-holding it can enroll a worker there again.
-
-## The Mac: `@ehazlett/tart/host`
-
-One behavior per Mac, on its worker.
-
-- `sync` records the Mac (macOS release, CPU, memory), Tart's version, the data
-  directory's volume (mount point, file system, free space), the launchd domain
-  VMs run in, and what the VMs take (how many run, their vCPUs and memory).
-  `problems` lists in words whatever would stop VMs from running: Tart missing,
-  an unmounted volume, a file system other than APFS (clones copy the whole
-  disk), or a volume launchd jobs may not use. For a data directory under
-  `/Volumes`, `sync` runs `tart list` once as a launchd job to see whether macOS
-  lets it in (`checkVolumeAccess: false` skips this).
-- `install` installs Tart from `openai/tools/tart` (trusting the tap first), or
-  with `upgrade: true` upgrades it. It refuses when Tart is installed from
-  another tap; uninstall that first.
-- `connectWorker` and `disconnectWorker` (`confirm: true`) run a project's own
-  swamp worker on the Mac itself; see
-  [A project's worker on the Mac itself](#a-projects-worker-on-the-mac-itself).
-
-```yaml
-type: "@ehazlett/tart/host"
-name: mac-mini
-globalArguments:
-  worker: mac-mini
-  tartHome: /Volumes/VMs/tart
-```
-
-## Cached images: `@ehazlett/tart/image`
-
-One behavior per Mac's cache, with the same `worker`, `tartPath`, and `tartHome`
-as its VMs. Tart lists a pulled image twice, by tag and by digest; they are one
-copy on disk and one image here.
-
-- `pull` fetches an image ahead of the VMs that clone it, so `create` does not
-  wait on it. Nothing to do if it is cached.
-- `delete` (with `confirm: true`) removes one image, by tag or digest.
-- `prune` removes every image not in `keep`, or with `olderThanDays` only those
-  Tart has not used for that long. Without `confirm: true` it only records what
-  it would delete (`dryRun: true`, `removed`), so run it once without to see.
-- `sync` records the cache as `ehazlett.tart.images/v1`.
-
-Deleting a cached image never touches a VM cloned from it: a clone is a copy.
-Only a later `create` from that image is slower, pulling it again. Tart also
-prunes its cache on its own when a pull or clone runs short of space (unless
-`TART_NO_AUTO_PRUNE` is set in the worker's environment).
-
-```sh
-swamp behavior run mac-mini-images pull \
-  --input image=ghcr.io/cirruslabs/macos-tahoe-base:latest
-swamp behavior run mac-mini-images prune \
-  --input 'keep:json=["ghcr.io/cirruslabs/macos-tahoe-base:latest"]'
-```
-
-## Workflows
-
-Three workflows do the common jobs end to end. Where their steps run depends on
-`host`:
-
-- **`host` given**: every step runs on the Mac with that worker name, so run the
-  workflow through the serve the Mac's worker is connected to.
-- **`host` empty** (the default): `create-vm` runs every step locally, on the
-  machine running the workflow, and leaves the VM's `worker` unset. The others
-  run on the worker the VM's record names, or locally when it names none.
-
-A local run through a serve runs on the serve's own machine, and a serve in
-remote-only mode refuses it: pass `host` there. `create-vm` without `host` stops
-before changing anything when the VM's record names a worker, so a VM on another
-Mac is never cloned again locally; pass that `host`.
-
-```sh
-# On the Mac itself, no worker needed:
-swamp workflow run @ehazlett/tart/create-vm --input name=dev-01
-swamp workflow run @ehazlett/tart/vm-action --input name=dev-01 --input action=stop
-```
-
-`@ehazlett/tart/create-vm` takes a VM from nothing to running:
-
-1. `host`: records the Mac as behavior `tart-host-<host>` (`tart-host-local`
-   without `host`; skipped while its last record shows no problems), then stops
-   the run if it has one, such as Tart missing or `tartHome` on an unmounted
-   volume;
-2. `image`: pulls the image into `tart-images-<host>`'s cache
-   (`tart-images-local` without `host`; skipped when it is cached, or with
-   `pull=false` for a local VM);
-3. `create`, `start`, and `ip`: clones the VM as behavior `<name>`, starts it,
-   and waits for its address;
-4. `bootstrap`: runs `bootstrap` steps in the guest, when there are any;
-5. `worker`: makes the VM a swamp worker, when `workerUrl` is set. Its tokens
-   come from a vault by key name (`vault`, `tokenKey`, and `serverTokenKey` when
-   the serve asks for one), so they never pass through the run's inputs. This is
-   the VM's original worker; more attach with `attach-worker`.
-
-```sh
-swamp vault put default BUILD_01_WORKER_TOKEN < build-01.token  # the token minted for build-01
-
 swamp workflow run @ehazlett/tart/create-vm \
-  --input name=build-01 --input host=mac-mini \
-  --input image=ghcr.io/cirruslabs/ubuntu:latest --input cpu=4 \
-  --input 'bootstrap:json=[{"name":"git","run":"sudo apt-get install -y git","unless":"command -v git"}]' \
-  --input workerUrl=wss://swamp.example.com/ \
-  --input vault=default --input tokenKey=BUILD_01_WORKER_TOKEN
-```
+  --input name=build-01 --input host=mac-a \
+  --input image=ghcr.io/cirruslabs/ubuntu:latest --input cpu=4
 
-`cpu`, `memoryMb`, and `diskGb` of `0`, and `display` and `tartHome` left empty,
-keep the image's (or Tart's) own. Running it again converges: steps already done
-do nothing, and a VM that exists is left as it is, with a warning if its
-arguments changed (`update` applies them). A create that fails part way leaves
-no VM behind: it is built under a staging name and renamed when it is ready.
-
-The workflow sets the VM behavior's arguments to its inputs, and arguments it
-has no input for go back to their defaults: re-running it on a VM you gave
-`suspendable`, `graphics`, or `stopTimeoutSeconds` by hand resets them. Set
-those again with `swamp behavior edit` afterwards, or create such VMs with
-`swamp behavior run` directly.
-
-`@ehazlett/tart/vm-action` runs one of `start`, `stop`, `restart`, `suspend`,
-`sync`, or `ip` on a VM. `@ehazlett/tart/delete-vm` takes every worker in the VM
-down, found in the guest itself, and deletes the VM; it needs `confirm=true`,
-and a guest it cannot reach (no agent within 30 seconds) is deleted anyway.
-`@ehazlett/tart/attach-worker` attaches one project's worker (`id`, `user`,
-`workerUrl`, `vault`, `tokenKey`, `serverTokenKey`, `workerLabels`) to a running
-VM, and `@ehazlett/tart/detach-worker` (`id`, `removeUser`, `confirm`) detaches
-it; see [A shared VM with several projects](#a-shared-vm-with-several-projects).
-All four take `host`, or find the Mac from the VM's record, and run locally when
-neither names one. `@ehazlett/tart/attach-host-worker` and
-`@ehazlett/tart/detach-host-worker` do the same for a project's worker on the
-Mac itself, taking the host behavior's name as `host` and running on the worker
-its record names (locally when none); see
-[A project's worker on the Mac itself](#a-projects-worker-on-the-mac-itself).
-
-```sh
 swamp workflow run @ehazlett/tart/vm-action --input name=build-01 --input action=restart
 swamp workflow run @ehazlett/tart/delete-vm --input name=build-01 --input confirm=true
 ```
 
-Deleting a VM leaves its worker's enrollment token valid: revoke it on the
-serve.
+### Bootstrap a guest with steps
 
-## VM arguments
-
-| Argument             | Default                  | Meaning                                                         |
-| -------------------- | ------------------------ | --------------------------------------------------------------- |
-| `image`              | required                 | OCI image or local VM to clone                                  |
-| `worker`             | unset                    | The Mac's worker name, for workflows to target; unset = local   |
-| `cpu`                | the image's              | vCPUs                                                           |
-| `memoryMb`           | the image's              | Memory in MiB                                                   |
-| `diskGb`             | the image's              | Disk size in GB; can only grow                                  |
-| `display`            | the image's              | `WIDTHxHEIGHT`                                                  |
-| `autostart`          | `false`                  | Start the VM when the worker user logs in                       |
-| `graphics`           | `false`                  | Open a window for the VM (needs a GUI session)                  |
-| `suspendable`        | `false`                  | Run with `--suspendable`, so `suspend` works                    |
-| `stopTimeoutSeconds` | `60`                     | How long the guest has to shut down before it is forced off     |
-| `tartPath`           | `/opt/homebrew/bin/tart` | The tart binary; launchd jobs have no Homebrew `PATH`           |
-| `tartHome`           | Tart's (`~/.tart`)       | Tart's data directory (`TART_HOME`), e.g. on an external volume |
-| `launchdDomain`      | `auto`                   | `auto`, `gui/<uid>`, or `user/<uid>` of the worker user         |
-| `commandTimeoutMs`   | `30000`                  | Upper bound on each tart or launchctl read                      |
-| `cloneTimeoutMs`     | `10800000`               | Upper bound on a clone, which may pull tens of GB               |
-| `startTimeoutMs`     | `120000`                 | How long a started VM has to report running                     |
-| `agentTimeoutMs`     | `300000`                 | How long `exec` and `bootstrap` wait for the guest agent        |
-| `ipResolver`         | `dhcp`                   | `dhcp` (Tart's NAT network), `arp`, or `agent` (any network)    |
-| `bootstrap`          | `[]`                     | Steps `bootstrap` runs in the guest                             |
-
-Changes to `cpu`, `memoryMb`, `diskGb`, and `display` after `create` are applied
-by `update`, to a stopped VM; `create` only warns when the VM differs from them.
-A disk can grow, never shrink. Changes to `graphics`, `suspendable`, `tartPath`,
-and `tartHome` apply at the next `start` or `restart`.
-
-### Tart data directory
-
-`tartHome` points Tart at another data directory, such as a larger external
-volume. It is passed as `TART_HOME` to every tart call and to the VM's launchd
-job. The directory must exist: a missing one usually means its volume is not
-mounted, and Tart would quietly create an empty one in its place, so methods
-refuse to run instead. APFS volumes clone VMs copy-on-write; other file systems
-copy the whole disk.
-
-macOS privacy protection keeps launchd jobs off external volumes (anything under
-`/Volumes`) until you allow them, and a refused `tart run` waits silently
-instead of failing. Before using a `tartHome` there, open **System Settings →
-Privacy & Security → Full Disk Access** on the Mac and add
-`/opt/homebrew/opt/tart/libexec/tart.app`. If the swamp worker itself runs as a
-launchd service, add the `swamp` binary too, since its `tart` calls read the
-same directory. Commands run over SSH are not a test of this: sshd has its own
-access.
-
-## launchd jobs
-
-Each VM's job runs `tart run <vm> --no-graphics` (plus `--suspendable` when set)
-with its output in
-`~/Library/Application Support/dev.ehazlett.tart/logs/<vm>.log`. launchd
-restarts `tart run` if it fails, but not after it exits cleanly: a guest that
-shuts itself down, a `stop`, and a `suspend` all leave the VM down.
-
-`stop` asks the guest to shut itself down and waits for it. It sends the job
-`SIGUSR2`, which `tart run` passes on to the guest as a press of its power
-button; Linux guests shut down on that. macOS asks the logged-in user what to do
-instead, so a macOS guest is also told to shut down through its agent
-(`sudo -n /sbin/shutdown -h now`, which needs password-less `sudo`, as Cirrus
-Labs images have). A guest still booting misses the request, so it is asked
-again every 5 seconds. Only a guest still up after `stopTimeoutSeconds` is
-forced off with `tart stop`, which stops the VM at once, like pulling its plug.
-
-The job's property list is written by `start` and removed by `stop`, except for
-an `autostart` VM, whose job stays in `~/Library/LaunchAgents` so it starts
-again at the next login. Others live in
-`~/Library/Application Support/dev.ehazlett.tart/launchd/`, which launchd never
-loads on its own.
-
-### Upgrading from `com.ehazlett.tart`
-
-Earlier versions named everything `com.ehazlett.tart`: each VM's job
-(`com.ehazlett.tart.<vm>`, with its plist in `~/Library/LaunchAgents` or in
-`~/Library/Application Support/com.ehazlett.tart/launchd/`), its log in
-`~/Library/Application Support/com.ehazlett.tart/logs/`, and the guest workers'
-services (`com.ehazlett.tart.guest-worker[.<id>]`) in macOS guests. Nothing
-needs doing by hand:
-
-- Every VM method finds a job under either label, in either launchd domain, and
-  acts on the one that runs the VM. `stop` and `suspend` stop it and keep an
-  autostart VM's LaunchAgent under whichever name it has; `delete` removes its
-  job, plists and log under both names.
-- A VM moves to the new names when a method next launches it: `restart` for a
-  running VM, `start` for a stopped or suspended one. `start` leaves a VM that
-  is already running as it is.
-- `listWorkers`, `disconnectWorker` and `disconnectWorkers` see and remove a
-  guest worker under either label. `connectWorker` for that `id` moves it to the
-  new label, keeping its tokens and cache.
-
-The old `~/Library/Application Support/com.ehazlett.tart` directory is left in
-place. An old autostart LaunchAgent that a login loads still logs there, so
-remove the directory only once nothing uses the old names: no
-`com.ehazlett.tart.*` plist is left in `~/Library/LaunchAgents` or in its
-`launchd/` directory, and neither of the worker user's launchd domains has such
-a job: `launchctl print gui/$(id -u) | grep com.ehazlett.tart` and
-`launchctl print user/$(id -u) | grep com.ehazlett.tart` print nothing. A
-`restart` (or `start`) of each such VM gets it there.
-
-## Commands run
-
-`tart` (`--version`, `list`, `get`, `pull`, `clone`, `set`, `ip`, `exec`,
-`stop`, `suspend`, `delete`), `/bin/launchctl` (`print`, `bootstrap`, `kill`,
-`bootout`) in the worker user's own domain, and `id -u`; for `host`, also `df`,
-`mount`, `sysctl`, `sw_vers`, and `brew` (`list`, `trust`, `install`,
-`upgrade`). For a host worker, `connectWorker` and `disconnectWorker` run
-`/bin/sh -c` scripts with a fixed `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) as
-the Mac worker's user: `printf`/`id` to read the user, `<swampPath> --version`,
-`mkdir`, `chmod`, `cat`, `cmp`, `mv`, `rm` and `tail` on that worker's own
-files, and `launchctl` (`print`, `bootout` in both of the user's domains,
-`bootstrap`). Nothing runs as root on the Mac. In the guest, commands run as the
-guest agent's user, and `connectWorker` uses `sudo` there for a Linux guest's
-systemd unit. For a worker with a `user`, it also uses `sudo` for `dscl`,
-`createhomedir`, `launchctl` in the system domain and LaunchDaemon files
-(macOS), or `useradd`, `userdel` and `groupdel` (Linux), and `chmod` on the
-agent's home. Everything in that user's home is done as the user, with
-`sudo -n -u <user> -H`, and each such script starts with a `cd` into the user's
-home (the one the guest's user lookup gave): `tart exec` starts in the agent's
-home, which is closed to other users. When that home cannot be entered, the
-script does not run and the error says so; removing a worker then finds no files
-to remove.
-
-**Guest state files.** Three files in the guest, all written with `sudo` and
-read by every user lookup:
-
-- `/var/db/swamp-tart-worker-uid` (macOS) and `/var/lib/swamp-tart-worker-uid`
-  (Linux) hold the highest uid ever given to a created user, so none is given
-  twice. `connectWorker` writes it after creating a user; nothing removes it.
-- `/var/lib/swamp-tart-worker-groups` (Linux) lists, one per line, the groups
-  this extension made, since a Linux group has no comment to mark it. A group
-  counts as this extension's only while its name is listed. `connectWorker`
-  lists the name before `useradd` creates the group. The list is rewritten, to
-  the names whose group still exists, at the start of each create, after a
-  failed `useradd`, and after each removal (`disconnectWorker` with
-  `removeUser`), so a group someone makes later under a removed name is never
-  used or removed. A name goes only when `getent group` says the group is not
-  there, never on a lookup error. Known limit: a run cut off between a
-  `groupdel` and the rewrite, or a name an earlier version left listed, stays
-  listed with no group until the guest's next create or removal; a group made
-  under that name in between would count as this extension's. A user created by
-  a version from before the list (before 2026-11-22) has its group unlisted, so
-  a full removal leaves that group if `userdel` keeps it, and the name is then
-  refused until a person removes the group.
-
-## Testing
+`bootstrap` runs a list of scripts in the guest, in order. A step whose `unless`
+check exits 0 is skipped, so a second run only does what is left:
 
 ```sh
-deno task check:tart
-deno task test:tart
+swamp behavior create @ehazlett/tart/vm dev-01 \
+  --global-arg image=ghcr.io/cirruslabs/ubuntu:latest \
+  --global-arg 'bootstrap=[{"name":"git","run":"sudo apt-get install -y git","unless":"command -v git"}]'
+
+swamp behavior run dev-01 create
+swamp behavior run dev-01 start
+swamp behavior run dev-01 bootstrap
 ```
 
-The tests drive every method against a fake Mac (an in-memory tart and launchd),
-so they run anywhere. Its guest keeps users and who owns each file, and refuses
-a script that touches another user's home.
+`create-vm` takes the same list as its `bootstrap` input and runs it after the
+VM is up.
+
+### Manage the image cache
+
+Pull images ahead of time so `create` doesn't wait, and prune the rest. `prune`
+without `confirm=true` only records what it would delete:
+
+```sh
+swamp behavior create @ehazlett/tart/image mac-images
+swamp behavior run mac-images pull --input image=ghcr.io/cirruslabs/macos-tahoe-base:latest
+swamp behavior run mac-images prune --input '{"keep":["ghcr.io/cirruslabs/macos-tahoe-base:latest"]}'
+swamp behavior run mac-images prune \
+  --input '{"keep":["ghcr.io/cirruslabs/macos-tahoe-base:latest"],"confirm":true}'
+```
+
+### Resize a stopped VM
+
+Change `cpu`, `memoryMb`, `diskGb` or `display` in the behavior's arguments,
+then apply them with `update` while the VM is stopped. A disk can grow but never
+shrink:
+
+```sh
+swamp behavior edit my-vm          # e.g. set diskGb: 120
+swamp behavior run my-vm stop --input confirm=true
+swamp behavior run my-vm update
+swamp behavior run my-vm start
+```
+
+### Make a VM a swamp worker
+
+Put an enrollment token minted for the VM in a vault, then let `create-vm`
+connect the worker as its last step:
+
+```sh
+swamp vault put default BUILD_01_WORKER_TOKEN < build-01.token
+swamp workflow run @ehazlett/tart/create-vm \
+  --input name=build-01 --input host=mac-a \
+  --input workerUrl=wss://swamp.example.com/ \
+  --input vault=default --input tokenKey=BUILD_01_WORKER_TOKEN
+```
+
+## Reference
+
+### VM methods (`@ehazlett/tart/vm`)
+
+| Method              | What it does                                                                               | Confirm |
+| ------------------- | ------------------------------------------------------------------------------------------ | ------- |
+| `create`            | Clone from `image` (pulling if needed), apply cpu, memory, disk, display. Doesn't start it |         |
+| `update`            | Apply changed cpu, memory, disk, display to a stopped VM                                   |         |
+| `start`             | Run the VM under its launchd job and wait until Tart reports it running                    |         |
+| `stop`              | Ask the guest to shut down; force it off after `stopTimeoutSeconds`                        | yes     |
+| `restart`           | Stop if running, then start; applies changed launch settings                               | yes     |
+| `suspend`           | Save memory to disk and stop (needs `suspendable: true`); `start` resumes                  | yes     |
+| `ip`                | Wait up to `waitSeconds` (default 120) for the guest's address and record it               |         |
+| `exec`              | Run one command or script in the guest                                                     |         |
+| `bootstrap`         | Run the `bootstrap` steps (or the method's `steps` input) in the guest                     |         |
+| `connectWorker`     | Install swamp in the guest and run a swamp worker there as a service                       |         |
+| `disconnectWorker`  | Stop one guest worker by `id` and remove its service and tokens                            | yes     |
+| `disconnectWorkers` | Stop every guest worker; guest users are left                                              | yes     |
+| `listWorkers`       | Record every worker service found in the guest; changes nothing                            |         |
+| `sync`              | Record the VM's state and launchd job; changes nothing                                     |         |
+| `delete`            | Stop the VM if it runs, remove its launchd job, delete the VM and its disk                 | yes     |
+
+`create` leaves an existing VM as it is and only warns if it differs from the
+arguments. A failed `create` leaves nothing behind: the VM is built under a
+staging name and renamed when ready.
+
+### VM arguments
+
+| Argument             | Default                  | Meaning                                                            |
+| -------------------- | ------------------------ | ------------------------------------------------------------------ |
+| `image`              | required                 | OCI image or local VM to clone                                     |
+| `worker`             | unset                    | The Mac's worker name, recorded for workflows to target            |
+| `cpu`                | the image's              | vCPUs (1–64)                                                       |
+| `memoryMb`           | the image's              | Memory in MiB (at least 1024)                                      |
+| `diskGb`             | the image's              | Disk size in GB (at least 10); can only grow                       |
+| `display`            | the image's              | `WIDTHxHEIGHT`                                                     |
+| `autostart`          | `false`                  | Start the VM when the user logs in (GUI domain only)               |
+| `graphics`           | `false`                  | Open a window for the VM (needs a GUI session)                     |
+| `suspendable`        | `false`                  | Run with `--suspendable`, so `suspend` works                       |
+| `stopTimeoutSeconds` | `60`                     | Grace period before a stopping guest is forced off                 |
+| `tartPath`           | `/opt/homebrew/bin/tart` | The tart binary; launchd jobs have no Homebrew `PATH`              |
+| `tartHome`           | `~/.tart`                | Tart's data directory (`TART_HOME`); must exist                    |
+| `launchdDomain`      | `auto`                   | `auto`, `gui/<uid>` or `user/<uid>`                                |
+| `commandTimeoutMs`   | `30000`                  | Upper bound on each tart or launchctl read                         |
+| `cloneTimeoutMs`     | `10800000` (3 h)         | Upper bound on a clone, which may pull tens of GB                  |
+| `startTimeoutMs`     | `120000`                 | How long a started VM has to report running                        |
+| `agentTimeoutMs`     | `300000`                 | How long `exec`, `bootstrap` and worker methods wait for the agent |
+| `ipResolver`         | `dhcp`                   | `dhcp` (Tart's NAT network), `arp`, or `agent` (any network)       |
+| `bootstrap`          | `[]`                     | Steps `bootstrap` runs                                             |
+
+`cpu`, `memoryMb`, `diskGb` and `display` change only through `update`, on a
+stopped VM. `graphics`, `suspendable`, `tartPath` and `tartHome` apply at the
+next `start` or `restart`.
+
+### launchd jobs and stopping
+
+- `start` writes a job `dev.ehazlett.tart.<vm>` that runs
+  `tart run <vm> --no-graphics` (plus `--suspendable` when set), logging to
+  `~/Library/Application Support/dev.ehazlett.tart/logs/<vm>.log`.
+- launchd restarts `tart run` if it fails, but not after a clean exit: a guest
+  that shuts itself down, `stop` and `suspend` all leave the VM down.
+- `stop` removes the job's plist, except for an `autostart` VM, whose plist
+  stays in `~/Library/LaunchAgents` so it starts at the next login. Other plists
+  live in `~/Library/Application Support/dev.ehazlett.tart/launchd/`, which
+  launchd never loads on its own.
+- `launchdDomain: auto` picks the user's GUI session (`gui/<uid>`) when logged
+  in, else its background domain (`user/<uid>`).
+- `stop` sends the job `SIGUSR2`, which Tart passes to the guest as a power
+  button press; Linux guests shut down on it. A macOS guest is also told
+  `sudo -n /sbin/shutdown -h now` through its agent, which needs password-less
+  `sudo` (Cirrus Labs images have it). The request repeats every 5 seconds. A
+  guest still up after `stopTimeoutSeconds` is forced off with `tart stop`, like
+  pulling the plug.
+
+### Tart data directory (`tartHome`)
+
+`tartHome` moves Tart's data, for example to a larger external volume. It is
+passed as `TART_HOME` to every tart call and to the VM's job. Methods refuse to
+run if the directory is missing, since that usually means its volume isn't
+mounted. On APFS, clones are copy-on-write; other file systems copy the whole
+disk.
+
+macOS privacy protection blocks launchd jobs from `/Volumes`, and a blocked
+`tart run` hangs silently. Before using a `tartHome` there, add
+`/opt/homebrew/opt/tart/libexec/tart.app` under **System Settings → Privacy &
+Security → Full Disk Access**, plus the `swamp` binary if the worker runs as a
+launchd service. Testing over SSH proves nothing: sshd has its own access.
+
+### Running commands in the guest
+
+Commands run as the guest agent's user (`admin` in Cirrus Labs images, with
+password-less `sudo`). Both methods first wait up to `agentTimeoutMs` for the
+agent, so they can follow `start` straight away.
+
+`exec` takes `command` (an argv, no shell) or `script` (run with `shell -c`,
+default `/bin/sh`), plus `env`, `timeoutSeconds` (default 600) and
+`allowFailure`. It fails on a non-zero exit unless `allowFailure: true`.
+
+**Don't put secrets in `env`.** Variable names are recorded, values are not, but
+values are passed to `tart exec` as arguments and show in the process list on
+the Mac and in the guest.
+
+Each `bootstrap` step has:
+
+| Field            | Default   | Meaning                             |
+| ---------------- | --------- | ----------------------------------- |
+| `name`           | required  | Unique in the list                  |
+| `run`            | required  | Script, run with `shell -c`         |
+| `unless`         | unset     | Check script; exit 0 skips the step |
+| `env`            | `{}`      | Variables for both scripts          |
+| `shell`          | `/bin/sh` | Shell for both scripts              |
+| `timeoutSeconds` | `1800`    | Upper bound on the step             |
+
+The first step that fails or times out stops the rest. A command that times out
+is recorded as such, but `tart exec` can't kill it: it may still be running in
+the guest.
+
+### Guest workers
+
+`connectWorker` installs swamp in the guest's `~/.local/bin` (unless present),
+writes the tokens to `~/.swamp-worker/` (mode 600, sent over standard input,
+never as arguments), runs `swamp worker connect` as a service that restarts with
+the VM, and waits for it to enroll. A token the serve refuses fails the method
+at once and leaves the service stopped.
+
+| Argument                | Default  | Meaning                                                   |
+| ----------------------- | -------- | --------------------------------------------------------- |
+| `url`                   | required | The serve's worker address                                |
+| `token`                 | required | Enrollment token (sensitive); the worker takes its name   |
+| `serverToken`           | unset    | Server access token, when the serve or a proxy needs one  |
+| `labels`                | `{}`     | Extra labels, or overrides of the defaults                |
+| `id`                    | `""`     | Which worker, when a VM has several; empty = the original |
+| `user`                  | `""`     | Guest user to run as, created if missing (needs `id`)     |
+| `allowAgentUser`        | `false`  | Allow `user` to be the agent's own user                   |
+| `swampVersion`          | `stable` | Release to install; `stable` keeps what is installed      |
+| `installTimeoutSeconds` | `900`    | Upper bound on installing swamp                           |
+| `enrollTimeoutSeconds`  | `90`     | How long the worker has to enroll                         |
+
+- Default labels: `tart=guest`, `os=macos` or `os=linux`, `tart-host=<worker>`
+  (when the VM's `worker` is set), `tart-vm=<vm>`, and `tart-worker=<id>` for an
+  `id`.
+- Services: macOS `dev.ehazlett.tart.guest-worker[.<id>]` (a LaunchAgent, or a
+  LaunchDaemon for a `user`); Linux `swamp-worker[-<id>].service` (systemd, set
+  up with `sudo`).
+- Re-running with the same arguments changes nothing; a new token, label or URL
+  restarts that worker only.
+- **Revoke tokens on the serve.** `disconnectWorker`, `delete` and `delete-vm`
+  never revoke the enrollment token.
+- Mint one token per worker. A token named the same as a VM behavior clashes
+  with it, so name worker tokens apart from their VMs.
+
+**Several projects on one VM.** macOS runs at most two macOS VMs per Mac, so a
+large macOS VM is worth sharing. Give each project an `id` and a `user` (with
+`attach-worker`); each gets its own service, files under `~/.swamp-worker/<id>/`
+in its user's home, and a `worker-<id>` record.
+
+```sh
+swamp workflow run @ehazlett/tart/attach-worker \
+  --input name=macos-worker --input id=project-a --input user=project-a \
+  --input workerUrl=wss://project-a.example.com/ \
+  --input vault=default --input tokenKey=PROJECT_A_WORKER_TOKEN
+swamp workflow run @ehazlett/tart/detach-worker \
+  --input name=macos-worker --input id=project-a --input removeUser=true --input confirm=true
+```
+
+- An `id` is lower-case letters, digits and `-`; `token`, `server-token` and
+  `cache` are refused.
+- A created user is a standard account (no admin, no `sudo`, no password) with
+  its own group, a never-reused uid, and a home only it can read. Connecting one
+  also closes the agent user's home to others.
+- An existing local user may be used (with a warning) but is never changed or
+  removed. System accounts, `root`, `daemon`, `nobody`, directory-service (LDAP,
+  AD, sssd) users, and the agent's user (unless `allowAgentUser`) are refused.
+- `disconnectWorker` with `removeUser: true` deletes the user, its group and
+  home, but only a user `connectWorker` created and no other worker runs as.
+  Pass `user` when the service is already gone.
+- **What it does not isolate:** the agent's user is an admin and can read every
+  home, so its original (no-`id`) worker is not isolated: don't run project jobs
+  on it in a shared VM. Files a project puts outside its home (`/tmp`,
+  `/Users/Shared`) are shared too.
+- A LaunchDaemon worker has no login session: the login keychain is locked and
+  there is no GUI. Signing jobs should create and unlock their own keychain.
+  Whether the Simulator boots without a GUI session is untested; give such a
+  project its own VM.
+- Linux guest users are covered by unit tests only, not yet by a live VM.
+- The guest keeps the highest uid handed out in `/var/db/swamp-tart-worker-uid`
+  (macOS) or `/var/lib/swamp-tart-worker-uid` (Linux), and on Linux the groups
+  it made in `/var/lib/swamp-tart-worker-groups`. Don't delete them.
+
+### Host behavior (`@ehazlett/tart/host`)
+
+One behavior per Mac, with `worker`, `tartPath`, `tartHome`, `brewPath`,
+`launchdDomain` and `commandTimeoutMs` arguments.
+
+- `sync` records macOS, CPU, memory, Tart's version, the data directory's volume
+  and free space, the launchd domain, and the VMs' running totals. `problems`
+  lists whatever would stop VMs: Tart missing, an unmounted volume, a non-APFS
+  file system, or a volume launchd may not use. For a `tartHome` under
+  `/Volumes` it runs `tart list` once as a launchd job to test access
+  (`checkVolumeAccess: false` skips this).
+- `install` installs Tart from `openai/tools/tart`, or upgrades it with
+  `upgrade: true`. It refuses if Tart came from another tap.
+- `connectWorker` / `disconnectWorker` (`confirm: true`) run a project's own
+  worker on the Mac itself; see below.
+
+### A project's worker on the Mac itself
+
+For work a guest can't do, such as booting VMs (a macOS guest can't nest them),
+`attach-host-worker` runs a project's worker directly on the Mac, beside the
+Mac's own worker. It runs on the worker the host behavior's record names (from
+`sync`), or locally if none:
+
+```sh
+swamp workflow run @ehazlett/tart/attach-host-worker \
+  --input host=mac-a --input id=project-b \
+  --input workerUrl=wss://swamp.example.com/ \
+  --input vault=default --input tokenKey=PROJECT_B_WORKER_TOKEN \
+  --input concurrency=2
+swamp workflow run @ehazlett/tart/detach-host-worker \
+  --input host=mac-a --input id=project-b --input confirm=true
+```
+
+- **Not isolated.** It runs as the Mac worker's user with that user's full
+  rights: its home, keychains, every VM, and other workers' tokens. Use it only
+  for projects you trust as much as the Mac's own serve; otherwise use a VM with
+  `attach-worker` and a `user`.
+- Service: LaunchAgent `dev.ehazlett.tart._host-worker.<id>`. Files:
+  `~/.swamp-worker/<id>/`, marked with `.tart-host-worker`; a directory without
+  the mark is never touched. Record: `worker-<id>` on the host behavior.
+- Labels: `tart=host-worker`, `os=macos`, `tart-host=<worker>`,
+  `tart-host-worker=<id>`, then `workerLabels`.
+- Inputs besides those above: `serverTokenKey`, `workerLabels`, `concurrency` (a
+  positive integer or `auto`; empty = 1) and `path` (the jobs' `PATH`; empty =
+  `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`).
+- It uses the swamp at `~/.local/bin/swamp` (or `swampPath`); nothing is
+  installed for you.
+- In the GUI domain the plist goes in `~/Library/LaunchAgents` and returns at
+  login. In the background domain it does not survive a reboot: run
+  `attach-host-worker` again.
+- A worker that doesn't enroll is stopped and its LaunchAgent removed; its
+  directory stays for a retry with a good token.
+- `disconnectWorker` removes the job and `~/.swamp-worker/<id>/`, never another
+  id's or the Mac's own worker. The token stays valid: revoke it on the serve.
+
+### Image behavior (`@ehazlett/tart/image`)
+
+One behavior per Mac's cache, with the same `worker`, `tartPath` and `tartHome`
+as its VMs (plus `pullTimeoutMs`, default 3 h). Tart lists an image under both
+tag and digest; here it is one image.
+
+- `pull` fetches an image; does nothing if cached.
+- `delete` (`confirm: true`) removes one image by tag or digest.
+- `prune` removes every image not in `keep`, or with `olderThanDays` only those
+  unused that long. Without `confirm: true` it only records what it would remove
+  (`dryRun: true`).
+- `sync` records the cache.
+
+Deleting a cached image never affects VMs cloned from it. Tart also prunes its
+cache itself when short of space, unless `TART_NO_AUTO_PRUNE` is set in the
+worker's environment.
+
+### Workflows and `host`
+
+- **`host` given:** every step runs on that Mac's worker. Run the workflow
+  through the serve that worker is connected to.
+- **`host` empty:** `create-vm` runs locally and leaves the VM's `worker` unset.
+  The other VM workflows use the worker the VM's record names, or run locally.
+  `create-vm` without `host` stops if the VM is recorded on another Mac, rather
+  than cloning it again here.
+- A local run through a serve runs on the serve's machine; a remote-only serve
+  refuses it.
+
+`create-vm` records the Mac as `tart-host-<host>` (`tart-host-local` without
+`host`) and stops on any problem it finds, pulls the image into
+`tart-images-<host>`, then runs `create`, `start`, `ip`, `bootstrap` (when there
+are steps) and `connectWorker` (when `workerUrl` is set; tokens come from
+`vault` / `tokenKey` / `serverTokenKey`, never from inputs). `cpu`, `memoryMb`,
+`diskGb` of `0` and empty `display` / `tartHome` keep the image's or Tart's
+defaults. Set `pull=false` to clone a local VM.
+
+Re-running `create-vm` converges, but it resets VM arguments it has no input for
+(`suspendable`, `graphics`, `stopTimeoutSeconds`, …) to their defaults. Set
+those afterwards with `swamp behavior edit`, or create such VMs directly.
+
+`vm-action` passes `confirm` for you: choosing the action is the confirmation.
+`delete-vm` needs `confirm=true`; it takes down guest workers first and deletes
+the VM even if the guest can't be reached.
+
+### Data
+
+| Record                  | Schema                         | Written by                                      |
+| ----------------------- | ------------------------------ | ----------------------------------------------- |
+| `vm`                    | `ehazlett.tart.vm/v1`          | lifecycle methods (`create` … `delete`, `sync`) |
+| `exec`                  | `ehazlett.tart.exec/v1`        | `exec`                                          |
+| `bootstrap`             | `ehazlett.tart.bootstrap/v1`   | `bootstrap`                                     |
+| `worker`, `worker-<id>` | `ehazlett.tart.worker/v1`      | `connectWorker`, `disconnectWorker`             |
+| `workers`               | `ehazlett.tart.workers/v1`     | `listWorkers`, `disconnectWorkers`              |
+| `host`                  | `ehazlett.tart.host/v1`        | host `sync`, `install`                          |
+| `worker-<id>` (host)    | `ehazlett.tart.host-worker/v1` | host `connectWorker`, `disconnectWorker`        |
+| `images`                | `ehazlett.tart.images/v1`      | every image method                              |
+
+- `vm`: `state` (`absent`, `stopped`, `running`, `suspended`), `os`, `cpu`,
+  `memoryMb`, `diskGb`, `display`, `ip`, `worker`, `tartHome`, `supervisor`
+  (launchd label, domain, plist, pid, last exit) and `changed`.
+- `exec`: `exitCode` (`null` on timeout), `timedOut`, the last 16384 characters
+  of `stdout` and `stderr` with `stdoutTruncated` / `stderrTruncated`, and
+  `envNames` (never values).
+- `bootstrap`: `ok`, and per step a status (`ran`, `skipped`, `failed`,
+  `timedOut`, `notRun`), exit code and output.
+- Worker records keep the token's name, never the token.
+
+Read one with `swamp data query 'behavior("my-vm")' --select content`, or wire
+it into a workflow with `data.latest("my-vm", "vm").attributes.ip`.
+
+### Commands run
+
+On the Mac, as the worker's user (nothing runs as root): `tart`,
+`/bin/launchctl` in the user's own domains, `id`; for the host type also `df`,
+`mount`, `sysctl`, `sw_vers` and `brew`. In the guest, commands run as the
+agent's user through `tart exec`; worker setup uses `sudo` for systemd units,
+LaunchDaemons and creating or removing project users.
 
 ## License
 

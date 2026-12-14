@@ -6,10 +6,10 @@ accept:
   # tokenKey is the vault key's name; the token itself comes from vault.get.
   - rule: secret-unsafe-docs
     file: README.md
-    line: 209
+    line: 179
   - rule: secret-unsafe-docs
     file: README.md
-    line: 321
+    line: 342
   - rule: secret-unsafe-docs
     file: README.md
-    line: 472
+    line: 398
