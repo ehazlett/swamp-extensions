@@ -127,7 +127,7 @@ export const MigrationSchema = z.object({
     "host:port of the target's nox-migrate receive",
   ),
   fingerprint: z.string().nullable(),
-  token: z.string().nullable().describe(
+  token: z.string().nullable().meta({ sensitive: true }).describe(
     "One-time token for this migration's connections (the receiver exits after it)",
   ),
   result: z.record(z.string(), z.unknown()).nullable().describe(
@@ -304,6 +304,7 @@ export async function streamed(
   cmd: string,
   args: string[],
 ): Promise<{ code: number; stdout: string; stderr: string }> {
+  // swamp-quality-ignore deno-command: stream nox-migrate progress over stdout with separate argv and cancellation
   const child = new Deno.Command(cmd, {
     args,
     stdout: "piped",

@@ -6,7 +6,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "../_lib/host/adopt.ts";
+import { adoptMethod, AdoptRecord } from "../_lib/host/adopt.ts";
 import {
   denoRunner,
   pathExists,
@@ -420,7 +420,7 @@ async function snapshot(
 /** Network behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/network",
-  version: "2026.12.12.1",
+  version: "2026.12.13.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -478,6 +478,12 @@ export const behavior = {
         "Host-side names without nox: bridge vm0 by default (nox0, the old default, means vm0), nft table vm_<net>, unit vm-net@<net>. ensure moves a network off the old ones in place with its VMs attached (bridge renamed, nox0 kept as an altname; table swapped atomically; unit switched without running nat down), undone if a step fails; a kernel without altnames (before 5.5) keeps the old names. sync and delete find a network on either names. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved yet); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "List adopt in the registry with its arguments. Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -495,7 +501,16 @@ export const behavior = {
     },
   },
   methods: {
-    adopt: adoptMethod,
+    adopt: {
+      description:
+        "Adopt the old behavior's latest resources during type migration",
+      arguments: z.object({
+        records: z.array(AdoptRecord).describe(
+          "The old behavior's latest resources",
+        ),
+      }),
+      execute: adoptMethod.execute,
+    },
     ensure: {
       description:
         "Create/refresh the bridge, gateway address and NAT; enable it at boot (idempotent)",

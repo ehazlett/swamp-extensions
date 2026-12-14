@@ -13,7 +13,8 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "../_lib/host/adopt.ts";
+import { canDeleteKeys, forget, type ForgetCtx } from "../_lib/host/forget.ts";
+import { adoptMethod, AdoptRecord } from "../_lib/host/adopt.ts";
 import {
   denoRunner,
   durableRename,
@@ -125,7 +126,7 @@ const SendTarget = z.object({
   target: z.string().describe("Worker it goes to"),
   address: z.string().describe("host:port of the target's nox-migrate receive"),
   fingerprint: z.string(),
-  token: z.string(),
+  token: z.string().meta({ sensitive: true }),
 });
 type SendTarget = z.infer<typeof SendTarget>;
 
@@ -155,7 +156,7 @@ const TransferSchema = z.object({
     "host:port of the target's nox-migrate receive",
   ),
   fingerprint: z.string().nullable(),
-  token: z.string().nullable().describe(
+  token: z.string().nullable().meta({ sensitive: true }).describe(
     "One-time token for this copy's connection (the receiver exits after it)",
   ),
   results: z.array(SendResult).default([]).describe(
@@ -361,7 +362,7 @@ async function cleanupIncoming(
 /** Image behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/image",
-  version: "2026.12.12.1",
+  version: "2026.12.13.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -395,6 +396,12 @@ export const behavior = {
         "dataDir defaults to /var/lib/vm (/var/lib/nox on a host install hasn't moved yet; an explicit /var/lib/nox reaches the moved dir through its symlink); nox-migrate is found under /opt/vm (or /opt/nox before the move); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "Protect one-time image copy tokens in vm-keys and mark sender arguments sensitive. Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -407,12 +414,22 @@ export const behavior = {
     transfer: {
       description: "A copy of the image between hosts, on its source or target",
       schema: TransferSchema,
+      vaultName: "vm-keys",
       lifetime: "infinite",
       garbageCollection: 10,
     },
   },
   methods: {
-    adopt: adoptMethod,
+    adopt: {
+      description:
+        "Adopt the old behavior's latest resources during type migration",
+      arguments: z.object({
+        records: z.array(AdoptRecord).describe(
+          "The old behavior's latest resources",
+        ),
+      }),
+      execute: adoptMethod.execute,
+    },
     pull: {
       description:
         "Download, verify and convert the image to a sparse raw base file, and record its digest (idempotent)",
@@ -587,6 +604,26 @@ export const behavior = {
         await cleanupIncoming(runner, p);
         await ctx.deleteResource("image");
         ctx.logger.info("Deleted image {path}", { path: p.dest });
+        return { dataHandles: [] };
+      },
+    },
+    forgetTransfer: {
+      description:
+        "On the serve after image deletion, remove the transfer history and its one-time receiver tokens.",
+      arguments: z.object({}),
+      execute: async (
+        _args: Record<string, never>,
+        ctx: ForgetCtx & Pick<Ctx, "readResource">,
+      ) => {
+        if (!canDeleteKeys(ctx)) {
+          throw new Error(
+            "Run forgetTransfer on the serve to remove vault keys",
+          );
+        }
+        if (await ctx.readResource("image")) {
+          throw new Error("Delete the image before forgetting its transfers");
+        }
+        await forget(ctx, behavior.type, "transfer", "token");
         return { dataHandles: [] };
       },
     },

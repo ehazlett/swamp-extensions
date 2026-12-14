@@ -1,3 +1,5 @@
+import { parse } from "jsr:@std/yaml@1.0.10";
+import { Environment } from "npm:@marcbachmann/cel-js@7.6.1";
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import {
   behavior as image,
@@ -506,4 +508,64 @@ Deno.test({
   } finally {
     await Deno.remove(src.dir, { recursive: true });
   }
+});
+
+Deno.test("image copies protect the receiver token in the transfer and each sender target", () => {
+  const { transfer } = image.resources;
+  assertEquals(transfer.vaultName, "vm-keys");
+  assert(transfer.schema.shape.token.meta()?.sensitive);
+  assert(
+    image.methods.copyOut.arguments.shape.targets.element.shape.token.meta()
+      ?.sensitive,
+  );
+});
+
+Deno.test("image-distribute sends only to incoming receivers from this run's receive job", async () => {
+  const workflow = parse(
+    await Deno.readTextFile(
+      new URL("./workflows/image-distribute.yaml", import.meta.url),
+    ),
+  ) as {
+    jobs: {
+      name: string;
+      steps: { task: { inputs: { targets: string } } }[];
+    }[];
+  };
+  const targets =
+    workflow.jobs.find((j) => j.name === "send")!.steps[0].task.inputs.targets;
+  const env = new Environment({
+    unlistedVariablesAreDyn: true,
+    homogeneousAggregateLiterals: false,
+  });
+  const receiver = {
+    target: "dest",
+    address: "dest.example.org:7460",
+    fingerprint: "a".repeat(64),
+    token: "b".repeat(64),
+  };
+  const transfer = {
+    modelType: "@ehazlett/vm/image",
+    name: "transfer",
+    workflowRunId: "current",
+    jobName: "receive",
+    attributes: { ...receiver, phase: "incoming" },
+  };
+  const rows = [transfer, { ...transfer, workflowRunId: "old" }, {
+    ...transfer,
+    jobName: "export",
+  }, { ...transfer, attributes: { phase: "present" } }];
+  class Transfers {}
+  env.registerType("Transfers", Transfers);
+  env.registerFunction(
+    "Transfers.query(string): dyn",
+    (_data: Transfers, predicate: string) =>
+      rows.filter((row) => env.evaluate(predicate, row)),
+  );
+  assertEquals(
+    env.evaluate(targets.slice(3, -2).trim(), {
+      data: new Transfers(),
+      run: { id: "current" },
+    }),
+    [receiver],
+  );
 });

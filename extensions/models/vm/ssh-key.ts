@@ -8,7 +8,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "../_lib/host/adopt.ts";
+import { adoptMethod, AdoptRecord } from "../_lib/host/adopt.ts";
 import { LABEL_RE, parsePublicKey } from "./_lib/authkeys.ts";
 
 const KeySchema = z.object({
@@ -86,7 +86,7 @@ export async function savedKey(
 /** SSH key behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/ssh-key",
-  version: "2026.11.12.1",
+  version: "2026.12.13.1",
   // One entry per version bump; the last must equal `version`. Every
   // change so far only added arguments with defaults, so none migrates.
   upgrades: [
@@ -101,6 +101,12 @@ export const behavior = {
         "Renamed from @ehazlett/nox/ssh-key; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "List adopt in the registry with its arguments. Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -112,7 +118,16 @@ export const behavior = {
     },
   },
   methods: {
-    adopt: adoptMethod,
+    adopt: {
+      description:
+        "Adopt the old behavior's latest resources during type migration",
+      arguments: z.object({
+        records: z.array(AdoptRecord).describe(
+          "The old behavior's latest resources",
+        ),
+      }),
+      execute: adoptMethod.execute,
+    },
     save: {
       description:
         "Create the key, or rename/re-share it (the key material itself can't change)",

@@ -8,6 +8,7 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import { parse } from "jsr:@std/yaml@1.0.10";
 import { behavior, forgetVm } from "./cloud-hypervisor.ts";
+import { behavior as image } from "./image.ts";
 
 const VM = "@ehazlett/vm/cloud-hypervisor";
 const ref = (vault: string, key: string) =>
@@ -18,7 +19,10 @@ function world(name: string) {
   const records = new Map<string, Record<string, unknown>[]>([
     ["vm", [{ name: "vm", attributes: { name } }]],
     ["keys", [{ name: "keys", attributes: { keys: [] } }]],
-    ["migration", [{ name: "migration", attributes: {} }]],
+    ["migration", [{
+      name: "migration",
+      attributes: { token: ref("vm-keys", `${name}-incoming`) },
+    }]],
     ["consoleKey", [
       // Before the rename: the record names nox-vm-keys, the script copied it to vm-keys.
       {
@@ -35,6 +39,7 @@ function world(name: string) {
     `nox-vm-keys/${name}-create`,
     `vm-keys/${name}-create`,
     `vm-keys/${name}-renameFrom`,
+    `vm-keys/${name}-incoming`,
     `vm-keys/other-vm-create`,
   ]);
   const queries: string[] = [];
@@ -83,12 +88,12 @@ Deno.test("forgetVm on the serve: every version's console key leaves both vaults
   assertEquals(await forgetVm(w.ctx), true);
 });
 
-Deno.test("forgetVm on a worker: the consoleKey record stays, naming its keys, for forget on the serve", async () => {
+Deno.test("forgetVm on a worker: the consoleKey and migration records stay, for forget on the serve", async () => {
   const w = world("web01");
   w.ctx.vaultService = {}; // a worker's: no delete
   assertEquals(await forgetVm(w.ctx), false);
-  assertEquals([...w.records.keys()], ["consoleKey"]);
-  assertEquals(w.vault.size, 4);
+  assertEquals([...w.records.keys()], ["migration", "consoleKey"]);
+  assertEquals(w.vault.size, 5);
 });
 
 Deno.test("forget refuses while the VM is still here, and on a worker; then forgets the key", async () => {
@@ -101,7 +106,7 @@ Deno.test("forget refuses while the VM is still here, and on a worker; then forg
   const vs = w.ctx.vaultService;
   w.ctx.vaultService = {};
   await assertRejects(() => forget({}, ctx), Error, "only the serve");
-  assertEquals(w.vault.size, 4);
+  assertEquals(w.vault.size, 5);
   w.ctx.vaultService = vs;
   await forget({}, ctx);
   assertEquals([...w.records.keys()], []);
@@ -115,6 +120,7 @@ Deno.test("forget leaves the data when a vault error isn't a missing key, so it 
     delete: () => Promise.reject(new Error("vault 'vm-keys' is locked")),
   };
   await assertRejects(() => forgetVm(w.ctx), Error, "locked");
+  assert(w.records.has("migration"));
   assert(w.records.has("consoleKey"));
 });
 
@@ -154,4 +160,38 @@ Deno.test("delete-vm and rename-vm forget the console key on the serve, after th
       assert(wf.vaults?.includes(v), `${file}: vaults lacks ${v}`);
     }
   }
+});
+
+Deno.test("image transfer cleanup requires deletion and only removes the token field's vault key", async () => {
+  const cleanup = image.methods.forgetTransfer.execute;
+  const w = world("base");
+  w.records.set("image", [{ attributes: {} }]);
+  w.records.set("transfer", [{
+    attributes: {
+      token: ref("vm-keys", "base-incoming"),
+      export: { source: ref("vm-keys", "other-vm-create") },
+    },
+  }]);
+  const ctx = {
+    ...w.ctx,
+    queryData: (q: string) => {
+      assert(
+        q.includes('modelType == "@ehazlett/vm/image"') &&
+          q.includes('name == "transfer"'),
+      );
+      return Promise.resolve(w.records.get("transfer") ?? []);
+    },
+  };
+  await assertRejects(() => cleanup({}, ctx), Error, "Delete the image");
+  w.records.delete("image");
+  await assertRejects(
+    () => cleanup({}, { ...ctx, vaultService: {} }),
+    Error,
+    "on the serve",
+  );
+  await cleanup({}, ctx);
+  assert(!w.records.has("transfer"));
+  assert(!w.vault.has("vm-keys/base-incoming"));
+  assert(w.vault.has("vm-keys/other-vm-create"));
+  await cleanup({}, ctx);
 });

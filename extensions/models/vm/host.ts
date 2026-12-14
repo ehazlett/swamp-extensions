@@ -23,7 +23,7 @@ import {
 import { worthWriting } from "../_lib/host/worthwriting.ts";
 import { INCOMING_MARKER, MIGRATE_DIR } from "./_lib/migrate.ts";
 import { z } from "npm:zod@4";
-import { adoptMethod } from "../_lib/host/adopt.ts";
+import { adoptMethod, AdoptRecord } from "../_lib/host/adopt.ts";
 import {
   commandExists,
   denoRunner,
@@ -1427,7 +1427,7 @@ export async function unitsOnScripts(
 
 export const behavior = {
   type: "@ehazlett/vm/host",
-  version: "2026.12.12.3",
+  version: "2026.12.13.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -1594,7 +1594,12 @@ export const behavior = {
     {
       toVersion: "2026.12.12.1",
       description:
-        "Host-side names without nox: /var/lib/vm, /opt/vm (helpers keep their names: /opt/vm/nox-host/nox-host…), /etc/sysctl.d/90-vm.conf, units vm@<vm> and vm-net@<net>, bridge vm0, nft vm_<net>. install and upgrade move a host off the old ones in place: /var/lib/nox and /opt/nox are renamed and stay as symlinks (a data dir that is a mount point stays, and /var/lib/vm links to it), each NAT network moves live (bridge renamed with nox0 kept as an altname, table swapped in one nft transaction, unit switched without its stop), a stopped VM's unit moves to vm@ and a running VM's at its next start or boot (its start at boot moves now), and a storageDir of /var/lib/nox becomes /var/lib/vm; each step is undone if it fails. Host data gains layout (names: vm/nox/partial; pending: what install would still move), reported by sync and check before and after. dataDir defaults to /var/lib/vm (/var/lib/nox on a host not moved yet); an explicit dataDir is kept. Run install (or upgrade) on each host after upgrading; arguments and data unchanged",
+        "Host-side names without nox: /var/lib/vm, /opt/vm (helpers keep their names: /opt/vm/nox-host/nox-host…), /etc/sysctl.d/90-vm.conf, units vm@<vm> and vm-net@<net>, bridge vm0, " +
+        "nft vm_<net>. install and upgrade move a host off the old ones in place: /var/lib/nox and /opt/nox are renamed and stay as symlinks (a data dir that is a mount point stays, and " +
+        "/var/lib/vm links to it), each NAT network moves live (bridge renamed with nox0 kept as an altname, table swapped in one nft transaction, unit switched without its stop), a " +
+        "stopped VM's unit moves to vm@ and a running VM's at its next start or boot (its start at boot moves now), and a storageDir of /var/lib/nox becomes /var/lib/vm; each step is " +
+        "undone if it fails. Host data gains layout (names: vm/nox/partial; pending: what install would still move), reported by sync and check before and after. dataDir defaults to " +
+        "/var/lib/vm (/var/lib/nox on a host not moved yet); an explicit dataDir is kept. Run install (or upgrade) on each host after upgrading; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
@@ -1607,6 +1612,12 @@ export const behavior = {
       toVersion: "2026.12.12.3",
       description:
         "check no longer reads load balancer or overlay data: host data drops lbsDue and overlayDue (the load balancer and overlay packages each record what is due on a host themselves, and nox's check-hosts reads those; host records written before keep the old fields, which nothing reads now); arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "List adopt in the registry with its arguments. Existing definitions are unchanged.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1628,7 +1639,16 @@ export const behavior = {
     },
   },
   methods: {
-    adopt: adoptMethod,
+    adopt: {
+      description:
+        "Adopt the old behavior's latest resources during type migration",
+      arguments: z.object({
+        records: z.array(AdoptRecord).describe(
+          "The old behavior's latest resources",
+        ),
+      }),
+      execute: adoptMethod.execute,
+    },
     check: {
       description:
         "Check every VM on this host in one go (state, config, nox-agent; recorded here as vm-<name>, only when changed), list those needing a key sync (keysDue), and refresh the host's facts. check-hosts runs it each minute.",

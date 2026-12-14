@@ -379,6 +379,43 @@ Deno.test("e2e teardown: an overlay lease whose VM was never made is released be
   }
 });
 
+Deno.test("vm teardown forgets failed transfers without images on the serve and verifies none remain", async () => {
+  const wf = (await all()).get("vm/teardown.yaml")!;
+  const transfer = (name: string) => ({
+    ...rec("@ehazlett/vm/image", name, START),
+    name: "transfer",
+  });
+  const failed = transfer("e2e-aaaaaaaa-img-first");
+  const present = transfer("e2e-aaaaaaaa-img-second");
+  const data = new DataNs(
+    [failed, present, transfer("e2e-bbbbbbbb-img-other")],
+    { [`${present.modelName}/image`]: {} },
+  );
+  const ctx = {
+    data,
+    inputs: { prefix: "e2e-aaaaaaaa", olderThanHours: 0 },
+    run: { startedAt: START },
+  };
+  const e = env();
+  assertEquals(e.evaluate(forEachIn(wf, "transfers"), ctx), [{
+    modelName: failed.modelName,
+  }]);
+  const job = wf.jobs.find((j) => j.name === "transfers")!;
+  assertEquals(job.steps[0].target, "");
+  assertEquals(job.dependsOn, [{
+    job: "images",
+    condition: { type: "always" },
+  }]);
+  const verify = wf.jobs.find((j) => j.name === "verify")!;
+  assertEquals(
+    e.evaluate(verify.steps[0].task.expr!, {
+      ...ctx,
+      data: new DataNs([failed]),
+    }),
+    false,
+  );
+});
+
 Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and images; the sweep only stale e2e ones", async () => {
   const wf = (await all()).get("vm/teardown.yaml")!;
   const VM = "@ehazlett/vm/cloud-hypervisor";

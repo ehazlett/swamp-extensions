@@ -7,7 +7,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { adoptMethod } from "../_lib/host/adopt.ts";
+import { adoptMethod, AdoptRecord } from "../_lib/host/adopt.ts";
 import { denoRunner, pathExists, type Runner } from "../_lib/host/exec.ts";
 import {
   cloneSparse,
@@ -104,7 +104,7 @@ async function snapshot(
 /** Local volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/disk",
-  version: "2026.12.12.1",
+  version: "2026.12.13.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -131,6 +131,12 @@ export const behavior = {
         "dataDir defaults to /var/lib/vm (/var/lib/nox on a host install hasn't moved yet; an explicit /var/lib/nox reaches the moved dir through its symlink); arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "List adopt in the registry with its arguments. Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -142,7 +148,16 @@ export const behavior = {
     },
   },
   methods: {
-    adopt: adoptMethod,
+    adopt: {
+      description:
+        "Adopt the old behavior's latest resources during type migration",
+      arguments: z.object({
+        records: z.array(AdoptRecord).describe(
+          "The old behavior's latest resources",
+        ),
+      }),
+      execute: adoptMethod.execute,
+    },
     create: {
       description:
         "Create the disk (clone image or blank) at sizeGb. No-op if it already exists.",

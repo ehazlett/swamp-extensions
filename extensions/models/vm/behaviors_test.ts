@@ -1,3 +1,4 @@
+import { fakeCtx } from "./_lib/context_testing.ts";
 import { LATEST_HELPER_VERSION } from "./_lib/helpers.ts";
 import {
   assert,
@@ -67,45 +68,6 @@ const netGlobals = {
   nameservers: ["1.1.1.1"],
   dataDir: "/var/lib/nox",
 };
-
-/** Minimal in-memory context that mimics swamp's data APIs for one behavior. */
-function fakeCtx<G>(name: string, globalArgs: G) {
-  const store = new Map<
-    string,
-    { spec: string; data: Record<string, unknown> }
-  >();
-  return {
-    store,
-    ctx: {
-      globalArgs,
-      definition: { name },
-      logger: { info() {}, warning() {} },
-      writeResource: (
-        spec: string,
-        inst: string,
-        data: Record<string, unknown>,
-      ) => {
-        store.set(inst, { spec, data });
-        return Promise.resolve({ name: inst });
-      },
-      readResource: (inst: string) =>
-        Promise.resolve(store.get(inst)?.data ?? null),
-      deleteResource: (inst: string) => {
-        store.delete(inst);
-        return Promise.resolve();
-      },
-      readModelData: (_model: string, spec?: string) =>
-        Promise.resolve(
-          [...store.entries()].filter(([, v]) => !spec || v.spec === spec).map((
-            [n, v],
-          ) => ({
-            name: n,
-            attributes: v.data,
-          })),
-        ),
-    },
-  };
-}
 
 Deno.test("network: config resolution and rendering", () => {
   const c = resolveConfig("lan", netGlobals);
@@ -603,7 +565,7 @@ Deno.test("systemd: list finds per-VM drop-ins", async () => {
   }
 });
 
-Deno.test("upgrade chains end at each type's version and keep valid arguments", async () => {
+Deno.test("all types support adoption and have complete upgrade chains", async () => {
   const mods = await Promise.all(
     [
       "./host.ts",
@@ -615,6 +577,18 @@ Deno.test("upgrade chains end at each type's version and keep valid arguments", 
     ].map((m) => import(m)),
   );
   for (const { behavior: b } of mods) {
+    const { adopt } = b.methods;
+    const records = [{ spec: "example", name: "first", attributes: { id: 1 } }];
+    assertEquals(adopt.arguments.parse({ records }), { records });
+    assert(
+      !adopt.arguments.safeParse({ records: [{ name: "missing-spec" }] })
+        .success,
+    );
+    const { ctx, store } = fakeCtx("new", {});
+    assertEquals(await adopt.execute({ records }, ctx), {
+      dataHandles: [{ name: "first" }],
+    });
+    assertEquals(store.get("first"), { spec: "example", data: { id: 1 } });
     const ups = b.upgrades as {
       toVersion: string;
       upgradeAttributes: (

@@ -23,7 +23,7 @@ import {
 export { deriveState, keysHash } from "./_lib/vmstatus.ts";
 import { worthWriting } from "../_lib/host/worthwriting.ts";
 import { z } from "npm:zod@4";
-import { adoptMethod } from "../_lib/host/adopt.ts";
+import { adoptMethod, AdoptRecord } from "../_lib/host/adopt.ts";
 import {
   dmCreateZero,
   dmExists,
@@ -204,8 +204,6 @@ type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 /** Vault that holds every VM's console private key. */
 export const CONSOLE_KEY_VAULT = "vm-keys";
 
-const TYPE = "@ehazlett/vm/cloud-hypervisor";
-
 /** What forgetting a VM's data needs of the method context. */
 type ForgetVmCtx = Pick<
   Ctx,
@@ -216,11 +214,11 @@ type ForgetVmCtx = Pick<
  * Forget a VM whose unit and dir are gone: its vm, keys and migration data,
  * and its console key with the key's vault entries when this method runs where
  * the vaults are (the serve). On a worker, which can't delete vault keys, the
- * consoleKey record stays, naming its keys, for `forget` to finish on the
+ * consoleKey and migration records stay for `forget` to clean up on the
  * serve. Returns whether the console key went. Exported for tests.
  */
 export async function forgetVm(ctx: ForgetVmCtx): Promise<boolean> {
-  for (const r of ["vm", "keys", "migration"]) {
+  for (const r of ["vm", "keys"]) {
     await ctx.deleteResource(r).catch(() => {});
   }
   if (!canDeleteKeys(ctx)) {
@@ -230,7 +228,8 @@ export async function forgetVm(ctx: ForgetVmCtx): Promise<boolean> {
     );
     return false;
   }
-  await forget(ctx, TYPE, "consoleKey");
+  await forget(ctx, behavior.type, "migration", "token");
+  await forget(ctx, behavior.type, "consoleKey");
   return true;
 }
 
@@ -1738,7 +1737,7 @@ const MigrateOutArgs = z.object({
     "The target's nox-migrate receive (host:port)",
   ),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
-  token: z.string().regex(/^[0-9a-f]{64}$/),
+  token: z.string().regex(/^[0-9a-f]{64}$/).meta({ sensitive: true }),
   downtimeMs: z.number().int().min(50).max(10_000).default(300),
   peerKey: z.string().regex(/^[A-Za-z0-9+/]{42,43}=$/).nullish().describe(
     "The target's WireGuard key on the VM's overlay network: at the pause this host routes the VM's address to it",
@@ -3163,8 +3162,8 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 
 /** VM behavior definition. */
 export const behavior = {
-  type: TYPE,
-  version: "2026.12.12.2",
+  type: "@ehazlett/vm/cloud-hypervisor",
+  version: "2026.12.13.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -3368,6 +3367,12 @@ export const behavior = {
         "delete and renameCleanup also forget the VM's console key in the vm-keys vault (and vault-rename's copy in nox-vm-keys) when they run on the serve; on a worker, which can't delete vault keys, the consoleKey record stays for the new forget method, which the delete-vm and rename-vm workflows run on the serve. delete also forgets the migration record; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "Protect one-time migration tokens in vm-keys and mark sender arguments sensitive. Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -3389,6 +3394,7 @@ export const behavior = {
       description:
         "The VM's last live migration step on this behavior (export, incoming address and token, result)",
       schema: MigrationSchema,
+      vaultName: CONSOLE_KEY_VAULT,
       lifetime: "infinite",
       garbageCollection: 10,
     },
@@ -3409,7 +3415,16 @@ export const behavior = {
     },
   },
   methods: {
-    adopt: adoptMethod,
+    adopt: {
+      description:
+        "Adopt the old behavior's latest resources during type migration",
+      arguments: z.object({
+        records: z.array(AdoptRecord).describe(
+          "The old behavior's latest resources",
+        ),
+      }),
+      execute: adoptMethod.execute,
+    },
     create: {
       description:
         "Write VM config, cloud-init seed and supervisor unit (does not start). Idempotent.",
@@ -4014,7 +4029,7 @@ export const behavior = {
     },
     forget: {
       description:
-        "After delete or renameCleanup ran on a worker: delete the VM's console key from the vault and its leftover data. Runs on the serve (a worker can't delete vault keys); refused while the VM's record is still here. Safe to run again.",
+        "After delete or renameCleanup ran on a worker: delete the VM's console key, migration tokens and leftover data. Runs on the serve (a worker can't delete vault keys); refused while the VM's record is still here. Safe to run again.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         if (await ctx.readResource("vm")) {

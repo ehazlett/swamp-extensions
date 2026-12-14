@@ -18,6 +18,7 @@ inputs:
       items: { type: string }
       description: Workers to delete it from
 writes: true
+vaults: [vm-keys, nox-vm-keys]
 jobs:
   - name: delete
     steps:
@@ -34,4 +35,19 @@ jobs:
           methodName: delete
           globalArgs:
             dataDir: ${{ data.latest("host-" + self.w, "host").attributes.storageDir }}
+  - name: forget
+    dependsOn:
+      - job: delete
+        condition: { type: succeeded }
+    steps:
+      - name: forget-${{ self.w }}
+        forEach:
+          item: w
+          in: ${{ inputs.hosts }}
+        target: ""
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ inputs.image + "-" + self.w }}
+          methodName: forgetTransfer
 version: 1

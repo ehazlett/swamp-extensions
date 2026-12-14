@@ -85,21 +85,25 @@ const quoted = (s: string) => JSON.stringify(s);
  * key any of its versions names (and the renamed vault's copy of it), then
  * every version of the data. A key already gone is fine; any other vault error
  * stops before the data is touched, so the delete can be run again. A
- * resource with no data is left alone. Returns the keys deleted, as
+ * resource with no data is left alone. Set field for a mixed record so
+ * unrelated values cannot be mistaken for vault references. Returns the keys deleted, as
  * `vault/key`.
  */
 export async function forget(
   ctx: ForgetCtx,
   type: string,
   name: string,
+  field?: string,
 ): Promise<string[]> {
   const records = await ctx.queryData(
     `modelType == ${quoted(type)} && modelName == ${
       quoted(ctx.definition.name)
     } && name == ${quoted(name)} && version > 0`,
-  ) as { attributes?: unknown }[];
+  ) as { attributes?: Record<string, unknown> }[];
   const refs: VaultRef[] = [];
-  for (const r of records) vaultRefs(r.attributes, refs);
+  for (const r of records) {
+    vaultRefs(field ? r.attributes?.[field] : r.attributes, refs);
+  }
   if (!records.length) return [];
   if (refs.length && !canDeleteKeys(ctx)) {
     throw new Error(
