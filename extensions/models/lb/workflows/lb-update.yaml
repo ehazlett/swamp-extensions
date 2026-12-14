@@ -1,7 +1,7 @@
 id: eee9c7a1-13a6-481c-a154-75e6c8a1b16f
 name: "@ehazlett/lb/lb-update"
 description: >-
-  Change a load balancer: record its spec, set the network's rules, send the
+  Change a load balancer: record its spec, apply networkRules (as lb-create), send the
   new config to the LB VM, and route its hostnames to it (removing the route
   when it has none).
 tags:

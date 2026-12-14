@@ -2,7 +2,8 @@ id: 24cd56c0-9856-4161-9e17-09d2af697e08
 name: "@ehazlett/vm/vm-action"
 description: >-
   Run one lifecycle action on an existing VM: start, stop, restart, reboot,
-  pause, resume or sync. Only the step matching `action` runs; the rest are
+  pause, resume, sync, or console (capture the serial console and supervisor
+  log tail as file data). Only the step matching `action` runs; the rest are
   skipped by their guards. With volumes, a start maps each volume's device in
   first (from its `vol-<name>` behavior's `volume` data) and a stop lets go of
   them after; starting and stopping the devices is their provider's (the

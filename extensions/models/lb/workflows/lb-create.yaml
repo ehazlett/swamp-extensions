@@ -2,8 +2,11 @@ id: d97c96ea-6e95-4fc2-88d8-88a574948339
 name: "@ehazlett/lb/lb-create"
 description: >-
   Create a load balancer: record its spec, create its VM (lb-<name>, Alpine,
-  1 vCPU, 256 MiB) on the network, add its rules (edge → LB, LB → pools), send
+  1 vCPU, 256 MiB) on the network, apply the rules given in networkRules, send
   it nox-gateway and its config, then route its hostnames to it on the edges.
+  networkRules is each network's whole rule list and must include the LB's
+  (edge → LB, LB → pools): none are added for you, and with the default (none)
+  the overlay firewall keeps the LB from its edges and pools.
 tags:
   domain: lb
 inputs:
