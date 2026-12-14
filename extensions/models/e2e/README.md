@@ -1,25 +1,41 @@
 # @ehazlett/e2e
 
-Test-only hooks for the `@ehazlett/vm` family's end-to-end suites. Its one type,
-`@ehazlett/e2e/testhost`, runs on a dedicated test host (a swamp worker labelled
-`e2e: vm`, see vm's README) and changes it on purpose: never use it on a fleet
-host.
+**Test-only helpers that the `@ehazlett/vm` family's end-to-end suites run on a
+test host.**
 
-| Method                     | Does                                                                                                                                                                                                                                                        |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `noxCheck`                 | Whether the host can reach nox: nox-bootstrap or nox's console agent on it, and a TCP connect to each of `urls`. Writes `nox`; `noxFree` is the answer                                                                                                      |
-| `isolate`, `release`       | Refuse the host's traffic to the addresses of `urls` (an nft table of its own, `inet e2e_nonox`, replaced whole each time), and take it away                                                                                                                |
-| `watch`, `watchStop`       | Ping each target from the host (a transient unit `e2e-ping-<name>` each, 5 a second) and record each VM's VMM process (its unit's main PID); `watchStop` reports per target lost pings and whether every VM kept its process                                |
-| `breakMove`, `unbreakMove` | Make a NAT network's host move fail part way: a file where its new unit drop-in dir (`/etc/systemd/system/vm-net@<net>.service.d`) goes, so `vm/host install` fails after the bridge rename and table swap and undoes them                                  |
-| `resetOldLayout`           | Put an empty host (no VM or network units or dirs) back on the names it had before vm's own: `/var/lib/vm` and `/opt/vm` back to `/var/lib/nox` and `/opt/nox`, `90-vm.conf` to `90-nox.conf`, `host.json`'s `storageDir` back, vm's unit templates removed |
+> **Test hosts only, never a fleet host.** These methods change the host on
+> purpose: they block its network traffic, break a network move, and rename its
+> directories. Run them only on a dedicated test host (a swamp worker labelled
+> `e2e: vm`), never on a host that runs real VMs.
 
-The suites that use it: `@ehazlett/vm/e2e-nonox` (and through it the standalone
-suites `@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e`, `@ehazlett/lb/e2e`),
-and the in-place upgrade suites `@ehazlett/e2e/upgrade-setup` and
-`@ehazlett/e2e/upgrade` (shipped with nox).
+## Overview
 
-A suite calls it as a step placed on the test host's worker, for example the
-check `@ehazlett/vm/e2e-nonox` runs:
+The end-to-end suites in [`@ehazlett/vm`](../vm/README.md) and the packages
+built on it need a few things on the test host that no real package should do:
+check that the host can't reach a nox server (or block it from one), watch VMs
+across a change, make a host move fail part way, and put a host back on its old
+layout. `@ehazlett/e2e/testhost` does those things, and nothing else.
+
+You don't run it by hand. The suites call it as workflow steps placed on the
+test host's worker. `@ehazlett/vm` depends on this package, so pulling vm
+installs it. See [vm's End-to-end suites](../vm/README.md#end-to-end-suites) to
+set up a test host and run the suites.
+
+## Quick start
+
+```sh
+# Installed with vm
+swamp extension pull @ehazlett/vm
+
+# Run a suite that uses it, on a test worker
+swamp workflow run @ehazlett/vm/e2e-nonox --input host=e2e-1
+```
+
+## Examples
+
+### Call it from a suite
+
+A step placed on the test host, as `@ehazlett/vm/e2e-nonox` does:
 
 ```yaml
 - name: host
@@ -36,18 +52,34 @@ check `@ehazlett/vm/e2e-nonox` runs:
       urls: ${{ inputs.noxUrls }}
 ```
 
-The host commands it runs: `nft` (isolate, release), `getent` (names
-`Deno.resolveDns` doesn't find, e.g. from `/etc/hosts`), `systemd-run`,
-`systemctl` and `ping` (watch), `systemctl daemon-reload` (resetOldLayout).
-Every argument comes from validated method arguments (URLs, IPv4 addresses,
-names matching `[a-z0-9-]`).
+## Reference
 
-## Development
+### Methods
 
-```sh
-deno task check:e2e
-deno task test:e2e
-```
+| Method                     | What it does                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `noxCheck`                 | Reports whether nox-bootstrap or nox's console agent is on the host, and whether each of `urls` accepts a TCP connection. `noxFree` is the answer                                                                         |
+| `isolate`, `release`       | Block the host's traffic to the addresses of `urls` (at least one) with an nft table of its own, `inet e2e_nonox`, replaced whole each time; `release` removes it                                                         |
+| `watch`, `watchStop`       | Ping each of `targets` (`name`, `ip`) five times a second from a transient unit `e2e-ping-<name>`, and record each of `vms`' VMM process. `watchStop` reports lost pings per target and whether every VM kept its process |
+| `breakMove`, `unbreakMove` | Put a file where a NAT `network`'s new unit drop-in directory goes, so `vm/host install` fails part way through moving it and undoes its changes; `unbreakMove` removes only that file                                    |
+| `resetOldLayout`           | On an empty host (no VM or network units or directories), move vm's paths and names back to the ones nox used (`/var/lib/nox`, `/opt/nox`, `90-nox.conf`) and remove vm's unit templates                                  |
+
+The one global argument, `worker`, records the test host's worker name; it is
+informational.
+
+### Who uses it
+
+- `@ehazlett/vm/e2e-nonox`, and through it `@ehazlett/vm/e2e`,
+  `@ehazlett/volume/strata/e2e` and `@ehazlett/lb/e2e`.
+- The in-place upgrade suites `@ehazlett/e2e/upgrade-setup` and
+  `@ehazlett/e2e/upgrade`, which ship with nox.
+
+### Commands it runs
+
+`nft` (`isolate`, `release`), `getent` (for names DNS doesn't resolve, such as
+`/etc/hosts` entries), `systemd-run`, `systemctl` and `ping` (`watch`), and
+`systemctl daemon-reload` (`resetOldLayout`). Every argument comes from
+validated inputs: URLs, IPv4 addresses, and names matching `[a-z0-9-]`.
 
 ## License
 
