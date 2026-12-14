@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.14.1
+version: 2026.12.14.2
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -37,6 +37,7 @@ workflows:
   - workflows/e2e/gateway.yaml
   - workflows/e2e/two-host.yaml
   - workflows/e2e/lb.yaml
+  - workflows/e2e/vm-delete.yaml
   - workflows/e2e/sweep.yaml
   - workflows/e2e/upgrade-setup.yaml
   - workflows/e2e/upgrade.yaml
@@ -50,6 +51,14 @@ dependencies:
   - "@ehazlett/e2e"
   - "@zts/lego-certificate"
 releaseNotes: >-
+  delete-vm and rename-vm no longer place the nested @ehazlett/vm call on the
+  host: on a host passed down from here, vm's delete-vm ran its console key's
+  forget there, which refuses on a worker, so every delete ended failed, left
+  the key in vm-keys, and skipped the overlay lease release and members'
+  apply. The overlay lease steps only write data and run on the serve;
+  rename-vm's renameCleanup runs on the host in a job of its own (cleanup), its
+  key forget on the serve after it (forget-key), and the volumes and overlay
+  jobs follow cleanup. Needs vm 2026.12.14.1. New e2e suite @ehazlett/e2e/vm-delete: a NAT VM renamed and deleted and an overlay VM deleted through nox's workflows, then no console key record left (not even a deleted one) and the overlay lease released. Earlier (2026.12.14.1):
   gateway-add no longer takes networkRules (gateway-apply sets the edges'
   overlay rules itself, as gateway 2026.12.14.1 does); its e2e lb suite no
   longer passes them to lb-create. Earlier (2026.12.13.1): gateway-add takes @ehazlett/gateway/gateway-add's new binarySource,

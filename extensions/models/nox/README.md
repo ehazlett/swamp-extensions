@@ -214,7 +214,10 @@ VM's address there, pass vm's workflow `network: ""` (and the lease as its NIC
 on a create), and bring every member in line afterwards. With Strata volumes,
 `vm-action` starts them before a start and stops them after a stop, and
 `rename-vm` records the new name on them. `rename-vm` also forgets the old
-name's console key in `vm-keys`. Every step is idempotent, so re-running a
+name's console key in `vm-keys`. The step that calls vm's workflow has no
+placement: vm's workflow places its host steps itself and forgets the console
+key on the serve, and a host passed down from the wrapper would send that forget
+to the host, where it is refused. Every step is idempotent, so re-running a
 failed workflow converges.
 
 ### Moving VMs and networks
@@ -289,6 +292,7 @@ labelled `e2e: vm`. Test hosts, local mode and cleanup work as described in the
 | `@ehazlett/e2e/gateway`       | A CA, an edge on test ports, an http route with a CA-issued certificate, removal           | 1                      |
 | `@ehazlett/e2e/lb`            | An overlay network, two backend VMs, an LB with both backends healthy                      | 1                      |
 | `@ehazlett/e2e/volume-strata` | Strata volume create, attach, detach, delete (skipped without `strata.url`)                | 1                      |
+| `@ehazlett/e2e/vm-delete`     | rename-vm and delete-vm on a NAT and an overlay VM; console keys and the overlay lease go  | 1                      |
 | `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                  | 2 (skipped with fewer) |
 | `@ehazlett/e2e/teardown`      | Delete every package's resources under a `prefix`                                          | -                      |
 | `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then an orphan check | -                      |

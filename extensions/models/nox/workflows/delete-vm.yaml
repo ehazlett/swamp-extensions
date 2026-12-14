@@ -34,14 +34,15 @@ inputs:
       items: { type: string }
       default: []
       description: Members (workers) of the overlay network to leave out of the overlay job, because they're offline; the caller re-applies them when they're back
-target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 jobs:
+  # No placement on the workflow or this job: @ehazlett/vm/delete-vm places its
+  # host steps itself and forgets the console key on the serve, which a host
+  # passed down from here would override. ovlease-release only writes data.
   - name: teardown
-    affinity: true
     steps:
       - name: vm
-        description: The VM, its root volume and its NAT lease (@ehazlett/vm/delete-vm)
+        description: The VM, its root volume and its NAT lease, then its console key on the serve (@ehazlett/vm/delete-vm)
         task:
           type: workflow
           workflowIdOrName: "@ehazlett/vm/delete-vm"

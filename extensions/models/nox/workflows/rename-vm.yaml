@@ -59,9 +59,11 @@ inputs:
 writes: true
 vaults: [providers, nox-providers, vm-keys, nox-vm-keys]
 jobs:
+  # No placement on the workflow or this job: @ehazlett/vm/rename-vm places its
+  # host steps itself, which a host passed down from here would override, and
+  # the overlay lease move only writes data. renameCleanup runs on the host
+  # (cleanup), the console key's forget on the serve (forget-key).
   - name: rename
-    target: '${{ inputs.host == "local" ? "" : inputs.host }}'
-    affinity: true
     steps:
       - name: vm
         description: The VM, its root disk and NAT lease take the new name (@ehazlett/vm/rename-vm); the old name's data stays until forget
@@ -102,28 +104,30 @@ jobs:
           inputs:
             name: ${{ inputs.name }}
             to: ${{ inputs.to }}
+  - name: cleanup
+    description: The old name's VM data goes on its host, once the VM and its overlay lease moved
+    dependsOn:
+      - job: rename
+        condition: { type: succeeded }
+    target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+    steps:
       - name: forget
         description: The old name's VM data goes
-        dependsOn:
-          - step: vm
-            condition: { type: succeeded }
-          - step: ovlease
-            condition: {
-              type: or,
-              conditions: [{ type: succeeded }, { type: skipped }],
-            }
         task:
           type: behavior
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: renameCleanup
+  - name: forget-key
+    description: "On the serve (no placement here or above): a worker can't delete vault keys"
+    dependsOn:
+      - job: cleanup
+        condition: { type: succeeded }
+    steps:
       - name: forget-key
         description: >-
-          The old name's console key leaves the vm-keys vault, with its record. On the serve: a
-          worker can't delete vault keys (the new name has its own copy)
-        dependsOn:
-          - step: forget
-            condition: { type: succeeded }
+          The old name's console key leaves the vm-keys vault, with its record (the new name
+          has its own copy)
         target: ""
         task:
           type: behavior
@@ -133,7 +137,7 @@ jobs:
   - name: volumes
     description: Each durable volume records the VM's new name (on serve)
     dependsOn:
-      - job: rename
+      - job: cleanup
         condition: { type: succeeded }
     steps:
       - name: volume-${{ self.v }}
@@ -160,7 +164,7 @@ jobs:
   - name: overlay
     description: On an overlay network, bring every member in line (DNS names the VM by its new name)
     dependsOn:
-      - job: rename
+      - job: cleanup
         condition: { type: succeeded }
     steps:
       - name: apply-${{ self.m.attributes.worker }}

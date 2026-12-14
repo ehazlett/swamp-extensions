@@ -1,0 +1,222 @@
+id: 3c0b5e7a-6d1f-4e8b-9a52-7f0e2d4c1b23
+name: "@ehazlett/e2e/vm-delete"
+description: >-
+  e2e: nox's rename-vm and delete-vm on one test host, which nest vm's
+  workflows that forget the console key on the serve: a VM on a NAT network
+  (stopped, renamed, deleted) and a VM on an overlay network the host joins
+  (deleted). After each, the old name's VM and console key records are gone
+  (the key left vm-keys with its record), and on the overlay network its
+  lease is released. Every resource is named <prefix>-..., and the teardown
+  job removes that prefix's resources whether the suite passed or not.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host set to local); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    subnet:
+      type: string
+      default: 10.239.0.0/24
+      description: The suite's NAT network; must not overlap the host's other networks
+    overlaySubnet:
+      type: string
+      default: 10.240.0.0/24
+      description: The suite's overlay network; must not overlap the host's other networks
+    port:
+      type: integer
+      default: 51840
+      description: The overlay network's WireGuard UDP port; must be free on the host
+    imageUrls:
+      type: object
+      description: The VMs' image per architecture
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources in place for debugging (delete them later with e2e/teardown and the prefix)
+jobs:
+  - name: preflight
+    steps:
+      - name: preflight
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+  - name: network
+    description: An overlay network of the run's own, joined by the host
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-create"
+          inputs:
+            name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            domain: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal" }}'
+            subnet: ${{ inputs.overlaySubnet }}
+            port: ${{ inputs.port }}
+      - name: join
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-join"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            host: ${{ inputs.host }}
+  - name: vms
+    description: A VM on the run's NAT network, then one on its overlay network (the image is imported once)
+    dependsOn:
+      - job: network
+        condition: { type: succeeded }
+    steps:
+      - name: nat
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-nat" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            bridge: '${{ "e2" + (inputs.prefix == "" ? run.id.substring(0, 8) : inputs.prefix.substring(4)) }}'
+            subnet: ${{ inputs.subnet }}
+      - name: ov
+        dependsOn:
+          - step: nat
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+  - name: rename
+    description: The NAT VM, stopped, takes the name <prefix>-moved (nox's rename-vm); the old name's console key goes
+    dependsOn:
+      - job: vms
+        condition: { type: succeeded }
+    steps:
+      - name: stop
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/vm-action"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-nat" }}'
+            host: ${{ inputs.host }}
+            action: stop
+            force: true
+      - name: rename
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/rename-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-nat" }}'
+            to: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-moved" }}'
+            host: ${{ inputs.host }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            rootDisk: '${{ data.latest("host-" + inputs.host, "host").attributes.storageDir + "/volumes/" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-nat-root.raw" }}'
+            rootDiskTo: '${{ data.latest("host-" + inputs.host, "host").attributes.storageDir + "/volumes/" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-moved-root.raw" }}'
+            rootDataDir: '${{ data.latest("host-" + inputs.host, "host").attributes.storageDir }}'
+            rootSizeGb: 8
+      - name: renamed
+        dependsOn:
+          - step: rename
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-moved", "vm") != null &&
+            data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-moved", "consoleKey") != null &&
+            size(data.query('modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey") && modelName == "' + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + '-nat"').filter(r, r.name == "consoleKey" || r.lifecycle != "deleted")) == 0
+          message: >-
+            after rename-vm the new name should have its VM and console key, and the old name no live VM record and
+            no console key record (not even a deleted one, whose key would stay in vm-keys)
+  - name: delete
+    description: Both VMs go through nox's delete-vm
+    dependsOn:
+      - job: rename
+        condition: { type: succeeded }
+    steps:
+      - name: nat
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-moved" }}'
+            host: ${{ inputs.host }}
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: ov
+        dependsOn:
+          - step: nat
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov" }}'
+            host: ${{ inputs.host }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: deleted
+        dependsOn:
+          - step: ov
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            size(data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume")').filter(r, r.name == "consoleKey" || r.lifecycle != "deleted").filter(r,
+              r.modelName.startsWith((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-"))) == 0 &&
+            data.latest("overlay-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "lease-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov") == null
+          message: >-
+            delete-vm left a live VM or root volume record, a console key record (even a deleted one, whose key would
+            stay in vm-keys), or the overlay VM's lease:
+            ${{ data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume")').filter(r, r.name == "consoleKey" || r.lifecycle != "deleted").filter(r, r.modelName.startsWith((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-")).map(r, r.modelName + " (" + r.name + ", " + r.lifecycle + ")").join(", ") }}
+  - name: teardown
+    description: Remove the run's resources, passed or not (skipped with keep)
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+version: 1

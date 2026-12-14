@@ -131,7 +131,14 @@ type Step = {
   dependsOn?: { step: string }[];
   task: { behaviorType?: string; methodName?: string };
 };
-type Wf = { vaults?: string[]; jobs: { steps: Step[] }[] };
+type Job = {
+  name: string;
+  target?: string;
+  affinity?: boolean;
+  dependsOn?: { job: string }[];
+  steps: Step[];
+};
+type Wf = { vaults?: string[]; target?: string; jobs: Job[] };
 const load = async (p: string) =>
   parse(await Deno.readTextFile(new URL(p, import.meta.url))) as Wf;
 const steps = (wf: Wf) => wf.jobs.flatMap((j) => j.steps);
@@ -146,6 +153,7 @@ Deno.test("delete-vm and rename-vm forget the console key on the serve, after th
   ) {
     const wf = await load(file);
     const all = steps(wf);
+    const jobOf = (s: Step) => wf.jobs.find((j) => j.steps.includes(s))!;
     const gone = all.find((s) =>
       s.task.behaviorType === VM && s.task.methodName === after
     )!;
@@ -154,7 +162,15 @@ Deno.test("delete-vm and rename-vm forget the console key on the serve, after th
     );
     assertEquals(f.length, 1, file);
     assertEquals(f[0].target, "", `${file}: a worker can't delete vault keys`);
-    assertEquals(f[0].dependsOn?.map((d) => d.step), [gone.name], file);
+    // Its own job, with nothing placing it on a host (see
+    // nox/serve_placement_test.ts), after the job that removed the VM.
+    const job = jobOf(f[0]);
+    assertEquals(job.steps.length, 1, file);
+    assertEquals(wf.target, undefined, `${file}: workflow placement`);
+    assertEquals(job.target, undefined, `${file}: job placement`);
+    assertEquals(job.affinity, undefined, `${file}: job affinity`);
+    assertEquals(job.dependsOn?.map((d) => d.job), [jobOf(gone).name], file);
+    assertEquals(f[0].dependsOn, undefined, file);
     assertEquals(f[0].guard, gone.guard, file);
     for (const v of ["vm-keys", "nox-vm-keys"]) {
       assert(wf.vaults?.includes(v), `${file}: vaults lacks ${v}`);

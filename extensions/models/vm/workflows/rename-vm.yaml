@@ -124,14 +124,20 @@ jobs:
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: renameCleanup
+  - name: forget-key
+    description: >-
+      On the serve (no placement here or above): a worker can't delete vault keys. A caller
+      runs this workflow from a step with no placement of its own, or it would pass its host
+      down to this job.
+    dependsOn:
+      - job: rename
+        condition: { type: succeeded }
+    steps:
       - name: forget-key
         description: >-
-          The old name's console key leaves the vm-keys vault, with its record. On the serve: a
-          worker can't delete vault keys (the new name has its own copy)
+          The old name's console key leaves the vm-keys vault, with its record (the new name
+          has its own copy)
         guard: ${{ !inputs.cleanup }}
-        dependsOn:
-          - step: forget
-            condition: { type: succeeded }
         target: ""
         task:
           type: behavior

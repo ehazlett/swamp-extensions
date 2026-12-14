@@ -25,11 +25,14 @@ inputs:
       type: boolean
       default: false
       description: Keep the root volume file (a truthy guard skips its step)
-target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 vaults: [vm-keys, nox-vm-keys]
 jobs:
+  # The host is placed on the job, not the workflow: forget below has to run on
+  # the serve, and a step inside a placed job (or a placed caller) can't count on
+  # leaving it with target "" on every swamp version.
   - name: teardown
+    target: '${{ inputs.host == "local" ? "" : inputs.host }}'
     affinity: true
     steps:
       - name: vm-delete
@@ -41,19 +44,6 @@ jobs:
           methodName: delete
           inputs:
             force: true
-      - name: vm-forget
-        description: >-
-          Delete the VM's console key from the vm-keys vault, with its record. On the serve: a
-          worker can't delete vault keys
-        dependsOn:
-          - step: vm-delete
-            condition: { type: succeeded }
-        target: ""
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/vm/cloud-hypervisor"
-          behaviorName: ${{ inputs.name }}
-          methodName: forget
       - name: volume-delete
         description: Delete the root volume file
         dependsOn:
@@ -78,4 +68,21 @@ jobs:
           methodName: release
           inputs:
             vm: ${{ inputs.name }}
+  - name: forget
+    description: >-
+      On the serve (no placement here or above): a worker can't delete vault keys. A caller
+      runs this workflow from a step with no placement of its own, or it would pass its host
+      down to this job.
+    dependsOn:
+      - job: teardown
+        condition: { type: succeeded }
+    steps:
+      - name: vm-forget
+        description: Delete the VM's console key from the vm-keys vault, with its record
+        target: ""
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: forget
 version: 1
