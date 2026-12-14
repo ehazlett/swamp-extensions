@@ -133,12 +133,30 @@ jobs:
           inputs:
             image: ${{ self.i.modelName.substring(0, 16) }}
             hosts: ${{ [self.i.modelName.substring(17)] }}
+  - name: transfers
+    description: A failed copy can leave a transfer and token without ever creating an image
+    dependsOn:
+      - job: images
+        condition: { type: always }
+    steps:
+      - name: forget-${{ self.t.modelName }}
+        forEach:
+          item: t
+          in: >-
+            ${{ data.query('modelType == "@ehazlett/vm/image" && name == "transfer" && lifecycle != "deleted"').filter(r, r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-img-") && data.latest(r.modelName, "image") == null && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, {"modelName": r.modelName}) }}
+        target: ""
+        writes: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/image"
+          behaviorName: ${{ self.t.modelName }}
+          methodName: forgetTransfer
   - name: verify
     description: Nothing of the vm family is left under the prefix (a root disk left here lost its VM's record; delete it on its host by hand)
     dependsOn:
       - job: networks
         condition: { type: always }
-      - job: images
+      - job: transfers
         condition: { type: always }
       - job: console-keys
         condition: { type: always }
@@ -147,8 +165,8 @@ jobs:
         task:
           type: assert
           expr: >-
-            size(data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0
+            size(data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && (name == "image" || name == "transfer"))').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0
           message: >-
             e2e resources are left under ${{ inputs.prefix }}:
-            ${{ data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && name == "image")').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, r.modelType + " " + r.modelName + " (" + r.name + ")").join(", ") }}
+            ${{ data.query('(modelType == "@ehazlett/vm/cloud-hypervisor" && (name == "vm" || name == "consoleKey")) || (modelType == "@ehazlett/vm/disk" && name == "volume") || (modelType == "@ehazlett/vm/network" && name == "network") || (modelType == "@ehazlett/vm/image" && (name == "image" || name == "transfer"))').filter(r, r.lifecycle != "deleted" && r.modelName.startsWith(inputs.prefix) && r.modelName.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, r.modelType + " " + r.modelName + " (" + r.name + ")").join(", ") }}
 version: 1

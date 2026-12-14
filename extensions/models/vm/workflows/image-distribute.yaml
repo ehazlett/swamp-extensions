@@ -87,8 +87,10 @@ jobs:
           globalArgs:
             dataDir: ${{ data.latest("host-" + inputs.from, "host").attributes.storageDir }}
           inputs:
+            # Select this run's receivers by provenance before projecting their secret
+            # tokens. Swamp refuses dynamic equality tests in a secret expression.
             targets: >-
-              ${{ inputs.to.filter(w, w != inputs.from).map(w, data.latest(inputs.image + "-" + w, "transfer")).filter(t, t != null && t.attributes.run == run.id && t.attributes.phase == "incoming").map(t, {"target": t.attributes.target, "address": t.attributes.address, "fingerprint": t.attributes.fingerprint, "token": t.attributes.token}) }}
+              ${{ data.query('modelType == "@ehazlett/vm/image" && name == "transfer" && workflowRunId == "' + run.id + '" && jobName == "receive"').filter(t, t.attributes.phase == "incoming").map(t, {"target": t.attributes.target, "address": t.attributes.address, "fingerprint": t.attributes.fingerprint, "token": t.attributes.token}) }}
             concurrency: ${{ inputs.concurrency }}
   - name: finish
     description: Every target whose receiver started, whether or not its send went through (a copy that didn't arrive whole is removed)

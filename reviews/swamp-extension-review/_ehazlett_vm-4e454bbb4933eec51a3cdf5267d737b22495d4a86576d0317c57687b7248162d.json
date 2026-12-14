@@ -1,12 +1,12 @@
 {
   "extension": "@ehazlett/vm",
   "version": "2026.12.13.1",
-  "reviewedAt": "2026-12-13T23:59:04Z",
+  "reviewedAt": "2026-12-14T00:35:18Z",
   "dimensions": [
     {
       "id": "credentials-secrets",
       "verdict": "pass",
-      "note": "Fixed four unmarked one-time tokens. The migration and transfer resource schemas now put receiver tokens in vm-keys, and migrateOut and each copyOut target mark sender inputs sensitive. The helper reads private token files. Console private keys already use vm-keys. Existing records are unchanged and old tokens expire with the receiver."
+      "note": "Fixed four unmarked one-time tokens. The migration and transfer resource schemas now put receiver tokens in vm-keys, and migrateOut and each copyOut target mark sender inputs sensitive. The helper reads private token files. Console private keys already use vm-keys. Existing records are unchanged and old tokens expire with the receiver. Local smoke checks verified new records hold vault references. The two-worker run verified that the receiver secrets reached the image and migration senders."
     },
     {
       "id": "logging-quality",
@@ -16,12 +16,12 @@
     {
       "id": "error-handling",
       "verdict": "pass",
-      "note": "Image copy checks run identity, helper exit and raw digest before committing. An incomplete copy records aborted and cleans up. A vault deletion error other than an absent key propagates before the transfer or migration history is removed, allowing retry."
+      "note": "Image copy checks run identity, helper exit and raw digest before committing. An incomplete copy records aborted and cleans up. A vault deletion error other than an absent key propagates before the transfer or migration history is removed, allowing retry. The first two-host run exposed a secret-expression refusal and an orphaned target token after digest rejection. Fixed the query and teardown and confirmed recovery on that record."
     },
     {
       "id": "testing-completeness",
       "verdict": "pass",
-      "note": "All six entry points have sibling tests. Coverage includes matching and changed helper binaries, busy requested and preferred leases, migration token validation, SSH key replacement refusal, disk growth and shrink refusal, image digest mismatch and token cleanup. The shared suite covers adoption and upgrade chains. Live worker validation is separate from this source review."
+      "note": "All six entries have sibling tests. 882 Deno tests passed, including 153 for vm. Added regression coverage for the current run's incoming receivers, stale and already-present transfers, and teardown after an aborted copy. With a fresh serve and two e2e=vm workers, e2e-helpers, e2e-lifecycle and the standalone e2e suite passed. The latter verified the image copy, live migration and offline return under Nox isolation (28 assertions)."
     },
     {
       "id": "idempotency-resilience",
@@ -36,7 +36,7 @@
     {
       "id": "resource-management",
       "verdict": "pass",
-      "note": "Sparse files close in finally and failed clones remove partial files. Copy receivers are stopped on cleanup. The two subprocess sites use argv for host tooling and migration progress. The serve removes token references from retained histories on deletion, scoped to the token field so unrelated transfer metadata cannot select a vault key."
+      "note": "Sparse files close in finally and failed clones remove partial files. Copy receivers are stopped on cleanup. The two subprocess sites use argv for host tooling and migration progress. The serve removes token references from retained histories on deletion, scoped to the token field so unrelated transfer metadata cannot select a vault key. Replayed teardown after an interrupted image handoff and checked that its transfer and vault key were gone. Successful lifecycle and two-host runs also left no active prefixed resources or vm-keys entries."
     },
     {
       "id": "published-surface-hygiene",
@@ -71,7 +71,7 @@
     {
       "id": "data-access",
       "verdict": "pass",
-      "note": "Methods read stored state with readResource, readModelData and queryData. Workflows use data.latest and step outputs. Cleanup queries every retained version for the exact behavior type, behavior name and resource name before deleting data."
+      "note": "Methods read stored state with readResource, readModelData and queryData. Selecting receivers by workflowRunId and jobName in data.query keeps comparisons of dynamic IDs out of the expression that reads secret tokens. Only the receive job of this run and transfers in phase incoming qualify. Teardown handles a transfer without an image and verifies no transfers remain."
     },
     {
       "id": "version-upgrades",
