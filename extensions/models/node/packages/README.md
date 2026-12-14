@@ -1,64 +1,164 @@
 # @ehazlett/node/packages
 
-Survey and apply package updates with one set of methods, whichever package
-manager the node runs: **apt** (Debian, Ubuntu), **dnf** (Fedora, RHEL, Rocky,
-Alma), or **Homebrew** (macOS). Each method writes one record shape for all
-three, so a mixed fleet can be checked and patched the same way.
+**See which package updates a machine needs, and install them, the same way on
+apt, dnf and Homebrew.**
 
-- `upgrade` installs nothing without `confirm: true`; without it, it records
-  what it would install.
-- An upgrade records what it set out to install, what the manager would not
-  install now (held, kept back, phased), and what was left afterwards, so "the
-  step succeeded" is never mistaken for "the host is patched".
-- A survey whose index could not be refreshed says so (`refreshed: false`),
-  rather than passing a stale "no updates" off as a current host.
-- Reads run as the worker. Changes run as root through `sudo -n`; a missing
-  sudoers rule fails at once with the exact line to add (see
-  [Privilege](#privilege)).
+## Overview
 
-## Install
+`node/packages` gives you one set of methods for a host's packages, whichever
+package manager it uses: apt (Debian, Ubuntu), dnf (Fedora, RHEL, Rocky, Alma)
+or Homebrew (macOS). `check_updates` lists what has updates, `list_installed`
+lists everything installed, and `upgrade` installs every update. Each writes one
+record shape for all three managers, so you can check and patch a mixed fleet
+the same way.
+
+It is built so a report never looks better than the host really is:
+
+- **`upgrade` installs nothing without `confirm=true`.** Without it, it records
+  what it would install, so you can review first.
+- **An upgrade records what it left behind**: what it set out to install, what
+  the manager held back, and what still needs an update afterwards. "The step
+  succeeded" is never mistaken for "the host is patched".
+- **A stale survey says so.** If the package index couldn't be refreshed, the
+  record says `refreshed: false` and why, rather than passing an old "no
+  updates" off as current.
+
+The behavior runs on the host it patches, through that host's swamp worker.
+Reads run as the worker's own user. Refreshing the index and installing updates
+need root on Linux, which the worker gets through `sudo -n`; see
+[Before you start](#before-you-start). Records are filed under the same host
+name that [`@ehazlett/node/inventory`](../inventory/README.md) uses. To restart
+services after an update, see
+[`@ehazlett/node/services`](../services/README.md).
+
+## Before you start
+
+`list_installed` needs nothing. On Linux, refreshing the apt index and
+installing any update run as root with `sudo -n`. The `-n` means sudo never
+prompts for a password: if the worker isn't allowed, it fails at once with an
+error naming the exact sudoers line to add, instead of hanging.
+
+- **A survey still works without a grant.** `check_updates` records
+  `refreshed: false`, and `refreshError` names what to grant.
+- **A confirmed upgrade does not.** With anything to install, it fails at once
+  and installs and records nothing.
+
+Grant it in one of two ways (details in [Privilege](#privilege)):
+
+- **Through cap-gate** (preferred): grant the worker the cap-gate helper alone,
+  and name the allowed operations in cap-gate's policy.
+- **Through a sudoers rule**, added with
+  `visudo -f /etc/sudoers.d/swamp-worker`:
+
+  ```
+  swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get
+  ```
+
+  This is simple, but equivalent to giving the worker root. Give it only to
+  workers that should patch their hosts.
+
+A worker already running as root needs no grant. Homebrew refuses to run as root
+and is never escalated: run the worker as the account that owns the Homebrew
+install.
+
+## Quick start
 
 ```sh
+# Install the extension
 swamp extension pull @ehazlett/node/packages
+
+# Create a behavior. It needs no arguments
+swamp behavior create @ehazlett/node/packages host-packages
+
+# List packages with updates (refreshes the index first)
+swamp behavior run host-packages check_updates
+
+# Read it back
+swamp data query 'behavior("host-packages")' --select content
 ```
 
-## Use
+## Examples
+
+### Preview an upgrade
+
+Without `confirm`, `upgrade` installs nothing. It records what it would install
+(`pending`) and what the manager is holding back (`deferred`), with
+`applied: false`:
 
 ```sh
-swamp model create @ehazlett/node/packages host-packages
-swamp model method run host-packages check_updates
-swamp model method run host-packages upgrade                  # simulate
-swamp model method run host-packages upgrade --input confirm=true
-swamp data query 'modelName == "host-packages"' --select content
+swamp behavior run host-packages upgrade
 ```
 
-In a workflow, pin each step to the host it acts on, and put an approval gate
-between the survey and a confirmed upgrade.
+### Install every update
 
-## Methods
+Add `confirm=true` to actually install. Check `remaining` in the record
+afterwards: anything listed there still needs an update:
 
-| Method           | Does                                                            | Writes      |
-| ---------------- | --------------------------------------------------------------- | ----------- |
-| `check_updates`  | Refreshes the index (unless `refresh: false`) and lists updates | `updates`   |
-| `list_installed` | Lists every installed package and version                       | `installed` |
-| `upgrade`        | Installs every update with `confirm: true`; otherwise simulates | `upgrade`   |
+```sh
+swamp behavior run host-packages upgrade --input confirm=true
+```
 
-| Argument  | Methods                    | Default | Meaning                                        |
+### Survey without touching the index
+
+Skip the refresh, for a host with no sudo grant or no network. The record says
+`refreshed: false`, so its count is a lower bound:
+
+```sh
+swamp behavior run host-packages check_updates --input refresh=false
+```
+
+### List what is installed
+
+```sh
+swamp behavior run host-packages list_installed
+swamp data query 'behavior("host-packages") && name == "web-01-installed"' --select content
+```
+
+### Patch a host from a workflow
+
+Pin each step to the host it acts on with `target`, and put an approval gate
+between the survey and a confirmed upgrade so a person reviews it first.
+`writes: true` makes swamp fail the run, rather than run the upgrade again, if
+the worker drops partway:
+
+```yaml
+- name: upgrade
+  target: ${{ inputs.workerName }}
+  writes: true
+  task:
+    type: behavior
+    behavior: host-packages
+    methodName: upgrade
+    inputs:
+      confirm: true
+```
+
+## Reference
+
+### Methods
+
+| Method           | Does                                                           | Writes      |
+| ---------------- | -------------------------------------------------------------- | ----------- |
+| `check_updates`  | Refreshes the index (unless `refresh=false`) and lists updates | `updates`   |
+| `list_installed` | Lists every installed package and version                      | `installed` |
+| `upgrade`        | Installs every update with `confirm=true`; otherwise simulates | `upgrade`   |
+
+| Input     | Methods                    | Default | Meaning                                        |
 | --------- | -------------------------- | ------- | ---------------------------------------------- |
 | `refresh` | `check_updates`, `upgrade` | `true`  | Refresh the package index first                |
 | `confirm` | `upgrade`                  | `false` | Must be `true` to install; otherwise simulates |
 
-## Configuration
+### Arguments
 
-| Argument           | Default   | Meaning                         |
-| ------------------ | --------- | ------------------------------- |
-| `commandTimeoutMs` | `60000`   | Upper bound on each read        |
-| `refreshTimeoutMs` | `300000`  | Upper bound on an index refresh |
-| `upgradeTimeoutMs` | `3600000` | Upper bound on an upgrade       |
+| Argument           | Default            | Meaning                            |
+| ------------------ | ------------------ | ---------------------------------- |
+| `commandTimeoutMs` | `60000` (1 min)    | Longest any one read may run       |
+| `refreshTimeoutMs` | `300000` (5 min)   | Longest an index refresh may run   |
+| `upgradeTimeoutMs` | `3600000` (1 hour) | Longest swamp waits for an upgrade |
 
-## Output
+### Output
 
-Records are named after the host, with the resource as a suffix:
+Records are named after the host, with the record type as a suffix:
 `<host>-updates`, `<host>-installed`, `<host>-upgrade`.
 
 **`updates`** (`ehazlett.node.package-updates/v1`):
@@ -82,44 +182,51 @@ Records are named after the host, with the resource as a suffix:
 }
 ```
 
-When the refresh fails — including an `apt-get update` that exits 0 after a
-mirror failed to download — `refreshed` is `false` and `refreshError` says why —
-for a missing sudoers rule, the rule to grant. `count` is then a lower bound: an
-index that was not refreshed cannot know about updates published since.
+When the refresh fails, `refreshed` is `false` and `refreshError` says why (for
+a missing grant, what to grant). This includes an `apt-get update` that exits 0
+after a mirror failed. `count` is then a lower bound: an index that wasn't
+refreshed can't know about updates published since. Homebrew entries also carry
+`kind` (`formula` or `cask`).
 
 **`installed`** (`ehazlett.node.packages-installed/v1`): `count` and `packages`,
 each `{name, version, arch?, kind?}`. Held packages and packages in an
-in-between dpkg state are included; Homebrew entries carry `kind` (`formula` or
-`cask`), since the two share names.
+in-between dpkg state are included. Homebrew entries carry `kind`, since a
+formula and a cask can share a name.
 
 **`upgrade`** (`ehazlett.node.package-upgrade/v1`):
 
 | Field          | Meaning                                                                              |
 | -------------- | ------------------------------------------------------------------------------------ |
-| `applied`      | `true` when the upgrade ran; `false` for a simulation without `confirm`              |
-| `refreshed`    | Whether the index was refreshed first                                                |
+| `applied`      | `true` when the upgrade ran; `false` for a preview without `confirm`                 |
+| `refreshed`    | Whether the index was refreshed first (with `refreshError` if not)                   |
 | `requested`    | Names of the packages the upgrade set out to update                                  |
 | `pending`      | Their updates: what the manager would install now                                    |
-| `deferred`     | Updates it would not install now: held, kept back, or phased (apt). Not a failure    |
-| `remaining`    | Of `pending`, what still has an update afterwards: it failed. Empty for a simulation |
-| `error`        | Why the upgrade command failed, when it did                                          |
-| `stillRunning` | The upgrade timed out and was left running (see below)                               |
+| `deferred`     | Updates it won't install now: held, kept back, or phased (apt). Not a failure        |
+| `remaining`    | Of `pending`, what still has an update afterwards: those failed. Empty for a preview |
+| `error`        | Why the upgrade failed, when it did                                                  |
+| `stillRunning` | The upgrade outlived `upgradeTimeoutMs` and was left running (see below)             |
 
 On apt, `pending` comes from a simulation (`apt-get -s upgrade`), so a held
-package or an update Ubuntu is phasing in is `deferred`, not a failure that
-recurs on every run. `remaining` means the manager was asked and did not
-deliver.
+package, or an update Ubuntu is phasing in, shows as `deferred` rather than as a
+failure that recurs every run.
 
-An upgrade survives the method. Its output goes to the package manager's own log
-rather than back to swamp, and one that outlives `upgradeTimeoutMs` is **not
-killed**: a package transaction that is killed, or whose next write fails
-because swamp has gone, stops half-configured, and through sudo a kill would not
-reach the root process anyway. The method stops waiting, records
-`stillRunning: true` and an error, and fails; the upgrade carries on and
-finishes on its own. Check the host before running it again, since the package
-manager may still hold its lock.
+### When an upgrade fails or runs long
 
-## Package managers
+- **A failed upgrade** still writes its record, with `error` and what
+  `remaining` shows, then the method fails. The upgrade's own output goes to the
+  package manager's log, not to swamp, and the error points there:
+  `/var/log/apt/term.log`, `/var/log/dnf.log` (`dnf5.log` on dnf 5), or
+  Homebrew's logs (`~/Library/Logs/Homebrew`).
+- **An upgrade that outlives `upgradeTimeoutMs` is not killed.** Killing a
+  package transaction leaves packages half-configured. The method stops waiting,
+  records `stillRunning: true` and an error, and fails; the upgrade finishes on
+  its own. **Check the host before running `upgrade` again**, since the package
+  manager may still hold its lock.
+- **If the upgrade can't be planned** (apt: unmet dependencies), the record
+  lists what was on offer as `pending`, with the reason in `error`, and the
+  method fails.
+
+### Package managers
 
 | Host                     | Manager  | Reads                                                          | Changes                                             |
 | ------------------------ | -------- | -------------------------------------------------------------- | --------------------------------------------------- |
@@ -127,50 +234,43 @@ manager may still hold its lock.
 | Linux with `dnf`, no apt | dnf      | `dnf makecache --refresh`, `dnf -C check-update`, `rpm -qa`    | `dnf --refresh upgrade`                             |
 | macOS with Homebrew      | Homebrew | `brew update`, `brew outdated --json=v2`, `brew list`          | `brew upgrade`                                      |
 
-- **apt** upgrades with `--with-new-pkgs`: an update may pull in a new
-  dependency, but nothing is ever removed, so an update that needs a removal is
-  kept back (and listed as deferred). dpkg's conffile questions are answered by
-  argument (`--force-confdef --force-confold` keeps your configuration files),
+- **apt** may install a new dependency an update needs, but never removes a
+  package; an update that needs a removal is kept back and listed as `deferred`.
+  Your changed configuration files are kept (`--force-confdef --force-confold`),
   and apt waits up to five minutes for a dpkg lock another run holds. When the
-  worker runs as root, `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_MODE=l`
-  are set too; through sudo they are stripped, so a debconf or ucf question
-  falls back to its default as stdin is closed, and Ubuntu's needrestart may
+  worker runs as root or through cap-gate, `DEBIAN_FRONTEND=noninteractive` and
+  `NEEDRESTART_MODE=l` are set. Through a plain sudoers rule, sudo strips them:
+  a debconf question falls back to its default, and Ubuntu's needrestart may
   restart services after a library update.
-- **dnf** refreshes into the worker's own metadata cache, which needs no root,
-  and the upgrade refreshes root's. An unprivileged survey reads that cache
-  without `-C`, since dnf 4's `-C` reads the system cache whatever the user; as
-  root it reads with `-C`. dnf 4 and dnf 5 are both supported. `-y` also accepts
-  the GPG key of a repository that has not been used before.
-- **Homebrew** refuses to run as root, so it is never escalated: run the worker
-  as the account that owns the Homebrew install. `brew upgrade` upgrades
-  formulae and casks; a cask whose installer needs a password fails and is
-  listed as remaining. If one cask comes from an untrusted or broken tap, the
-  others are still listed.
+- **dnf** refreshes into the worker's own metadata cache, which needs no root;
+  the upgrade refreshes root's. dnf 4 and dnf 5 are both supported. `-y` also
+  accepts the GPG key of a repository not used before.
+- **Homebrew** is never run as root. `brew upgrade` upgrades formulae and casks;
+  a cask whose installer needs a password fails and is listed in `remaining`.
 
-Linux binaries are taken from the system directories only (`/usr/local/sbin`,
-`/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`, sudo's default
-`secure_path`) and must be root-owned and writable by no one else; the worker's
-own PATH is never consulted. Every command runs without a shell, with fixed
-arguments, under the `C.UTF-8` locale (`C` on macOS) with message translation
-off, and is killed after its timeout — except an upgrade, which is left running
-(see Output).
+On Linux, binaries come only from the system directories (`/usr/local/sbin`,
+`/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`), and each must be
+owned by root and writable by no one else. The worker's own `PATH` is never
+used. Every command runs without a shell, with fixed arguments, under the
+`C.UTF-8` locale (`C` on macOS), and is killed after its timeout, except an
+upgrade (see above).
 
-## Privilege
+### Privilege
 
-Reads are never escalated, so a host without a grant can still be surveyed — its
-records say `refreshed: false`, and `refreshError` names what to grant. Changes
-run as root with `sudo -n`, which never prompts. Without a grant, a confirmed
-`upgrade` with anything to install fails at once and records nothing.
+Reads are never escalated. Changes run as root through `sudo -n`, which never
+prompts.
 
-### Through cap-gate (preferred)
+#### Through cap-gate (preferred)
 
 cap-gate is a root-owned helper at `/usr/local/libexec/cap-gate` that runs
-named, argument-checked commands from a root-owned policy. The worker is granted
-cap-gate alone in sudoers, and each operation as a capability:
+named, argument-checked commands ("capabilities") listed in a root-owned policy
+(`/etc/cap-gate/policy.json`). Grant the worker cap-gate alone in sudoers:
 
 ```
 swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/cap-gate
 ```
+
+then grant each operation as a capability in the policy:
 
 | Capability             | Runs                                                           |
 | ---------------------- | -------------------------------------------------------------- |
@@ -178,30 +278,28 @@ swamp-worker ALL=(root) NOPASSWD: /usr/local/libexec/cap-gate
 | `packages.apt.upgrade` | `apt-get upgrade --with-new-pkgs`, keeping local config files  |
 | `packages.dnf.upgrade` | `dnf upgrade --refresh`                                        |
 
-Their definitions, in cap-gate's policy format, are in
-[`capabilities.json`](capabilities.json); a host's policy includes the ones it
-is granted. The package asks `cap-gate --list` before each privileged step and
-uses the capability when it is granted. Otherwise it falls back to the sudoers
-rules below, so hosts already set up that way keep working; a refusal names the
+The definitions, in cap-gate's policy format, are in
+[`capabilities.json`](capabilities.json). Before each privileged step the
+behavior asks `cap-gate --list` and uses the capability if it is granted.
+Otherwise it falls back to the sudoers rules below; a refusal names the
 capability first.
 
-`packages.apt.upgrade` is still root in effect — installing packages runs their
-maintainer scripts. What cap-gate adds is that the grant is named and its
-arguments fixed, rather than `apt-get` with anything.
+`packages.apt.upgrade` is still root in effect, since installing packages runs
+their maintainer scripts. What cap-gate adds is a named grant with fixed
+arguments, rather than `apt-get` with anything.
 
-### Through sudoers rules
+#### Through sudoers rules
 
-**Any arguments** — simple, and equivalent to root
-(`apt-get -o
-APT::Update::Pre-Invoke::=…` runs any command):
+**Any arguments.** Simple, but equivalent to root (for example,
+`apt-get -o APT::Update::Pre-Invoke::=…` runs any command):
 
 ```
 swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get
 swamp-worker ALL=(root) NOPASSWD: /usr/bin/dnf
 ```
 
-**Exactly the commands this package runs** — the refresh and the upgrade, with
-the default timeouts (the lock wait is derived from them), sudoers-escaped:
+**Exactly the commands this package runs**, with the default timeouts (the lock
+wait is derived from them), escaped for sudoers:
 
 ```
 # apt
@@ -211,20 +309,14 @@ swamp-worker ALL=(root) NOPASSWD: /usr/bin/apt-get -y -q -o Dpkg\:\:Options\:\:\
 swamp-worker ALL=(root) NOPASSWD: /usr/bin/dnf -y -q --refresh upgrade
 ```
 
-Changing `refreshTimeoutMs` or `upgradeTimeoutMs` below their defaults, or a
-later version changing the arguments, needs these lines updated; the error
-always prints the exact line for the command it was refused. Grant either only
-to workers that should patch their hosts. A worker already running as root runs
-commands directly.
+Lowering `refreshTimeoutMs` or `upgradeTimeoutMs` changes the lock wait, so
+these lines must change with it. The error always prints the exact line for the
+command that was refused.
 
-An upgrade's own output is not captured (see Output), so its permission is
-checked with `sudo -n -l` before it runs (so a sudoers that sets
-`Defaults
-listpw=always` refuses it even where the rule allows it, and a
-`NOEXEC:` tag, which apt's download methods cannot run under, shows only as a
-failed upgrade), and a failed upgrade's error points at the package manager's
-log: `/var/log/apt/term.log`, `/var/log/dnf.log` (or `dnf5.log`), or Homebrew's
-logs.
+Because an upgrade's output isn't captured, its permission is checked first with
+`sudo -n -l`. So a sudoers file with `Defaults listpw=always` refuses it even
+where the rule allows it, and a `NOEXEC:` tag (which apt's download methods
+can't run under) shows up only as a failed upgrade.
 
 ## License
 

@@ -1,70 +1,97 @@
 # @ehazlett/node/inventory
 
-Record what a node _is_: host name, operating system, distribution, kernel, CPU,
-memory, and boot time. One `sync` method writes one record per host in a schema
-that is the same on Linux and macOS, so a fleet of both can be listed, compared,
-and checked for drift without platform-specific code.
+**Record what a machine is (its OS, distribution, kernel, CPU, memory and boot
+time) so you can list and compare a fleet.**
 
-Read-only: inventory never changes the node it describes. It records no load,
-usage, or other moving figure — for those, use a probe such as
-`@ehazlett/probe/system`.
+## Overview
 
-Each `sync` writes a new version (so `collectedAt` shows the record is fresh),
-but only `collectedAt` moves on an unchanged machine. `changedAt` is the time of
-the last sync at which any other fact differed — an upgrade, a new kernel, a
-reboot, more memory — so "what changed, and when" is one field, not a diff of
-versions.
+`node/inventory` answers "what is this machine running?" Its one method, `sync`,
+reads the host name, operating system, distribution and version, kernel, CPU
+model and count, physical memory and boot time. It writes one record per host.
+Linux and macOS records have the same shape, so you can compare a mixed fleet
+without platform-specific code.
 
-## Install
+The record also tells you when something changed. Every `sync` writes a fresh
+record with a new `collectedAt`, but `changedAt` moves only when a fact really
+changed, such as an upgrade, a new kernel, a reboot or more memory. "What
+changed, and when" is one field, not a diff between versions.
+
+Inventory is read-only. It changes nothing on the host and needs no special
+privileges. It records facts, not moving figures: for CPU load, memory use and
+disk space, use [`@ehazlett/probe/system`](../../probe/system/README.md). To act
+on a host, see [`@ehazlett/node/services`](../services/README.md) and
+[`@ehazlett/node/packages`](../packages/README.md), which file their records
+under the same host name.
+
+To inventory a fleet, run `sync` on each host's swamp worker. Each host writes
+its own record, named after its host name.
+
+## Quick start
 
 ```sh
+# Install the extension
 swamp extension pull @ehazlett/node/inventory
+
+# Create a behavior. It needs no arguments
+swamp behavior create @ehazlett/node/inventory host-inventory
+
+# Record this host
+swamp behavior run host-inventory sync
+
+# Read it back
+swamp data query 'behavior("host-inventory")' --select content
 ```
 
-## Use
+## Examples
+
+### Read one host's record
+
+Each record is named after its host, so you can fetch a single host:
 
 ```sh
-swamp model create @ehazlett/node/inventory host-inventory
-swamp model method run host-inventory sync
-swamp data query 'modelName == "host-inventory"' --select content
+swamp data query 'behavior("host-inventory") && name == "web-01"' --select content
 ```
 
-To inventory a fleet, run `sync` on each worker; each host writes its own
-instance of the `host` resource, named after its host name. Host names are the
-identity, so two hosts sharing a name (`localhost`, a stock image's default)
-overwrite each other. The instance name keeps `A–Z a–z 0–9 . _ -` and replaces
-anything else with `-` (the record's `hostname` keeps the real name, and a
-warning is logged).
+### Use a host's facts in a workflow
 
-On macOS the host name is the configured `HostName` if an administrator set one
-(`scutil --set HostName`), else the Bonjour name (`LocalHostName.local`, e.g.
-`studio.local`). The kernel's own name is not used there: with no `HostName`,
-macOS takes it from DHCP or reverse DNS, so a laptop changing networks would
-appear as a new host. If `scutil` cannot name the Mac, `sync` fails rather than
-file the record under a different name.
-
-Read one host's facts from a workflow or another model:
+Reference a field from another behavior or a workflow step with a CEL
+expression:
 
 ```yaml
 ${{ data.latest("host-inventory", "web-01").attributes.distroVersion }}
 ```
 
-A host's record is kept until you delete it, so a retired or renamed host stays
-listed. Remove it with:
+### Forget a retired host
+
+A host's record stays until you delete it, so a retired or renamed host stays
+listed. Remove it:
 
 ```sh
 swamp data delete host-inventory web-01
 ```
 
-## Configuration
+### Allow more time on a slow host
 
-| Argument           | Default | Meaning                                        |
-| ------------------ | ------- | ---------------------------------------------- |
-| `commandTimeoutMs` | `10000` | Upper bound on any single command or file read |
+Raise the limit on any one command or file read (the default is 10 seconds):
 
-## Output
+```sh
+swamp behavior create @ehazlett/node/inventory slow-inventory \
+  --global-arg commandTimeoutMs=30000
+```
 
-Each record follows `ehazlett.node.inventory/v1`:
+## Reference
+
+### Arguments
+
+| Argument           | Default | Meaning                                                    |
+| ------------------ | ------- | ---------------------------------------------------------- |
+| `commandTimeoutMs` | `10000` | Longest any one command or file read may run (1000–120000) |
+
+`sync` takes no inputs.
+
+### Output
+
+Each record follows the `ehazlett.node.inventory/v1` format:
 
 ```json
 {
@@ -101,53 +128,70 @@ Each record follows `ehazlett.node.inventory/v1`:
 | `memoryBytes`       | physical memory                                      | physical memory                                  |
 | `bootedAt`          | `/proc/stat` `btime`                                 | `kern.boottime`                                  |
 | `collectedAt`       | when this record was taken                           | the same                                         |
-| `changedAt`         | when a fact above last changed                       | the same                                         |
+| `changedAt`         | when any fact above last changed                     | the same                                         |
 
-`distroVersion` is the release as each distribution numbers it, so its
-granularity varies: Debian `13`, Ubuntu `24.04`, RHEL `9.4`. Compare
-`distroVersionFull` to see point releases: on Debian it comes from
-`DEBIAN_VERSION_FULL` or `/etc/debian_version`, elsewhere from the os-release
-`VERSION` when that extends `VERSION_ID`. Rolling distributions such as Arch
-have neither, so both are null.
+A record may also carry an `errors` list (see
+[When something fails](#when-something-fails)).
 
-`cpuCount` is the machine's, not the swamp process's: CPU affinity or a
-container's CPU quota does not change it. `arch` is the architecture of the
-swamp runtime, so a Mac running an x86_64 swamp under Rosetta reports `x86_64`.
-Most ARM Linux kernels do not name the CPU in `/proc/cpuinfo`; `lscpu` decodes
-it instead, and where it cannot (some virtual machines) or is not installed, the
-model is null rather than an error.
+### Reading the fields
 
-The kernel derives boot time from the wall clock, so a clock step — NTP, or a
-virtual machine resumed after its host slept — moves it without a reboot. A boot
-time within 60 seconds of the previous record's is treated as the same boot and
-keeps the previous value.
+- **`distroVersion`** is the release as each distribution numbers it, so its
+  detail varies: Debian `13`, Ubuntu `24.04`, RHEL `9.4`. Compare
+  `distroVersionFull` to see point releases. On Debian it comes from
+  `DEBIAN_VERSION_FULL` or `/etc/debian_version`; elsewhere from os-release
+  `VERSION` when that extends `VERSION_ID`. Rolling distributions such as Arch
+  have neither, so both are null.
+- **`cpuCount`** is the machine's count. CPU affinity or a container's CPU quota
+  doesn't change it.
+- **`arch`** is the architecture of the swamp runtime, so a Mac running an
+  x86_64 swamp under Rosetta reports `x86_64`.
+- **`cpuModel`** is null rather than an error when it can't be found. Most ARM
+  Linux kernels don't name the CPU in `/proc/cpuinfo`, so `lscpu` is tried; some
+  virtual machines defeat both.
+- **`bootedAt`** comes from the wall clock, so a clock step (NTP, or a VM
+  resumed after its host slept) can move it without a reboot. A boot time within
+  60 seconds of the previous record's counts as the same boot and keeps the
+  previous value.
 
-## Commands run
+### Host names
 
-| Platform | Commands                                                                                                                                                                                 |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux    | `cat` of `/etc/os-release` (or `/usr/lib/os-release`), `/etc/debian_version` (Debian 12 and older), `/proc/stat`, `/proc/cpuinfo`, `/sys/devices/system/cpu/online`; `lscpu`             |
-| macOS    | `/usr/sbin/scutil --get HostName`, `/usr/sbin/scutil --get LocalHostName`, `/usr/bin/sw_vers`, `/usr/sbin/sysctl -n` of `machdep.cpu.brand_string`, `hw.logicalcpu`, and `kern.boottime` |
+The host name is the record's identity:
 
-Files are read through `cat` because swamp does not grant extensions direct
-reads of `/proc`. Every command runs without a shell, with fixed arguments,
-under the `C.UTF-8` locale (`C` on macOS) with message translation off, and is
-killed after `commandTimeoutMs`. Nothing needs root.
+- Two hosts with the same name (`localhost`, or a stock image's default)
+  overwrite each other.
+- The record name keeps only `A–Z a–z 0–9 . _ -` and replaces anything else with
+  `-`. The record's `hostname` field keeps the real name, and a warning is
+  logged.
+- On macOS the name is the `HostName` an administrator set
+  (`scutil --set HostName`), else the Bonjour name (`LocalHostName.local`, such
+  as `studio.local`). The kernel's own name isn't used: with no `HostName`,
+  macOS takes it from DHCP or reverse DNS, so a laptop changing networks would
+  look like a new host.
 
-## Failure behaviour
+### Commands it runs
 
-A fact that cannot be read — a missing file, a command that fails or times out,
-a value too long to be real — is listed in the record's `errors` array (in field
-order, so the same failure reads the same way every run) and logged as a
-warning. The fact keeps its last known value from the previous record, or is
-`null` if there is none, and a failed read is not a change: `changedAt` moves
-neither when a read fails nor when it recovers. The record is still written: a
-host that reports nine facts of ten is better known than one that reports none.
-A boot time in the future is treated as unreadable rather than recorded.
+| Platform | Commands                                                                                                                                                                     |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux    | `cat` of `/etc/os-release` (or `/usr/lib/os-release`), `/etc/debian_version` (Debian 12 and older), `/proc/stat`, `/proc/cpuinfo`, `/sys/devices/system/cpu/online`; `lscpu` |
+| macOS    | `scutil --get HostName`, `scutil --get LocalHostName`, `sw_vers`, `sysctl -n` of `machdep.cpu.brand_string`, `hw.logicalcpu` and `kern.boottime`                             |
 
-`sync` fails, and writes nothing, on an operating system other than Linux or
-macOS, or when the host name cannot be determined, since the host name is the
-record's identity.
+Files are read with `cat` because swamp doesn't let extensions read `/proc`
+directly. Every command runs without a shell, with fixed arguments under the
+`C.UTF-8` locale (`C` on macOS), and is killed after `commandTimeoutMs`. Nothing
+needs root.
+
+### When something fails
+
+A fact that can't be read (a missing file, a failed or timed-out command, a
+value too long to be real, a boot time in the future) is listed in the record's
+`errors` and logged as a warning. The fact keeps its value from the previous
+record, or is `null` if there is none. A failed read is not a change:
+`changedAt` moves neither when a read fails nor when it recovers. The record is
+still written.
+
+`sync` fails and writes nothing on an operating system other than Linux or
+macOS, or when the host name can't be found (on macOS, when `scutil` can't name
+the Mac), since the name is the record's identity.
 
 ## License
 
