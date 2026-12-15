@@ -227,6 +227,49 @@ async function tableLoaded(runner: Runner): Promise<boolean> {
   })).code === 0;
 }
 
+/**
+ * ping for a guest without one (Ubuntu's minimal images have no iputils):
+ * ICMP echo from python3 (cloud-init's, so it's there) on a raw socket, as
+ * root. Arguments: ip, count, interval (s), wait (s, per reply). Prints ping's
+ * summary lines ({@link pingSummary}, {@link pingRtt}); exits 1 when a reply
+ * is missing, like ping.
+ */
+export const GUEST_PING = String
+  .raw`import math, os, select, socket, struct, sys, time
+ip, count, interval, wait = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+ident = os.getpid() & 0xFFFF
+def csum(b):
+    if len(b) % 2: b += b"\0"
+    t = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+    t = (t >> 16) + (t & 0xFFFF); t += t >> 16
+    return ~t & 0xFFFF
+sent, rtts = {}, {}
+start = time.monotonic(); nxt = start; seq = 0
+while True:
+    now = time.monotonic()
+    if seq < count and now >= nxt:
+        h = struct.pack("!BBHHH", 8, 0, 0, ident, seq) + b"swamp-e2e-probe!"
+        h = h[:2] + struct.pack("!H", csum(h)) + h[4:]
+        sent[seq] = time.monotonic(); s.sendto(h, (ip, 0)); seq += 1; nxt += interval
+        continue
+    end = nxt if seq < count else (max(sent.values()) + wait if sent else now)
+    if seq >= count and (now >= end or len(rtts) == count): break
+    r, _, _ = select.select([s], [], [], max(0.0, end - now))
+    if not r: continue
+    pkt, addr = s.recvfrom(2048)
+    t = time.monotonic(); off = (pkt[0] & 0x0F) * 4
+    typ, _, _, pid, sq = struct.unpack("!BBHHH", pkt[off:off + 8])
+    if addr[0] == ip and typ == 0 and pid == ident and sq in sent and sq not in rtts and t - sent[sq] <= wait:
+        rtts[sq] = (t - sent[sq]) * 1000
+n = len(rtts)
+print("%d packets transmitted, %d received, %g%% packet loss, time %dms" % (count, n, round((count - n) * 100.0 / count, 3), (time.monotonic() - start) * 1000))
+if n:
+    v = list(rtts.values()); a = sum(v) / n
+    print("rtt min/avg/max/mdev = %.3f/%.3f/%.3f/%.3f ms" % (min(v), a, max(v), math.sqrt(sum((x - a) ** 2 for x in v) / n)))
+sys.exit(0 if n == count else 1)
+`;
+
 /** Counts from ping's summary line (null without one). */
 export function pingSummary(
   out: string,
@@ -684,12 +727,29 @@ export const behavior = {
         const sock = args.vsockSocket ?? "";
         const exec = ctx._exec ?? agentExec;
         // From the host, or from inside a guest (as root, no terminal).
-        const ping = async (argv: string[], seconds: number) => {
+        const ping = async (count: number, interval: number, wait: number) => {
           if (!sock) {
-            return await runner.run("ping", argv, { allowFailure: true });
+            return await runner.run("ping", [
+              "-n",
+              "-q",
+              "-c",
+              String(count),
+              ...(count > 1 ? ["-i", String(interval)] : []),
+              "-W",
+              String(wait),
+              args.ip,
+            ], { allowFailure: true });
           }
-          const r = await exec(sock, ["ping", ...argv], {
-            timeoutSeconds: seconds,
+          const r = await exec(sock, [
+            "python3",
+            "-c",
+            GUEST_PING,
+            args.ip,
+            String(count),
+            String(interval),
+            String(wait),
+          ], {
+            timeoutSeconds: Math.ceil(count * interval + wait) + 30,
             maxStdout: 1 << 20,
           });
           if (r.error) throw new Error(`ping in the guest: ${r.error}`);
@@ -707,7 +767,7 @@ export const behavior = {
         let last = "";
         for (let i = 0; i <= args.waitSeconds && !up; i++) {
           // A guest's agent may not be answering yet either: keep waiting.
-          up = await ping(["-n", "-q", "-c", "1", "-W", "1", args.ip], 10)
+          up = await ping(1, 1, 1)
             .then((r) => {
               last = (r.stderr || r.stdout).trim().split("\n").pop() ?? "";
               return r.code === 0;
@@ -726,17 +786,7 @@ export const behavior = {
         }
         const waitedS = Math.round((Date.now() - started) / 1000);
         // Exit 1 when some replies are missing: that's what's measured.
-        const r = await ping([
-          "-n",
-          "-q",
-          "-c",
-          String(args.count),
-          "-i",
-          String(args.interval),
-          "-W",
-          "2",
-          args.ip,
-        ], Math.ceil(args.count * args.interval) + 30);
+        const r = await ping(args.count, args.interval, 2);
         const sum = pingSummary(r.stdout);
         if (!sum) {
           throw new Error(

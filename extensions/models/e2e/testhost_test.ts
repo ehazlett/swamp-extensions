@@ -4,6 +4,7 @@ import {
   behavior,
   BREAK_MARKER,
   breakPath,
+  GUEST_PING,
   hostPort,
   isolateRuleset,
   pingRtt,
@@ -362,17 +363,14 @@ Deno.test({
     assertEquals(calls.length, 4);
     assert(calls.every((x) => x.sock === "/run/vm/a/vsock.sock"));
     assertEquals(calls[3].argv, [
-      "ping",
-      "-n",
-      "-q",
+      "python3",
       "-c",
-      "100",
-      "-i",
-      "0.05",
-      "-W",
-      "2",
+      GUEST_PING,
       "10.233.0.3",
-    ]);
-    assertEquals(calls[3].timeout, 35);
+      "100",
+      "0.05",
+      "2",
+    ], "the guest has no ping: python3's ICMP echo");
+    assertEquals(calls[3].timeout, 37);
   },
 });
