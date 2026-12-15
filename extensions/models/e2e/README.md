@@ -1,7 +1,8 @@
 # @ehazlett/e2e
 
-**Test-only helpers that the `@ehazlett/vm` family's end-to-end suites run on a
-test host.**
+**Test-only helpers that the end-to-end suites of `@ehazlett/vm` and the
+packages built on it (network/overlay, volume/strata, lb, nox) run on a test
+host.**
 
 > **Test hosts only, never a fleet host.** These methods change the host on
 > purpose: they block its network traffic, break a network move, and rename its
@@ -13,13 +14,18 @@ test host.**
 The end-to-end suites in [`@ehazlett/vm`](../vm/README.md) and the packages
 built on it need a few things on the test host that no real package should do:
 check that the host can't reach a nox server (or block it from one), watch VMs
-across a change, make a host move fail part way, and put a host back on its old
-layout. `@ehazlett/e2e/testhost` does those things, and nothing else.
+across a change, measure loss and round-trip times to a guest or from inside one
+(to check overlay QoS), make a host move fail part way, and put a host back on
+its old layout. `@ehazlett/e2e/testhost` does those things, and nothing else.
+
+This package holds only the testhost. The suites themselves ship with the
+package they test, under its `workflows/e2e/` (see [Who uses it](#who-uses-it)),
+and each of those packages depends on this one.
 
 You don't run it by hand. The suites call it as workflow steps placed on the
-test host's worker. `@ehazlett/vm` depends on this package, so pulling vm
-installs it. See [vm's End-to-end suites](../vm/README.md#end-to-end-suites) to
-set up a test host and run the suites.
+test host's worker. Pulling any package with suites (vm, for one) installs it.
+See [vm's End-to-end suites](../vm/README.md#end-to-end-suites) to set up a test
+host and run the suites.
 
 ## Quick start
 
@@ -70,17 +76,25 @@ informational.
 
 ### Who uses it
 
-- `@ehazlett/vm/e2e-nonox`, and through it `@ehazlett/vm/e2e`,
-  `@ehazlett/volume/strata/e2e` and `@ehazlett/lb/e2e`.
-- The in-place upgrade suites `@ehazlett/e2e/upgrade-setup` and
-  `@ehazlett/e2e/upgrade`, which ship with nox.
+| Package                                                 | Suites that call the testhost                                                               | Methods                                                                              |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| [`@ehazlett/vm`](../vm/README.md)                       | `@ehazlett/vm/e2e-nonox`, `@ehazlett/vm/e2e`                                                | `noxCheck`, `isolate` (e2e-nonox); `release` (e2e)                                   |
+| [`@ehazlett/volume/strata`](../volume/strata/README.md) | `@ehazlett/volume/strata/e2e`                                                               | `release`, after running `@ehazlett/vm/e2e-nonox`                                    |
+| [`@ehazlett/lb`](../lb/README.md)                       | `@ehazlett/lb/e2e`                                                                          | `release`, after running `@ehazlett/vm/e2e-nonox`                                    |
+| [`@ehazlett/nox`](../nox/README.md)                     | `@ehazlett/e2e/qos` (overlay link profiles and path rules, for `@ehazlett/network/overlay`) | `probe`                                                                              |
+| [`@ehazlett/nox`](../nox/README.md)                     | `@ehazlett/e2e/upgrade-setup`, `@ehazlett/e2e/upgrade` (in-place upgrade from nox's layout) | `resetOldLayout` (setup); `watch`, `watchStop`, `breakMove`, `unbreakMove` (upgrade) |
+
+nox's suites are named `@ehazlett/e2e/...` but ship with nox, not with this
+package.
 
 ### Commands it runs
 
 `nft` (`isolate`, `release`), `getent` (for names DNS doesn't resolve, such as
 `/etc/hosts` entries), `systemd-run`, `systemctl` and `ping` (`watch`, `probe`),
-and `systemctl daemon-reload` (`resetOldLayout`). Every argument comes from
-validated inputs: URLs, IPv4 addresses, and names matching `[a-z0-9-]`.
+`ping` or `python3` inside a guest through its nox-agent's exec (`probe` with
+`vsockSocket`), and `systemctl daemon-reload` (`resetOldLayout`). Every argument
+comes from validated inputs: URLs, IPv4 addresses, and names matching
+`[a-z0-9-]`.
 
 ## License
 

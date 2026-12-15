@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/e2e"
-version: 2026.12.15.2
+version: 2026.12.15.3
 license: AGPL-3.0-only
-description: "Test-only hooks for the @ehazlett/vm family's end-to-end suites, on a dedicated test host: whether it can reach a nox server (and blocking it from one), pings and VMM processes watched across a change, round-trip times and loss to a guest, a host move made to fail part way, and an empty host put back on its pre-move names. Never for fleet hosts."
+description: "Test-only hooks for the end-to-end suites of @ehazlett/vm and the packages built on it (network/overlay, volume/strata, lb and nox), on a dedicated test host: whether it can reach a nox server (and blocking it from one), pings and VMM processes watched across a change, loss and round-trip times to a guest or from inside one (for overlay QoS link profiles and path rules), a host move made to fail part way, and an empty host put back on its pre-move names. Never for fleet hosts."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -13,7 +13,9 @@ additionalFiles:
 behaviors:
   - testhost.ts
 releaseNotes: >-
-  testhost probe can ping from inside a guest on the host (vsockSocket: the
+  Description and README name every package whose suites use the testhost
+  (vm, network/overlay through nox's qos suite, volume/strata, lb, nox); no
+  code change. Earlier (2026.12.15.2): testhost probe can ping from inside a guest on the host (vsockSocket: the
   guest's vm record's, through its nox-agent's exec, an ICMP echo in python3), so the QoS suite can
   measure a path between two VMs; probes record from (host or guest). Earlier
   (2026.12.15.1): testhost probe: ping a guest from its host (after waiting for it to answer)
