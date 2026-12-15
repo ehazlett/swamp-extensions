@@ -822,3 +822,26 @@ Deno.test("e2e: the standalone suites check that nox is out of reach first", asy
     );
   }
 });
+
+Deno.test("every workflow: a ${{ expression }} has no }} inside it (it would end there and pass the rest on as text)", async () => {
+  const bad: string[] = [];
+  const root = new URL("../", import.meta.url).pathname;
+  for await (const pkg of Deno.readDir(root)) {
+    if (!pkg.isDirectory) continue;
+    const walk = async (dir: string) => {
+      for await (const e of Deno.readDir(dir)) {
+        const p = `${dir}/${e.name}`;
+        if (e.isDirectory) await walk(p);
+        else if (p.includes("/workflows/") && p.endsWith(".yaml")) {
+          (await Deno.readTextFile(p)).split("\n").forEach((line, i) => {
+            const opens = line.split("${{").length - 1;
+            const closes = line.split("}}").length - 1;
+            if (opens && closes > opens) bad.push(`${p}:${i + 1}`);
+          });
+        }
+      }
+    };
+    await walk(`${root}${pkg.name}`);
+  }
+  assertEquals(bad, []);
+});

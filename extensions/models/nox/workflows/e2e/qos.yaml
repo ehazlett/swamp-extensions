@@ -147,7 +147,7 @@ jobs:
           workflowIdOrName: "@ehazlett/network/overlay/network-set-qos"
           inputs:
             network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
-            profiles: '${{ [{"match": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "down": {"delay": "50ms", "loss": "10%"}, "up": {"delay": "50ms"}}] }}'
+            profiles: '${{ [{"match": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "down": {"delay": "50ms", "loss": "10%"}, "up": {"delay": "50ms"} }] }}'
       - name: probe
         dependsOn:
           - step: set
@@ -193,7 +193,7 @@ jobs:
           workflowIdOrName: "@ehazlett/network/overlay/network-set-qos"
           inputs:
             network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
-            profiles: '${{ [{"match": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "down": {"rate": "1mbit", "delay": "20ms"}, "up": {"rate": "512kbit"}}] }}'
+            profiles: '${{ [{"match": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "down": {"rate": "1mbit", "delay": "20ms"}, "up": {"rate": "512kbit"} }] }}'
       - name: probe
         dependsOn:
           - step: set
