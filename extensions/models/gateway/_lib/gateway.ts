@@ -242,11 +242,25 @@ export async function configHash(text: string): Promise<string> {
   );
 }
 
+/**
+ * Whether two unit files run the gateway the same way: they differ only in
+ * comments and Description= (labels systemd picks up on daemon-reload), so
+ * rewriting one with the other needs no restart.
+ */
+export function unitRunsSame(a: string, b: string): boolean {
+  const runs = (u: string) =>
+    u.split("\n").map((l) => l.trim()).filter((l) =>
+      l !== "" && !l.startsWith("#") && !l.startsWith(";") &&
+      !l.startsWith("Description=")
+    ).join("\n");
+  return runs(a) === runs(b);
+}
+
 /** The systemd unit, running the binary at `bin` (gatewayBin()): an unprivileged user that may bind low ports, nothing else. */
 export function renderUnit(bin: string): string {
-  return `# Managed by @ehazlett/nox (gateway install).
+  return `# Managed by @ehazlett/gateway (gateway install).
 [Unit]
-Description=nox gateway (edge)
+Description=nox-gateway (edge, @ehazlett/gateway)
 After=network-online.target
 Wants=network-online.target
 
