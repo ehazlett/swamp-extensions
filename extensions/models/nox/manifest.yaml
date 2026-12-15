@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.15.1
+version: 2026.12.15.2
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -52,7 +52,11 @@ dependencies:
   - "@ehazlett/e2e"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  New e2e suite @ehazlett/e2e/qos (one host): an overlay VM pinged from its
+  @ehazlett/e2e/qos covers overlay path rules: a second VM, pinged from the
+  host and from inside the first VM (testhost probe with vsockSocket), and a
+  paths job (the first VM to the second 100 ms and 10% loss, to anything else
+  30 ms; the second VM unimpaired); needs network/overlay 2026.12.15.2 and e2e
+  2026.12.15.2. Earlier (2026.12.15.1): New e2e suite @ehazlett/e2e/qos (one host): an overlay VM pinged from its
   host unshaped, then with network/overlay link profiles (delay and loss, then
   rate limits), then cleared; needs network/overlay 2026.12.15.1 and e2e
   2026.12.15.1 (testhost probe). Earlier (2026.12.14.2): delete-vm and rename-vm no longer place the nested @ehazlett/vm call on the

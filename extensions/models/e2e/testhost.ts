@@ -29,6 +29,7 @@
  */
 import { z } from "npm:zod@4";
 import { denoRunner, pathExists, type Runner } from "../_lib/host/exec.ts";
+import { agentExec } from "../_lib/host/noxagent.ts";
 
 /** The nft table `isolate` adds. */
 export const ISOLATE_TABLE = "e2e_nonox";
@@ -108,6 +109,8 @@ const ProbeSchema = z.object({
   rttMdevMs: z.number().nullable(),
   /** Seconds waited for the first reply. */
   waitedS: z.number(),
+  /** Where the pings were sent from: this host, or a guest (vsockSocket); absent before 2026.12.15.2. */
+  from: z.enum(["host", "guest"]).optional(),
   probedAt: z.string(),
 });
 
@@ -143,6 +146,8 @@ type Ctx = {
   _resolve?: (host: string) => Promise<string[]>;
   /** For tests: how probe waits. */
   _sleep?: (ms: number) => Promise<void>;
+  /** For tests: how probe runs a command in a guest (nox-agent's exec). */
+  _exec?: typeof agentExec;
 };
 
 const now = () => new Date().toISOString();
@@ -399,7 +404,7 @@ export async function resetOldLayout(root = ""): Promise<string[]> {
 /** testhost behavior definition. */
 export const behavior = {
   type: "@ehazlett/e2e/testhost",
-  version: "2026.12.15.1",
+  version: "2026.12.15.2",
   upgrades: [
     {
       toVersion: "2026.12.12.1",
@@ -410,6 +415,12 @@ export const behavior = {
       toVersion: "2026.12.15.1",
       description:
         "Adds probe (round-trip times and loss to a guest, for the QoS suite); arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.2",
+      description:
+        "probe can ping from inside a guest (vsockSocket, through its nox-agent), for the QoS suite's path rules; probes record from (host or guest); arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -646,13 +657,16 @@ export const behavior = {
     },
     probe: {
       description:
-        "Ping a guest from this host: first wait (up to waitSeconds) for it to answer, then send count pings interval seconds apart and record round-trip times and loss as probe-<name>. Fails only when the guest never answered.",
+        "Ping a guest from this host (or, with vsockSocket, from inside another guest on it, through its nox-agent): first wait (up to waitSeconds) for it to answer, then send count pings interval seconds apart and record round-trip times and loss as probe-<name>. Fails only when the guest never answered.",
       arguments: z.object({
         name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/),
         ip: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}$/),
         count: z.number().int().min(1).max(5000).default(100),
         interval: z.number().min(0.01).max(5).default(0.05),
         waitSeconds: z.number().int().min(0).max(900).default(180),
+        vsockSocket: z.string().default("").describe(
+          "Empty: ping from this host. Otherwise the vsock socket of a guest on this host (its vm record's vsockSocket) to ping from, through its nox-agent (exec)",
+        ),
       }),
       execute: async (
         args: {
@@ -661,21 +675,38 @@ export const behavior = {
           count: number;
           interval: number;
           waitSeconds: number;
+          vsockSocket?: string;
         },
         ctx: Ctx,
       ) => {
         linux();
         const runner = ctx._runner ?? denoRunner;
+        const sock = args.vsockSocket ?? "";
+        const exec = ctx._exec ?? agentExec;
+        // From the host, or from inside a guest (as root, no terminal).
+        const ping = async (argv: string[], seconds: number) => {
+          if (!sock) {
+            return await runner.run("ping", argv, { allowFailure: true });
+          }
+          const r = await exec(sock, ["ping", ...argv], {
+            timeoutSeconds: seconds,
+            maxStdout: 1 << 20,
+          });
+          if (r.error) throw new Error(`ping in the guest: ${r.error}`);
+          return {
+            code: r.code,
+            stdout: new TextDecoder().decode(r.stdout),
+            stderr: r.stderr,
+          };
+        };
         const sleep = ctx._sleep ??
           ((ms: number) => new Promise((r) => setTimeout(r, ms)));
         const started = Date.now();
         let up = false;
         for (let i = 0; i <= args.waitSeconds && !up; i++) {
-          up = (await runner.run(
-            "ping",
-            ["-n", "-q", "-c", "1", "-W", "1", args.ip],
-            { allowFailure: true },
-          )).code === 0;
+          // A guest's agent may not be answering yet either: keep waiting.
+          up = await ping(["-n", "-q", "-c", "1", "-W", "1", args.ip], 10)
+            .then((r) => r.code === 0, () => false);
           if (!up && i < args.waitSeconds) await sleep(1000);
         }
         if (!up) {
@@ -685,7 +716,7 @@ export const behavior = {
         }
         const waitedS = Math.round((Date.now() - started) / 1000);
         // Exit 1 when some replies are missing: that's what's measured.
-        const r = await runner.run("ping", [
+        const r = await ping([
           "-n",
           "-q",
           "-c",
@@ -695,7 +726,7 @@ export const behavior = {
           "-W",
           "2",
           args.ip,
-        ], { allowFailure: true });
+        ], Math.ceil(args.count * args.interval) + 30);
         const sum = pingSummary(r.stdout);
         if (!sum) {
           throw new Error(
@@ -706,6 +737,7 @@ export const behavior = {
         const data = {
           name: args.name,
           ip: args.ip,
+          from: sock ? "guest" : "host",
           ...sum,
           lossPct: sum.transmitted
             ? Math.round(
@@ -720,10 +752,11 @@ export const behavior = {
           probedAt: now(),
         };
         ctx.logger.info(
-          "{name} ({ip}): {loss}% lost, rtt avg {avg} ms (mdev {mdev})",
+          "{name} ({ip}, from the {from}): {loss}% lost, rtt avg {avg} ms (mdev {mdev})",
           {
             name: args.name,
             ip: args.ip,
+            from: data.from,
             loss: data.lossPct,
             avg: data.rttAvgMs,
             mdev: data.rttMdevMs,

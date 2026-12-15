@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/e2e"
-version: 2026.12.15.1
+version: 2026.12.15.2
 license: AGPL-3.0-only
 description: "Test-only hooks for the @ehazlett/vm family's end-to-end suites, on a dedicated test host: whether it can reach a nox server (and blocking it from one), pings and VMM processes watched across a change, round-trip times and loss to a guest, a host move made to fail part way, and an empty host put back on its pre-move names. Never for fleet hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -13,7 +13,10 @@ additionalFiles:
 behaviors:
   - testhost.ts
 releaseNotes: >-
-  testhost probe: ping a guest from its host (after waiting for it to answer)
+  testhost probe can ping from inside a guest on the host (vsockSocket: the
+  guest's vm record's, through its nox-agent's exec), so the QoS suite can
+  measure a path between two VMs; probes record from (host or guest). Earlier
+  (2026.12.15.1): testhost probe: ping a guest from its host (after waiting for it to answer)
   and record loss and round-trip times, for the QoS suite. Earlier
   (2026.12.12.2): README: an example step calling the testhost from a suite. Earlier
   (2026.12.12.1): first version, @ehazlett/e2e/testhost (noxCheck,

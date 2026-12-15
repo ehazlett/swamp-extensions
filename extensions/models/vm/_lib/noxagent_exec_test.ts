@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
-import { agentExec, FRAME } from "./noxagent.ts";
+import { agentExec, FRAME } from "../../_lib/host/noxagent.ts";
 import { execFrames, fakeAgent, frame, resplit } from "./fakeagent_testing.ts";
 
 const ARGV = [

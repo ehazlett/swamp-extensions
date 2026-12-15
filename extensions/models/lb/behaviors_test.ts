@@ -5,7 +5,7 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1.0.19";
 import { behavior as lb } from "./load-balancer.ts";
-import { agentExec, agentRequest, FRAME } from "../vm/_lib/noxagent.ts";
+import { agentExec, agentRequest, FRAME } from "../_lib/host/noxagent.ts";
 import {
   EXAMPLE_METRICS,
   execFrames,
