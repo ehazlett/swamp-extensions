@@ -1,5 +1,5 @@
 id: 7e7276a3-eebf-4f2a-a6eb-8eb22f74ae8a
-name: "@ehazlett/vm/e2e-preflight"
+name: "@ehazlett/e2e/vm-preflight"
 description: >-
   Check that one e2e test host is fit before a suite changes anything on it:
   refresh its facts (vm/host sync) on the worker labelled e2e: vm, then assert
@@ -117,7 +117,7 @@ jobs:
           message: >-
             ${{ inputs.host == "local" ? "this machine" : inputs.host }} has no nox-host
             (/opt/vm/nox-host/nox-host); run vm/host install on it (it installs the pinned helpers), or the
-            e2e-helpers suite
+            vm-helpers suite
       - name: nox-migrate
         guard: ${{ inputs.migration == false }}
         task:

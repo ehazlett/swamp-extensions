@@ -1,47 +1,71 @@
 # @ehazlett/e2e
 
-**Test-only helpers that the end-to-end suites of `@ehazlett/vm` and the
-packages built on it (network/overlay, volume/strata, lb, nox) run on a test
-host.**
+**The end-to-end suites of `@ehazlett/vm` and the packages built on it
+(network/overlay, volume/strata, gateway, lb, pki and nox), and the test-only
+helpers they run on a test host.**
 
-> **Test hosts only, never a fleet host.** These methods change the host on
-> purpose: they block its network traffic, break a network move, and rename its
-> directories. Run them only on a dedicated test host (a swamp worker labelled
-> `e2e: vm`), never on a host that runs real VMs.
+> **Test hosts only, never a fleet host.** The suites and the testhost change
+> the host on purpose: they make VMs, bridges, nftables tables, units and edges,
+> block the host's network traffic, break a network move, and rename its
+> directories. Run them only on dedicated test hosts (swamp workers labelled
+> `e2e: vm`), never on a host that runs real VMs, and through a serve that
+> doesn't manage production hosts.
 
 ## Overview
 
-The end-to-end suites in [`@ehazlett/vm`](../vm/README.md) and the packages
-built on it need a few things on the test host that no real package should do:
-check that the host can't reach a nox server (or block it from one), watch VMs
-across a change, measure loss and round-trip times to a guest or from inside one
-(to check overlay QoS), make a host move fail part way, and put a host back on
-its old layout. `@ehazlett/e2e/testhost` does those things, and nothing else.
+Every e2e suite of the VM family ships here, as a workflow named
+`@ehazlett/e2e/<name>`, and this package depends on the packages they test.
+Those packages don't depend on it, so pulling `@ehazlett/vm` (or lb, strata,
+nox) doesn't install the suites or the testhost. A package's own suites carry
+its name (`vm-…`, `lb-…`, `volume-strata-…`); the suites across packages don't.
 
-This package holds only the testhost. The suites themselves ship with the
-package they test, under its `workflows/e2e/` (see [Who uses it](#who-uses-it)),
-and each of those packages depends on this one.
-
-You don't run it by hand. The suites call it as workflow steps placed on the
-test host's worker. Pulling any package with suites (vm, for one) installs it.
-See [vm's End-to-end suites](../vm/README.md#end-to-end-suites) to set up a test
-host and run the suites.
+The suites also need a few things on the test host that no real package should
+do: check that the host can't reach a nox server (or block it from one), watch
+VMs across a change, measure loss and round-trip times to a guest or from inside
+one (to check overlay QoS), make a host move fail part way, and put a host back
+on its old layout. `@ehazlett/e2e/testhost` does those things, and nothing else.
+You don't run it by hand: the suites call it as steps placed on the test host's
+worker.
 
 ## Quick start
 
 ```sh
-# Installed with vm
-swamp extension pull @ehazlett/vm
+# Install the suites (pulls in vm, network/overlay, volume/strata, gateway, lb,
+# pki and nox)
+swamp extension pull @ehazlett/e2e
 
-# Run a suite that uses it, on a test worker
-swamp workflow run @ehazlett/vm/e2e-nonox --input host=e2e-1
+# Pick the test workers: only those labelled e2e: vm
+swamp worker list --json
+
+# Run a suite on one
+swamp workflow run @ehazlett/e2e/vm-nonox --input host=e2e-1
 ```
 
 ## Examples
 
-### Call it from a suite
+### Run vm's suite with migrations
 
-A step placed on the test host, as `@ehazlett/vm/e2e-nonox` does:
+```sh
+swamp workflow run @ehazlett/e2e/vm --input host=e2e-1 --input hostB=e2e-2
+```
+
+### Run the suites across packages on two hosts
+
+```sh
+swamp workflow run @ehazlett/e2e/two-host --input hostA=e2e-1 --input hostB=e2e-2
+```
+
+### Run the Strata suite
+
+```sh
+swamp workflow run @ehazlett/e2e/volume-strata-standalone --input '{
+  "host": "e2e-1", "instance": "ins_abc123",
+  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
+```
+
+### Call the testhost from a suite
+
+A step placed on the test host, as `@ehazlett/e2e/vm-nonox` does:
 
 ```yaml
 - name: host
@@ -57,6 +81,94 @@ A step placed on the test host, as `@ehazlett/vm/e2e-nonox` does:
     inputs:
       urls: ${{ inputs.noxUrls }}
 ```
+
+## Test hosts
+
+A test host is a Linux KVM host with nested KVM, running a worker labelled
+`e2e: vm`. The suites never create one. Bind the label to the worker's token and
+reserve it on the serve (`reserved-worker-labels: [e2e]` in `serve.yaml`, then
+restart), so no other worker can take test work:
+
+```sh
+swamp worker token create e2e-1 --duration 720h --label e2e=vm
+```
+
+- Every suite runs `vm-preflight` first. On a small disk, lower `minDiskGb`
+  (default 20). `hostB` must have the same architecture; without it migrations
+  are skipped.
+- Resources are named `e2e-<first 8 characters of the run id>-...` (or the
+  `prefix` input). The last job tears them down even after a failure.
+  `keep: true` skips it. A cancelled or crashed run leaves them: clean up with
+  the suite's teardown and the prefix, or run `@ehazlett/e2e/sweep`.
+- One run per host at a time: the NAT subnets have fixed defaults.
+- Local mode (`host: local`, `local: true`) runs the steps on the machine
+  running swamp. Only from a local swamp (never through a serve), as root, on
+  Linux with `/dev/kvm` and nested KVM, and only on a machine you are happy to
+  change.
+- The standalone suites (`vm`, `vm-nonox`, `lb-standalone`,
+  `volume-strata-standalone`) check that the hosts can't reach nox: `noxUrls`
+  lists nox servers they must not reach, and with `isolate: true` the suite
+  blocks them with an nft table and removes it afterwards.
+- When a suite fails, read
+  `swamp report get @swamp/workflow-summary --workflow '<suite>' --json` before
+  re-running.
+
+## Suites
+
+### vm
+
+| Workflow                     | Covers                                                              | Hosts |
+| ---------------------------- | ------------------------------------------------------------------- | ----- |
+| `@ehazlett/e2e/vm-preflight` | The host is fit: `/dev/kvm`, nested KVM, memory, disk, tools        | 1     |
+| `@ehazlett/e2e/vm-lifecycle` | Image import, create, resize, stop, start, delete                   | 1     |
+| `@ehazlett/e2e/vm-helpers`   | Helper install and upgrade; a checksum mismatch is refused          | 1     |
+| `@ehazlett/e2e/vm`           | All of vm, including live and offline migration with `hostB`        | 1–2   |
+| `@ehazlett/e2e/vm-nonox`     | The hosts can't reach nox (with `isolate: true`, blocks them first) | 1–2   |
+| `@ehazlett/e2e/vm-teardown`  | Deletes the vm family's resources under a name prefix               | -     |
+
+With `hostB`, `@ehazlett/e2e/vm` first upgrades both hosts to the newest
+cloud-hypervisor their kernels run, since migration needs matched versions.
+
+### lb
+
+| Workflow                             | Covers                                                                                                  | Hosts |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------- | ----- |
+| `@ehazlett/e2e/lb-standalone`        | pki, gateway and lb together: a CA, an edge on test ports, a route, two overlay backends, an LB, delete | 1     |
+| `@ehazlett/e2e/lb-overlay-vm`        | A VM on an overlay network, made the way `lb-create` makes its own (for the lb suites)                  | -     |
+| `@ehazlett/e2e/lb-overlay-vm-delete` | Deletes one, releasing its overlay lease                                                                | -     |
+| `@ehazlett/e2e/lb-teardown`          | Deletes the run's LBs, overlay VMs, vm resources, routes, overlay networks, certificates and CA         | -     |
+
+The edge listens on test ports (`https` default `:8443`).
+
+### volume/strata
+
+| Workflow                                 | Covers                                                                           | Hosts |
+| ---------------------------------------- | -------------------------------------------------------------------------------- | ----- |
+| `@ehazlett/e2e/volume-strata-standalone` | A VM, then a Strata volume created, attached, detached and deleted (without nox) | 1     |
+| `@ehazlett/e2e/volume-strata-teardown`   | Detaches the run's Strata volumes, deletes its vm resources, then the volumes    | -     |
+
+Without `strata.url` and the host's `instance`, it is skipped and says why.
+`subnet` sets the suite's NAT network. `scripts/e2e-strata.sh` in this
+repository can stand up a throwaway Strata console and node on a test host.
+
+### Across packages (nox)
+
+| Workflow                      | Covers                                                                                                | Hosts                  |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
+| `@ehazlett/e2e/gateway`       | A CA, an edge on test ports, an http route with a CA-issued certificate, removal                      | 1                      |
+| `@ehazlett/e2e/lb`            | An overlay network, two backend VMs, an LB with both backends healthy                                 | 1                      |
+| `@ehazlett/e2e/volume-strata` | Strata volume create, attach, detach, delete (skipped without `strata.url`)                           | 1                      |
+| `@ehazlett/e2e/vm-delete`     | rename-vm and delete-vm on a NAT and an overlay VM; console keys and the overlay lease go             | 1                      |
+| `@ehazlett/e2e/qos`           | Overlay VMs pinged unshaped, with delay and loss, rate-limited, with path rules, then cleared (QoS)   | 1                      |
+| `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                             | 2 (skipped with fewer) |
+| `@ehazlett/e2e/upgrade-setup` | With the release before vm's own names: the host put back on nox's layout, a NAT and an overlay guest | 1                      |
+| `@ehazlett/e2e/upgrade`       | With the new release: a move made to fail part way, then the host moved under running guests          | 1                      |
+| `@ehazlett/e2e/teardown`      | Delete every package's resources under a `prefix`                                                     | -                      |
+| `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then an orphan check            | -                      |
+
+The in-place upgrade needs the serve's repo switched between two releases
+between `upgrade-setup` and `upgrade`: `scripts/e2e-upgrade.sh` in this
+repository does that.
 
 ## Reference
 
@@ -74,18 +186,14 @@ A step placed on the test host, as `@ehazlett/vm/e2e-nonox` does:
 The one global argument, `worker`, records the test host's worker name; it is
 informational.
 
-### Who uses it
+### Which suites use the testhost
 
-| Package                                                 | Suites that call the testhost                                                               | Methods                                                                              |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| [`@ehazlett/vm`](../vm/README.md)                       | `@ehazlett/vm/e2e-nonox`, `@ehazlett/vm/e2e`                                                | `noxCheck`, `isolate` (e2e-nonox); `release` (e2e)                                   |
-| [`@ehazlett/volume/strata`](../volume/strata/README.md) | `@ehazlett/volume/strata/e2e`                                                               | `release`, after running `@ehazlett/vm/e2e-nonox`                                    |
-| [`@ehazlett/lb`](../lb/README.md)                       | `@ehazlett/lb/e2e`                                                                          | `release`, after running `@ehazlett/vm/e2e-nonox`                                    |
-| [`@ehazlett/nox`](../nox/README.md)                     | `@ehazlett/e2e/qos` (overlay link profiles and path rules, for `@ehazlett/network/overlay`) | `probe`                                                                              |
-| [`@ehazlett/nox`](../nox/README.md)                     | `@ehazlett/e2e/upgrade-setup`, `@ehazlett/e2e/upgrade` (in-place upgrade from nox's layout) | `resetOldLayout` (setup); `watch`, `watchStop`, `breakMove`, `unbreakMove` (upgrade) |
-
-nox's suites are named `@ehazlett/e2e/...` but ship with nox, not with this
-package.
+| Suites                                                                                      | Methods                                                                              |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `@ehazlett/e2e/vm-nonox`, `@ehazlett/e2e/vm`                                                | `noxCheck`, `isolate` (vm-nonox); `release` (vm)                                     |
+| `@ehazlett/e2e/volume-strata-standalone`, `@ehazlett/e2e/lb-standalone`                     | `release`, after running `@ehazlett/e2e/vm-nonox`                                    |
+| `@ehazlett/e2e/qos` (overlay link profiles and path rules, for `@ehazlett/network/overlay`) | `probe`                                                                              |
+| `@ehazlett/e2e/upgrade-setup`, `@ehazlett/e2e/upgrade` (in-place upgrade from nox's layout) | `resetOldLayout` (setup); `watch`, `watchStop`, `breakMove`, `unbreakMove` (upgrade) |
 
 ### Commands it runs
 

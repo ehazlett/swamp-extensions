@@ -37,8 +37,6 @@ package depends on `@ehazlett/vm`. It is part of the VM fleet family, and
 | `@ehazlett/volume/strata/volume-move`     | Move a VM's volumes to another host during a live migration            |
 | `@ehazlett/volume/strata/volume-sync`     | Refresh a volume's record from the console                             |
 | `@ehazlett/volume/strata/volume-delete`   | Delete a volume and its data. Refused while a VM uses it               |
-| `@ehazlett/volume/strata/e2e`             | End-to-end test suite on a test host (see [Testing](#testing))         |
-| `@ehazlett/volume/strata/e2e-teardown`    | Remove what a test run left behind                                     |
 
 ## Before you start
 
@@ -235,26 +233,13 @@ workflows.
 
 ### Testing
 
-`@ehazlett/volume/strata/e2e` creates a VM with `@ehazlett/vm/create-vm`, then
-creates, attaches, detaches and deletes a volume through this package's
-workflows. It changes the test host (VMs, bridges, nftables, units), so pass
-only a worker set aside for tests (labelled `e2e: vm` in this repository's
-setup). Without `strata.url` and the host's `instance`, it is skipped and says
-why. Its resources are named `e2e-<8 characters>-…` and removed at the end; pass
-`keep: true` to leave them, and remove them later with
-`@ehazlett/volume/strata/e2e-teardown` and the run's `prefix`. If it fails, read
-its `@swamp/workflow-summary` report before running it again.
-
-```sh
-swamp workflow run @ehazlett/volume/strata/e2e --input '{
-  "host": "e2e-host-1", "instance": "ins_abc123",
-  "strata": {"url": "https://strata.example.com", "source": "src_abc123"}}'
-```
-
-Other inputs: `subnet` (the suite's NAT network, default `10.232.0.0/24`),
-`noxUrls` with `isolate: true` (block the host from reaching those nox servers
-during the run), and `host: local` with `local: true` to run on the machine
-running swamp (a local swamp only, as root, on Linux with nested KVM).
+The end-to-end suites ship in [`@ehazlett/e2e`](../e2e/README.md), not here:
+`@ehazlett/e2e/volume-strata-standalone` creates a VM with
+`@ehazlett/vm/create-vm`, then creates, attaches, detaches and deletes a volume
+through this package's workflows, and `@ehazlett/e2e/volume-strata-teardown`
+cleans up after a run. They were `@ehazlett/volume/strata/e2e` and
+`@ehazlett/volume/strata/e2e-teardown` before volume/strata 2026.12.15.1. They
+change the test host, so run them only on dedicated test hosts.
 `scripts/e2e-strata.sh` in this repository can stand up a throwaway Strata
 console and node on a test host.
 

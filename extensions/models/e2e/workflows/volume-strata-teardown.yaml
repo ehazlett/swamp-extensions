@@ -1,8 +1,8 @@
 id: db4c4b78-74b8-4b90-9b59-d5231e9e1df0
-name: "@ehazlett/volume/strata/e2e-teardown"
+name: "@ehazlett/e2e/volume-strata-teardown"
 description: >-
   Delete the strata suite's resources whose names start with prefix: each Strata volume still on a VM is detached (strata's volume-detach),
-  then the vm family's resources go (vm/e2e-teardown: VMs, local networks,
+  then the vm family's resources go (vm-teardown: VMs, local networks,
   images), then each Strata volume is deleted, then none may be left. Without
   strata.url the volumes are left and reported.
 tags:
@@ -51,7 +51,7 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-teardown"
+          workflowIdOrName: "@ehazlett/e2e/vm-teardown"
           inputs:
             prefix: ${{ inputs.prefix }}
             olderThanHours: ${{ inputs.olderThanHours }}
@@ -82,7 +82,7 @@ jobs:
         task:
           type: assert
           expr: has(steps.vm) && steps.vm.status == "succeeded"
-          message: vm/e2e-teardown didn't finish cleanly; its run says what is left
+          message: vm-teardown didn't finish cleanly; its run says what is left
       - name: none-left
         task:
           type: assert

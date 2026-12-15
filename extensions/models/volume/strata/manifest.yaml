@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/volume/strata"
-version: 2026.12.13.1
+version: 2026.12.15.1
 license: AGPL-3.0-only
 description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -22,12 +22,15 @@ workflows:
   - workflows/volume-delete.yaml
   - workflows/volume-attach.yaml
   - workflows/volume-detach.yaml
-  - workflows/e2e/e2e.yaml
-  - workflows/e2e/teardown.yaml
 dependencies:
   - "@ehazlett/vm"
-  - "@ehazlett/e2e"
 releaseNotes: >-
+  The e2e suites moved to @ehazlett/e2e, which now depends on volume/strata
+  (volume/strata no longer depends on it). Renamed:
+  @ehazlett/volume/strata/e2e → @ehazlett/e2e/volume-strata-standalone (nox's
+  @ehazlett/e2e/volume-strata keeps its name),
+  @ehazlett/volume/strata/e2e-teardown → @ehazlett/e2e/volume-strata-teardown;
+  pull @ehazlett/e2e to run them. No other change. Earlier (2026.12.13.1):
   An attach the Strata node refuses (a guardrail, such as journals on the root
   filesystem) now fails with the node's reason instead of "failed". Earlier
   (2026.12.12.4): The host name local is this machine (local mode): records are named with it

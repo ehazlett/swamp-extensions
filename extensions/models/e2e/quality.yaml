@@ -1,0 +1,4 @@
+version: 1
+accept:
+  - rule: behavior-spelling
+    reason: e2e and the packages it tests (vm first) require clients and workers that load behavior exports.

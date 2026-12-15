@@ -51,7 +51,6 @@ packages can bring their own networks and volumes through a few workflow inputs
 | `@ehazlett/vm/nat-network-apply`                        | Re-apply a host's NAT network (bridge, gateway, NAT, unit) from its saved settings |
 | `@ehazlett/vm/host-configure`, `host-upgrade`           | Set storage path and oversubscription; upgrade cloud-hypervisor, firmware, helpers |
 | `@ehazlett/vm/ssh-key`                                  | Save, share or delete a key in the SSH key library (on the serve)                  |
-| `@ehazlett/vm/e2e*`                                     | Test suites for dedicated test hosts (see [End-to-end suites](#end-to-end-suites)) |
 
 ## Before you start
 
@@ -371,48 +370,12 @@ with nox.
 
 ### End-to-end suites
 
-These workflows drive vm against real hosts. **They change the host (VMs,
-bridges, nftables, units), so run them only on dedicated test hosts, never on a
-host that runs real VMs**, and through a serve that doesn't manage production
-hosts.
-
-| Workflow                     | Covers                                                              | Hosts |
-| ---------------------------- | ------------------------------------------------------------------- | ----- |
-| `@ehazlett/vm/e2e-preflight` | The host is fit: `/dev/kvm`, nested KVM, memory, disk, tools        | 1     |
-| `@ehazlett/vm/e2e-lifecycle` | Image import, create, resize, stop, start, delete                   | 1     |
-| `@ehazlett/vm/e2e-helpers`   | Helper install and upgrade; a checksum mismatch is refused          | 1     |
-| `@ehazlett/vm/e2e`           | All of vm, including live and offline migration with `hostB`        | 1–2   |
-| `@ehazlett/vm/e2e-nonox`     | The hosts can't reach nox (with `isolate: true`, blocks them first) | 1–2   |
-| `@ehazlett/vm/e2e-teardown`  | Deletes the vm family's resources under a name prefix               | -     |
-
-A test host is a Linux KVM host with nested KVM, running a worker labelled
-`e2e: vm`. The suites never create one. Bind the label to the worker's token and
-reserve it on the serve (`reserved-worker-labels: [e2e]` in `serve.yaml`, then
-restart), so no other worker can take test work:
-
-```sh
-swamp worker token create e2e-1 --duration 720h --label e2e=vm
-swamp worker list --json   # pass only workers labelled e2e: vm
-swamp workflow run @ehazlett/vm/e2e --input host=e2e-1 --input hostB=e2e-2
-```
-
-- Every suite runs `e2e-preflight` first. On a small disk, lower `minDiskGb`
-  (default 20). `hostB` must have the same architecture; without it migrations
-  are skipped.
-- Resources are named `e2e-<first 8 characters of the run id>-...` (or the
-  `prefix` input). The last job tears them down even after a failure.
-  `keep: true` skips it. A cancelled or crashed run leaves them: clean up with
-  `e2e-teardown` and the prefix (or `prefix: e2e-` with `olderThanHours`).
-- One run per host at a time: the NAT subnets have fixed defaults.
-- Local mode (`host: local`, `local: true`) runs the steps on this machine. Only
-  from a local swamp, as root, on Linux with `/dev/kvm` and nested KVM, and only
-  on a machine you are happy to change.
-- `noxUrls` lists nox servers the hosts must not reach; with `isolate: true` the
-  suite blocks them with an nft table and removes it afterwards.
-
-The suites need [`@ehazlett/e2e`](../e2e/README.md). When one fails, read
-`swamp report get @swamp/workflow-summary --workflow '@ehazlett/vm/e2e' --json`
-before re-running.
+vm's end-to-end suites ship in [`@ehazlett/e2e`](../e2e/README.md), not here, so
+installing vm doesn't install them or the test-only hooks they run:
+`@ehazlett/e2e/vm` (all of vm, with live and offline migration given `hostB`),
+`vm-preflight`, `vm-lifecycle`, `vm-helpers`, `vm-nonox` and `vm-teardown`
+(named `@ehazlett/vm/e2e…` before vm 2026.12.15.1). They change the host, so run
+them only on dedicated test hosts; e2e's README says how to set one up.
 
 ## License
 

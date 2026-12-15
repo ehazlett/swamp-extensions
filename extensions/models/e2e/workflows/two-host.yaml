@@ -65,7 +65,7 @@ jobs:
         guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.hostA }}
             migration: true
@@ -73,7 +73,7 @@ jobs:
         guard: ${{ !(inputs.hostA != "" && inputs.hostB != "" && inputs.hostA != inputs.hostB) }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.hostB }}
             migration: true

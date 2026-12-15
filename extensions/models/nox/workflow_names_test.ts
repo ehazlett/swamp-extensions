@@ -5,24 +5,21 @@
  * workflow one of those packages defines (`swamp workflow validate` only
  * labels a bad nested name "(workflow not found, skipped)"). Each directory
  * takes exactly one prefix, so a workflow still named after the package it
- * moved out of is reported. The e2e suites ship under their final names: each
- * package's own under `@ehazlett/<package>/e2e` (the standalone suite) and
- * `@ehazlett/<package>/e2e-…`, the ones across packages (shipped from nox)
- * under `@ehazlett/e2e/`.
+ * moved out of is reported. Every e2e suite ships in @ehazlett/e2e under
+ * `@ehazlett/e2e/` (swamp-extens-26): a package's own suites carry its name
+ * next (`@ehazlett/e2e/vm-…`, `lb-…`, `volume-strata-…`); the suites across
+ * packages (shipped from nox before) carry none.
  */
 
 const DIRS: [string, string][] = [
   ["@ehazlett/nox/", "./workflows/"],
-  ["@ehazlett/e2e/", "./workflows/e2e/"],
   ["@ehazlett/vm/", "../vm/workflows/"],
-  ["@ehazlett/vm/e2e", "../vm/workflows/e2e/"],
   ["@ehazlett/volume/strata/", "../volume/strata/workflows/"],
-  ["@ehazlett/volume/strata/e2e", "../volume/strata/workflows/e2e/"],
   ["@ehazlett/gateway/", "../gateway/workflows/"],
   ["@ehazlett/lb/", "../lb/workflows/"],
-  ["@ehazlett/lb/e2e", "../lb/workflows/e2e/"],
   ["@ehazlett/network/overlay/", "../network/overlay/workflows/"],
   ["@ehazlett/tart/", "../tart/workflows/"],
+  ["@ehazlett/e2e/", "../e2e/workflows/"],
 ];
 
 type Workflow = {

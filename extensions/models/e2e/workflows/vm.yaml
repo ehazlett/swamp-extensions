@@ -1,8 +1,8 @@
 id: b18dbdc7-4c6f-49ed-81c4-896e03bbf54a
-name: "@ehazlett/vm/e2e"
+name: "@ehazlett/e2e/vm"
 description: >-
   e2e: @ehazlett/vm alone, on a test host that can't reach any nox server
-  (checked first by e2e-nonox; isolate blocks noxUrls for the run). Host
+  (checked first by vm-nonox; isolate blocks noxUrls for the run). Host
   install (helpers from the public release), image import, create on a NAT
   network of the run's own, resize, then with hostB a live migration to it
   and an offline migration back (migrate-vm-nat, -offline), then delete. Only
@@ -60,14 +60,14 @@ inputs:
     keep:
       type: boolean
       default: false
-      description: Leave the run's resources in place for debugging (delete them later with e2e-teardown and the prefix)
+      description: Leave the run's resources in place for debugging (delete them later with vm-teardown and the prefix)
 jobs:
   - name: nonox
     steps:
       - name: nonox
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-nonox"
+          workflowIdOrName: "@ehazlett/e2e/vm-nonox"
           inputs:
             host: ${{ inputs.host }}
             hostB: ${{ inputs.hostB }}
@@ -166,7 +166,7 @@ jobs:
       - name: host
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
@@ -176,7 +176,7 @@ jobs:
         guard: ${{ inputs.hostB == "" }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.hostB }}
             migration: true
@@ -340,7 +340,7 @@ jobs:
         guard: ${{ inputs.keep == true }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-teardown"
+          workflowIdOrName: "@ehazlett/e2e/vm-teardown"
           inputs:
             prefix: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
       - name: release

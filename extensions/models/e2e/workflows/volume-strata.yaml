@@ -1,14 +1,12 @@
-id: 585b57c0-758d-4620-aecd-f2268a4b7393
-name: "@ehazlett/volume/strata/e2e"
+id: f0820a57-9e12-4781-8a62-396c6689ad0c
+name: "@ehazlett/e2e/volume-strata"
 description: >-
-  e2e: @ehazlett/volume/strata without nox: a Strata durable volume on a VM
-  (vm's create-vm, NAT) on one test host that can't reach any nox server
-  (e2e-nonox first; isolate blocks noxUrls for the run): create, attach (hot
-  plug into the running VM), detach, delete, through strata's own workflows.
+  e2e: a Strata durable volume on a VM on one test host: create, attach (hot
+  plug into the running VM), detach, delete, through nox's volume workflows.
   Skipped, saying why, when no Strata is given (strata.url and the host's
   instance). Every resource is named <prefix>-..., and the teardown job
   removes that prefix's resources whether the suite passed or not. Needs the
-  providers vault's strata-token.
+  nox-providers vault's strata-token.
 tags:
   domain: e2e
 inputs:
@@ -47,19 +45,6 @@ inputs:
       default:
         x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
         aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
-    noxUrls:
-      type: array
-      items: { type: string }
-      default: []
-      description: nox UI URLs the host must not reach
-    isolate:
-      type: boolean
-      default: false
-      description: Block the host's traffic to noxUrls for the run (released by teardown)
-    minDiskGb:
-      type: integer
-      default: 20
-      description: Free space the host's VM storage must have (preflight)
     keep:
       type: boolean
       default: false
@@ -74,35 +59,19 @@ jobs:
           type: assert
           expr: has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != ""
           message: "skipped: no Strata reachable (pass strata.url and the test host's instance)"
-  - name: nonox
-    dependsOn:
-      - job: strata
-        condition: { type: succeeded }
-    steps:
-      - name: nonox
-        guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
-        task:
-          type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-nonox"
-          inputs:
-            host: ${{ inputs.host }}
-            local: ${{ inputs.local }}
-            noxUrls: ${{ inputs.noxUrls }}
-            isolate: ${{ inputs.isolate }}
   - name: preflight
     dependsOn:
-      - job: nonox
+      - job: strata
         condition: { type: succeeded }
     steps:
       - name: preflight
         guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
-            minDiskGb: ${{ inputs.minDiskGb }}
   - name: setup
     description: A VM for the volume, and the volume
     dependsOn:
@@ -113,7 +82,7 @@ jobs:
         guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/create-vm"
+          workflowIdOrName: "@ehazlett/nox/create-vm"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vm" }}'
             host: ${{ inputs.host }}
@@ -144,7 +113,7 @@ jobs:
         guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/volume/strata/volume-attach"
+          workflowIdOrName: "@ehazlett/nox/volume-attach"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
             provider: strata
@@ -172,7 +141,7 @@ jobs:
         guard: ${{ !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/volume/strata/volume-detach"
+          workflowIdOrName: "@ehazlett/nox/volume-detach"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-vol" }}'
             provider: strata
@@ -223,21 +192,8 @@ jobs:
         guard: ${{ inputs.keep == true || !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/volume/strata/e2e-teardown"
+          workflowIdOrName: "@ehazlett/e2e/teardown"
           inputs:
             prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
             strata: ${{ inputs.strata }}
-      - name: release
-        guard: ${{ !inputs.isolate || !(has(inputs.strata.url) && inputs.strata.url != "" && inputs.instance != "") }}
-        dependsOn:
-          - step: teardown
-            condition: { type: always }
-        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
-        labels:
-          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
-        task:
-          type: behavior
-          behaviorType: "@ehazlett/e2e/testhost"
-          behaviorName: ${{ "testhost-" + inputs.host }}
-          methodName: release
 version: 1

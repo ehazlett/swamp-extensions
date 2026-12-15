@@ -29,8 +29,8 @@ type Package = { deps: string[]; files: string[] };
 
 export const PACKAGES: Record<string, Package> = {
   e2e: {
-    deps: [],
-    files: ["e2e/testhost.ts", "e2e/testhost_test.ts"],
+    deps: ["vm", "volume/strata", "gateway", "lb", "pki", "nox"],
+    files: ["e2e/testhost.ts", "e2e/testhost_test.ts", "e2e/workflows_test.ts"],
   },
   pki: {
     deps: [],
@@ -147,7 +147,6 @@ export const PACKAGES: Record<string, Package> = {
       "nox/enrollment.ts",
       "nox/behaviors_test.ts",
       "nox/workflow_names_test.ts",
-      "nox/e2e_workflows_test.ts",
       "nox/relink_workflow_test.ts",
       "nox/stayed_host_workflow_test.ts",
       "nox/package_boundaries_test.ts",

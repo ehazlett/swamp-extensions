@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.14.1
+version: 2026.12.15.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://git.nytra.io/ehazlett/swamp-extensions
@@ -33,13 +33,15 @@ workflows:
   - workflows/ssh-key.yaml
   - workflows/host-configure.yaml
   - workflows/host-upgrade.yaml
-  - workflows/e2e/preflight.yaml
-  - workflows/e2e/vm-lifecycle.yaml
-  - workflows/e2e/helpers.yaml
-  - workflows/e2e/teardown.yaml
-  - workflows/e2e/nonox.yaml
-  - workflows/e2e/e2e.yaml
 releaseNotes: >-
+  The e2e suites moved to @ehazlett/e2e, which now depends on vm (vm no longer
+  depends on it, so pulling vm doesn't install the testhost). Renamed:
+  @ehazlett/vm/e2e → @ehazlett/e2e/vm, @ehazlett/vm/e2e-preflight →
+  @ehazlett/e2e/vm-preflight, @ehazlett/vm/e2e-lifecycle →
+  @ehazlett/e2e/vm-lifecycle, @ehazlett/vm/e2e-helpers →
+  @ehazlett/e2e/vm-helpers, @ehazlett/vm/e2e-nonox → @ehazlett/e2e/vm-nonox,
+  @ehazlett/vm/e2e-teardown → @ehazlett/e2e/vm-teardown; pull @ehazlett/e2e to
+  run them. No other change. Earlier (2026.12.14.1):
   delete-vm and rename-vm forget the console key in a job of its own with no
   placement, after the host's job: delete-vm places its host on the teardown
   job, not the workflow. A caller runs them from a step with no placement, so
@@ -75,8 +77,6 @@ releaseNotes: >-
   vaults, running the e2e suites and using vm with nox. Earlier (2026.12.12.4):
   host data's layout.staged and the standalone e2e suites @ehazlett/vm/e2e and
   e2e-nonox.
-dependencies:
-  - "@ehazlett/e2e"
 platforms:
   - linux-x86_64
   - linux-aarch64

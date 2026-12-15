@@ -1,5 +1,5 @@
 id: f6e2b5b8-5dd4-43f9-9189-6588304a36d9
-name: "@ehazlett/vm/e2e-nonox"
+name: "@ehazlett/e2e/vm-nonox"
 description: >-
   The standalone suites' first check: the test host (and hostB, when given)
   can't reach any nox server. With isolate, it first blocks each host's

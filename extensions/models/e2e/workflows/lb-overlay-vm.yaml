@@ -1,37 +1,34 @@
-id: 51e16888-c22c-4838-bfb3-573afae436c2
-name: "@ehazlett/lb/e2e-overlay-vm-delete"
+id: b30555a7-33d9-4308-b862-7718bc015fd3
+name: "@ehazlett/e2e/lb-overlay-vm"
 description: >-
-  For the lb suites: delete a VM on an overlay network: vm's
-  delete-vm, then its overlay lease released, then every member applied.
+  For the lb suites: a VM on an overlay network, the way lb-create
+  makes its own VM: a lease on the overlay (with tags), the host's membership
+  applied, vm's create-vm with the lease as its NIC, then every member
+  applied.
 tags:
   domain: e2e
 inputs:
   type: object
-  required: [name, host, overlay]
+  required: [name, host, overlay, image, imageUrls]
   properties:
     name: { type: string }
     host: { type: string, description: Worker name of the VM's host }
     overlay: { type: string, description: The overlay network }
+    image: { type: string }
+    imageUrls: { type: object }
+    tags:
+      type: array
+      items: { type: string }
+      default: []
 jobs:
-  - name: teardown
+  - name: provision
     steps:
-      - name: vm
-        task:
-          type: workflow
-          workflowIdOrName: "@ehazlett/vm/delete-vm"
-          inputs:
-            name: ${{ inputs.name }}
-            host: ${{ inputs.host }}
-            network: ""
-      - name: release
-        dependsOn:
-          - step: vm
-            condition: { type: succeeded }
+      - name: ovlease
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
           behaviorName: ${{ "overlay-" + inputs.overlay }}
-          methodName: release
+          methodName: allocate
           globalArgs:
             name: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.name }}
             domain: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.domain }}
@@ -44,10 +41,45 @@ jobs:
             dns: ${{ data.latest("overlay-" + inputs.overlay, "network").?attributes.dns }}
           inputs:
             name: ${{ inputs.name }}
+            host: ${{ inputs.host }}
+            ip: null
+            tags: ${{ inputs.tags }}
+      - name: ovmember
+        dependsOn:
+          - step: ovlease
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/network/overlay/member"
+          behaviorName: ${{ "overlay-" + inputs.overlay + "-" + inputs.host }}
+          methodName: apply
+          globalArgs:
+            network: ${{ inputs.overlay }}
+            worker: ${{ inputs.host }}
+      - name: vm
+        dependsOn:
+          - step: ovmember
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/create-vm"
+          inputs:
+            name: ${{ inputs.name }}
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: ${{ inputs.image }}
+            imageUrls: ${{ inputs.imageUrls }}
+            network: ""
+            nic: ${{ steps.ovlease.outputs }}
   - name: members
     description: Bring every member of the overlay network in line (routes, WireGuard peers, DNS, tags)
     dependsOn:
-      - job: teardown
+      - job: provision
         condition: { type: succeeded }
     steps:
       - name: apply-${{ self.m.attributes.worker }}

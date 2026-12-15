@@ -251,28 +251,15 @@ The workflows use `gateway` and `vm-keys`. See the
 [gateway](../gateway/README.md) and [vm](../vm/README.md) READMEs for using
 other names.
 
-### End-to-end suite
+### End-to-end suites
 
-`@ehazlett/lb/e2e` runs pki, gateway and lb together on one test host: a CA, an
-edge on test ports, a route with a CA-issued certificate, then an overlay
-network, two backend VMs and an LB with both backends healthy, and `lb-delete`.
-The edge listens on test ports (`https` default `:8443`). It **changes the
-host** (VMs, bridges, nftables, units, an edge), so only pass a worker labelled
-`e2e: vm`:
-
-```sh
-swamp workflow run @ehazlett/lb/e2e --input host=e2e-host-1
-```
-
-- Its teardown runs whether it passed or not (`keep: true` leaves resources for
-  debugging). `@ehazlett/lb/e2e-teardown` with the run's prefix cleans up later,
-  including its certificates and CA.
-- `noxUrls` with `isolate: true` cuts a host off from a nox server for the run.
-  On a small disk, lower `minDiskGb` (default 20).
-- `host: local` with `local: true` runs on the machine running swamp. Only do
-  that from a local swamp (never through a serve), on Linux with nested KVM, as
-  root, and with the operator's OK.
-- If it fails, read its `@swamp/workflow-summary` report before re-running.
+lb's end-to-end suites ship in [`@ehazlett/e2e`](../e2e/README.md), not here:
+`@ehazlett/e2e/lb-standalone` runs pki, gateway and lb together on one test host
+(a CA, an edge on test ports, a route with a CA-issued certificate, then an
+overlay network, two backend VMs and an LB with both backends healthy, and
+`lb-delete`), and `@ehazlett/e2e/lb-teardown` cleans up after a run. They were
+`@ehazlett/lb/e2e` and `@ehazlett/lb/e2e-…` before lb 2026.12.15.1. They change
+the host, so run them only on dedicated test hosts.
 
 ### Local mode
 
