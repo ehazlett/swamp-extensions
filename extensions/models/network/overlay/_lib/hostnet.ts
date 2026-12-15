@@ -33,7 +33,16 @@
  *
  * @module
  */
-import { type Runner, shQuote } from "./exec.ts";
+import { CommandError, type Runner, shQuote } from "./exec.ts";
+import {
+  checkQosSpec,
+  NO_QOS,
+  parseQdiscs,
+  planQos,
+  qosHint,
+  type QosSpec,
+  type QosState,
+} from "./qos.ts";
 
 /** A member's network.json. */
 export interface NetSpec {
@@ -55,6 +64,8 @@ export interface NetSpec {
   keyFile: string;
   listenPort: number;
   peers: SpecPeer[];
+  /** This host's attachments' link profiles (`_lib/qos.ts`); none: no QoS tree. */
+  qos?: QosSpec;
 }
 
 /** Another member, as this one reaches it. */
@@ -117,6 +128,7 @@ export function parseNetSpec(text: string, from = "network.json"): NetSpec {
     p.allowedIps = [...(p.allowedIps ?? [])].sort();
     p.keepalive = Number(p.keepalive ?? 0);
   }
+  if (n.qos !== undefined) checkQosSpec(n.qos, bad);
   return n;
 }
 
@@ -131,6 +143,8 @@ export interface LinkState {
   up: boolean;
   /** IPv4 addresses as CIDR. */
   addrs: string[];
+  /** The link's alias (ifalias), "" for none. */
+  alias?: string;
 }
 
 /** A main-table IPv4 route. */
@@ -183,6 +197,8 @@ export interface HostState {
   wg: LinkState;
   wgConf: WgState;
   routes: RouteState[];
+  /** The QoS tree's state (`_lib/qos.ts`); missing: none. */
+  qos?: QosState;
 }
 
 const NO_LINK: LinkState = {
@@ -220,6 +236,8 @@ export interface Change {
   roam?: boolean;
   /** In the boot script, run only when this shell test fails (e.g. the link isn't there yet). */
   unless?: string;
+  /** A step of the QoS tree (`_lib/qos.ts`). */
+  qos?: boolean;
 }
 
 /** An address or route destination as CIDR (`ip -j` prints host routes without /32). */
@@ -241,6 +259,7 @@ async function readLink(runner: Runner, name: string): Promise<LinkState> {
       flags?: string[];
       mtu?: number;
       address?: string;
+      ifalias?: string;
       linkinfo?: { info_kind?: string };
     }
   >)[0];
@@ -263,6 +282,7 @@ async function readLink(runner: Runner, name: string): Promise<LinkState> {
     mtu: l.mtu ?? 0,
     up: (l.flags ?? []).includes("UP"),
     addrs: addrs.sort(),
+    alias: l.ifalias ?? "",
   };
 }
 
@@ -347,8 +367,35 @@ export async function readHost(
       (await runner.run("ip", ["-j", "-4", "route", "show", "table", "main"]))
         .stdout,
     ),
+    qos: await readQos(runner, spec, bridge.exists),
   };
 }
+
+/** The QoS tree's state: the IFB link (and its alias) and the bridge's qdiscs. */
+async function readQos(
+  runner: Runner,
+  spec: NetSpec,
+  bridge: boolean,
+): Promise<QosState> {
+  const ifb = await readLink(runner, ifbOf(spec));
+  const tc = bridge
+    ? parseQdiscs(
+      (await runner.run("tc", ["-j", "qdisc", "show", "dev", spec.bridge]))
+        .stdout,
+    )
+    : { root: "", ingress: false };
+  return {
+    ifb: ifb.exists,
+    ifbKind: ifb.kind,
+    ifbUp: ifb.up,
+    alias: ifb.alias ?? "",
+    ...tc,
+  };
+}
+
+/** The network's IFB device: the spec's, else `ovq-<id>` beside the bridge (`ov-<id>`, or the old `rz-<id>`). */
+export const ifbOf = (spec: Pick<NetSpec, "bridge" | "qos">) =>
+  spec.qos?.ifb ?? `ovq-${spec.bridge.replace(/^[a-z]+-/, "")}`;
 
 /** This host's WireGuard public key, from its private key file (`wg pubkey`). */
 export async function publicKeyOf(
@@ -615,13 +662,22 @@ export function planNet(
       });
     }
   }
+  // QoS last: the bridge it hangs on is up.
+  cs.push(...planQos(br, ifbOf(spec), spec.qos, s.qos ?? NO_QOS));
   return cs;
 }
 
 /** Run a plan. A removal whose target is already gone isn't an error (the check after the run says if it stayed). */
 export async function runPlan(runner: Runner, cs: Change[]): Promise<void> {
   for (const c of cs) {
-    await runner.run(c.cmd, c.args, { allowFailure: c.remove });
+    try {
+      await runner.run(c.cmd, c.args, { allowFailure: c.remove });
+    } catch (e) {
+      const hint = c.qos && e instanceof CommandError &&
+        qosHint(e.result.stderr);
+      if (hint) throw new Error(`${(e as Error).message} (${hint})`);
+      throw e;
+    }
   }
 }
 
@@ -1020,10 +1076,10 @@ export async function deleteLinks(
   return done;
 }
 
-/** Take down what {@link netUp} made: the firewall table, WireGuard and the bridge (routes go with the links). Never fails. */
+/** Take down what {@link netUp} made: the firewall table, WireGuard, the QoS IFB and the bridge (routes and qdiscs go with the links). Never fails. */
 export async function netDown(
   runner: Runner,
-  spec: Pick<NetSpec, "bridge" | "wg" | "fwTable">,
+  spec: Pick<NetSpec, "bridge" | "wg" | "fwTable" | "qos">,
 ): Promise<string[]> {
   const done: string[] = [];
   if (
@@ -1037,7 +1093,7 @@ export async function netDown(
       })).code === 0
     ) done.push(`table inet ${spec.fwTable}`);
   }
-  for (const l of [spec.wg, spec.bridge]) {
+  for (const l of [spec.wg, ifbOf(spec), spec.bridge]) {
     if (
       (await runner.run("ip", ["link", "show", "dev", l], {
         allowFailure: true,
@@ -1062,6 +1118,8 @@ export async function netDown(
 export function renderBootScript(spec: NetSpec, altnames?: LinkNames): string {
   const lines = planNet(spec, EMPTY_HOST, "").map((c) => {
     const cmd = [c.cmd, ...c.args].map(shQuote).join(" ");
+    // A removal (the QoS tree's, before it's loaded again) finds nothing at boot.
+    if (c.remove) return `${cmd} 2>/dev/null || true`;
     return c.unless ? `${c.unless} || ${cmd}` : cmd;
   });
   if (altnames) {

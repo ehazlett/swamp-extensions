@@ -38,6 +38,7 @@ import {
   oldKeyPaths,
   type Peer,
   PRE_WIREGUARD_KEY_DIR,
+  qosIfbOf,
   renderDnsmasq,
   renderDnsUnit,
   renderFirewall,
@@ -75,6 +76,7 @@ import {
 import { Systemd, SYSTEMD_UNIT_DIR } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
 import { compileRules, type OwnedRules, type Rule } from "./_lib/rules.ts";
+import { compileQos, type OwnedProfiles, type Profile } from "./_lib/qos.ts";
 
 const GlobalArgsSchema = z.object({
   network: NetName.describe("The network (its behavior is overlay-<network>)"),
@@ -183,7 +185,7 @@ function requireRoot(ctx: Ctx): void {
 }
 
 /** The tools the member runs on its host (installed when missing). */
-const TOOLS = ["ip", "bridge", "wg", "nft", "sysctl"];
+const TOOLS = ["ip", "bridge", "tc", "wg", "nft", "sysctl"];
 
 const MEMBER_TYPE = "@ehazlett/network/overlay/member";
 
@@ -240,6 +242,27 @@ async function ownedRulesOf(ctx: Ctx): Promise<OwnedRules[]> {
   return recs.map((r) => r.attributes as Partial<OwnedRules>).filter((o) =>
     typeof o?.owner === "string" && Array.isArray(o.rules)
   ) as OwnedRules[];
+}
+
+/** The network's own link profiles (network-set-qos). */
+async function profilesOf(ctx: Ctx): Promise<Profile[]> {
+  const recs = await ctx.readModelData(
+    networkBehavior(ctx.globalArgs.network),
+    "qos",
+  );
+  const r = recs[0]?.attributes as { profiles?: Profile[] } | undefined;
+  return Array.isArray(r?.profiles) ? r.profiles : [];
+}
+
+/** The owned link profile sets on the network (network-set-qos with owner). */
+async function ownedProfilesOf(ctx: Ctx): Promise<OwnedProfiles[]> {
+  const recs = await ctx.readModelData(
+    networkBehavior(ctx.globalArgs.network),
+    "ownedQos",
+  );
+  return recs.map((r) => r.attributes as Partial<OwnedProfiles>).filter((o) =>
+    typeof o?.owner === "string" && Array.isArray(o.profiles)
+  ) as OwnedProfiles[];
 }
 
 async function membersOf(ctx: Ctx): Promise<Member[]> {
@@ -494,6 +517,13 @@ async function desired(ctx: Ctx, endpointOverride?: string) {
     compiled.sets,
     compiled.chains,
   );
+  const qos = compileQos(
+    await profilesOf(ctx),
+    leases,
+    g.worker,
+    qosIfbOf(g.network),
+    await ownedProfilesOf(ctx),
+  );
   const netJson = renderNetJson(
     cfg,
     dir,
@@ -501,6 +531,7 @@ async function desired(ctx: Ctx, endpointOverride?: string) {
     local,
     edgeIp,
     peers,
+    qos,
   );
   return {
     me,
@@ -933,7 +964,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.12.01.2",
+  version: "2026.12.15.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -1057,6 +1088,12 @@ export const behavior = {
         "A freshly joined pre-5.5 host is on ov-<id> without the rz-<id> altname, so a VM still naming rz-<id> can't move there before network-relink. " +
         "Run apply on every member before rebooting; a pre-5.5 host that already rebooted under 2026.12.01.1 came up on ov-<id>, " +
         "so run network-relink (nox) to move its VMs. Arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.1",
+      description:
+        "QoS link profiles: apply shapes this host's attachments by the network's profiles (network-set-qos): an HTB+netem tree on the bridge's egress (down) and on an IFB, ovq-<id>, fed from the bridge's ingress (up). The tree is reloaded only when it changed (the IFB's alias holds its hash); boot.sh loads it; check reports it; leave removes the IFB. Needs tc (iproute2) and the sch_htb, sch_netem, ifb, act_mirred and cls_u32 modules. Arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
