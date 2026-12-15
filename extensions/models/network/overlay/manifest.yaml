@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/network/overlay"
-version: 2026.12.15.1
+version: 2026.12.15.2
 license: AGPL-3.0-only
-description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, a default-deny firewall with tag-based allow rules, and QoS link profiles (rate, delay, jitter, loss) for network simulations."
+description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, a default-deny firewall with tag-based allow rules, and QoS link profiles (rate, delay, jitter, loss) and path rules between groups for network simulations."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -26,7 +26,16 @@ workflows:
   - workflows/network-set-qos.yaml
   - workflows/network-delete.yaml
 releaseNotes: >-
-  QoS link profiles, for network simulations: new network-set-qos (setQos)
+  QoS path rules: network-set-qos (setQos) takes paths beside profiles, rules
+  {from, to, rate?, delay?, jitter?, loss?, reorder?, duplicate?, note?} with
+  the firewall's endpoints (to may be edge; any is the subnet; from edge isn't
+  supported). The first rule matching a packet's sender and destination wins
+  (the network's own, then owners' sets by owner). Each is applied once, on
+  the sender's host: on the IFB ovq-<id>, the sender's class gets a child per
+  rule (u32 by source and destination) and a default child for the rest, so a
+  rule adds to the sender's up profile and its rate is per sender. A tree
+  without rules is unchanged and isn't reloaded; members need this version to
+  apply rules. Earlier (2026.12.15.1): QoS link profiles, for network simulations: new network-set-qos (setQos)
   sets the network's own profiles or, with owner, one owner's set. A profile
   matches a tag, vm:<name> or any and gives down/up rate, delay, jitter and
   loss; an attachment gets the first matching one, enforced on its own host

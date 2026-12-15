@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { type AgentReply, FRAME } from "./noxagent.ts";
+import { type AgentReply, FRAME } from "../../_lib/host/noxagent.ts";
 
 /** How the fake answers an exec. */
 export interface FakeExec {

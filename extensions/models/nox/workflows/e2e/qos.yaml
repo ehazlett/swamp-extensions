@@ -1,14 +1,18 @@
 id: 82d299bb-3bbe-450f-a1d6-7e26669b6e76
 name: "@ehazlett/e2e/qos"
 description: >-
-  e2e: overlay QoS link profiles (network-set-qos) on one test host. A VM on
-  an overlay network the host joins is pinged from the host (the requests
-  cross the VM's down shaping, the replies its up shaping;
-  @ehazlett/e2e/testhost probe): first unshaped (the baseline), then with 50
-  ms delay each way and 10% loss on its downlink (the round trip must grow by
-  about 100 ms and about a tenth of the pings be lost), then with rate-limited
-  links and 20 ms down (the rate classes must load and pass traffic), then
-  with the profiles cleared (back to the baseline). Every resource is named
+  e2e: overlay QoS (network-set-qos) on one test host. Two VMs on an overlay
+  network the host joins are pinged from the host (the requests cross a VM's
+  down shaping, the replies its up shaping; @ehazlett/e2e/testhost probe), and
+  the second from inside the first (through its nox-agent): first unshaped
+  (the baselines), then link profiles on the first VM: 50 ms delay each way
+  and 10% loss on its downlink (the round trip must grow by about 100 ms and
+  about a tenth of the pings be lost), then rate-limited links and 20 ms down
+  (the rate classes must load and pass traffic), then path rules: the first VM
+  to the second 100 ms and 10% loss, to anything else 30 ms (the first VM's
+  pings to the second must show the first rule, the host's pings to it only
+  the second, and the second VM, which no rule sends from, must stay as fast
+  as at first), then nothing (back to the baselines). Every resource is named
   <prefix>-..., and the teardown job removes that prefix's resources whether
   the suite passed or not.
 tags:
@@ -104,6 +108,34 @@ jobs:
             image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
             imageUrls: ${{ inputs.imageUrls }}
             overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: create-b
+        description: A second VM, after the first (they share the image)
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: allow
+        description: "The overlay firewall denies VM to VM by default: let the first VM ping the second"
+        dependsOn:
+          - step: create-b
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-rules"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            rules: '${{ [{"from": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "to": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "ports": "icmp"}] }}'
   - name: baseline
     description: The VM unshaped (the probe first waits for it to answer)
     dependsOn:
@@ -135,6 +167,52 @@ jobs:
           expr: >-
             data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.lossPct <= 5.0
           message: 'the unshaped VM should answer nearly every ping: ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.lossPct) }}% lost'
+      - name: probe-b
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base2" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+      - name: probe-ab
+        dependsOn:
+          - step: probe-b
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+            vsockSocket: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.vsockSocket }}'
+      - name: answered-b
+        dependsOn:
+          - step: probe-ab
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base2").attributes.lossPct <= 5.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base").attributes.lossPct <= 5.0
+          message: >-
+            the second VM should answer nearly every ping, from the host and from the first VM: ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base2").attributes.lossPct) }}% and ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base").attributes.lossPct) }}% lost
   - name: shaped
     description: 50 ms each way and 10% loss on the downlink
     dependsOn:
@@ -227,10 +305,112 @@ jobs:
             under rate limits the VM should answer nearly every ping about 20 ms later: baseline
             ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate").attributes.rttAvgMs) }} ms,
             ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate").attributes.lossPct) }}% lost
-  - name: cleared
-    description: "No profiles: back to the baseline"
+  - name: paths
+    description: "Path rules: the first VM to the second 100 ms and 10% loss, to anything else 30 ms; the second VM unimpaired"
     dependsOn:
       - job: rate
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-qos"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            profiles: []
+            paths: '${{ [{"from": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "to": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "delay": "100ms", "loss": "10%"}, {"from": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "to": "any", "delay": "30ms"}] }}'
+      - name: probe-ab
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-paths" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "vm").attributes.ip }}'
+            count: 400
+            interval: 0.02
+            vsockSocket: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.vsockSocket }}'
+      - name: probe-a
+        dependsOn:
+          - step: probe-ab
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a-paths" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+      - name: probe-b
+        dependsOn:
+          - step: probe-a
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b-paths" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+      - name: rule-path
+        dependsOn:
+          - step: probe-b
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-paths").attributes.rttAvgMs >= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base").attributes.rttAvgMs + 90.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-paths").attributes.rttAvgMs <= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base").attributes.rttAvgMs + 160.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-paths").attributes.lossPct >= 3.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-paths").attributes.lossPct <= 20.0
+          message: >-
+            the first VM to the second should be about 100 ms slower with about 10% lost (the first rule): baseline ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-paths").attributes.rttAvgMs) }} ms, ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-paths").attributes.lossPct) }}% lost
+      - name: other-path
+        dependsOn:
+          - step: probe-b
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a-paths").attributes.rttAvgMs >= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs + 25.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a-paths").attributes.rttAvgMs <= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs + 70.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a-paths").attributes.lossPct <= 5.0
+          message: >-
+            the first VM's replies to the host should take only the second rule (30 ms, no loss): baseline ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a-paths").attributes.rttAvgMs) }} ms, ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-a-paths").attributes.lossPct) }}% lost
+      - name: untouched
+        dependsOn:
+          - step: probe-b
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b-paths").attributes.rttAvgMs <= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base2").attributes.rttAvgMs + 10.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b-paths").attributes.lossPct <= 5.0
+          message: >-
+            no rule sends from the second VM, so it should be as fast as at first: baseline ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base2").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b-paths").attributes.rttAvgMs) }} ms, ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-b-paths").attributes.lossPct) }}% lost
+  - name: cleared
+    description: "No profiles or path rules: back to the baseline"
+    dependsOn:
+      - job: paths
         condition: { type: succeeded }
     steps:
       - name: set
@@ -272,6 +452,36 @@ jobs:
             with the profiles cleared the VM should be as fast as at first: baseline
             ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-clear").attributes.rttAvgMs) }} ms,
             ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-clear").attributes.lossPct) }}% lost
+      - name: probe-ab
+        dependsOn:
+          - step: unshaped
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-clear" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+            vsockSocket: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.vsockSocket }}'
+      - name: unimpaired
+        dependsOn:
+          - step: probe-ab
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-clear").attributes.lossPct <= 5.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-clear").attributes.rttAvgMs <= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base").attributes.rttAvgMs + 10.0
+          message: >-
+            with the path rules cleared the first VM should reach the second as fast as at first: baseline ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-base").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-clear").attributes.rttAvgMs) }} ms, ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ab-clear").attributes.lossPct) }}% lost
   - name: delete
     dependsOn:
       - job: cleared
@@ -283,6 +493,14 @@ jobs:
           workflowIdOrName: "@ehazlett/nox/delete-vm"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov" }}'
+            host: ${{ inputs.host }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: vm-b
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2" }}'
             host: ${{ inputs.host }}
             overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
   - name: teardown

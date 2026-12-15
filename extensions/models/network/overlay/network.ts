@@ -22,7 +22,14 @@ import {
 } from "./_lib/net.ts";
 import { ResourceName } from "./_lib/host.ts";
 import { checkRules, OWNER_RE, RuleSchema, TAG_RE } from "./_lib/rules.ts";
-import { checkProfiles, type Profile, ProfileSchema } from "./_lib/qos.ts";
+import {
+  checkPaths,
+  checkProfiles,
+  type PathRule,
+  PathSchema,
+  type Profile,
+  ProfileSchema,
+} from "./_lib/qos.ts";
 
 const GlobalArgsSchema = z.object({
   name: NetName.describe(
@@ -114,6 +121,8 @@ type OwnedRulesRec = z.infer<typeof OwnedRulesSchema>;
 /** The network's own link profiles (see _lib/qos.ts). */
 export const QosSchema = z.object({
   profiles: z.array(ProfileSchema),
+  /** Path rules (absent in records from before 2026.12.15.2). */
+  paths: z.array(PathSchema).optional(),
   updatedAt: z.string(),
 });
 
@@ -121,6 +130,7 @@ export const QosSchema = z.object({
 export const OwnedQosSchema = z.object({
   owner: z.string().regex(OWNER_RE),
   profiles: z.array(ProfileSchema),
+  paths: z.array(PathSchema).optional(),
   updatedAt: z.string(),
 });
 type OwnedQosRec = z.infer<typeof OwnedQosSchema>;
@@ -161,15 +171,30 @@ async function readOwnedQos(ctx: Ctx): Promise<OwnedQosRec[]> {
   });
 }
 
-/** Profiles with every vm:<from> match naming vm:<to>; null when none did. */
-function renameInProfiles(
-  profiles: Profile[],
+/** A QoS set with every vm:<from> (profiles' match, path rules' from and to) naming vm:<to>; null when none did. */
+function renameInQos(
+  q: { profiles: Profile[]; paths?: PathRule[] },
   from: string,
   to: string,
-): Profile[] | null {
+): { profiles: Profile[]; paths?: PathRule[] } | null {
   const [a, b] = [`vm:${from}`, `vm:${to}`];
-  if (!profiles.some((p) => p.match === a)) return null;
-  return profiles.map((p) => (p.match === a ? { ...p, match: b } : p));
+  const paths = q.paths ?? [];
+  if (
+    !q.profiles.some((p) => p.match === a) &&
+    !paths.some((r) => r.from === a || r.to === a)
+  ) return null;
+  return {
+    profiles: q.profiles.map((p) => (p.match === a ? { ...p, match: b } : p)),
+    ...(q.paths
+      ? {
+        paths: q.paths.map((r) => ({
+          ...r,
+          from: r.from === a ? b : r.from,
+          to: r.to === a ? b : r.to,
+        })),
+      }
+      : {}),
+  };
 }
 
 function config(g: GlobalArgs) {
@@ -277,8 +302,11 @@ const QosArgs = z.object({
   profiles: z.array(ProfileSchema).describe(
     "The link profiles (replace the list or set), first match wins: {match, down?, up?, note?}; down/up are {rate?, delay?, jitter?, loss?}",
   ),
+  paths: z.array(PathSchema).default([]).describe(
+    "The path rules (replace the list or set's), first match wins: {from, to, rate?, delay?, jitter?, loss?, reorder?, duplicate?, note?}; from a tag, vm:<name> or any; to likewise or edge",
+  ),
   owner: RulesArgs.shape.owner.describe(
-    "Empty: the network's own profiles. Otherwise whose owned set (e.g. a simulation's name); empty profiles remove it",
+    "Empty: the network's own profiles and path rules. Otherwise whose owned set (e.g. a simulation's name); empty profiles and paths remove it",
   ),
 });
 const PlaceArgs = z.object({ name: ResourceName, host: z.string().min(1) });
@@ -291,7 +319,7 @@ const RenameArgs = z.object({
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/network/overlay",
-  version: "2026.12.15.1",
+  version: "2026.12.15.2",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -364,6 +392,12 @@ export const behavior = {
         "QoS link profiles: setQos keeps the network's own profiles (qos resource) or, with owner, one owner's set (ownedQos, qos-<owner>); rename and delete cover them; arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.15.2",
+      description:
+        "QoS path rules: setQos takes paths ({from, to, rate?, delay?, jitter?, loss?, reorder?, duplicate?, note?}, first match wins) beside profiles, in the network's own qos record and owners' sets (absent: none); rename covers vm:<name> in them; arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -396,14 +430,14 @@ export const behavior = {
     },
     qos: {
       description:
-        "The network's own link profiles: rate, delay, jitter and loss on matching attachments' links (first match wins)",
+        "The network's own link profiles (rate, delay, jitter and loss on matching attachments' links) and path rules (impairments between groups); first match wins",
       schema: QosSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
     ownedQos: {
       description:
-        "One owner's link profiles (instance qos-<owner>), after the network's own",
+        "One owner's link profiles and path rules (instance qos-<owner>), after the network's own",
       schema: OwnedQosSchema,
       lifetime: "infinite",
       garbageCollection: 20,
@@ -632,11 +666,12 @@ export const behavior = {
     },
     setQos: {
       description:
-        "Replace the network's own link profiles, or with owner one owner's set (empty profiles remove it), leaving the rest alone; profiles are checked first. Members' apply shapes their attachments' links (the first matching profile; the network's own before owners')",
+        "Replace the network's own link profiles and path rules, or with owner one owner's set (empty profiles and paths remove it), leaving the rest alone; both are checked first. Members' apply shapes their attachments' links (the first matching profile) and impairs the paths their attachments send on (the first matching rule); the network's own come before owners'",
       arguments: QosArgs,
-      execute: async (args: z.infer<typeof QosArgs>, ctx: Ctx) => {
+      execute: async (args: z.input<typeof QosArgs>, ctx: Ctx) => {
         const net = ctx.globalArgs.name;
         const profiles = checkProfiles(args.profiles);
+        const paths = checkPaths(args.paths ?? []);
         const who = args.owner ? `${args.owner}: ` : "";
         for (const p of profiles) {
           ctx.logger.info("{who}{match}: down {down}, up {up}", {
@@ -646,15 +681,27 @@ export const behavior = {
             up: JSON.stringify(p.up ?? {}),
           });
         }
+        for (const r of paths) {
+          const { from, to, note: _n, ...imp } = r;
+          ctx.logger.info("{who}path {from} -> {to}: {imp}", {
+            who,
+            from,
+            to,
+            imp: JSON.stringify(imp),
+          });
+        }
         const updatedAt = new Date().toISOString();
         if (args.owner) {
           const inst = `qos-${args.owner}`;
-          if (!profiles.length) {
+          if (!profiles.length && !paths.length) {
             await ctx.deleteResource(inst).catch(() => {});
-            ctx.logger.info("{owner} has no link profiles on {net} now", {
-              owner: args.owner,
-              net,
-            });
+            ctx.logger.info(
+              "{owner} has no link profiles or path rules on {net} now",
+              {
+                owner: args.owner,
+                net,
+              },
+            );
             return { dataHandles: [] };
           }
           return {
@@ -662,19 +709,25 @@ export const behavior = {
               await ctx.writeResource("ownedQos", inst, {
                 owner: args.owner,
                 profiles,
+                paths,
                 updatedAt,
               }),
             ],
           };
         }
-        if (!profiles.length) {
-          ctx.logger.info("No link profiles on {net} (owned sets aside)", {
-            net,
-          });
+        if (!profiles.length && !paths.length) {
+          ctx.logger.info(
+            "No link profiles or path rules on {net} (owned sets aside)",
+            { net },
+          );
         }
         return {
           dataHandles: [
-            await ctx.writeResource("qos", "qos", { profiles, updatedAt }),
+            await ctx.writeResource("qos", "qos", {
+              profiles,
+              paths,
+              updatedAt,
+            }),
           ],
         };
       },
@@ -764,39 +817,41 @@ export const behavior = {
         }
         const q = QosSchema.safeParse(await ctx.readResource("qos"));
         if (q.success) {
-          const profiles = renameInProfiles(
-            q.data.profiles,
-            args.name,
-            args.to,
-          );
-          if (profiles) {
+          const renamed = renameInQos(q.data, args.name, args.to);
+          if (renamed) {
             handles.push(
               await ctx.writeResource("qos", "qos", {
-                profiles,
+                ...renamed,
                 updatedAt: new Date().toISOString(),
               }),
             );
-            ctx.logger.info("{net}'s link profiles name vm:{to} now", {
-              net,
-              to: args.to,
-            });
+            ctx.logger.info(
+              "{net}'s link profiles and path rules name vm:{to} now",
+              {
+                net,
+                to: args.to,
+              },
+            );
           }
         }
         for (const o of await readOwnedQos(ctx)) {
-          const profiles = renameInProfiles(o.profiles, args.name, args.to);
-          if (!profiles) continue;
+          const renamed = renameInQos(o, args.name, args.to);
+          if (!renamed) continue;
           handles.push(
             await ctx.writeResource("ownedQos", `qos-${o.owner}`, {
               owner: o.owner,
-              profiles,
+              ...renamed,
               updatedAt: new Date().toISOString(),
             }),
           );
-          ctx.logger.info("{owner}'s link profiles on {net} name vm:{to} now", {
-            owner: o.owner,
-            net,
-            to: args.to,
-          });
+          ctx.logger.info(
+            "{owner}'s link profiles and path rules on {net} name vm:{to} now",
+            {
+              owner: o.owner,
+              net,
+              to: args.to,
+            },
+          );
         }
         handles.push(await snapshot(ctx));
         return { dataHandles: handles };

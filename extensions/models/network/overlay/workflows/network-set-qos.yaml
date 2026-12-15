@@ -1,17 +1,22 @@
 id: 5cbf65fb-4aa5-430d-81c0-98007f5ce98a
 name: "@ehazlett/network/overlay/network-set-qos"
 description: >-
-  Replace an overlay network's QoS link profiles, then apply them on every
-  member host. Without owner it sets the network's own profiles; with owner
-  (a simulation's name, say) it sets that owner's set instead, and empty
-  profiles remove it. Either way nothing else is touched, and nothing is
-  applied when the profiles are already these or the network is gone. A
+  Replace an overlay network's QoS link profiles and path rules, then apply
+  them on every member host. Without owner it sets the network's own; with
+  owner (a simulation's name, say) it sets that owner's set instead, and empty
+  profiles and paths remove it. Either way nothing else is touched, and
+  nothing is applied when they are already these or the network is gone. A
   profile is {match, down?, up?, note?}: match a tag (web), vm:<name> or any;
   down (what the attachment receives) and up (what it sends) are {rate?,
   delay?, jitter?, loss?} (rate 512kbit, 10mbit, 1gbit; delay and jitter in
   us, ms or s; loss a percentage). The first profile matching an attachment
   is its profile, the network's own before owners' (by owner name); each is
-  enforced on the attachment's own host and covers all of its traffic.
+  enforced on the attachment's own host and covers all of its traffic. A path
+  rule is {from, to, rate?, delay?, jitter?, loss?, reorder?, duplicate?,
+  note?}: from a tag, vm:<name> or any, to likewise or edge (any is the
+  network's subnet). It impairs only what from's attachments send to to, once,
+  on the sender's host; the first matching rule wins (the network's own before
+  owners'), and it adds to the sender's up profile (whose rate caps it).
 tags:
   domain: overlay
 inputs:
@@ -42,10 +47,27 @@ inputs:
               jitter: { type: string }
               loss: { type: string }
           note: { type: string }
+    paths:
+      type: array
+      default: []
+      description: Path rules, first match wins
+      items:
+        type: object
+        required: [from, to]
+        properties:
+          from: { type: string }
+          to: { type: string }
+          rate: { type: string }
+          delay: { type: string }
+          jitter: { type: string }
+          loss: { type: string }
+          reorder: { type: string }
+          duplicate: { type: string }
+          note: { type: string }
     owner:
       type: string
       default: ""
-      description: "Empty: the network's own profiles. Otherwise whose set (lowercase letters, digits, dashes); each owner's set is kept apart and comes after the network's own"
+      description: "Empty: the network's own profiles and path rules. Otherwise whose set (lowercase letters, digits, dashes); each owner's set is kept apart and comes after the network's own"
     skipMembers:
       type: array
       items: { type: string }
@@ -56,8 +78,8 @@ jobs:
   - name: change
     steps:
       - name: set
-        description: The profiles (skipped when they're already these, or the network is gone)
-        guard: '${{ data.latest("overlay-" + inputs.network, "network") == null || cel.bind(o, data.latest("overlay-" + inputs.network, inputs.owner == "" ? "qos" : "qos-" + inputs.owner), o == null ? size(inputs.profiles) == 0 : o.attributes.profiles == inputs.profiles) }}'
+        description: The profiles and path rules (skipped when they're already these, or the network is gone)
+        guard: '${{ data.latest("overlay-" + inputs.network, "network") == null || cel.bind(o, data.latest("overlay-" + inputs.network, inputs.owner == "" ? "qos" : "qos-" + inputs.owner), o == null ? size(inputs.profiles) == 0 && size(inputs.paths) == 0 : o.attributes.profiles == inputs.profiles && (has(o.attributes.paths) ? o.attributes.paths : []) == inputs.paths) }}'
         task:
           type: behavior
           behaviorType: "@ehazlett/network/overlay"
@@ -75,9 +97,10 @@ jobs:
             dns: ${{ data.latest("overlay-" + inputs.network, "network").?attributes.dns }}
           inputs:
             profiles: ${{ inputs.profiles }}
+            paths: ${{ inputs.paths }}
             owner: ${{ inputs.owner }}
       - name: apply-${{ self.m.attributes.worker }}
-        description: Every member shapes its attachments by the profiles (only when they changed)
+        description: Every member shapes its attachments by the profiles and path rules (only when they changed)
         dependsOn:
           - step: set
             condition: { type: succeeded }

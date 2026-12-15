@@ -19,7 +19,7 @@ import {
   agentCheckAndStage,
   agentGetFile,
   agentHomeOf,
-} from "./_lib/noxagent.ts";
+} from "../_lib/host/noxagent.ts";
 import { worthWriting } from "../_lib/host/worthwriting.ts";
 import { INCOMING_MARKER, MIGRATE_DIR } from "./_lib/migrate.ts";
 import { z } from "npm:zod@4";

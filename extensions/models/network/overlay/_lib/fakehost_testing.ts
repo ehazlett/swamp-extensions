@@ -43,8 +43,11 @@ export interface FakeTc {
   ingress: boolean;
   /** Child qdiscs (`<parent> <handle> <kind> <args>`), classes and filters, as added. */
   qdiscs: string[];
+  /** `<classid> <args>`; a class under another class is in `parents` too. */
   classes: string[];
   filters: string[];
+  /** A nested class's parent class, by classid. */
+  parents?: Record<string, string>;
 }
 export interface FakeRoute {
   dst: string;
@@ -454,6 +457,53 @@ export class FakeHost implements Runner {
     throw new Error(`fake host: unexpected ip ${s}`);
   }
 
+  /**
+   * Where `dev`'s HTB tree puts an IPv4 packet from `src` to `dst`: the class
+   * of the first filter (lowest prio, then as added) whose u32 `ip src|dst`
+   * matches all hold, or null (unclassified: HTB's default 0 sends it
+   * straight out).
+   */
+  classify(dev: string, src: string, dst: string): string | null {
+    const t = this.link(dev)?.tc;
+    if (!t) return null;
+    const num = (ip: string) =>
+      ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
+    const inNet = (ip: string, cidr: string) => {
+      const [net, len] = cidr.split("/");
+      const bits = Number(len ?? 32);
+      const size = 2 ** (32 - bits);
+      return Math.floor(num(ip) / size) === Math.floor(num(net) / size);
+    };
+    const hits = t.filters.filter((f) => f.startsWith("1: ")).map((f, i) => ({
+      f,
+      i,
+      prio: Number(/prio (\d+)/.exec(f)?.[1] ?? 0),
+    })).sort((a, b) => a.prio - b.prio || a.i - b.i);
+    for (const { f } of hits) {
+      const ms = [...f.matchAll(/match ip (src|dst) (\S+)/g)];
+      if (
+        ms.every(([, dir, cidr]) => inNet(dir === "src" ? src : dst, cidr))
+      ) return /flowid (\S+)/.exec(f)?.[1] ?? null;
+    }
+    return null;
+  }
+
+  /** The leaf qdisc (`<kind> <args>`) under a class, or null. */
+  leafOf(dev: string, classid: string): string | null {
+    const q = this.link(dev)?.tc?.qdiscs.find((q) =>
+      q.startsWith(`${classid} `)
+    );
+    return q ? q.split(" ").slice(2).join(" ") : null;
+  }
+
+  /** The parent class of a nested class (`1:` for a top one). */
+  parentOf(dev: string, classid: string): string {
+    return this.link(dev)?.tc?.parents?.[classid] ?? "1:";
+  }
+
+  /** Refuse a netem duplicate the way newer kernels do (beside other netems). */
+  netemNoDuplicate = false;
+
   /** `tc`: qdiscs, classes and filters on a link, checked the way the kernel refuses them. */
   private tcCmd(a: string[]): CommandResult {
     const s = a.join(" ");
@@ -508,6 +558,15 @@ export class FakeHost implements Runner {
       if (!t.classes.some((c) => c.startsWith(`${m![2]} `))) {
         return fail("Error: Failed to find specified qdisc.", 2);
       }
+      if (Object.values(t.parents ?? {}).includes(m[2])) {
+        return fail("Error: Specified class not leaf.", 2);
+      }
+      if (/ duplicate /.test(`${m[5] ?? ""} `) && this.netemNoDuplicate) {
+        return fail(
+          "Error: netem: cannot mix duplicating netems with other netems in tree.",
+          2,
+        );
+      }
       t.qdiscs.push(`${m[2]} ${m[3]} ${m[4]}${m[5] ?? ""}`);
       return ok();
     }
@@ -519,7 +578,7 @@ export class FakeHost implements Runner {
           return fail("Error: Cannot delete qdisc with handle of zero.", 2);
         }
         t.root = undefined;
-        t.qdiscs = [], t.classes = [];
+        t.qdiscs = [], t.classes = [], t.parents = undefined;
         t.filters = t.filters.filter((f) => f.startsWith("ffff: "));
       } else {
         if (!t.ingress) {
@@ -534,17 +593,28 @@ export class FakeHost implements Runner {
       return ok();
     }
     if (
-      (m = s.match(/^class add dev (\S+) parent 1: classid (\S+) htb (.*)$/))
+      (m = s.match(/^class add dev (\S+) parent (\S+) classid (\S+) htb (.*)$/))
     ) {
       const t = tcOf(m[1]);
       if (!t) return noDev(m[1]);
+      const [, , parent, id, rest] = m;
       if (t.root !== "htb 1:") {
         return fail("Error: Failed to find qdisc with specified handle.", 2);
       }
-      if (t.classes.some((c) => c.startsWith(`${m![2]} `))) {
+      if (
+        parent !== "1:" && !t.classes.some((c) => c.startsWith(`${parent} `))
+      ) {
+        return fail("Error: Specified class not found.", 2);
+      }
+      if (t.classes.some((c) => c.startsWith(`${id} `))) {
         return fail("RTNETLINK answers: File exists", 2);
       }
-      t.classes.push(`${m[2]} ${m[3]}`);
+      if (parent !== "1:") {
+        // Like HTB: a leaf that gets a child becomes an inner class and loses its qdisc.
+        t.qdiscs = t.qdiscs.filter((q) => !q.startsWith(`${parent} `));
+        (t.parents ??= {})[id] = parent;
+      }
+      t.classes.push(`${id} ${rest}`);
       return ok();
     }
     if ((m = s.match(/^filter add dev (\S+) parent (1:|ffff:) (.*)$/))) {

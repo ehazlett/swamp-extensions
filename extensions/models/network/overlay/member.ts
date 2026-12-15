@@ -76,7 +76,12 @@ import {
 import { Systemd, SYSTEMD_UNIT_DIR } from "./_lib/systemd.ts";
 import { type Lease, leaseKind } from "./network.ts";
 import { compileRules, type OwnedRules, type Rule } from "./_lib/rules.ts";
-import { compileQos, type OwnedProfiles, type Profile } from "./_lib/qos.ts";
+import {
+  compileQos,
+  type OwnedProfiles,
+  type PathRule,
+  type Profile,
+} from "./_lib/qos.ts";
 
 const GlobalArgsSchema = z.object({
   network: NetName.describe("The network (its behavior is overlay-<network>)"),
@@ -244,14 +249,21 @@ async function ownedRulesOf(ctx: Ctx): Promise<OwnedRules[]> {
   ) as OwnedRules[];
 }
 
-/** The network's own link profiles (network-set-qos). */
-async function profilesOf(ctx: Ctx): Promise<Profile[]> {
+/** The network's own link profiles and path rules (network-set-qos). */
+async function profilesOf(
+  ctx: Ctx,
+): Promise<{ profiles: Profile[]; paths: PathRule[] }> {
   const recs = await ctx.readModelData(
     networkBehavior(ctx.globalArgs.network),
     "qos",
   );
-  const r = recs[0]?.attributes as { profiles?: Profile[] } | undefined;
-  return Array.isArray(r?.profiles) ? r.profiles : [];
+  const r = recs[0]?.attributes as
+    | { profiles?: Profile[]; paths?: PathRule[] }
+    | undefined;
+  return {
+    profiles: Array.isArray(r?.profiles) ? r.profiles : [],
+    paths: Array.isArray(r?.paths) ? r.paths : [],
+  };
 }
 
 /** The owned link profile sets on the network (network-set-qos with owner). */
@@ -517,12 +529,15 @@ async function desired(ctx: Ctx, endpointOverride?: string) {
     compiled.sets,
     compiled.chains,
   );
+  const own = await profilesOf(ctx);
   const qos = compileQos(
-    await profilesOf(ctx),
+    own.profiles,
     leases,
     g.worker,
     qosIfbOf(g.network),
     await ownedProfilesOf(ctx),
+    own.paths,
+    cfg.subnet,
   );
   const netJson = renderNetJson(
     cfg,
@@ -964,7 +979,7 @@ const JoinArgs = z.object({
 /** Overlay member behavior definition. */
 export const behavior = {
   type: MEMBER_TYPE,
-  version: "2026.12.15.1",
+  version: "2026.12.15.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -1094,6 +1109,12 @@ export const behavior = {
       toVersion: "2026.12.15.1",
       description:
         "QoS link profiles: apply shapes this host's attachments by the network's profiles (network-set-qos): an HTB+netem tree on the bridge's egress (down) and on an IFB, ovq-<id>, fed from the bridge's ingress (up). The tree is reloaded only when it changed (the IFB's alias holds its hash); boot.sh loads it; check reports it; leave removes the IFB. Needs tc (iproute2) and the sch_htb, sch_netem, ifb, act_mirred and cls_u32 modules. Arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.2",
+      description:
+        "QoS path rules: apply impairs what this host's attachments send by the network's path rules (network-set-qos paths), once, on the IFB ovq-<id>: each sender's class gets a child per matching rule (u32 by source and destination) and a default child for the rest. A tree without path rules is the same as before, so it isn't reloaded. Arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

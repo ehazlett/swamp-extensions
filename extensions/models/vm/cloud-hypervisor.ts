@@ -95,7 +95,7 @@ import {
   agentRequest,
   agentRun,
   agentSetIp,
-} from "./_lib/noxagent.ts";
+} from "../_lib/host/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import type { LaunchConfig } from "./_lib/supervisor/types.ts";
 import {

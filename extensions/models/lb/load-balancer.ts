@@ -34,7 +34,7 @@ import {
 } from "../_lib/host/components.ts";
 import { DEFAULT_DATA_DIR } from "../_lib/host/paths.ts";
 import { readHostConfig } from "../vm/_lib/hostconfig.ts";
-import { agentExec, agentRequest } from "../vm/_lib/noxagent.ts";
+import { agentExec, agentRequest } from "../_lib/host/noxagent.ts";
 import { configHash } from "../gateway/_lib/gateway.ts";
 import {
   compile,

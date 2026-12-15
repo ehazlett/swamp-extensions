@@ -29,6 +29,7 @@
  */
 import { z } from "npm:zod@4";
 import { denoRunner, pathExists, type Runner } from "../_lib/host/exec.ts";
+import { agentExec } from "../_lib/host/noxagent.ts";
 
 /** The nft table `isolate` adds. */
 export const ISOLATE_TABLE = "e2e_nonox";
@@ -108,6 +109,8 @@ const ProbeSchema = z.object({
   rttMdevMs: z.number().nullable(),
   /** Seconds waited for the first reply. */
   waitedS: z.number(),
+  /** Where the pings were sent from: this host, or a guest (vsockSocket); absent before 2026.12.15.2. */
+  from: z.enum(["host", "guest"]).optional(),
   probedAt: z.string(),
 });
 
@@ -143,6 +146,8 @@ type Ctx = {
   _resolve?: (host: string) => Promise<string[]>;
   /** For tests: how probe waits. */
   _sleep?: (ms: number) => Promise<void>;
+  /** For tests: how probe runs a command in a guest (nox-agent's exec). */
+  _exec?: typeof agentExec;
 };
 
 const now = () => new Date().toISOString();
@@ -221,6 +226,49 @@ async function tableLoaded(runner: Runner): Promise<boolean> {
     allowFailure: true,
   })).code === 0;
 }
+
+/**
+ * ping for a guest without one (Ubuntu's minimal images have no iputils):
+ * ICMP echo from python3 (cloud-init's, so it's there) on a raw socket, as
+ * root. Arguments: ip, count, interval (s), wait (s, per reply). Prints ping's
+ * summary lines ({@link pingSummary}, {@link pingRtt}); exits 1 when a reply
+ * is missing, like ping.
+ */
+export const GUEST_PING = String
+  .raw`import math, os, select, socket, struct, sys, time
+ip, count, interval, wait = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+ident = os.getpid() & 0xFFFF
+def csum(b):
+    if len(b) % 2: b += b"\0"
+    t = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+    t = (t >> 16) + (t & 0xFFFF); t += t >> 16
+    return ~t & 0xFFFF
+sent, rtts = {}, {}
+start = time.monotonic(); nxt = start; seq = 0
+while True:
+    now = time.monotonic()
+    if seq < count and now >= nxt:
+        h = struct.pack("!BBHHH", 8, 0, 0, ident, seq) + b"swamp-e2e-probe!"
+        h = h[:2] + struct.pack("!H", csum(h)) + h[4:]
+        sent[seq] = time.monotonic(); s.sendto(h, (ip, 0)); seq += 1; nxt += interval
+        continue
+    end = nxt if seq < count else (max(sent.values()) + wait if sent else now)
+    if seq >= count and (now >= end or len(rtts) == count): break
+    r, _, _ = select.select([s], [], [], max(0.0, end - now))
+    if not r: continue
+    pkt, addr = s.recvfrom(2048)
+    t = time.monotonic(); off = (pkt[0] & 0x0F) * 4
+    typ, _, _, pid, sq = struct.unpack("!BBHHH", pkt[off:off + 8])
+    if addr[0] == ip and typ == 0 and pid == ident and sq in sent and sq not in rtts and t - sent[sq] <= wait:
+        rtts[sq] = (t - sent[sq]) * 1000
+n = len(rtts)
+print("%d packets transmitted, %d received, %g%% packet loss, time %dms" % (count, n, round((count - n) * 100.0 / count, 3), (time.monotonic() - start) * 1000))
+if n:
+    v = list(rtts.values()); a = sum(v) / n
+    print("rtt min/avg/max/mdev = %.3f/%.3f/%.3f/%.3f ms" % (min(v), a, max(v), math.sqrt(sum((x - a) ** 2 for x in v) / n)))
+sys.exit(0 if n == count else 1)
+`;
 
 /** Counts from ping's summary line (null without one). */
 export function pingSummary(
@@ -399,7 +447,7 @@ export async function resetOldLayout(root = ""): Promise<string[]> {
 /** testhost behavior definition. */
 export const behavior = {
   type: "@ehazlett/e2e/testhost",
-  version: "2026.12.15.1",
+  version: "2026.12.15.2",
   upgrades: [
     {
       toVersion: "2026.12.12.1",
@@ -410,6 +458,12 @@ export const behavior = {
       toVersion: "2026.12.15.1",
       description:
         "Adds probe (round-trip times and loss to a guest, for the QoS suite); arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.2",
+      description:
+        "probe can ping from inside a guest (vsockSocket, through its nox-agent), for the QoS suite's path rules; probes record from (host or guest); arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -646,13 +700,16 @@ export const behavior = {
     },
     probe: {
       description:
-        "Ping a guest from this host: first wait (up to waitSeconds) for it to answer, then send count pings interval seconds apart and record round-trip times and loss as probe-<name>. Fails only when the guest never answered.",
+        "Ping a guest from this host (or, with vsockSocket, from inside another guest on it, through its nox-agent): first wait (up to waitSeconds) for it to answer, then send count pings interval seconds apart and record round-trip times and loss as probe-<name>. Fails only when the guest never answered.",
       arguments: z.object({
         name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/),
         ip: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}$/),
         count: z.number().int().min(1).max(5000).default(100),
         interval: z.number().min(0.01).max(5).default(0.05),
         waitSeconds: z.number().int().min(0).max(900).default(180),
+        vsockSocket: z.string().default("").describe(
+          "Empty: ping from this host. Otherwise the vsock socket of a guest on this host (its vm record's vsockSocket) to ping from, through its nox-agent (exec)",
+        ),
       }),
       execute: async (
         args: {
@@ -661,41 +718,75 @@ export const behavior = {
           count: number;
           interval: number;
           waitSeconds: number;
+          vsockSocket?: string;
         },
         ctx: Ctx,
       ) => {
         linux();
         const runner = ctx._runner ?? denoRunner;
+        const sock = args.vsockSocket ?? "";
+        const exec = ctx._exec ?? agentExec;
+        // From the host, or from inside a guest (as root, no terminal).
+        const ping = async (count: number, interval: number, wait: number) => {
+          if (!sock) {
+            return await runner.run("ping", [
+              "-n",
+              "-q",
+              "-c",
+              String(count),
+              ...(count > 1 ? ["-i", String(interval)] : []),
+              "-W",
+              String(wait),
+              args.ip,
+            ], { allowFailure: true });
+          }
+          const r = await exec(sock, [
+            "python3",
+            "-c",
+            GUEST_PING,
+            args.ip,
+            String(count),
+            String(interval),
+            String(wait),
+          ], {
+            timeoutSeconds: Math.ceil(count * interval + wait) + 30,
+            maxStdout: 1 << 20,
+          });
+          if (r.error) throw new Error(`ping in the guest: ${r.error}`);
+          return {
+            code: r.code,
+            stdout: new TextDecoder().decode(r.stdout),
+            stderr: r.stderr,
+          };
+        };
         const sleep = ctx._sleep ??
           ((ms: number) => new Promise((r) => setTimeout(r, ms)));
         const started = Date.now();
         let up = false;
+        /** Why the last try failed, for the error. */
+        let last = "";
         for (let i = 0; i <= args.waitSeconds && !up; i++) {
-          up = (await runner.run(
-            "ping",
-            ["-n", "-q", "-c", "1", "-W", "1", args.ip],
-            { allowFailure: true },
-          )).code === 0;
+          // A guest's agent may not be answering yet either: keep waiting.
+          up = await ping(1, 1, 1)
+            .then((r) => {
+              last = (r.stderr || r.stdout).trim().split("\n").pop() ?? "";
+              return r.code === 0;
+            }, (e: Error) => {
+              last = e.message;
+              return false;
+            });
           if (!up && i < args.waitSeconds) await sleep(1000);
         }
         if (!up) {
           throw new Error(
-            `${args.ip} didn't answer a ping in ${args.waitSeconds} s`,
+            `${args.ip} didn't answer a ping${
+              sock ? " from the guest" : ""
+            } in ${args.waitSeconds} s${last ? ` (last: ${last})` : ""}`,
           );
         }
         const waitedS = Math.round((Date.now() - started) / 1000);
         // Exit 1 when some replies are missing: that's what's measured.
-        const r = await runner.run("ping", [
-          "-n",
-          "-q",
-          "-c",
-          String(args.count),
-          "-i",
-          String(args.interval),
-          "-W",
-          "2",
-          args.ip,
-        ], { allowFailure: true });
+        const r = await ping(args.count, args.interval, 2);
         const sum = pingSummary(r.stdout);
         if (!sum) {
           throw new Error(
@@ -706,6 +797,7 @@ export const behavior = {
         const data = {
           name: args.name,
           ip: args.ip,
+          from: sock ? "guest" : "host",
           ...sum,
           lossPct: sum.transmitted
             ? Math.round(
@@ -720,10 +812,11 @@ export const behavior = {
           probedAt: now(),
         };
         ctx.logger.info(
-          "{name} ({ip}): {loss}% lost, rtt avg {avg} ms (mdev {mdev})",
+          "{name} ({ip}, from the {from}): {loss}% lost, rtt avg {avg} ms (mdev {mdev})",
           {
             name: args.name,
             ip: args.ip,
+            from: data.from,
             loss: data.lossPct,
             avg: data.rttAvgMs,
             mdev: data.rttMdevMs,

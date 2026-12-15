@@ -4,6 +4,7 @@ import {
   behavior,
   BREAK_MARKER,
   breakPath,
+  GUEST_PING,
   hostPort,
   isolateRuleset,
   pingRtt,
@@ -302,5 +303,74 @@ Deno.test({
       Error,
       "didn't answer a ping in 2 s",
     );
+  },
+});
+
+Deno.test({
+  name:
+    "testhost: probe with vsockSocket pings from inside the guest through its nox-agent (waiting while the agent doesn't answer yet)",
+  ignore: !linux,
+  fn: async () => {
+    const r = new FakeRunner(() => ({ code: 0, stdout: "" }));
+    const calls: { sock: string; argv: string[]; timeout: number }[] = [];
+    let tries = 0;
+    const exec = (
+      sock: string,
+      argv: string[],
+      o: { timeoutSeconds: number },
+    ) => {
+      calls.push({ sock, argv, timeout: o.timeoutSeconds });
+      if (argv.includes("1")) {
+        if (++tries === 1) {
+          return Promise.reject(new Error("vsock handshake: no"));
+        }
+        return Promise.resolve({
+          code: tries >= 3 ? 0 : 1,
+          signal: null,
+          timedOut: false,
+          error: null,
+          stdout: new Uint8Array(),
+          stderr: "",
+        });
+      }
+      return Promise.resolve({
+        code: 0,
+        signal: null,
+        timedOut: false,
+        error: null,
+        stdout: new TextEncoder().encode(
+          "100 packets transmitted, 100 received, 0% packet loss, time 5s\nrtt min/avg/max/mdev = 200.1/201.0/203.4/0.4 ms\n",
+        ),
+        stderr: "",
+      });
+    };
+    const { c, store } = ctx("", r, {
+      _sleep: () => Promise.resolve(),
+      _exec: exec,
+    });
+    // deno-lint-ignore no-explicit-any
+    await (behavior.methods.probe.execute as any)({
+      name: "a-to-b",
+      ip: "10.233.0.3",
+      count: 100,
+      interval: 0.05,
+      waitSeconds: 5,
+      vsockSocket: "/run/vm/a/vsock.sock",
+    }, c);
+    const p = store.get("probe-a-to-b")!;
+    assertEquals([p.from, p.lossPct, p.rttAvgMs], ["guest", 0, 201.0]);
+    assertEquals(r.calls, [], "nothing pinged from the host");
+    assertEquals(calls.length, 4);
+    assert(calls.every((x) => x.sock === "/run/vm/a/vsock.sock"));
+    assertEquals(calls[3].argv, [
+      "python3",
+      "-c",
+      GUEST_PING,
+      "10.233.0.3",
+      "100",
+      "0.05",
+      "2",
+    ], "the guest has no ping: python3's ICMP echo");
+    assertEquals(calls[3].timeout, 37);
   },
 });

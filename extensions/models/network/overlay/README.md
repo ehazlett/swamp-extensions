@@ -29,18 +29,18 @@ VMs to them.
 
 ## At a glance
 
-| Workflow                                      | Does                                                                  |
-| --------------------------------------------- | --------------------------------------------------------------------- |
-| `@ehazlett/network/overlay/network-create`    | Create a network, or change its settings, then apply on every member  |
-| `@ehazlett/network/overlay/network-join`      | Join a host, then apply on every member                               |
-| `@ehazlett/network/overlay/network-edge`      | Give a host its own address on the network and join it                |
-| `@ehazlett/network/overlay/network-set-rules` | Replace the network's allow rules, or one owner's set, then apply     |
-| `@ehazlett/network/overlay/network-set-qos`   | Replace the network's link profiles (QoS), or one owner's, then apply |
-| `@ehazlett/network/overlay/network-tag`       | Set an attachment's tags, then apply                                  |
-| `@ehazlett/network/overlay/network-apply`     | Bring every member in line with the data (after any change)           |
-| `@ehazlett/network/overlay/network-leave`     | Take a host off the network, cleaning it up                           |
-| `@ehazlett/network/overlay/network-forget`    | Drop a host that's gone, without touching it                          |
-| `@ehazlett/network/overlay/network-delete`    | Delete a network: every host leaves, then its data goes               |
+| Workflow                                      | Does                                                                              |
+| --------------------------------------------- | --------------------------------------------------------------------------------- |
+| `@ehazlett/network/overlay/network-create`    | Create a network, or change its settings, then apply on every member              |
+| `@ehazlett/network/overlay/network-join`      | Join a host, then apply on every member                                           |
+| `@ehazlett/network/overlay/network-edge`      | Give a host its own address on the network and join it                            |
+| `@ehazlett/network/overlay/network-set-rules` | Replace the network's allow rules, or one owner's set, then apply                 |
+| `@ehazlett/network/overlay/network-set-qos`   | Replace the network's QoS (link profiles, path rules), or one owner's, then apply |
+| `@ehazlett/network/overlay/network-tag`       | Set an attachment's tags, then apply                                              |
+| `@ehazlett/network/overlay/network-apply`     | Bring every member in line with the data (after any change)                       |
+| `@ehazlett/network/overlay/network-leave`     | Take a host off the network, cleaning it up                                       |
+| `@ehazlett/network/overlay/network-forget`    | Drop a host that's gone, without touching it                                      |
+| `@ehazlett/network/overlay/network-delete`    | Delete a network: every host leaves, then its data goes                           |
 
 | Type                               | Name it                  | Runs                     |
 | ---------------------------------- | ------------------------ | ------------------------ |
@@ -125,6 +125,19 @@ swamp workflow run @ehazlett/network/overlay/network-set-qos \
 # Back to full speed
 swamp workflow run @ehazlett/network/overlay/network-set-qos \
   --input '{"network": "lab", "profiles": []}'
+```
+
+### Put a WAN between two tiers (network simulation)
+
+Path rules impair traffic between groups instead of a whole link. Here only what
+`web` VMs send to `db` VMs is 40 ms ± 5 ms late and loses 1%; web to anything
+else, and db's replies, are untouched (add the reverse rule for a symmetric
+WAN):
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-set-qos \
+  --input '{"network": "lab", "profiles": [], "paths": [
+    {"from": "web", "to": "db", "delay": "40ms", "jitter": "5ms", "loss": "1%"}]}'
 ```
 
 ### Make a change while a host is offline
@@ -233,10 +246,11 @@ swamp data query 'behavior("overlay-lab") && name == "owned-backup"' --select co
 
 Profiles are for simulating networks: a slow, distant or lossy link on some of
 the attachments. Each is `{match, down?, up?, note?}`, and `network-set-qos`
-replaces them all (nothing is applied when they're already the same). With
-`owner` it replaces that owner's set instead, as with
-[owned rule sets](#owned-rule-sets): a simulation can set its own and clear it
-afterwards (empty `profiles`) without touching anyone else's.
+replaces them all, with the [path rules](#path-rules-qos) beside them (nothing
+is applied when both are already the same). With `owner` it replaces that
+owner's set instead, as with [owned rule sets](#owned-rule-sets): a simulation
+can set its own and clear it afterwards (empty `profiles` and `paths`) without
+touching anyone else's.
 
 - `match`: a tag (`web` or `tag:web`), `vm:<name>`, or `any` (every attachment).
   Edges aren't shaped.
@@ -263,12 +277,49 @@ afterwards (empty `profiles`) without touching anyone else's.
 - Hosts need `tc` (iproute2) and the kernel's `sch_htb`, `sch_netem`, `ifb`,
   `act_mirred` and `cls_u32` modules. On Ubuntu cloud kernels netem may be in
   `linux-modules-extra-$(uname -r)`; apply says so when one is missing.
-- A member needs this version (2026.12.15.1) to shape: an older one ignores the
+- A member needs 2026.12.15.1 or later to shape: an older one ignores the
   profiles.
 
 ```sh
 swamp data query 'behavior("overlay-lab") && name == "qos"' --select content
 ```
+
+### Path rules (QoS)
+
+A path rule impairs one path, not a whole link: only what `from`'s attachments
+send to `to`. Each is
+`{from, to, rate?, delay?, jitter?, loss?, reorder?,
+duplicate?, note?}`, passed
+to `network-set-qos` as `paths` (the network's own, or with `owner` that owner's
+set, together with its profiles; `paths` left out means none).
+
+- `from`: a tag, `vm:<name>` or `any` (every attachment). `to`: the same, or
+  `edge` (the members' edge addresses). `to: any` is the network's subnet (every
+  attachment, the gateway address and edges), never the outside. Traffic an edge
+  address sends doesn't go through the IFB, so `from: edge` is refused.
+- `rate` (per sender: each `from` attachment gets its own), `delay` and `jitter`
+  (jitter needs a delay), `loss`, `reorder` and `duplicate` (percentages;
+  reorder needs a delay, since netem reorders by sending some packets without
+  it).
+- Rules are ordered, the network's own first, then owners' sets by owner name.
+  For each packet the first rule whose `from` matches the sender and `to` the
+  destination wins; the rest don't apply to it.
+- A rule is applied once, on the sender's host, so a packet crossing two hosts
+  is impaired once. `delay` is one way: for a round trip, add the reverse rule.
+- A rule adds to the sender's `up` profile: delays and jitters add, losses
+  compound, and the sender's `up` rate caps the rule's. The receiver's `down`
+  profile still applies on its own host.
+- On the host, on the IFB `ovq-<id>`: a sender with rules gets a class at its
+  `up` rate (unlimited without one) with one child per rule and a default child
+  (its own `up` shaping) for everything else, each with a netem leaf. u32
+  filters pick the child by source and destination, in rule order. Children are
+  `1:<sender><path>` in hex (`1:101` is the first sender's first rule, `1:100`
+  its default); `tc -s class show dev ovq-<id>` shows their counters.
+- A tree without rules is the same as before path rules, so upgrading doesn't
+  reload it. Members need 2026.12.15.2 to apply rules; an older one ignores
+  them.
+- At most 200 rules per set. Some newer kernels refuse a netem `duplicate` in a
+  tree with other netems; apply says so, and the fix is to drop `duplicate`.
 
 ### Attaching things
 
@@ -323,7 +374,7 @@ interface names to 15 characters).
 | What                   | Name                                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Bridge, WireGuard link | `ov-<id>`, `ovw-<id>`                                                                                                     |
-| QoS IFB (profiles on)  | `ovq-<id>`                                                                                                                |
+| QoS IFB (QoS on)       | `ovq-<id>`                                                                                                                |
 | Boot unit              | `overlay-<net>.service`: runs `boot.sh` at boot, before VMs start                                                         |
 | DNS unit (DNS on)      | `overlay-<net>-dns.service` (dnsmasq)                                                                                     |
 | Firewall               | nftables table `inet overlay_<id>` (dashes as underscores)                                                                |

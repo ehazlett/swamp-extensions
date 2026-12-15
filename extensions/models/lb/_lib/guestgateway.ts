@@ -6,7 +6,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { agentRequest } from "../../vm/_lib/noxagent.ts";
+import { agentRequest } from "../../_lib/host/noxagent.ts";
 
 /** What `nox-gateway status` says in an LB VM (the parts recorded). */
 export const LbGatewayStatusSchema = z.object({
