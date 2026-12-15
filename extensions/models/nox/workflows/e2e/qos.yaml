@@ -125,6 +125,17 @@ jobs:
             image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
             imageUrls: ${{ inputs.imageUrls }}
             overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+      - name: allow
+        description: "The overlay firewall denies VM to VM by default: let the first VM ping the second"
+        dependsOn:
+          - step: create-b
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-rules"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            rules: '${{ [{"from": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "to": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov2", "ports": "icmp"}] }}'
   - name: baseline
     description: The VM unshaped (the probe first waits for it to answer)
     dependsOn:

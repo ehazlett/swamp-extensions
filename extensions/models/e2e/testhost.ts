@@ -703,15 +703,25 @@ export const behavior = {
           ((ms: number) => new Promise((r) => setTimeout(r, ms)));
         const started = Date.now();
         let up = false;
+        /** Why the last try failed, for the error. */
+        let last = "";
         for (let i = 0; i <= args.waitSeconds && !up; i++) {
           // A guest's agent may not be answering yet either: keep waiting.
           up = await ping(["-n", "-q", "-c", "1", "-W", "1", args.ip], 10)
-            .then((r) => r.code === 0, () => false);
+            .then((r) => {
+              last = (r.stderr || r.stdout).trim().split("\n").pop() ?? "";
+              return r.code === 0;
+            }, (e: Error) => {
+              last = e.message;
+              return false;
+            });
           if (!up && i < args.waitSeconds) await sleep(1000);
         }
         if (!up) {
           throw new Error(
-            `${args.ip} didn't answer a ping in ${args.waitSeconds} s`,
+            `${args.ip} didn't answer a ping${
+              sock ? " from the guest" : ""
+            } in ${args.waitSeconds} s${last ? ` (last: ${last})` : ""}`,
           );
         }
         const waitedS = Math.round((Date.now() - started) / 1000);
