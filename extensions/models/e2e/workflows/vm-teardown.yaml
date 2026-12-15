@@ -1,5 +1,5 @@
 id: 0f51b505-0f29-4b84-8692-a84502726050
-name: "@ehazlett/vm/e2e-teardown"
+name: "@ehazlett/e2e/vm-teardown"
 description: >-
   Delete the e2e resources of the vm family whose names start with prefix: VMs
   (delete-vm, with their root disks, leases and console keys), any console key

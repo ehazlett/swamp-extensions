@@ -1,5 +1,5 @@
 /**
- * The e2e suites (workflows/e2e): every expression parses with swamp's CEL
+ * The e2e suites (workflows/): every expression parses with swamp's CEL
  * library; every suite's teardown runs whatever happened before it (`always`);
  * host inputs default to "" (refused: a caller names a worker, or `local` for
  * local mode) and no suite step a caller places
@@ -40,27 +40,17 @@ type Workflow = {
   jobs: Job[];
 };
 
-/**
- * The suites of nox (across packages) and of each package (its own), as
- * `<package>/<file>`.
- */
-const DIRS: [string, URL][] = [
-  ["nox", new URL("./workflows/e2e/", import.meta.url)],
-  ["vm", new URL("../vm/workflows/e2e/", import.meta.url)],
-  ["strata", new URL("../volume/strata/workflows/e2e/", import.meta.url)],
-  ["lb", new URL("../lb/workflows/e2e/", import.meta.url)],
-];
+/** Every e2e suite (workflows/), by file name. */
+const DIR = new URL("./workflows/", import.meta.url);
 
 async function all(): Promise<Map<string, Workflow>> {
   const out = new Map<string, Workflow>();
-  for (const [pkg, dir] of DIRS) {
-    for await (const e of Deno.readDir(dir)) {
-      if (!e.isFile || !e.name.endsWith(".yaml")) continue;
-      out.set(
-        `${pkg}/${e.name}`,
-        parse(await Deno.readTextFile(new URL(e.name, dir))) as Workflow,
-      );
-    }
+  for await (const e of Deno.readDir(DIR)) {
+    if (!e.isFile || !e.name.endsWith(".yaml")) continue;
+    out.set(
+      e.name,
+      parse(await Deno.readTextFile(new URL(e.name, DIR))) as Workflow,
+    );
   }
   return out;
 }
@@ -200,15 +190,15 @@ Deno.test("e2e: has() takes a field of a variable, never of a call (swamp reject
 });
 
 const SUITES = [
-  "vm/vm-lifecycle.yaml",
-  "vm/e2e.yaml",
-  "nox/volume-strata.yaml",
-  "nox/gateway.yaml",
-  "nox/two-host.yaml",
-  "nox/lb.yaml",
-  "nox/upgrade.yaml",
-  "strata/e2e.yaml",
-  "lb/e2e.yaml",
+  "vm-lifecycle.yaml",
+  "vm.yaml",
+  "volume-strata.yaml",
+  "gateway.yaml",
+  "two-host.yaml",
+  "lb.yaml",
+  "upgrade.yaml",
+  "volume-strata-standalone.yaml",
+  "lb-standalone.yaml",
 ];
 
 Deno.test("e2e: each suite's teardown runs after its last job whatever happened (always), and nothing runs after it", async () => {
@@ -234,7 +224,7 @@ Deno.test("e2e: each suite's teardown runs after its last job whatever happened 
     }
     const td = last.steps.find((s) => s.name === "teardown")!;
     assert(
-      /^@ehazlett\/(vm\/e2e-teardown|e2e\/teardown|lb\/e2e-teardown|volume\/strata\/e2e-teardown)$/
+      /^@ehazlett\/e2e\/(vm-teardown|teardown|lb-teardown|volume-strata-teardown)$/
         .test(
           td.task.workflowIdOrName!,
         ),
@@ -248,7 +238,7 @@ Deno.test('e2e: host inputs default to "" (the caller chooses), prefixes are e2e
     const props = wf.inputs?.properties ?? {};
     // The upgrade suites span two code versions, and the lb suites' overlay VM helpers are
     // called with the suite's host: they require a host (no local mode of their own).
-    const required = /^(nox\/upgrade(-setup)?|lb\/overlay-vm(-delete)?)\.yaml$/
+    const required = /^(upgrade(-setup)?|lb-overlay-vm(-delete)?)\.yaml$/
       .test(f);
     for (const h of ["host", "hostA", "hostB"]) {
       if (!(h in props)) continue;
@@ -293,7 +283,7 @@ Deno.test("e2e: a step placed on a host drops the e2e label for the host local (
   });
   const SIMPLE = /^([A-Za-z_][A-Za-z0-9_.]*) == "local" \? "" : \1$/;
   // The upgrade suites have no local mode.
-  const noLocal = /^nox\/upgrade(-setup)?\.yaml$/;
+  const noLocal = /^upgrade(-setup)?\.yaml$/;
   for (const [f, wf] of await all()) {
     if (noLocal.test(f)) continue;
     for (const j of wf.jobs) {
@@ -366,7 +356,7 @@ Deno.test("e2e teardown: an overlay lease whose VM was never made is released be
     inputs: { prefix: "e2e-aaaaaaaa", olderThanHours: 0 },
     run: { startedAt: START },
   };
-  for (const f of ["nox/e2e-teardown.yaml", "lb/teardown.yaml"]) {
+  for (const f of ["teardown.yaml", "lb-teardown.yaml"]) {
     const wf = wfs.get(f)!;
     const picked = (env().evaluate(forEachIn(wf, "overlay-leases"), ctx) as {
       attributes: { name: string };
@@ -380,7 +370,7 @@ Deno.test("e2e teardown: an overlay lease whose VM was never made is released be
 });
 
 Deno.test("vm teardown forgets failed transfers without images on the serve and verifies none remain", async () => {
-  const wf = (await all()).get("vm/teardown.yaml")!;
+  const wf = (await all()).get("vm-teardown.yaml")!;
   const transfer = (name: string) => ({
     ...rec("@ehazlett/vm/image", name, START),
     name: "transfer",
@@ -417,7 +407,7 @@ Deno.test("vm teardown forgets failed transfers without images on the serve and 
 });
 
 Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and images; the sweep only stale e2e ones", async () => {
-  const wf = (await all()).get("vm/teardown.yaml")!;
+  const wf = (await all()).get("vm-teardown.yaml")!;
   const VM = "@ehazlett/vm/cloud-hypervisor";
   const NET = "@ehazlett/vm/network";
   const IMG = "@ehazlett/vm/image";
@@ -464,7 +454,7 @@ Deno.test("e2e teardown: a run's prefix picks only its own VMs, networks and ima
 });
 
 Deno.test("e2e teardown: vm's console-keys job forgets only the prefix's console keys whose VM is gone (on the serve), and verify counts them", async () => {
-  const wf = (await all()).get("vm/teardown.yaml")!;
+  const wf = (await all()).get("vm-teardown.yaml")!;
   const VM = "@ehazlett/vm/cloud-hypervisor";
   const old = "2026-12-11T01:00:00.000Z";
   const fresh = "2026-12-11T11:30:00.000Z";
@@ -526,7 +516,7 @@ Deno.test("e2e teardown: nox deletes the VMs on an overlay bridge (with their ov
     inputs: { prefix: "e2e-aaaaaaaa", olderThanHours: 0 },
     run: { startedAt: START },
   };
-  const outer = wfs.get("nox/e2e-teardown.yaml")!;
+  const outer = wfs.get("teardown.yaml")!;
   const picked = (e.evaluate(forEachIn(outer, "overlay-vms"), ctx) as {
     modelName: string;
   }[]).map((r) => r.modelName);
@@ -538,7 +528,7 @@ Deno.test("e2e teardown: nox deletes the VMs on an overlay bridge (with their ov
     ["overlay-vms"],
   );
 
-  const inner = wfs.get("vm/teardown.yaml")!;
+  const inner = wfs.get("vm-teardown.yaml")!;
   const s = inner.jobs.find((j) => j.name === "vms")!.steps[0];
   assertEquals(s.task.workflowIdOrName, "@ehazlett/vm/delete-vm");
   const task = s.task as unknown as { inputs: Record<string, string> };
@@ -580,7 +570,7 @@ Deno.test("e2e teardown: a run's prefix picks only its own certificates (route g
     },
   });
   const e = env();
-  for (const f of ["nox/e2e-teardown.yaml", "lb/teardown.yaml"]) {
+  for (const f of ["teardown.yaml", "lb-teardown.yaml"]) {
     const wf = wfs.get(f)!;
     const pick = (job: string, prefix: string, olderThanHours: number) =>
       (e.evaluate(forEachIn(wf, job), {
@@ -651,7 +641,7 @@ Deno.test("e2e teardown: a run's prefix picks only its own certificates (route g
 });
 
 Deno.test("e2e gateway: refused when this serve has an edge that isn't a connected e2e worker", async () => {
-  const wf = (await all()).get("nox/gateway.yaml")!;
+  const wf = (await all()).get("gateway.yaml")!;
   const s = wf.jobs[0].steps.find((x) => x.name === "noedge")!;
   const EDGE = "@ehazlett/gateway/edge";
   const edge = (worker: string) =>
@@ -679,9 +669,9 @@ Deno.test("e2e: skip gates (Strata, two hosts) say why and don't fail the run", 
   const wfs = await all();
   for (
     const [f, gate] of [
-      ["nox/volume-strata.yaml", "needs-strata"],
-      ["strata/e2e.yaml", "needs-strata"],
-      ["nox/two-host.yaml", "needs-two-hosts"],
+      ["volume-strata.yaml", "needs-strata"],
+      ["volume-strata-standalone.yaml", "needs-strata"],
+      ["two-host.yaml", "needs-two-hosts"],
     ]
   ) {
     const wf = wfs.get(f)!;
@@ -705,7 +695,7 @@ Deno.test("e2e: skip gates (Strata, two hosts) say why and don't fail the run", 
 });
 
 Deno.test("e2e teardown: a root disk whose VM record is gone is deleted on the run's only host, else left to verify", async () => {
-  const wf = (await all()).get("vm/teardown.yaml")!;
+  const wf = (await all()).get("vm-teardown.yaml")!;
   const s = wf.jobs.find((j) => j.name === "disks")!.steps[0];
   const VM = "@ehazlett/vm/cloud-hypervisor";
   const DISK = "@ehazlett/vm/disk";
@@ -752,7 +742,11 @@ Deno.test("e2e teardown: a root disk whose VM record is gone is deleted on the r
 });
 
 /** The standalone suites: a package (and those it needs) without nox. */
-const STANDALONE = ["vm/e2e.yaml", "strata/e2e.yaml", "lb/e2e.yaml"];
+const STANDALONE = [
+  "vm.yaml",
+  "volume-strata-standalone.yaml",
+  "lb-standalone.yaml",
+];
 
 /** Every workflow of the family by name, with what it calls. */
 async function catalog(): Promise<Map<string, string[]>> {
@@ -813,12 +807,12 @@ Deno.test("e2e: the standalone suites check that nox is out of reach first", asy
     const calls = wfs.get(f)!.jobs.flatMap((j) =>
       j.steps.map((s) => s.task.workflowIdOrName)
     );
-    const first = calls.indexOf("@ehazlett/vm/e2e-nonox");
-    assert(first !== -1, `${f} doesn't run e2e-nonox`);
-    const preflight = calls.indexOf("@ehazlett/vm/e2e-preflight");
+    const first = calls.indexOf("@ehazlett/e2e/vm-nonox");
+    assert(first !== -1, `${f} doesn't run vm-nonox`);
+    const preflight = calls.indexOf("@ehazlett/e2e/vm-preflight");
     assert(
       preflight === -1 || first < preflight,
-      `${f}: e2e-nonox after preflight`,
+      `${f}: vm-nonox after preflight`,
     );
   }
 });

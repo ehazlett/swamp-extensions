@@ -1,8 +1,8 @@
 id: ba8f5c45-fc2c-4c26-b282-372459608c22
-name: "@ehazlett/lb/e2e"
+name: "@ehazlett/e2e/lb-standalone"
 description: >-
   e2e: @ehazlett/pki, @ehazlett/gateway and @ehazlett/lb without nox, on one
-  test host that can't reach any nox server (e2e-nonox first; isolate blocks
+  test host that can't reach any nox server (vm-nonox first; isolate blocks
   noxUrls for the run). Gateway: a CA (gateway-ca), an edge on test ports
   (gateway's own gateway-add), an http route with a CA-issued certificate,
   its removal. LB: an overlay network the host joins, two backend VMs on it
@@ -78,14 +78,14 @@ inputs:
     keep:
       type: boolean
       default: false
-      description: Leave the run's resources and the edge in place for debugging (delete them later with lb/e2e-teardown and the prefix)
+      description: Leave the run's resources and the edge in place for debugging (delete them later with lb-teardown and the prefix)
 jobs:
   - name: nonox
     steps:
       - name: nonox
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-nonox"
+          workflowIdOrName: "@ehazlett/e2e/vm-nonox"
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
@@ -99,7 +99,7 @@ jobs:
       - name: preflight
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
@@ -234,7 +234,7 @@ jobs:
       - name: web1
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/lb/e2e-overlay-vm"
+          workflowIdOrName: "@ehazlett/e2e/lb-overlay-vm"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web1" }}'
             host: ${{ inputs.host }}
@@ -248,7 +248,7 @@ jobs:
             condition: { type: succeeded }
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/lb/e2e-overlay-vm"
+          workflowIdOrName: "@ehazlett/e2e/lb-overlay-vm"
           inputs:
             name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web2" }}'
             host: ${{ inputs.host }}
@@ -346,7 +346,7 @@ jobs:
         guard: ${{ inputs.keep == true }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/lb/e2e-teardown"
+          workflowIdOrName: "@ehazlett/e2e/lb-teardown"
           inputs:
             prefix: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
       - name: edge-remove

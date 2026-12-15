@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.14.1
+version: 2026.12.15.1
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -20,17 +20,19 @@ workflows:
   - workflows/lb-metrics.yaml
   - workflows/lb-rename.yaml
   - workflows/lb-update.yaml
-  - workflows/e2e/e2e.yaml
-  - workflows/e2e/teardown.yaml
-  - workflows/e2e/overlay-vm.yaml
-  - workflows/e2e/overlay-vm-delete.yaml
 dependencies:
   - "@ehazlett/gateway"
   - "@ehazlett/pki"
   - "@ehazlett/vm"
   - "@ehazlett/network/overlay"
-  - "@ehazlett/e2e"
 releaseNotes: >-
+  The e2e suites moved to @ehazlett/e2e, which now depends on lb (lb no longer
+  depends on it). Renamed: @ehazlett/lb/e2e → @ehazlett/e2e/lb-standalone
+  (nox's @ehazlett/e2e/lb keeps its name), @ehazlett/lb/e2e-teardown →
+  @ehazlett/e2e/lb-teardown, @ehazlett/lb/e2e-overlay-vm →
+  @ehazlett/e2e/lb-overlay-vm, @ehazlett/lb/e2e-overlay-vm-delete →
+  @ehazlett/e2e/lb-overlay-vm-delete; pull @ehazlett/e2e to run them. No other
+  change. Earlier (2026.12.14.1):
   lb-create and lb-update set the load balancer's own firewall rules (edge →
   LB on HTTP, any → its listeners, LB → each pool's port) as its network's
   owned rule set lb-<name>, through @ehazlett/network/overlay/network-set-rules

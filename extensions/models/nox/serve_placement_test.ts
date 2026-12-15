@@ -17,14 +17,11 @@ import { parse } from "jsr:@std/yaml@1.0.10";
 
 const DIRS = [
   "./workflows/",
-  "./workflows/e2e/",
+  "../e2e/workflows/",
   "../vm/workflows/",
-  "../vm/workflows/e2e/",
   "../volume/strata/workflows/",
-  "../volume/strata/workflows/e2e/",
   "../gateway/workflows/",
   "../lb/workflows/",
-  "../lb/workflows/e2e/",
   "../network/overlay/workflows/",
   "../pki/workflows/",
 ];

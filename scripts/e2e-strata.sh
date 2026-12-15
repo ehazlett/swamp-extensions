@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A throwaway Strata for the Strata e2e suites (@ehazlett/e2e/volume-strata,
-# @ehazlett/volume/strata/e2e): everything on the test host itself, set up
-# before the suites and removed after them.
+# @ehazlett/e2e/volume-strata-standalone): everything on the test host itself,
+# set up before the suites and removed after them.
 #
 #   scripts/e2e-strata.sh up   USER@HOST --strata DIR --silo FILE [--out DIR] [--ssh-key FILE]
 #   scripts/e2e-strata.sh down USER@HOST [--ssh-key FILE]

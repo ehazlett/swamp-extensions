@@ -119,15 +119,17 @@ Every `swamp model …` spelling remains supported.
 
 ## End-to-end tests (nox and its future packages)
 
-The e2e suites are swamp workflows in `extensions/models/nox/workflows/e2e/`
-(see the "End-to-end tests" section of `extensions/models/nox/README.md`). Every
-change to nox or a package split from it re-runs them. To run them:
+The e2e suites are swamp workflows in `extensions/models/e2e/workflows/`, all
+named `@ehazlett/e2e/<name>` and shipped by `@ehazlett/e2e`, which depends on
+the packages it tests (never the other way round: no package depends on e2e).
+`extensions/models/e2e/README.md` lists them. Every change to nox or a package
+split from it re-runs them. To run them:
 
 1. Run `swamp worker list --json` and keep the workers whose labels have
    `e2e: vm`. Never pass any other worker: the suites change the host (VMs,
    bridges, nftables, units).
 2. Pass the matches as host inputs: `host` for the one-host suites
-   (`@ehazlett/vm/e2e-lifecycle`, `@ehazlett/e2e/volume-strata`,
+   (`@ehazlett/e2e/vm-lifecycle`, `@ehazlett/e2e/volume-strata`,
    `@ehazlett/e2e/gateway`, `@ehazlett/e2e/lb`, `@ehazlett/e2e/vm-delete`,
    `@ehazlett/e2e/qos`), `hostA` and `hostB` for `@ehazlett/e2e/two-host`. With
    one match, two-host is skipped and says why.
@@ -143,16 +145,16 @@ change to nox or a package split from it re-runs them. To run them:
    guest there starved glyph of memory. Use a nested-KVM worker VM instead
    (e2e-host-03 is one).
 
-The standalone suites (`@ehazlett/vm/e2e`, `@ehazlett/volume/strata/e2e`,
-`@ehazlett/lb/e2e`) need a host that can't reach nox: pass the nox UIs the test
-hosts could reach as `noxUrls` with `isolate: true` (e2e-host-01 is a VM on
-Nox and reaches its UI). With two `e2e: vm` workers, `hostB` adds the live and
-offline migrations; the suite first upgrades both hosts to the newest
-cloud-hypervisor their kernels run, since migration needs matched versions. On a
-small disk, lower each suite's `minDiskGb` (default 20). The in-place upgrade
-(`@ehazlett/e2e/upgrade-setup`, then `@ehazlett/e2e/upgrade`) needs the serve's
-repo switched between two releases: `scripts/e2e-upgrade.sh` (see nox's README,
-"The in-place upgrade").
+The standalone suites (`@ehazlett/e2e/vm`,
+`@ehazlett/e2e/volume-strata-standalone`, `@ehazlett/e2e/lb-standalone`) need a
+host that can't reach nox: pass the nox UIs the test hosts could reach as
+`noxUrls` with `isolate: true` (e2e-host-01 is a VM on Nox and reaches its
+UI). With two `e2e: vm` workers, `hostB` adds the live and offline migrations;
+the suite first upgrades both hosts to the newest cloud-hypervisor their kernels
+run, since migration needs matched versions. On a small disk, lower each suite's
+`minDiskGb` (default 20). The in-place upgrade (`@ehazlett/e2e/upgrade-setup`,
+then `@ehazlett/e2e/upgrade`) needs the serve's repo switched between two
+releases: `scripts/e2e-upgrade.sh` (see its header).
 
 nox's `@ehazlett/e2e/two-host` migrates over nox's `migrate-vm`, which reads
 `migrate-signal-<vm>` from the `nox-providers` vault even without volumes (swamp

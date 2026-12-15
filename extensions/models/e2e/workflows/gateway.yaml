@@ -45,7 +45,7 @@ jobs:
       - name: preflight
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}

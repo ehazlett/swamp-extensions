@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/e2e"
-version: 2026.12.15.3
+version: 2026.12.15.4
 license: AGPL-3.0-only
-description: "Test-only hooks for the end-to-end suites of @ehazlett/vm and the packages built on it (network/overlay, volume/strata, lb and nox), on a dedicated test host: whether it can reach a nox server (and blocking it from one), pings and VMM processes watched across a change, loss and round-trip times to a guest or from inside one (for overlay QoS link profiles and path rules), a host move made to fail part way, and an empty host put back on its pre-move names. Never for fleet hosts."
+description: "The end-to-end suites of @ehazlett/vm and the packages built on it (network/overlay, volume/strata, gateway, lb, pki and nox), and the test-only hooks they run on a dedicated test host: whether it can reach a nox server (and blocking it from one), pings and VMM processes watched across a change, loss and round-trip times to a guest or from inside one (for overlay QoS link profiles and path rules), a host move made to fail part way, and an empty host put back on its pre-move names. Depends on the packages it tests; never for fleet hosts."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -12,7 +12,54 @@ additionalFiles:
   - COPYING.txt
 behaviors:
   - testhost.ts
+workflows:
+  - workflows/gateway.yaml
+  - workflows/lb-overlay-vm-delete.yaml
+  - workflows/lb-overlay-vm.yaml
+  - workflows/lb-standalone.yaml
+  - workflows/lb-teardown.yaml
+  - workflows/lb.yaml
+  - workflows/qos.yaml
+  - workflows/sweep.yaml
+  - workflows/teardown.yaml
+  - workflows/two-host.yaml
+  - workflows/upgrade-setup.yaml
+  - workflows/upgrade.yaml
+  - workflows/vm-delete.yaml
+  - workflows/vm-helpers.yaml
+  - workflows/vm-lifecycle.yaml
+  - workflows/vm-nonox.yaml
+  - workflows/vm-preflight.yaml
+  - workflows/vm-teardown.yaml
+  - workflows/vm.yaml
+  - workflows/volume-strata-standalone.yaml
+  - workflows/volume-strata-teardown.yaml
+  - workflows/volume-strata.yaml
+dependencies:
+  - "@ehazlett/vm"
+  - "@ehazlett/network/overlay"
+  - "@ehazlett/volume/strata"
+  - "@ehazlett/gateway"
+  - "@ehazlett/lb"
+  - "@ehazlett/pki"
+  - "@ehazlett/nox"
 releaseNotes: >-
+  Holds every e2e suite and depends on what they test (vm, network/overlay,
+  volume/strata, gateway, lb, pki, nox); those packages no longer depend on
+  e2e. nox's suites keep their names (@ehazlett/e2e/gateway, lb, qos, sweep,
+  teardown, two-host, upgrade-setup, upgrade, vm-delete, volume-strata).
+  Renamed: @ehazlett/vm/e2e → @ehazlett/e2e/vm, @ehazlett/vm/e2e-preflight →
+  @ehazlett/e2e/vm-preflight, @ehazlett/vm/e2e-lifecycle →
+  @ehazlett/e2e/vm-lifecycle, @ehazlett/vm/e2e-helpers →
+  @ehazlett/e2e/vm-helpers, @ehazlett/vm/e2e-nonox → @ehazlett/e2e/vm-nonox,
+  @ehazlett/vm/e2e-teardown → @ehazlett/e2e/vm-teardown, @ehazlett/lb/e2e →
+  @ehazlett/e2e/lb-standalone, @ehazlett/lb/e2e-teardown →
+  @ehazlett/e2e/lb-teardown, @ehazlett/lb/e2e-overlay-vm →
+  @ehazlett/e2e/lb-overlay-vm, @ehazlett/lb/e2e-overlay-vm-delete →
+  @ehazlett/e2e/lb-overlay-vm-delete, @ehazlett/volume/strata/e2e →
+  @ehazlett/e2e/volume-strata-standalone, @ehazlett/volume/strata/e2e-teardown
+  → @ehazlett/e2e/volume-strata-teardown. No suite or testhost change. Earlier
+  (2026.12.15.3):
   Description and README name every package whose suites use the testhost
   (vm, network/overlay through nox's qos suite, volume/strata, lb, nox); no
   code change. Earlier (2026.12.15.2): testhost probe can ping from inside a guest on the host (vsockSocket: the

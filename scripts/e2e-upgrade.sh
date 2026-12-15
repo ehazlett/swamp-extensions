@@ -95,12 +95,18 @@ stage_old() {
 	clean_check
 	git -C "$REPO" cat-file -e "$OLD_REF^{commit}" || die "$OLD_REF isn't in $REPO"
 	git -C "$REPO" diff --binary HEAD "$OLD_REF" -- extensions/models | git -C "$REPO" apply --whitespace=nowarn
-	# The test hooks come from this checkout (the old release has none).
-	cp -R "$SRC/extensions/models/e2e" "$REPO/extensions/models/e2e"
-	cp "$SRC/extensions/models/nox/workflows/e2e/upgrade-setup.yaml" "$REPO/extensions/models/nox/workflows/e2e/upgrade-setup.yaml"
+	# The test hooks come from this checkout (the old release has none), and
+	# so does upgrade-setup, but none of this checkout's other suites: the old
+	# release ships its own under the same names (nox's @ehazlett/e2e/...).
+	# upgrade-setup calls the old release's preflight, @ehazlett/vm/e2e-preflight
+	# (@ehazlett/e2e/vm-preflight since swamp-extens-26).
+	mkdir -p "$REPO/extensions/models/e2e/workflows"
+	find "$SRC/extensions/models/e2e" -maxdepth 1 -type f -exec cp {} "$REPO/extensions/models/e2e/" \;
+	sed 's#"@ehazlett/e2e/vm-preflight"#"@ehazlett/vm/e2e-preflight"#' \
+		"$SRC/extensions/models/e2e/workflows/upgrade-setup.yaml" >"$REPO/extensions/models/e2e/workflows/upgrade-setup.yaml"
 	stage_workflows
 	reload
-	echo "e2e-upgrade: $REPO has $OLD_REF's extensions (and this checkout's @ehazlett/e2e); run @ehazlett/e2e/upgrade-setup"
+	echo "e2e-upgrade: $REPO has $OLD_REF's extensions (and this checkout's testhost and upgrade-setup); run @ehazlett/e2e/upgrade-setup"
 }
 
 stage_new() {

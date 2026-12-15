@@ -1,13 +1,14 @@
-id: 6b1dd6e0-5442-4868-ad94-c7d0c3741146
-name: "@ehazlett/lb/e2e-teardown"
+id: 0a8d1e72-cb71-4797-bcce-670a8ff28423
+name: "@ehazlett/e2e/teardown"
 description: >-
-  Delete the lb suite's resources whose names start with prefix:
-  load balancers (lb-delete), VMs on overlay networks (e2e-overlay-vm-delete,
-  which releases their leases), the vm family (vm/e2e-teardown: VMs, local
-  networks, images), gateway routes (gateway-route-remove) and overlay
-  networks (network-delete), the run's certificates, then its CA (pki
-  delete: each key leaves the gateway vault with its data), then check that
-  none is left.
+  Delete every e2e resource whose name starts with prefix, across packages:
+  load balancers (lb-delete), Strata volumes (detach, then volume-delete), the
+  vm family (vm-teardown: VMs, local networks, images), gateway routes
+  (gateway-route-remove), overlay networks (network-delete), and the pki
+  behaviors: certificates whose route is gone, then CAs (pki delete: each key
+  leaves the gateway vault with its data); then check that none is left. A
+  run's own prefix (e2e-<8 characters>) removes only that run's resources;
+  prefix e2e- with olderThanHours is the sweep.
 tags:
   domain: e2e
 inputs:
@@ -23,6 +24,10 @@ inputs:
       minimum: 0
       default: 0
       description: Only resources whose data hasn't changed for this long (0 = any age)
+    strata:
+      type: object
+      default: {}
+      description: "Strata settings (url, caCert, prefix, source, class, extentKib), to delete Strata volumes; without url they are left and reported"
 jobs:
   - name: lbs
     steps:
@@ -38,10 +43,30 @@ jobs:
           inputs:
             name: ${{ self.l.attributes.name }}
             network: ${{ self.l.attributes.network }}
+  - name: volumes-detach
+    description: Detach each Strata volume still on a VM
+    steps:
+      - name: detach-${{ self.v.attributes.name }}
+        forEach:
+          item: v
+          in: >-
+            ${{ !has(inputs.strata.url) ? [] : data.query('modelType == "@ehazlett/volume/strata" && name == "volume" && lifecycle != "deleted"').filter(r, r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}-") && r.attributes.vm != null && r.attributes.host != null && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/volume-detach"
+          inputs:
+            name: ${{ self.v.attributes.name }}
+            provider: strata
+            vm: ${{ self.v.attributes.vm }}
+            host: ${{ self.v.attributes.host }}
+            strata: ${{ inputs.strata }}
   - name: overlay-vms
-    description: Each VM on an overlay network (its NIC on an ov- or rz- bridge), its lease released, so the overlay can go
+    description: Delete each VM on an overlay network (its NIC on an ov- or rz- bridge) with nox's delete-vm, which releases its overlay lease, so the overlay can go; vm-teardown deletes the rest
     dependsOn:
       - job: lbs
+        condition: { type: always }
+      - job: volumes-detach
         condition: { type: always }
     steps:
       - name: delete-${{ self.v.modelName }}
@@ -52,12 +77,13 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/lb/e2e-overlay-vm-delete"
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
           inputs:
             name: ${{ self.v.modelName }}
             host: ${{ self.v.attributes.worker }}
             overlay: ${{ self.v.modelName.substring(0, 12) }}
   - name: vms
+    description: The vm family (VMs, local networks, images), after the LBs and volumes let go of their VMs and the overlay VMs are gone
     dependsOn:
       - job: overlay-vms
         condition: { type: always }
@@ -66,10 +92,29 @@ jobs:
         allowFailure: true
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-teardown"
+          workflowIdOrName: "@ehazlett/e2e/vm-teardown"
           inputs:
             prefix: ${{ inputs.prefix }}
             olderThanHours: ${{ inputs.olderThanHours }}
+  - name: volumes
+    description: Delete each Strata volume
+    dependsOn:
+      - job: vms
+        condition: { type: always }
+    steps:
+      - name: delete-${{ self.v.attributes.name }}
+        forEach:
+          item: v
+          in: >-
+            ${{ !has(inputs.strata.url) ? [] : data.query('modelType == "@ehazlett/volume/strata" && name == "volume" && lifecycle != "deleted"').filter(r, r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}-") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))) }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/volume/strata/volume-delete"
+          inputs:
+            name: ${{ self.v.attributes.name }}
+            provider: strata
+            strata: ${{ inputs.strata }}
   - name: routes
     description: Remove each gateway route (found by its certificate, cert-<route>, which says how old it is)
     dependsOn:
@@ -159,6 +204,7 @@ jobs:
           inputs:
             name: ${{ self.e.attributes.name }}
   - name: overlays
+    description: Delete each overlay network (its hosts leave it first), once its VMs are gone
     dependsOn:
       - job: overlay-leases
         condition: { type: always }
@@ -175,7 +221,10 @@ jobs:
           inputs:
             network: ${{ self.o.attributes.name }}
   - name: verify
+    description: Nothing is left under the prefix (the vm family checks itself in vm-teardown)
     dependsOn:
+      - job: volumes
+        condition: { type: always }
       - job: cas
         condition: { type: always }
       - job: overlays
@@ -185,17 +234,18 @@ jobs:
         task:
           type: assert
           expr: has(steps.vm) && steps.vm.status == "succeeded"
-          message: vm/e2e-teardown didn't finish cleanly; its run says what is left
+          message: vm-teardown didn't finish cleanly; its run says what is left
       - name: none-left
         task:
           type: assert
           expr: >-
-            size(data.query('(modelType == "@ehazlett/lb/balancer" && name == "spec") || (modelType == "@ehazlett/network/overlay" && name == "network")').filter(r, r.lifecycle != "deleted" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0 &&
+            size(data.query('(modelType == "@ehazlett/lb/balancer" && name == "spec") || (modelType == "@ehazlett/volume/strata" && name == "volume") || (modelType == "@ehazlett/network/overlay" && name == "network")').filter(r, r.lifecycle != "deleted" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h")))) == 0 &&
             (data.latest("gateway-routes", "routes") == null || size(data.latest("gateway-routes", "routes").attributes.routes.filter(x, x.name.startsWith(inputs.prefix) && x.name.matches("^e2e-[a-z0-9]{8}-"))) == 0 || inputs.olderThanHours > 0)
           message: >-
-            lb suite resources are left under ${{ inputs.prefix }}:
-            ${{ data.query('(modelType == "@ehazlett/lb/balancer" && name == "spec") || (modelType == "@ehazlett/network/overlay" && name == "network")').filter(r, r.lifecycle != "deleted" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}")).map(r, r.modelType + " " + r.attributes.name).join(", ") }}
+            e2e resources are left under ${{ inputs.prefix }}:
+            ${{ data.query('(modelType == "@ehazlett/lb/balancer" && name == "spec") || (modelType == "@ehazlett/volume/strata" && name == "volume") || (modelType == "@ehazlett/network/overlay" && name == "network")').filter(r, r.lifecycle != "deleted" && r.attributes.name.startsWith(inputs.prefix) && r.attributes.name.matches("^e2e-[a-z0-9]{8}") && (inputs.olderThanHours == 0 || timestamp(r.createdAt) < timestamp(run.startedAt) - duration(string(inputs.olderThanHours) + "h"))).map(r, r.modelType + " " + r.attributes.name).join(", ") }}
             ${{ data.latest("gateway-routes", "routes") == null ? "" : data.latest("gateway-routes", "routes").attributes.routes.filter(x, x.name.startsWith(inputs.prefix) && x.name.matches("^e2e-[a-z0-9]{8}-")).map(x, "route " + x.name).join(", ") }}
+            (Strata volumes are deleted only when strata.url is given)
       - name: no-pki-left
         task:
           type: assert

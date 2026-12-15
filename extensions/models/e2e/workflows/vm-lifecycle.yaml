@@ -1,5 +1,5 @@
 id: dbd7d88d-5d64-41f8-bedd-63d7b079cb59
-name: "@ehazlett/vm/e2e-lifecycle"
+name: "@ehazlett/e2e/vm-lifecycle"
 description: >-
   e2e: one VM's whole life on one test host, through vm's own workflows, on a
   NAT network of its own: preflight, image import, create, resize (with a
@@ -46,14 +46,14 @@ inputs:
     keep:
       type: boolean
       default: false
-      description: Leave the run's resources in place for debugging (delete them later with e2e-teardown and the prefix)
+      description: Leave the run's resources in place for debugging (delete them later with vm-teardown and the prefix)
 jobs:
   - name: preflight
     steps:
       - name: preflight
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          workflowIdOrName: "@ehazlett/e2e/vm-preflight"
           inputs:
             host: ${{ inputs.host }}
             local: ${{ inputs.local }}
@@ -209,7 +209,7 @@ jobs:
         guard: ${{ inputs.keep == true }}
         task:
           type: workflow
-          workflowIdOrName: "@ehazlett/vm/e2e-teardown"
+          workflowIdOrName: "@ehazlett/e2e/vm-teardown"
           inputs:
             prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
 version: 1

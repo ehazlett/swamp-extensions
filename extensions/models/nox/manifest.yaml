@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.15.2
+version: 2026.12.15.3
 license: AGPL-3.0-only
-description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI), with the e2e suites across them."
+description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI). Its e2e suites ship in @ehazlett/e2e."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -32,16 +32,6 @@ workflows:
   - workflows/vm-action.yaml
   - workflows/volume-attach.yaml
   - workflows/volume-detach.yaml
-  - workflows/e2e/e2e-teardown.yaml
-  - workflows/e2e/volume-strata.yaml
-  - workflows/e2e/gateway.yaml
-  - workflows/e2e/two-host.yaml
-  - workflows/e2e/lb.yaml
-  - workflows/e2e/vm-delete.yaml
-  - workflows/e2e/qos.yaml
-  - workflows/e2e/sweep.yaml
-  - workflows/e2e/upgrade-setup.yaml
-  - workflows/e2e/upgrade.yaml
 dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/pki"
@@ -49,9 +39,15 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@ehazlett/gateway"
   - "@ehazlett/lb"
-  - "@ehazlett/e2e"
   - "@zts/lego-certificate"
 releaseNotes: >-
+  The e2e suites (@ehazlett/e2e/gateway, lb, qos, sweep, teardown, two-host,
+  upgrade-setup, upgrade, vm-delete, volume-strata; names unchanged) moved to
+  @ehazlett/e2e, which now depends on nox (nox no longer depends on it); pull
+  @ehazlett/e2e to run them. Their nested calls use vm's renamed suites
+  (@ehazlett/e2e/vm-preflight, @ehazlett/e2e/vm-teardown, were
+  @ehazlett/vm/e2e-preflight and -teardown). No other change. Earlier
+  (2026.12.15.2):
   @ehazlett/e2e/qos covers overlay path rules: a second VM, pinged from the
   host and from inside the first VM (testhost probe with vsockSocket), and a
   paths job (the first VM to the second 100 ms and 10% loss, to anything else

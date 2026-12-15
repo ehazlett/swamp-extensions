@@ -56,8 +56,8 @@ run on that machine's swamp worker; record-only steps run on the serve.
 | `check-hosts`                                      | The fleet health check, every minute                                                         |
 | `console-agent`                                    | Install the nox UI's web console agent on a host                                             |
 
-Every workflow is named `@ehazlett/nox/<name>`. The end-to-end suites are named
-`@ehazlett/e2e/<name>` (see [End-to-end suites](#end-to-end-suites)).
+Every workflow is named `@ehazlett/nox/<name>`. The end-to-end suites ship in
+`@ehazlett/e2e` (see [End-to-end suites](#end-to-end-suites)).
 
 ## Before you start
 
@@ -282,30 +282,12 @@ The record keeps the last 50 events and outlives the host's other records.
 
 ### End-to-end suites
 
-These suites cross packages, so they ship here. They **change the hosts they run
-on** (VMs, bridges, firewall rules, units, edges): only pass swamp workers
-labelled `e2e: vm`. Test hosts, local mode and cleanup work as described in the
-[vm README](../vm/README.md).
-
-| Workflow                      | Covers                                                                                              | Hosts                  |
-| ----------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------- |
-| `@ehazlett/e2e/gateway`       | A CA, an edge on test ports, an http route with a CA-issued certificate, removal                    | 1                      |
-| `@ehazlett/e2e/lb`            | An overlay network, two backend VMs, an LB with both backends healthy                               | 1                      |
-| `@ehazlett/e2e/volume-strata` | Strata volume create, attach, detach, delete (skipped without `strata.url`)                         | 1                      |
-| `@ehazlett/e2e/vm-delete`     | rename-vm and delete-vm on a NAT and an overlay VM; console keys and the overlay lease go           | 1                      |
-| `@ehazlett/e2e/qos`           | Overlay VMs pinged unshaped, with delay and loss, rate-limited, with path rules, then cleared (QoS) | 1                      |
-| `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                           | 2 (skipped with fewer) |
-| `@ehazlett/e2e/teardown`      | Delete every package's resources under a `prefix`                                                   | -                      |
-| `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then an orphan check          | -                      |
-
-```sh
-swamp workflow run @ehazlett/e2e/two-host --input hostA=e2e-host-1 --input hostB=e2e-host-2
-```
-
-Single-host suites take `host: local` with `local: true` to run on the machine
-running swamp, only from a local swamp. Each suite cleans up after itself unless
-`keep: true`. If one fails, read its `@swamp/workflow-summary` report before
-re-running.
+The suites across packages ship in [`@ehazlett/e2e`](../e2e/README.md), not
+here, so installing nox doesn't install them or the test-only hooks they run.
+Their names are unchanged: `@ehazlett/e2e/gateway`, `lb`, `volume-strata`,
+`vm-delete`, `qos`, `two-host`, `upgrade-setup`, `upgrade`, `teardown` and
+`sweep`. They change the hosts they run on, so pass only swamp workers labelled
+`e2e: vm`; e2e's README lists what each covers.
 
 ### Local mode
 

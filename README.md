@@ -30,8 +30,8 @@ ones you need.
 | Load-balance across a pool of backends                | [`@ehazlett/lb`](extensions/models/lb)                           |
 | Run a whole VM fleet built from the packages above    | [`@ehazlett/nox`](extensions/models/nox)                         |
 
-`@ehazlett/e2e` holds test-only hooks for the VM family's end-to-end suites.
-Never use it on a real host.
+`@ehazlett/e2e` holds the VM family's end-to-end suites and the test-only hooks
+they run, and depends on the packages it tests. Never use it on a real host.
 
 ## Getting started
 

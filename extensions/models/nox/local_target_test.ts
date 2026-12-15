@@ -3,7 +3,7 @@
  * with it (`host-local`, `<network>-local`, `overlay-<net>-local`), and every
  * placement maps it to the empty target, which runs the step here. Every
  * `target:` in the family's workflows (vm, volume/strata, gateway, lb, nox,
- * network/overlay) is a literal "" or maps `local` that way; these tests read
+ * network/overlay, e2e) is a literal "" or maps `local` that way; these tests read
  * each one, check its shape, and evaluate it as swamp does (the same CEL
  * library and options) with the host value `local` and with a worker name.
  */
@@ -13,14 +13,11 @@ import { Environment } from "npm:@marcbachmann/cel-js@7.6.1";
 
 const DIRS = [
   "./workflows/",
-  "./workflows/e2e/",
+  "../e2e/workflows/",
   "../vm/workflows/",
-  "../vm/workflows/e2e/",
   "../volume/strata/workflows/",
-  "../volume/strata/workflows/e2e/",
   "../gateway/workflows/",
   "../lb/workflows/",
-  "../lb/workflows/e2e/",
   "../network/overlay/workflows/",
 ];
 

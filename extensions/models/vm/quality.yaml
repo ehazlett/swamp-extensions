@@ -1,4 +1,4 @@
 version: 1
 accept:
   - rule: behavior-spelling
-    reason: vm and its required @ehazlett/e2e dependency both require clients and workers that load behavior exports.
+    reason: vm requires clients and workers that load behavior exports.
