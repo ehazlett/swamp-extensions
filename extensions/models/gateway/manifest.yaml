@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.14.1
+version: 2026.12.15.1
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -35,7 +35,11 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  gateway-apply sets what the edges must reach on each overlay network itself
+  The edge's systemd unit is labelled @ehazlett/gateway instead of
+  @ehazlett/nox (its comment and Description=; the unit and binary stay
+  nox-gateway). install rewrites a unit whose labels alone changed and reloads
+  systemd without restarting the edge, so this upgrade drops no connections.
+  Earlier (2026.12.14.1): gateway-apply sets what the edges must reach on each overlay network itself
   (edge → each route's upstream there on its port, edge → the SSH jump host's
   targets on tcp 22) as the network's owned rule set gateway, through
   @ehazlett/network/overlay/network-set-rules (needs network/overlay

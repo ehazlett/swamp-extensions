@@ -6,6 +6,7 @@ import {
   renderConfig,
   renderUnit,
   RouteSchema,
+  unitRunsSame,
   usedCertificates,
 } from "./gateway.ts";
 import { renameRoute, setRoute } from "../gateway-routes.ts";
@@ -210,4 +211,21 @@ Deno.test("renderUnit: runs the binary it is given", () => {
   const unit = renderUnit("/opt/vm/nox-gateway/nox-gateway");
   assert(unit.includes("ExecStart=/opt/vm/nox-gateway/nox-gateway run"));
   assert(unit.includes("ExecStartPre=/opt/vm/nox-gateway/nox-gateway check"));
+});
+
+Deno.test("unitRunsSame: a label-only change (comments, Description=) needs no restart", () => {
+  const unit = renderUnit("/opt/vm/nox-gateway/nox-gateway");
+  assert(unit.startsWith("# Managed by @ehazlett/gateway"));
+  const old = unit
+    .replace(
+      "# Managed by @ehazlett/gateway (gateway install).",
+      "# Managed by @ehazlett/nox (gateway install).",
+    )
+    .replace(
+      "Description=nox-gateway (edge, @ehazlett/gateway)",
+      "Description=nox gateway (edge)",
+    );
+  assert(old !== unit);
+  assert(unitRunsSame(old, unit));
+  assert(!unitRunsSame(unit, renderUnit("/opt/other/nox-gateway")));
 });

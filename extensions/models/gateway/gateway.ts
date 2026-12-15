@@ -64,6 +64,7 @@ import {
   renderUnit,
   RouteSchema,
   SshConfigSchema,
+  unitRunsSame,
   usedCertificates,
 } from "./_lib/gateway.ts";
 
@@ -575,11 +576,15 @@ export const behavior = {
           2,
         ) + "\n";
         await writeSecret(GATEWAY_CONFIG, cfg, group);
-        const unitChanged = await sd.writeUnit(
-          GATEWAY_UNIT,
-          renderUnit(gatewayBin()),
-        );
-        if (unitChanged) await sd.daemonReload();
+        const unit = renderUnit(gatewayBin());
+        const prevUnit = await Deno.readTextFile(
+          `${sd.unitDir}/${GATEWAY_UNIT}`,
+        ).catch(() => null);
+        const unitWritten = await sd.writeUnit(GATEWAY_UNIT, unit);
+        if (unitWritten) await sd.daemonReload();
+        // A unit that changed only its labels (comments, Description=) doesn't restart the edge.
+        const unitChanged = unitWritten &&
+          (prevUnit === null || !unitRunsSame(prevUnit, unit));
         const st = await sd.show(GATEWAY_UNIT);
         const running = st.activeState === "active"
           ? await readStatus(runner, prevListen ?? listen)
