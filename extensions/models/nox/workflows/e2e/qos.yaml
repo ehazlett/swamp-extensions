@@ -1,0 +1,301 @@
+id: 82d299bb-3bbe-450f-a1d6-7e26669b6e76
+name: "@ehazlett/e2e/qos"
+description: >-
+  e2e: overlay QoS link profiles (network-set-qos) on one test host. A VM on
+  an overlay network the host joins is pinged from the host (the requests
+  cross the VM's down shaping, the replies its up shaping;
+  @ehazlett/e2e/testhost probe): first unshaped (the baseline), then with 50
+  ms delay each way and 10% loss on its downlink (the round trip must grow by
+  about 100 ms and about a tenth of the pings be lost), then with rate-limited
+  links and 20 ms down (the rate classes must load and pass traffic), then
+  with the profiles cleared (back to the baseline). Every resource is named
+  <prefix>-..., and the teardown job removes that prefix's resources whether
+  the suite passed or not.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host set to local); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    overlaySubnet:
+      type: string
+      default: 10.241.0.0/24
+      description: The suite's overlay network; must not overlap the host's other networks
+    port:
+      type: integer
+      default: 51841
+      description: The overlay network's WireGuard UDP port; must be free on the host
+    imageUrls:
+      type: object
+      description: The VM's image per architecture
+      properties:
+        x86_64: { type: string }
+        aarch64: { type: string }
+      default:
+        x86_64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+        aarch64: https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources in place for debugging (delete them later with e2e/teardown and the prefix)
+jobs:
+  - name: preflight
+    steps:
+      - name: preflight
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/vm/e2e-preflight"
+          inputs:
+            host: ${{ inputs.host }}
+            local: ${{ inputs.local }}
+  - name: network
+    description: An overlay network of the run's own, joined by the host
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-create"
+          inputs:
+            name: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            domain: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal" }}'
+            subnet: ${{ inputs.overlaySubnet }}
+            port: ${{ inputs.port }}
+      - name: join
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-join"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            host: ${{ inputs.host }}
+  - name: vm
+    description: A VM on the overlay network
+    dependsOn:
+      - job: network
+        condition: { type: succeeded }
+    steps:
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/create-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov" }}'
+            host: ${{ inputs.host }}
+            vcpus: 1
+            memoryMb: 1024
+            diskGb: 8
+            image: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-img" }}'
+            imageUrls: ${{ inputs.imageUrls }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+  - name: baseline
+    description: The VM unshaped (the probe first waits for it to answer)
+    dependsOn:
+      - job: vm
+        condition: { type: succeeded }
+    steps:
+      - name: probe
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+      - name: answered
+        dependsOn:
+          - step: probe
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.lossPct <= 5.0
+          message: 'the unshaped VM should answer nearly every ping: ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.lossPct) }}% lost'
+  - name: shaped
+    description: 50 ms each way and 10% loss on the downlink
+    dependsOn:
+      - job: baseline
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-qos"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            profiles: '${{ [{"match": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "down": {"delay": "50ms", "loss": "10%"}, "up": {"delay": "50ms"} }] }}'
+      - name: probe
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-shaped" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.ip }}'
+            count: 400
+            interval: 0.02
+      - name: delayed
+        dependsOn:
+          - step: probe
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-shaped").attributes.rttAvgMs >= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs + 90.0 &&
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-shaped").attributes.rttAvgMs <= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs + 160.0 &&
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-shaped").attributes.lossPct >= 3.0 && data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-shaped").attributes.lossPct <= 20.0
+          message: >-
+            the shaped VM's round trip should be about 100 ms longer and about 10% of pings lost: baseline
+            ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs) }} ms, shaped ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-shaped").attributes.rttAvgMs) }} ms,
+            ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-shaped").attributes.lossPct) }}% lost
+  - name: rate
+    description: Rate-limited links (1 Mbit/s down with 20 ms, 512 kbit/s up) load and pass traffic
+    dependsOn:
+      - job: shaped
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-qos"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            profiles: '${{ [{"match": "vm:" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "down": {"rate": "1mbit", "delay": "20ms"}, "up": {"rate": "512kbit"} }] }}'
+      - name: probe
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+      - name: limited
+        dependsOn:
+          - step: probe
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate").attributes.lossPct <= 5.0 &&
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate").attributes.rttAvgMs >= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs + 15.0 &&
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate").attributes.rttAvgMs <= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs + 80.0
+          message: >-
+            under rate limits the VM should answer nearly every ping about 20 ms later: baseline
+            ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate").attributes.rttAvgMs) }} ms,
+            ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-rate").attributes.lossPct) }}% lost
+  - name: cleared
+    description: "No profiles: back to the baseline"
+    dependsOn:
+      - job: rate
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/network/overlay/network-set-qos"
+          inputs:
+            network: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+            profiles: []
+      - name: probe
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: probe
+          globalArgs:
+            worker: ${{ inputs.host }}
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-clear" }}'
+            ip: '${{ data.latest((inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov", "vm").attributes.ip }}'
+            count: 100
+            interval: 0.05
+      - name: unshaped
+        dependsOn:
+          - step: probe
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-clear").attributes.lossPct <= 5.0 &&
+            data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-clear").attributes.rttAvgMs <= data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs + 10.0
+          message: >-
+            with the profiles cleared the VM should be as fast as at first: baseline
+            ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-base").attributes.rttAvgMs) }} ms, now ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-clear").attributes.rttAvgMs) }} ms,
+            ${{ string(data.latest("testhost-" + inputs.host, "probe-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-clear").attributes.lossPct) }}% lost
+  - name: delete
+    dependsOn:
+      - job: cleared
+        condition: { type: succeeded }
+    steps:
+      - name: vm
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/nox/delete-vm"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-ov" }}'
+            host: ${{ inputs.host }}
+            overlay: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+  - name: teardown
+    description: Remove the run's resources, passed or not (skipped with keep)
+    dependsOn:
+      - job: delete
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/teardown"
+          inputs:
+            prefix: '${{ inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix }}'
+version: 1

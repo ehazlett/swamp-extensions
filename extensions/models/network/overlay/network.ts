@@ -22,6 +22,7 @@ import {
 } from "./_lib/net.ts";
 import { ResourceName } from "./_lib/host.ts";
 import { checkRules, OWNER_RE, RuleSchema, TAG_RE } from "./_lib/rules.ts";
+import { checkProfiles, type Profile, ProfileSchema } from "./_lib/qos.ts";
 
 const GlobalArgsSchema = z.object({
   name: NetName.describe(
@@ -110,6 +111,20 @@ export const OwnedRulesSchema = z.object({
 });
 type OwnedRulesRec = z.infer<typeof OwnedRulesSchema>;
 
+/** The network's own link profiles (see _lib/qos.ts). */
+export const QosSchema = z.object({
+  profiles: z.array(ProfileSchema),
+  updatedAt: z.string(),
+});
+
+/** One owner's link profiles (instance qos-<owner>; see _lib/qos.ts). */
+export const OwnedQosSchema = z.object({
+  owner: z.string().regex(OWNER_RE),
+  profiles: z.array(ProfileSchema),
+  updatedAt: z.string(),
+});
+type OwnedQosRec = z.infer<typeof OwnedQosSchema>;
+
 type Ctx = {
   globalArgs: GlobalArgs;
   definition: { name: string };
@@ -135,6 +150,26 @@ async function readOwned(ctx: Ctx): Promise<OwnedRulesRec[]> {
     const o = OwnedRulesSchema.safeParse(r.attributes);
     return o.success ? [o.data] : [];
   });
+}
+
+/** The network's owned link profile sets. */
+async function readOwnedQos(ctx: Ctx): Promise<OwnedQosRec[]> {
+  const recs = await ctx.readModelData(ctx.definition.name, "ownedQos");
+  return recs.flatMap((r) => {
+    const o = OwnedQosSchema.safeParse(r.attributes);
+    return o.success ? [o.data] : [];
+  });
+}
+
+/** Profiles with every vm:<from> match naming vm:<to>; null when none did. */
+function renameInProfiles(
+  profiles: Profile[],
+  from: string,
+  to: string,
+): Profile[] | null {
+  const [a, b] = [`vm:${from}`, `vm:${to}`];
+  if (!profiles.some((p) => p.match === a)) return null;
+  return profiles.map((p) => (p.match === a ? { ...p, match: b } : p));
 }
 
 function config(g: GlobalArgs) {
@@ -238,6 +273,14 @@ const RulesArgs = z.object({
     "Empty: the network's own rules. Otherwise whose owned rule set (lb-<name>, gateway); empty rules remove it",
   ),
 });
+const QosArgs = z.object({
+  profiles: z.array(ProfileSchema).describe(
+    "The link profiles (replace the list or set), first match wins: {match, down?, up?, note?}; down/up are {rate?, delay?, jitter?, loss?}",
+  ),
+  owner: RulesArgs.shape.owner.describe(
+    "Empty: the network's own profiles. Otherwise whose owned set (e.g. a simulation's name); empty profiles remove it",
+  ),
+});
 const PlaceArgs = z.object({ name: ResourceName, host: z.string().min(1) });
 const ReleaseArgs = z.object({ name: ResourceName });
 const RenameArgs = z.object({
@@ -248,7 +291,7 @@ const RenameArgs = z.object({
 /** Overlay network behavior definition. */
 export const behavior = {
   type: "@ehazlett/network/overlay",
-  version: "2026.12.14.1",
+  version: "2026.12.15.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -315,6 +358,12 @@ export const behavior = {
         "Owned rule sets: setRules with owner keeps one owner's rules (a load balancer's, the gateway's) apart from the network's own (ownedRules resource, owned-<owner>); rename and delete cover them; arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.15.1",
+      description:
+        "QoS link profiles: setQos keeps the network's own profiles (qos resource) or, with owner, one owner's set (ownedQos, qos-<owner>); rename and delete cover them; arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -342,6 +391,20 @@ export const behavior = {
       description:
         "One owner's allow rules (instance owned-<owner>: a load balancer's lb-<name>, the gateway's), kept apart from the network's own and compiled into a chain of their own",
       schema: OwnedRulesSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    qos: {
+      description:
+        "The network's own link profiles: rate, delay, jitter and loss on matching attachments' links (first match wins)",
+      schema: QosSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    ownedQos: {
+      description:
+        "One owner's link profiles (instance qos-<owner>), after the network's own",
+      schema: OwnedQosSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
@@ -567,6 +630,55 @@ export const behavior = {
         };
       },
     },
+    setQos: {
+      description:
+        "Replace the network's own link profiles, or with owner one owner's set (empty profiles remove it), leaving the rest alone; profiles are checked first. Members' apply shapes their attachments' links (the first matching profile; the network's own before owners')",
+      arguments: QosArgs,
+      execute: async (args: z.infer<typeof QosArgs>, ctx: Ctx) => {
+        const net = ctx.globalArgs.name;
+        const profiles = checkProfiles(args.profiles);
+        const who = args.owner ? `${args.owner}: ` : "";
+        for (const p of profiles) {
+          ctx.logger.info("{who}{match}: down {down}, up {up}", {
+            who,
+            match: p.match,
+            down: JSON.stringify(p.down ?? {}),
+            up: JSON.stringify(p.up ?? {}),
+          });
+        }
+        const updatedAt = new Date().toISOString();
+        if (args.owner) {
+          const inst = `qos-${args.owner}`;
+          if (!profiles.length) {
+            await ctx.deleteResource(inst).catch(() => {});
+            ctx.logger.info("{owner} has no link profiles on {net} now", {
+              owner: args.owner,
+              net,
+            });
+            return { dataHandles: [] };
+          }
+          return {
+            dataHandles: [
+              await ctx.writeResource("ownedQos", inst, {
+                owner: args.owner,
+                profiles,
+                updatedAt,
+              }),
+            ],
+          };
+        }
+        if (!profiles.length) {
+          ctx.logger.info("No link profiles on {net} (owned sets aside)", {
+            net,
+          });
+        }
+        return {
+          dataHandles: [
+            await ctx.writeResource("qos", "qos", { profiles, updatedAt }),
+          ],
+        };
+      },
+    },
     rename: {
       description:
         "An attachment (a VM) was renamed: its lease moves to the new name, keeping its address and MAC, and rules naming vm:<old> name vm:<new>. Members' apply updates DNS. Done already: a no-op.",
@@ -650,6 +762,42 @@ export const behavior = {
             to,
           });
         }
+        const q = QosSchema.safeParse(await ctx.readResource("qos"));
+        if (q.success) {
+          const profiles = renameInProfiles(
+            q.data.profiles,
+            args.name,
+            args.to,
+          );
+          if (profiles) {
+            handles.push(
+              await ctx.writeResource("qos", "qos", {
+                profiles,
+                updatedAt: new Date().toISOString(),
+              }),
+            );
+            ctx.logger.info("{net}'s link profiles name vm:{to} now", {
+              net,
+              to: args.to,
+            });
+          }
+        }
+        for (const o of await readOwnedQos(ctx)) {
+          const profiles = renameInProfiles(o.profiles, args.name, args.to);
+          if (!profiles) continue;
+          handles.push(
+            await ctx.writeResource("ownedQos", `qos-${o.owner}`, {
+              owner: o.owner,
+              profiles,
+              updatedAt: new Date().toISOString(),
+            }),
+          );
+          ctx.logger.info("{owner}'s link profiles on {net} name vm:{to} now", {
+            owner: o.owner,
+            net,
+            to: args.to,
+          });
+        }
         handles.push(await snapshot(ctx));
         return { dataHandles: handles };
       },
@@ -699,7 +847,7 @@ export const behavior = {
     },
     delete: {
       description:
-        "Forget the network (its config, rules and owned rule sets). Refused while anything is attached or any host is still a member (network-delete takes them off first).",
+        "Forget the network (its config, rules, link profiles and owned sets). Refused while anything is attached or any host is still a member (network-delete takes them off first).",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const net = ctx.globalArgs.name;
@@ -726,6 +874,10 @@ export const behavior = {
         for (const o of await readOwned(ctx)) {
           await ctx.deleteResource(`owned-${o.owner}`);
         }
+        for (const o of await readOwnedQos(ctx)) {
+          await ctx.deleteResource(`qos-${o.owner}`);
+        }
+        await ctx.deleteResource("qos").catch(() => {});
         await ctx.deleteResource("rules");
         await ctx.deleteResource("network");
         ctx.logger.info("Deleted network {net}", { net });

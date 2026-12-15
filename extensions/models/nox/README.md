@@ -293,6 +293,7 @@ labelled `e2e: vm`. Test hosts, local mode and cleanup work as described in the
 | `@ehazlett/e2e/lb`            | An overlay network, two backend VMs, an LB with both backends healthy                      | 1                      |
 | `@ehazlett/e2e/volume-strata` | Strata volume create, attach, detach, delete (skipped without `strata.url`)                | 1                      |
 | `@ehazlett/e2e/vm-delete`     | rename-vm and delete-vm on a NAT and an overlay VM; console keys and the overlay lease go  | 1                      |
+| `@ehazlett/e2e/qos`           | An overlay VM pinged unshaped, with delay and loss, rate-limited, then cleared (QoS)       | 1                      |
 | `@ehazlett/e2e/two-host`      | Image copy between hosts, overlay VMs on both, live and offline migration                  | 2 (skipped with fewer) |
 | `@ehazlett/e2e/teardown`      | Delete every package's resources under a `prefix`                                          | -                      |
 | `@ehazlett/e2e/sweep`         | Teardown of every `e2e-` resource untouched for `olderThanHours` (6), then an orphan check | -                      |

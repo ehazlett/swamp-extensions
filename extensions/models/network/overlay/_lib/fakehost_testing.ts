@@ -31,6 +31,20 @@ export interface FakeLink {
   mtu: number;
   up: boolean;
   addrs: string[];
+  /** `ip link set dev … alias …` (ifalias). */
+  alias?: string;
+  /** Its qdiscs, classes and filters (`tc`); gone with the link. */
+  tc?: FakeTc;
+}
+/** A link's tc state, as lines of what was added. */
+export interface FakeTc {
+  /** The root qdisc as `<kind> <handle>`; none: noqueue. */
+  root?: string;
+  ingress: boolean;
+  /** Child qdiscs (`<parent> <handle> <kind> <args>`), classes and filters, as added. */
+  qdiscs: string[];
+  classes: string[];
+  filters: string[];
 }
 export interface FakeRoute {
   dst: string;
@@ -147,6 +161,7 @@ export class FakeHost implements Runner {
       /^nft list/,
       /^systemctl (is-active|show)/,
       /^ss /,
+      /^tc -j /,
       /^sh -c/,
       /^cat /,
     ];
@@ -186,6 +201,8 @@ export class FakeHost implements Runner {
         return this.sysctl(a);
       case "nft":
         return this.nft(a, opts);
+      case "tc":
+        return this.tcCmd(a);
       case "systemctl":
         return this.systemctl(a);
       case "ss": {
@@ -253,6 +270,7 @@ export class FakeHost implements Runner {
           : { address: l.mac, broadcast: "ff:ff:ff:ff:ff:ff" }),
         ...(l.kind ? { linkinfo: { info_kind: l.kind, info_data: {} } } : {}),
         ...(l.altnames?.length ? { altnames: [...l.altnames] } : {}),
+        ...(l.alias ? { ifalias: l.alias } : {}),
       }]));
     }
     if ((m = s.match(/^-o link show dev (\S+)$/))) {
@@ -308,7 +326,13 @@ export class FakeHost implements Runner {
         "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.10 uid 0\n    cache\n",
       );
     }
-    if ((m = s.match(/^link add (\S+) type (bridge|wireguard)$/))) {
+    if ((m = s.match(/^link set dev (\S+) alias (.*)$/))) {
+      const l = this.link(m[1]);
+      if (!l) return fail(`Cannot find device "${m[1]}"`);
+      l.alias = m[2];
+      return ok();
+    }
+    if ((m = s.match(/^link add (\S+) type (bridge|wireguard|ifb)$/))) {
       if (this.link(m[1])) return fail("RTNETLINK answers: File exists", 2);
       this.links.set(m[1], {
         kind: m[2],
@@ -428,6 +452,117 @@ export class FakeHost implements Runner {
       return ok();
     }
     throw new Error(`fake host: unexpected ip ${s}`);
+  }
+
+  /** `tc`: qdiscs, classes and filters on a link, checked the way the kernel refuses them. */
+  private tcCmd(a: string[]): CommandResult {
+    const s = a.join(" ");
+    let m: RegExpMatchArray | null;
+    const tcOf = (dev: string): FakeTc | null => {
+      const l = this.link(dev);
+      if (!l) return null;
+      return l.tc ??= { ingress: false, qdiscs: [], classes: [], filters: [] };
+    };
+    const noDev = (dev: string) => fail(`Cannot find device "${dev}"`, 1);
+    if ((m = s.match(/^-j qdisc show dev (\S+)$/))) {
+      const l = this.link(m[1]);
+      if (!l) return noDev(m[1]);
+      // A read leaves the link as it was.
+      const t = l.tc ??
+        { ingress: false, qdiscs: [], classes: [], filters: [] };
+      const [kind, handle] = (t.root ?? "noqueue 0:").split(" ");
+      return ok(JSON.stringify([
+        { kind, handle, root: true, refcnt: 2, options: {} },
+        ...t.qdiscs.map((q) => {
+          const [parent, h, k] = q.split(" ");
+          return { kind: k, handle: h, parent, options: {} };
+        }),
+        ...(t.ingress
+          ? [{ kind: "ingress", handle: "ffff:", parent: "ffff:fff1" }]
+          : []),
+      ]));
+    }
+    if ((m = s.match(/^qdisc add dev (\S+) root handle (\S+) (htb) .*$/))) {
+      const t = tcOf(m[1]);
+      if (!t) return noDev(m[1]);
+      if (t.root) return fail("Error: Exclusivity flag on, cannot modify.", 2);
+      t.root = `${m[3]} ${m[2]}`;
+      return ok();
+    }
+    if ((m = s.match(/^qdisc add dev (\S+) handle ffff: ingress$/))) {
+      const t = tcOf(m[1]);
+      if (!t) return noDev(m[1]);
+      if (t.ingress) {
+        return fail("Error: Exclusivity flag on, cannot modify.", 2);
+      }
+      t.ingress = true;
+      return ok();
+    }
+    if (
+      (m = s.match(
+        /^qdisc add dev (\S+) parent (\S+) handle (\S+) (\S+)( .*)?$/,
+      ))
+    ) {
+      const t = tcOf(m[1]);
+      if (!t) return noDev(m[1]);
+      if (!t.classes.some((c) => c.startsWith(`${m![2]} `))) {
+        return fail("Error: Failed to find specified qdisc.", 2);
+      }
+      t.qdiscs.push(`${m[2]} ${m[3]} ${m[4]}${m[5] ?? ""}`);
+      return ok();
+    }
+    if ((m = s.match(/^qdisc del dev (\S+) (root|ingress)$/))) {
+      const t = tcOf(m[1]);
+      if (!t) return noDev(m[1]);
+      if (m[2] === "root") {
+        if (!t.root) {
+          return fail("Error: Cannot delete qdisc with handle of zero.", 2);
+        }
+        t.root = undefined;
+        t.qdiscs = [], t.classes = [];
+        t.filters = t.filters.filter((f) => f.startsWith("ffff: "));
+      } else {
+        if (!t.ingress) {
+          return fail(
+            "Error: Cannot find specified qdisc on specified device.",
+            2,
+          );
+        }
+        t.ingress = false;
+        t.filters = t.filters.filter((f) => !f.startsWith("ffff: "));
+      }
+      return ok();
+    }
+    if (
+      (m = s.match(/^class add dev (\S+) parent 1: classid (\S+) htb (.*)$/))
+    ) {
+      const t = tcOf(m[1]);
+      if (!t) return noDev(m[1]);
+      if (t.root !== "htb 1:") {
+        return fail("Error: Failed to find qdisc with specified handle.", 2);
+      }
+      if (t.classes.some((c) => c.startsWith(`${m![2]} `))) {
+        return fail("RTNETLINK answers: File exists", 2);
+      }
+      t.classes.push(`${m[2]} ${m[3]}`);
+      return ok();
+    }
+    if ((m = s.match(/^filter add dev (\S+) parent (1:|ffff:) (.*)$/))) {
+      const t = tcOf(m[1]);
+      if (!t) return noDev(m[1]);
+      if (m[2] === "1:" ? t.root !== "htb 1:" : !t.ingress) {
+        return fail("Error: Parent Qdisc doesn't exists.", 2);
+      }
+      const flow = /flowid (\S+)/.exec(m[3])?.[1];
+      if (flow && !t.classes.some((c) => c.startsWith(`${flow} `))) {
+        return fail("Error: Specified class not found.", 2);
+      }
+      const to = /redirect dev (\S+)/.exec(m[3])?.[1];
+      if (to && !this.link(to)) return fail(`Cannot find device "${to}"`, 1);
+      t.filters.push(`${m[2]} ${m[3]}`);
+      return ok();
+    }
+    throw new Error(`fake host: unexpected tc ${s}`);
   }
 
   /** Like the kernel: an address that goes takes the routes sourced from it. */

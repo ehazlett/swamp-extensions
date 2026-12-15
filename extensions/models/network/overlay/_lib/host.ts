@@ -34,6 +34,7 @@ export function requireLinuxRoot(): void {
 export const DEBIAN_PACKAGES: Record<string, string> = {
   ip: "iproute2",
   bridge: "iproute2",
+  tc: "iproute2",
   nft: "nftables",
   wg: "wireguard-tools",
   sysctl: "procps",

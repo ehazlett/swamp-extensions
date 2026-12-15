@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@ehazlett/network/overlay"
-version: 2026.12.14.1
+version: 2026.12.15.1
 license: AGPL-3.0-only
-description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, and a default-deny firewall with tag-based allow rules."
+description: "Networks that span hosts over WireGuard, built and run through swamp workers: network-wide addresses that follow what's attached (e.g. VMs) across hosts, per-network DNS, a default-deny firewall with tag-based allow rules, and QoS link profiles (rate, delay, jitter, loss) for network simulations."
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -23,8 +23,17 @@ workflows:
   - workflows/network-forget.yaml
   - workflows/network-tag.yaml
   - workflows/network-set-rules.yaml
+  - workflows/network-set-qos.yaml
   - workflows/network-delete.yaml
 releaseNotes: >-
+  QoS link profiles, for network simulations: new network-set-qos (setQos)
+  sets the network's own profiles or, with owner, one owner's set. A profile
+  matches a tag, vm:<name> or any and gives down/up rate, delay, jitter and
+  loss; an attachment gets the first matching one, enforced on its own host
+  (HTB and netem on the bridge's egress, and on a new IFB device ovq-<id> fed
+  from the bridge's ingress), covering all of its traffic. Members reload the
+  tree only when it changed, load it at boot, and need tc and the sch_htb,
+  sch_netem, ifb, act_mirred and cls_u32 modules. Earlier (2026.12.14.1):
   network-rules is now network-set-rules, and it can also set an owned rule
   set: with owner (a load balancer's lb-<name>, the gateway's) it replaces that
   owner's rules (setRules' new owner argument) without touching the network's
@@ -49,3 +58,4 @@ labels:
   - wireguard
   - dns
   - firewall
+  - qos

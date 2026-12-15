@@ -19,6 +19,7 @@ import {
   macFor,
   parseCidr,
 } from "./ipam.ts";
+import type { QosSpec } from "./qos.ts";
 
 /**
  * Network names are DNS labels: 1-63 lowercase letters, digits and dashes,
@@ -93,6 +94,8 @@ export function checkSubnet(subnet: string) {
 
 export const bridgeOf = (net: string) => `ov-${ifaceId(net)}`;
 export const wgOf = (net: string) => `ovw-${ifaceId(net)}`;
+/** The IFB device an attachment's sent traffic is shaped on (`_lib/qos.ts`). */
+export const qosIfbOf = (net: string) => `ovq-${ifaceId(net)}`;
 export const tableOf = (net: string) =>
   `overlay_${ifaceId(net).replace(/-/g, "_")}`;
 export const unitOf = (net: string) => `overlay-${net}.service`;
@@ -301,6 +304,7 @@ export function renderNetJson(
   localIps: string[],
   edgeIp: string | null,
   peers: Peer[],
+  qos: QosSpec | null = null,
 ): string {
   return JSON.stringify(
     {
@@ -327,6 +331,7 @@ export function renderNetJson(
         allowedIps: [...p.ips].sort().map((ip) => `${ip}/32`),
         keepalive: 25,
       })),
+      ...(qos ? { qos } : {}),
     },
     null,
     2,

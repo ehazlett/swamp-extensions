@@ -6,6 +6,7 @@ import {
   breakPath,
   hostPort,
   isolateRuleset,
+  pingRtt,
   pingSummary,
   resetBlockers,
   resetOldLayout,
@@ -240,5 +241,66 @@ Deno.test({
     // Again: nothing to do.
     assertEquals(await resetOldLayout(root), []);
     await Deno.remove(root, { recursive: true });
+  },
+});
+
+Deno.test("testhost: ping rtt lines (iputils and busybox)", () => {
+  assertEquals(
+    pingRtt(
+      "--- 10.0.0.2 ping statistics ---\n100 packets transmitted, 90 received, 10% packet loss, time 5000ms\nrtt min/avg/max/mdev = 100.123/104.5/120.9/3.25 ms\n",
+    ),
+    { min: 100.123, avg: 104.5, max: 120.9, mdev: 3.25 },
+  );
+  assertEquals(
+    pingRtt("round-trip min/avg/max = 0.1/0.2/0.3 ms"),
+    { min: 0.1, avg: 0.2, max: 0.3, mdev: 0 },
+  );
+  assertEquals(pingRtt("1 packets transmitted, 0 received"), null);
+});
+
+Deno.test({
+  name:
+    "testhost: probe waits for the guest's first reply, then records loss and rtt; a guest that never answers fails",
+  ignore: !linux,
+  fn: async () => {
+    let tries = 0;
+    const r = new FakeRunner((line) => {
+      if (line.includes("-c 1 ")) {
+        return { code: ++tries >= 3 ? 0 : 1, stdout: "" };
+      }
+      return {
+        code: 1,
+        stdout:
+          "200 packets transmitted, 181 received, 9.5% packet loss, time 10s\nrtt min/avg/max/mdev = 98.1/101.2/130.4/4.4 ms\n",
+      };
+    });
+    const { c, store } = ctx("", r, { _sleep: () => Promise.resolve() });
+    const run = (args: Record<string, unknown>) =>
+      // deno-lint-ignore no-explicit-any
+      (behavior.methods.probe.execute as any)(
+        {
+          count: 200,
+          interval: 0.05,
+          waitSeconds: 5,
+          ...args,
+        },
+        c,
+      );
+    await run({ name: "shaped", ip: "10.233.0.2" });
+    const p = store.get("probe-shaped")!;
+    assertEquals(
+      [p.transmitted, p.received, p.lossPct, p.rttAvgMs, p.rttMdevMs],
+      [200, 181, 9.5, 101.2, 4.4],
+    );
+    assert(
+      r.calls.includes("ping -n -q -c 200 -i 0.05 -W 2 10.233.0.2"),
+      r.calls.join("\n"),
+    );
+    tries = -100;
+    await assertRejects(
+      () => run({ name: "gone", ip: "10.233.0.9", waitSeconds: 2 }),
+      Error,
+      "didn't answer a ping in 2 s",
+    );
   },
 });

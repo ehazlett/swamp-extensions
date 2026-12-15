@@ -276,7 +276,7 @@ Deno.test("network delete refuses while anything is attached or joined, then for
   );
   assertEquals(deleted, []);
   await del(ctx([], []));
-  assertEquals(deleted, ["rules", "network"]);
+  assertEquals(deleted, ["qos", "rules", "network"]);
 });
 
 Deno.test("rename moves an attachment's lease and the rules that name it; edges aren't renamed", async () => {
@@ -790,6 +790,8 @@ function memberCtx(
     others: unknown[];
     rules?: unknown[];
     owned?: unknown[];
+    qos?: unknown[];
+    ownedQos?: unknown[];
   },
   stateDir = `${root}/var/lib/overlay`,
 ) {
@@ -825,6 +827,13 @@ function memberCtx(
           : spec === "ownedRules"
           ? (data.owned ?? []).map((attributes) => ({
             name: "owned",
+            attributes,
+          }))
+          : spec === "qos" && data.qos
+          ? [{ name: "qos", attributes: { profiles: data.qos } }]
+          : spec === "ownedQos"
+          ? (data.ownedQos ?? []).map((attributes) => ({
+            name: "qos-owned",
             attributes,
           }))
           : [],
@@ -970,6 +979,70 @@ Deno.test("member join, apply, check, sync and leave work on a host with no /opt
     );
     assertEquals(store.has("member"), false);
     assert(!h.log.some((l) => l.includes("nox-host")), "never runs nox-host");
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("member apply shapes this host's attachments by the network's profiles (owners' after), at boot too; leave removes the IFB", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const h = new FakeHost();
+    const data = {
+      cfg: LAB,
+      leases: [
+        { ...LEASES[0], tags: ["web"] },
+        { ...LEASES[1], tags: ["web"] },
+      ],
+      others: [OTHER],
+      qos: [{ match: "web", down: { rate: "5mbit", delay: "30ms" } }],
+      ownedQos: [{
+        owner: "sim",
+        profiles: [{ match: "any", up: { loss: "1%" } }],
+      }],
+    };
+    const { ctx } = memberCtx(root, h, data);
+    await run("join", ctx, { address: "192.168.1.10" });
+    const dir = `${root}/var/lib/overlay/lab`;
+    const spec = JSON.parse(await Deno.readTextFile(`${dir}/network.json`));
+    assertEquals(spec.qos, {
+      ifb: "ovq-lab",
+      // db1 runs on hv2: its own host shapes it.
+      down: [{ ip: "10.250.0.11", rate: "5mbit", delay: "30ms" }],
+      up: [],
+    }, "web1's first match is the network's own profile");
+    assertEquals(h.links.get("ov-lab")!.tc!.classes, [
+      "1:10 rate 5mbit ceil 5mbit",
+    ]);
+    const boot = await Deno.readTextFile(`${dir}/boot.sh`);
+    assert(boot.includes("tc qdisc add dev ov-lab root handle 1: htb"));
+    assertEquals(
+      (await new Deno.Command("sh", { args: ["-n", `${dir}/boot.sh`] })
+        .output()).code,
+      0,
+      "boot.sh parses",
+    );
+    h.log = [];
+    await run("apply", ctx);
+    assert(!h.mutations().some((l) => l.startsWith("tc ")), "loaded already");
+
+    // The owner's profile only shapes what the network's own leave out.
+    const { ctx: ctx2 } = memberCtx(root, h, { ...data, qos: [] });
+    // deno-lint-ignore no-explicit-any
+    (ctx2 as any).readResource = ctx.readResource;
+    await run("apply", ctx2);
+    assertEquals(h.links.get("ov-lab")!.tc!.classes, []);
+    assertEquals(h.links.get("ovq-lab")!.tc!.classes, [
+      "1:10 rate 10gbit ceil 10gbit",
+    ]);
+
+    const { ctx: ctx3 } = memberCtx(root, h, { ...data, leases: [LEASES[1]] });
+    // deno-lint-ignore no-explicit-any
+    (ctx3 as any).readResource = ctx.readResource;
+    // deno-lint-ignore no-explicit-any
+    (ctx3 as any).deleteResource = ctx.deleteResource;
+    await run("leave", ctx3);
+    assert(!h.links.has("ovq-lab") && !h.links.has("ov-lab"));
   } finally {
     await Deno.remove(root, { recursive: true });
   }

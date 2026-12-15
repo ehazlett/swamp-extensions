@@ -11,6 +11,11 @@
  * - `watch` / `watchStop`: ping guests from this host for the length of a
  *   change, and record each VM's VMM process (its unit's main PID), so a suite
  *   can assert the guests never stopped and stayed reachable.
+ * - `probe`: ping a guest from this host for a while and record round-trip
+ *   times and loss (instance probe-<name>), so a suite can compare a link
+ *   before and after QoS shapes it. The host's pings go out the overlay's
+ *   bridge and the replies come back through it, so they cross the guest's
+ *   down and up shaping both.
  * - `breakMove` / `unbreakMove`: make a NAT network's host move fail part way
  *   (after its bridge is renamed and its table swapped), by putting a file
  *   where the network's new unit drop-in dir goes.
@@ -91,6 +96,21 @@ const WatchSchema = z.object({
 });
 type WatchData = z.infer<typeof WatchSchema>;
 
+const ProbeSchema = z.object({
+  name: z.string(),
+  ip: z.string(),
+  transmitted: z.number(),
+  received: z.number(),
+  lossPct: z.number(),
+  rttMinMs: z.number().nullable(),
+  rttAvgMs: z.number().nullable(),
+  rttMaxMs: z.number().nullable(),
+  rttMdevMs: z.number().nullable(),
+  /** Seconds waited for the first reply. */
+  waitedS: z.number(),
+  probedAt: z.string(),
+});
+
 const BreakSchema = z.object({
   network: z.string(),
   path: z.string(),
@@ -121,6 +141,8 @@ type Ctx = {
   _connect?: (host: string, port: number) => Promise<string | null>;
   /** For tests: how a name resolves. */
   _resolve?: (host: string) => Promise<string[]>;
+  /** For tests: how probe waits. */
+  _sleep?: (ms: number) => Promise<void>;
 };
 
 const now = () => new Date().toISOString();
@@ -206,6 +228,23 @@ export function pingSummary(
 ): { transmitted: number; received: number } | null {
   const m = out.match(/(\d+) packets transmitted, (\d+) (?:packets )?received/);
   return m ? { transmitted: Number(m[1]), received: Number(m[2]) } : null;
+}
+
+/** ping's `rtt min/avg/max/mdev = a/b/c/d ms` line, in ms; null without one (no replies). */
+export function pingRtt(
+  out: string,
+): { min: number; avg: number; max: number; mdev: number } | null {
+  const m = out.match(
+    /(?:rtt|round-trip) min\/avg\/max(?:\/mdev|\/stddev)? = ([\d.]+)\/([\d.]+)\/([\d.]+)(?:\/([\d.]+))? ms/,
+  );
+  return m
+    ? {
+      min: Number(m[1]),
+      avg: Number(m[2]),
+      max: Number(m[3]),
+      mdev: Number(m[4] ?? 0),
+    }
+    : null;
 }
 
 /** The transient unit pinging one target. */
@@ -360,11 +399,17 @@ export async function resetOldLayout(root = ""): Promise<string[]> {
 /** testhost behavior definition. */
 export const behavior = {
   type: "@ehazlett/e2e/testhost",
-  version: "2026.12.12.1",
+  version: "2026.12.15.1",
   upgrades: [
     {
       toVersion: "2026.12.12.1",
       description: "First version",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.15.1",
+      description:
+        "Adds probe (round-trip times and loss to a guest, for the QoS suite); arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -386,6 +431,13 @@ export const behavior = {
       description:
         "Pings to guests and their VMM processes across a change on this host",
       schema: WatchSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    probe: {
+      description:
+        "Round-trip times and loss from this host to a guest (instance probe-<name>)",
+      schema: ProbeSchema,
       lifetime: "infinite",
       garbageCollection: 10,
     },
@@ -589,6 +641,98 @@ export const behavior = {
         });
         return {
           dataHandles: [await ctx.writeResource("watch", "watch", data)],
+        };
+      },
+    },
+    probe: {
+      description:
+        "Ping a guest from this host: first wait (up to waitSeconds) for it to answer, then send count pings interval seconds apart and record round-trip times and loss as probe-<name>. Fails only when the guest never answered.",
+      arguments: z.object({
+        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/),
+        ip: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}$/),
+        count: z.number().int().min(1).max(5000).default(100),
+        interval: z.number().min(0.01).max(5).default(0.05),
+        waitSeconds: z.number().int().min(0).max(900).default(180),
+      }),
+      execute: async (
+        args: {
+          name: string;
+          ip: string;
+          count: number;
+          interval: number;
+          waitSeconds: number;
+        },
+        ctx: Ctx,
+      ) => {
+        linux();
+        const runner = ctx._runner ?? denoRunner;
+        const sleep = ctx._sleep ??
+          ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+        const started = Date.now();
+        let up = false;
+        for (let i = 0; i <= args.waitSeconds && !up; i++) {
+          up = (await runner.run(
+            "ping",
+            ["-n", "-q", "-c", "1", "-W", "1", args.ip],
+            { allowFailure: true },
+          )).code === 0;
+          if (!up && i < args.waitSeconds) await sleep(1000);
+        }
+        if (!up) {
+          throw new Error(
+            `${args.ip} didn't answer a ping in ${args.waitSeconds} s`,
+          );
+        }
+        const waitedS = Math.round((Date.now() - started) / 1000);
+        // Exit 1 when some replies are missing: that's what's measured.
+        const r = await runner.run("ping", [
+          "-n",
+          "-q",
+          "-c",
+          String(args.count),
+          "-i",
+          String(args.interval),
+          "-W",
+          "2",
+          args.ip,
+        ], { allowFailure: true });
+        const sum = pingSummary(r.stdout);
+        if (!sum) {
+          throw new Error(
+            `ping ${args.ip}: no summary (${(r.stderr || r.stdout).trim()})`,
+          );
+        }
+        const rtt = pingRtt(r.stdout);
+        const data = {
+          name: args.name,
+          ip: args.ip,
+          ...sum,
+          lossPct: sum.transmitted
+            ? Math.round(
+              (1 - sum.received / sum.transmitted) * 10000,
+            ) / 100
+            : 100,
+          rttMinMs: rtt?.min ?? null,
+          rttAvgMs: rtt?.avg ?? null,
+          rttMaxMs: rtt?.max ?? null,
+          rttMdevMs: rtt?.mdev ?? null,
+          waitedS,
+          probedAt: now(),
+        };
+        ctx.logger.info(
+          "{name} ({ip}): {loss}% lost, rtt avg {avg} ms (mdev {mdev})",
+          {
+            name: args.name,
+            ip: args.ip,
+            loss: data.lossPct,
+            avg: data.rttAvgMs,
+            mdev: data.rttMdevMs,
+          },
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource("probe", `probe-${args.name}`, data),
+          ],
         };
       },
     },

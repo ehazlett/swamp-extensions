@@ -29,17 +29,18 @@ VMs to them.
 
 ## At a glance
 
-| Workflow                                      | Does                                                                 |
-| --------------------------------------------- | -------------------------------------------------------------------- |
-| `@ehazlett/network/overlay/network-create`    | Create a network, or change its settings, then apply on every member |
-| `@ehazlett/network/overlay/network-join`      | Join a host, then apply on every member                              |
-| `@ehazlett/network/overlay/network-edge`      | Give a host its own address on the network and join it               |
-| `@ehazlett/network/overlay/network-set-rules` | Replace the network's allow rules, or one owner's set, then apply    |
-| `@ehazlett/network/overlay/network-tag`       | Set an attachment's tags, then apply                                 |
-| `@ehazlett/network/overlay/network-apply`     | Bring every member in line with the data (after any change)          |
-| `@ehazlett/network/overlay/network-leave`     | Take a host off the network, cleaning it up                          |
-| `@ehazlett/network/overlay/network-forget`    | Drop a host that's gone, without touching it                         |
-| `@ehazlett/network/overlay/network-delete`    | Delete a network: every host leaves, then its data goes              |
+| Workflow                                      | Does                                                                  |
+| --------------------------------------------- | --------------------------------------------------------------------- |
+| `@ehazlett/network/overlay/network-create`    | Create a network, or change its settings, then apply on every member  |
+| `@ehazlett/network/overlay/network-join`      | Join a host, then apply on every member                               |
+| `@ehazlett/network/overlay/network-edge`      | Give a host its own address on the network and join it                |
+| `@ehazlett/network/overlay/network-set-rules` | Replace the network's allow rules, or one owner's set, then apply     |
+| `@ehazlett/network/overlay/network-set-qos`   | Replace the network's link profiles (QoS), or one owner's, then apply |
+| `@ehazlett/network/overlay/network-tag`       | Set an attachment's tags, then apply                                  |
+| `@ehazlett/network/overlay/network-apply`     | Bring every member in line with the data (after any change)           |
+| `@ehazlett/network/overlay/network-leave`     | Take a host off the network, cleaning it up                           |
+| `@ehazlett/network/overlay/network-forget`    | Drop a host that's gone, without touching it                          |
+| `@ehazlett/network/overlay/network-delete`    | Delete a network: every host leaves, then its data goes               |
 
 | Type                               | Name it                  | Runs                     |
 | ---------------------------------- | ------------------------ | ------------------------ |
@@ -108,6 +109,24 @@ swamp workflow run @ehazlett/network/overlay/network-tag \
   --input '{"network": "lab", "name": "my-vm", "tags": ["web"]}'
 ```
 
+### Slow down a group of VMs (network simulation)
+
+Link profiles shape an attachment's own link: what it receives (`down`) and what
+it sends (`up`). Here every `web` VM gets a 10 Mbit/s, 40 ms ± 5 ms downlink and
+a 2 Mbit/s uplink that drops 1% of packets, and `db-01` a 256 kbit/s link both
+ways:
+
+```sh
+swamp workflow run @ehazlett/network/overlay/network-set-qos \
+  --input '{"network": "lab", "profiles": [
+    {"match": "vm:db-01", "down": {"rate": "256kbit"}, "up": {"rate": "256kbit"}},
+    {"match": "web", "down": {"rate": "10mbit", "delay": "40ms", "jitter": "5ms"},
+     "up": {"rate": "2mbit", "loss": "1%"}}]}'
+# Back to full speed
+swamp workflow run @ehazlett/network/overlay/network-set-qos \
+  --input '{"network": "lab", "profiles": []}'
+```
+
 ### Make a change while a host is offline
 
 Workflows that apply on every member take `skipMembers`. The rest are updated
@@ -166,8 +185,8 @@ The other workflows take `network` and, where they act on one host, `host` (a
 worker name). `network-join` and `network-edge` also take `address`: the address
 other members reach this host on (default: the source of its default route).
 `network-join`, `network-edge`, `network-apply`, `network-tag`,
-`network-set-rules` and `network-forget` take `skipMembers`; the host being
-joined is always applied.
+`network-set-rules`, `network-set-qos` and `network-forget` take `skipMembers`;
+the host being joined is always applied.
 
 ### Firewall rules
 
@@ -210,6 +229,47 @@ swamp workflow run @ehazlett/network/overlay/network-set-rules \
 swamp data query 'behavior("overlay-lab") && name == "owned-backup"' --select content
 ```
 
+### Link profiles (QoS)
+
+Profiles are for simulating networks: a slow, distant or lossy link on some of
+the attachments. Each is `{match, down?, up?, note?}`, and `network-set-qos`
+replaces them all (nothing is applied when they're already the same). With
+`owner` it replaces that owner's set instead, as with
+[owned rule sets](#owned-rule-sets): a simulation can set its own and clear it
+afterwards (empty `profiles`) without touching anyone else's.
+
+- `match`: a tag (`web` or `tag:web`), `vm:<name>`, or `any` (every attachment).
+  Edges aren't shaped.
+- `down` (what the attachment receives) and `up` (what it sends): any of `rate`
+  (`512kbit`, `10mbit`, `1gbit`), `delay` and `jitter` (`us`, `ms`, `s`; jitter
+  needs a delay) and `loss` (a percentage, `0.5%`).
+- Profiles are ordered. An attachment gets the first that matches it: the
+  network's own list first, then owners' sets by owner name.
+- A profile is enforced on the attachment's own host and covers all of its
+  traffic (to other attachments on any host, to edges, to the outside), since
+  everything it sends or receives goes through that host's bridge. It follows
+  the attachment when it moves (`place`, then apply on both hosts).
+- `delay` is one way: a `down` and an `up` delay of 20 ms each add 40 ms to a
+  round trip, and a VM talking to another shaped VM adds both their delays.
+- On the host: down is an HTB class with a netem leaf per attachment on the
+  bridge's egress (picked by destination address; unshaped traffic passes
+  straight through), up the same on an IFB device, `ovq-<id>`, that the bridge's
+  ingress redirects the attachment's packets to.
+  `tc -s class show dev
+  ov-<id>` and `dev ovq-<id>` show them.
+- Apply reloads the tree only when it changed (the IFB's alias holds its hash),
+  and a reload replaces it whole, which drops what was queued in it at that
+  moment. The boot unit loads it too.
+- Hosts need `tc` (iproute2) and the kernel's `sch_htb`, `sch_netem`, `ifb`,
+  `act_mirred` and `cls_u32` modules. On Ubuntu cloud kernels netem may be in
+  `linux-modules-extra-$(uname -r)`; apply says so when one is missing.
+- A member needs this version (2026.12.15.1) to shape: an older one ignores the
+  profiles.
+
+```sh
+swamp data query 'behavior("overlay-lab") && name == "qos"' --select content
+```
+
 ### Attaching things
 
 Attaching is done by whatever runs the attachment (the `@ehazlett/nox` VM
@@ -221,15 +281,16 @@ workflows, for instance), with the network behavior's methods followed by
 | `allocate` | `name`, `host`; optional `ip`, `tags`, `kind` | Return the attachment's lease, making one if needed (next free address unless `ip`) |
 | `place`    | `name`, `host`                                | It now runs on another host (a migration)                                           |
 | `tag`      | `name`, `tags`                                | Replace its tags                                                                    |
-| `rename`   | `name`, `to`                                  | It was renamed: same address and MAC, and rules naming `vm:<name>` follow           |
+| `rename`   | `name`, `to`                                  | It was renamed: same address and MAC; rules and profiles naming `vm:<name>` follow  |
 | `release`  | `name`                                        | Detach it (no-op if there's no lease)                                               |
 
 A lease holds what a NIC needs: `bridge`, `mac`, `ip`, `prefix`, `gateway`,
 `nameservers`, `mtu`, and `isolated` (isolate its bridge port). `kind` is
 `attachment` (the default) or `edge`. The other network methods are `create`,
-`setRules` (with `owner` for an owned set), `delete` (refused while anything is
-attached or any host is a member), `sync` and `relink` (moves leases from the
-old `rz-<id>` bridge name to `ov-<id>` once every member has applied).
+`setRules` (with `owner` for an owned set), `setQos` (likewise), `delete`
+(refused while anything is attached or any host is a member), `sync` and
+`relink` (moves leases from the old `rz-<id>` bridge name to `ov-<id>` once
+every member has applied).
 
 ### Member methods
 
@@ -262,6 +323,7 @@ interface names to 15 characters).
 | What                   | Name                                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Bridge, WireGuard link | `ov-<id>`, `ovw-<id>`                                                                                                     |
+| QoS IFB (profiles on)  | `ovq-<id>`                                                                                                                |
 | Boot unit              | `overlay-<net>.service`: runs `boot.sh` at boot, before VMs start                                                         |
 | DNS unit (DNS on)      | `overlay-<net>-dns.service` (dnsmasq)                                                                                     |
 | Firewall               | nftables table `inet overlay_<id>` (dashes as underscores)                                                                |
