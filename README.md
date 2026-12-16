@@ -55,8 +55,8 @@ swamp extension quality extensions/models/probe/system/manifest.yaml --isolated
 ```
 
 Before an extension is pushed it should score an A on
-`swamp extension quality --isolated`, have tests for success and failure paths,
-and have a review recorded in `reviews/`.
+`swamp extension quality --isolated` and have tests for success and failure
+paths.
 
 ## License
 
