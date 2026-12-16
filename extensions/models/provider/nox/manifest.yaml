@@ -1,0 +1,21 @@
+manifestVersion: 1
+name: "@ehazlett/provider/nox"
+version: "2026.12.16.1"
+license: AGPL-3.0-only
+description: >-
+  Inspect, plan and ensure one standalone VM against a simulated Nox API on loopback.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - nox.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - nox
+  - provider
