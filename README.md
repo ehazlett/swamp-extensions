@@ -1,122 +1,62 @@
 # swamp-extensions
 
-**Swamp extensions for monitoring hosts, managing nodes, and running a fleet of
-VMs, published under the `@ehazlett` collective.**
+Extensions for [Swamp](https://github.com/swamp-club/swamp), published under
+`@ehazlett`. Each one is versioned separately, so install only what you need.
 
-[Swamp](https://github.com/swamp-club/swamp) automates infrastructure with
-_behaviors_ (typed resources with methods you can run), _workflows_ (steps that
-chain behaviors together), and _data_ (the versioned results those methods
-record). Each package here adds behavior types, and often workflows, for one
-job. Every package is versioned and published on its own, so install only the
-ones you need.
+## Extensions
 
-## Which package do I want?
+| Extension                                                        | Description                                                  |
+| ---------------------------------------------------------------- | ------------------------------------------------------------ |
+| [`@ehazlett/probe/system`](extensions/models/probe/system)       | CPU, memory and disk usage for a host                        |
+| [`@ehazlett/alert/rules`](extensions/models/alert/rules)         | Alert rules over probe samples                               |
+| [`@ehazlett/notify/webhook`](extensions/models/notify/webhook)   | Alert notifications to Slack, Discord, ntfy or any webhook   |
+| [`@ehazlett/notify/pushover`](extensions/models/notify/pushover) | Alert notifications via Pushover                             |
+| [`@ehazlett/node/inventory`](extensions/models/node/inventory)   | OS, kernel and hardware details for a node                   |
+| [`@ehazlett/node/services`](extensions/models/node/services)     | Manage services (systemd, launchd, …)                        |
+| [`@ehazlett/node/packages`](extensions/models/node/packages)     | Package updates (apt, dnf, brew)                             |
+| [`@ehazlett/vm`](extensions/models/vm)                           | VMs on Linux KVM hosts                                       |
+| [`@ehazlett/tart`](extensions/models/tart)                       | macOS and Linux VMs on Apple silicon with Tart               |
+| [`@ehazlett/network/overlay`](extensions/models/network/overlay) | WireGuard overlay network between hosts                      |
+| [`@ehazlett/volume/strata`](extensions/models/volume/strata)     | Block volumes for VMs                                        |
+| [`@ehazlett/pki`](extensions/models/pki)                         | Private CA and Let's Encrypt certificates                    |
+| [`@ehazlett/gateway`](extensions/models/gateway)                 | Public ingress through edge hosts                            |
+| [`@ehazlett/lb`](extensions/models/lb)                           | Load balancing across a pool of backends                     |
+| [`@ehazlett/nox`](extensions/models/nox)                         | A VM fleet built on vm, overlay, strata, pki, gateway and lb |
+| [`@ehazlett/e2e`](extensions/models/e2e)                         | End-to-end tests for the VM packages (not for real hosts)    |
 
-| I want to…                                            | Package                                                          |
-| ----------------------------------------------------- | ---------------------------------------------------------------- |
-| Measure CPU, memory and disk usage on a host          | [`@ehazlett/probe/system`](extensions/models/probe/system)       |
-| Raise alerts when those numbers cross a line          | [`@ehazlett/alert/rules`](extensions/models/alert/rules)         |
-| Send alerts to Slack, Discord, ntfy or any webhook    | [`@ehazlett/notify/webhook`](extensions/models/notify/webhook)   |
-| Send alerts to my phone                               | [`@ehazlett/notify/pushover`](extensions/models/notify/pushover) |
-| Know what OS, kernel and hardware a node has          | [`@ehazlett/node/inventory`](extensions/models/node/inventory)   |
-| Start, stop and restart services (systemd, launchd …) | [`@ehazlett/node/services`](extensions/models/node/services)     |
-| Check for and apply package updates (apt, dnf, brew)  | [`@ehazlett/node/packages`](extensions/models/node/packages)     |
-| Run VMs on Linux KVM hosts                            | [`@ehazlett/vm`](extensions/models/vm)                           |
-| Run macOS or Linux VMs on Apple silicon Macs          | [`@ehazlett/tart`](extensions/models/tart)                       |
-| Connect hosts with a private WireGuard network        | [`@ehazlett/network/overlay`](extensions/models/network/overlay) |
-| Give VMs durable block volumes                        | [`@ehazlett/volume/strata`](extensions/models/volume/strata)     |
-| Run a private CA or get Let's Encrypt certificates    | [`@ehazlett/pki`](extensions/models/pki)                         |
-| Route public traffic to services through edge hosts   | [`@ehazlett/gateway`](extensions/models/gateway)                 |
-| Load-balance across a pool of backends                | [`@ehazlett/lb`](extensions/models/lb)                           |
-| Run a whole VM fleet built from the packages above    | [`@ehazlett/nox`](extensions/models/nox)                         |
+Each extension's README has a quick start and examples.
 
-`@ehazlett/e2e` holds the VM family's end-to-end suites and the test-only hooks
-they run, and depends on the packages it tests. Never use it on a real host.
-
-## Getting started
-
-Every package follows the same pattern: install it, create a behavior from one
-of its types, run a method, and read the result.
+## Usage
 
 ```sh
-# Install a package
 swamp extension pull @ehazlett/probe/system
-
-# Create a behavior from one of its types
 swamp behavior create @ehazlett/probe/system host-probe
-
-# Run one of its methods
 swamp behavior run host-probe sample
-
-# Read what it recorded
 swamp data query 'behavior("host-probe")' --select content
 ```
 
-Packages that manage hosts (`vm`, `tart`, `network/overlay` and the rest of the
-fleet family) are mostly driven through their workflows, which send each step to
-a swamp worker running on the right machine:
+The VM packages are mostly driven through their workflows:
 
 ```sh
 swamp workflow run @ehazlett/vm/create-vm --input host=host-a --input name=my-vm
 ```
 
-Each package's README has a quick start and examples.
+## Development
 
-## How the packages fit together
-
-- **Monitoring:** `probe/*` → `alert/*` → `notify/*`. A probe reads a system and
-  writes a sample (`ehazlett.probe.sample/v1`) without changing anything. An
-  alert behavior checks samples against rules and tracks what is firing. A
-  notifier delivers each alert.
-- **Node operations:** `node/inventory` only reads. `node/services` and
-  `node/packages` change the node, and anything disruptive needs an explicit
-  `confirm: true`.
-- **The VM fleet family:** `vm`, `network/overlay`, `volume/strata`, `pki`,
-  `gateway`, `lb` and `nox`. Each works on its own, and dependencies only point
-  down:
-
-  ```
-  nox ──► lb ──► gateway ──► pki
-          │        └───────► network/overlay
-          ├────► vm
-          └────► network/overlay
-  (nox uses all of them, plus volume/strata)
-  ```
-
-- **Macs:** `tart` stands alone.
-
-## Developing
-
-This directory is itself a swamp repo, so every package loads as a local type
-without installing anything.
-
-```
-extensions/models/
-  _lib/                 shared code bundled into the packages that import it
-  probe/system/         one package: manifest.yaml, sources, tests, README
-  vm/ pki/ gateway/ …   the rest, one directory each
-scripts/                helpers for releases and end-to-end tests
-```
-
-Each package sets `paths.base: manifest`. Shared modules under `_lib/` are
-imported with relative paths, and `swamp extension push` packs them into each
-package's archive.
+This repo is a swamp repo, so every extension under `extensions/models/` loads
+as a local type without installing anything. Shared code lives in
+`extensions/models/_lib/` and gets bundled into the extensions that import it.
 
 ```sh
-deno task check       # type-check the monitoring and node packages
-deno task test        # run their tests
-deno task check:all   # type-check every package
-deno task test:all    # test every package
-deno task verify      # fmt check, lint, check and test
-swamp extension fmt extensions/models/probe/system/manifest.yaml
+deno task check:all   # type-check everything
+deno task test:all    # run all tests
+deno task verify      # fmt, lint, check and test
 swamp extension quality extensions/models/probe/system/manifest.yaml --isolated
 ```
 
-### Quality bar
-
-Before a package is pushed it must score grade A on
-`swamp extension quality --isolated`, have `_test.ts` files covering success and
-failure paths, and have a recorded adversarial review (see `reviews/`).
+Before an extension is pushed it should score an A on
+`swamp extension quality --isolated`, have tests for success and failure paths,
+and have a review recorded in `reviews/`.
 
 ## License
 
