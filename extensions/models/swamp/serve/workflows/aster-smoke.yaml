@@ -1,0 +1,22 @@
+id: a8268400-ba69-4cb8-9b6f-985f8a536561
+name: aster-smoke
+description: Measure the local Linux guest for a fresh Aster challenge.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [challenge]
+  properties:
+    challenge:
+      type: string
+      pattern: "^[a-zA-Z0-9_-]{16,128}$"
+jobs:
+  - name: main
+    steps:
+      - name: measure
+        task:
+          type: behavior
+          behavior: aster-measure
+          methodName: measure
+          inputs:
+            challenge: ${{ inputs.challenge }}
+version: 1

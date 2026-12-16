@@ -1,0 +1,24 @@
+manifestVersion: 1
+name: "@ehazlett/swamp/cluster"
+version: "2026.12.16.1"
+license: AGPL-3.0-only
+description: Plan and reconcile a single simulated local member and verify guest execution.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - cluster.ts
+workflows:
+  - workflows/cluster-apply.yaml
+dependencies:
+  - "@ehazlett/provider/nox"
+  - "@ehazlett/swamp/serve"
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+labels:
+  - swamp
+  - federation

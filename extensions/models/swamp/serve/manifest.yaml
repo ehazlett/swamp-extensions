@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/serve"
-version: "2026.12.16.1"
+version: "2026.12.16.2"
 license: AGPL-3.0-only
 description: >-
   Install and enroll one pinned local member under the controller's VM binding.
@@ -10,6 +10,9 @@ paths:
   base: manifest
 models:
   - serve.ts
+  - measure.ts
+workflows:
+  - workflows/aster-smoke.yaml
 additionalFiles:
   - README.md
   - LICENSE.md

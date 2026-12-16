@@ -130,3 +130,17 @@ target, immutable guest binding and exclusion, validated guest helper, private
 transfer and audit guarantees, real CA and grants, service isolation, verified
 smoke package and authorized cleanup. Verify native replay, real payload
 execution and end-to-end secret handling independently before use.
+
+## Smoke payload
+
+Install only the reviewed bytes of measure.ts and workflows/aster-smoke.yaml in
+the member repo. Create the definition with
+`swamp behavior create @ehazlett/swamp/measure aster-measure --json`. The
+unplaced main/measure step takes a fresh URL-safe challenge, reads the machine
+ID and invokes /usr/bin/cat with fixed arguments and an empty environment to
+read the Linux boot ID. Direct procfs access is restricted in the Swamp Deno
+runtime. The measurement resource contains only the marker and SHA-256 digest of
+the trimmed machine ID, newline and trimmed boot ID. The controller validates
+aster-smoke in the member repo before submitting it and checks the exact run
+against an independent guest measurement. See the cluster README for the
+isolated CLI check.

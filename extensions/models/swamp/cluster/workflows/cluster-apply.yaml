@@ -1,0 +1,102 @@
+id: 834e2cdb-7645-4cd1-b44d-495e80de7f2a
+name: cluster-apply
+description: Reconcile and verify one simulated local member.
+inputs:
+  type: object
+  additionalProperties: false
+  properties:
+    fingerprint:
+      type: string
+      default: ""
+      pattern: "^([0-9a-f]{64})?$"
+jobs:
+  - name: main
+    steps:
+      - name: validate
+        task:
+          type: behavior
+          behavior: aster-cluster
+          methodName: validate
+          inputs:
+            run: ${{ run.id }}
+      - name: claim
+        dependsOn:
+          - step: validate
+            condition: { type: always }
+        guard: ${{ !(has(steps.validate) && has(steps.validate.outputs) && steps.validate.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: aster-cluster
+          methodName: claim
+          inputs:
+            run: ${{ run.id }}
+      - name: propose
+        dependsOn:
+          - step: claim
+            condition: { type: always }
+        guard: ${{ !(has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: aster-cluster
+          methodName: propose
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            fingerprint: ${{ inputs.fingerprint }}
+      - name: ensure
+        dependsOn:
+          - step: propose
+            condition: { type: always }
+        guard: ${{ !(has(steps.propose) && has(steps.propose.outputs) && steps.propose.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: aster-cluster
+          methodName: ensure
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: bootstrap
+        dependsOn:
+          - step: ensure
+            condition: { type: always }
+        guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: aster-cluster
+          methodName: bootstrap
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: smoke
+        dependsOn:
+          - step: bootstrap
+            condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: aster-cluster
+          methodName: smoke
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: finalize
+        dependsOn:
+          - step: smoke
+            condition: { type: always }
+        task:
+          type: behavior
+          behavior: aster-cluster
+          methodName: finalize
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: finalize
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.finalize.outputs.status == "verified"'
+          message: Apply incomplete. Inspect the run-scoped phase observations.
+          severity: high
+version: 1
