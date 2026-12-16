@@ -25,7 +25,12 @@ export {
   release,
   type Settings,
 } from "./state.ts";
-export { type Hub, type HubRequest, Unavailable } from "./federation.ts";
+export {
+  type Hub,
+  type HubRequest,
+  Unavailable,
+  Waiting,
+} from "./federation.ts";
 export type { Sources } from "./install.ts";
 export type { Guard } from "./channel.ts";
 
@@ -192,7 +197,10 @@ export function boundMember(input: unknown, r: Runtime) {
         await f.confirm(local, await f.read());
         return await c.exec(...command());
       });
-    } catch {
+    } catch (error) {
+      // Preserve retryable visibility signals without forwarding transport details.
+      if (error instanceof Unavailable) throw new Unavailable();
+      if (error instanceof Waiting) throw new Waiting();
       throw new Error("member operation refused");
     }
   }
@@ -276,7 +284,7 @@ interface Context {
 export function serveModel(runtime?: Runtime) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.16.1",
+    version: "2026.12.16.3",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

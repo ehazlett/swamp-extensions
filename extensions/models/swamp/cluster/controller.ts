@@ -8,6 +8,7 @@ import {
   initializeSimulation,
   type Runtime,
   Unavailable,
+  Waiting,
 } from "../serve/serve.ts";
 import { binding, bytes, hash, id, release } from "../serve/state.ts";
 import { hub, inventory } from "./hub.ts";
@@ -103,6 +104,7 @@ export function reason(error: unknown) {
     return error.message;
   }
   if (error instanceof Unavailable) return "Hub unavailable";
+  if (error instanceof Waiting) return "Hub check-in pending";
   return "invalid state or operation refused";
 }
 
@@ -267,7 +269,11 @@ async function smoke(c: Controller, s: State, o: Observation) {
     o.digest = result.digest;
     o.smoke = o.placement = "verified";
   } catch (error) {
-    if (error instanceof Refusal && error.message === "placement mismatch") {
+    if (error instanceof Unavailable || error instanceof Waiting) {
+      if (o.smokeRunId) o.smoke = "pending";
+    } else if (
+      error instanceof Refusal && error.message === "placement mismatch"
+    ) {
       o.placement = "failed";
       o.smoke = "verified";
     } else o.smoke = "failed";
@@ -285,7 +291,7 @@ export type Args = { run: string; generation?: string; fingerprint?: string };
 function fail(o: Observation, error: unknown) {
   o.reason = reason(error);
   o.status = "blocked";
-  if (error instanceof Unavailable) {
+  if (error instanceof Unavailable || error instanceof Waiting) {
     o.status = "pending";
     if (o.memberId) o.visibility = "pending";
     else o.enrollment = "pending";

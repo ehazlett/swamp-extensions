@@ -104,6 +104,12 @@ result requires the guest, serve, enrollment, visibility, smoke and placement
 checks. Missing IDs are null. Unchecked phases never count as successes. The
 simulated and synthetic fields remain true even with real CLI execution.
 
+The controller rechecks Hub visibility before each member command. A Hub outage
+or pending check-in during smoke verification leaves the apply and visibility
+pending. Smoke stays unchecked before submission. Once a run ID is recorded, the
+result retains it and marks smoke pending until a fresh apply verifies
+execution.
+
 ## Recovery
 
 Do not recreate missing state, change lock inodes, edit journals or reclaim by

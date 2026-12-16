@@ -197,6 +197,35 @@ Deno.test("Hub outage before creation and after interrupted join", () =>
       const op of ["join", "start", "POST /vms", "federation.token.create"]
     ) assert.equal(f.guest.count(op), 1);
   }));
+Deno.test("late check-in delay prevents smoke submission", () =>
+  test(async (f) => {
+    f.guest.onCall = (op) => {
+      if (op === "remove-join") f.guest.record.status = "stale";
+    };
+    const o = await apply(f);
+    assert.equal(o.phase, "smoke");
+    assert.equal(o.status, "pending");
+    assert.equal(o.visibility, "pending");
+    assert.equal(o.smoke, "unchecked");
+    assert.equal(o.smokeRunId, null);
+    assert.equal(f.guest.count("member"), 0);
+  }));
+Deno.test("Hub outage after submission preserves the pending smoke run", () =>
+  test(async (f) => {
+    const command = f.memberCommand;
+    f.memberCommand = async (args) => {
+      const result = await command(args);
+      if (args[1] === "run") f.down = true;
+      return result;
+    };
+    const o = await apply(f);
+    assert.equal(o.status, "pending");
+    assert.equal(o.visibility, "pending");
+    assert.equal(o.smoke, "pending");
+    assert(o.smokeRunId);
+    assert.equal(o.placement, "unchecked");
+    assert.equal((await load(f.root)).owner, null);
+  }));
 Deno.test("collision and tampered payloads stop before dispatch", () =>
   test(async (f) => {
     f.visible = true;
