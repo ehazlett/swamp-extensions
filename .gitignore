@@ -16,3 +16,6 @@
 # VM disk and seed images written by tests
 *.raw
 *.iso
+
+# Local vault definitions (each repo makes its own)
+vaults/
