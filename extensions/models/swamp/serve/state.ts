@@ -1,0 +1,155 @@
+import { z } from "npm:zod@4";
+
+export const release = Object.freeze({
+  version: "20261213.225510.0-sha.9320de7f",
+  archiveSize: 100059537,
+  archive: "c98a296ba8273dcd917e0f513c7e68a2acd94da198676df3463c6dcb265d566d",
+  binarySize: 298779560,
+  binary: "4e3f1f2cc7cfbbb19b0d3cfc38961a2f7361fe8404b4b47048128b3107126dc7",
+});
+export const hash = z.string().regex(/^[a-f0-9]{64}$/);
+export const id = z.uuid();
+export const binding = z.strictObject({
+  planDigest: hash,
+  providerBinding: hash,
+  machineId: id,
+});
+export type Binding = z.infer<typeof binding>;
+
+const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
+const origin = z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
+  .refine((v) => new URL(v).origin === v);
+const pins = z.strictObject({
+  version: z.literal(release.version),
+  archiveSize: z.int().positive().max(release.archiveSize),
+  archive: hash,
+  binarySize: z.int().positive().max(release.binarySize),
+  binary: hash,
+});
+export const settings = z.strictObject({
+  simulated: z.literal(true),
+  expected: binding,
+  vmName: name,
+  nox: origin,
+  hub: origin,
+  hubName: name,
+  member: name,
+  workflowHash: hash,
+  behaviorHash: hash,
+  serviceRevision: hash, // operator revision of trust roots, grants and secret references
+  synthetic: pins.optional(),
+}).refine((c) => c.hub !== c.nox);
+export type Settings = z.infer<typeof settings>;
+
+export function check(condition: unknown): asserts condition {
+  if (!condition) throw new Error("bootstrap precondition failed");
+}
+export const bytes = (s: string) => new TextEncoder().encode(s);
+export async function digest(data: Uint8Array) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", data.slice()))
+    .toHex();
+}
+export const phases = [
+  "empty",
+  "installing",
+  "client",
+  "issuing",
+  "staged",
+  "configured",
+  "started",
+  "confirmed",
+] as const;
+const state = z.strictObject({
+  phase: z.enum(phases),
+  expires: z.int().positive().optional(),
+  memberId: id.optional(),
+}).refine((s) =>
+  (s.phase === "confirmed") === (s.memberId !== undefined) &&
+  (["staged", "configured", "started", "confirmed"].includes(s.phase) ===
+    (s.expires !== undefined))
+);
+export type State = z.infer<typeof state>;
+const record = z.strictObject({
+  version: z.literal(1),
+  scope: hash,
+  state,
+  checksum: hash,
+});
+async function save(dir: string, scope: string, next: State) {
+  const stateCopy = state.parse(next);
+  const checksum = await digest(bytes(JSON.stringify([scope, stateCopy])));
+  const file = dir + "/" + crypto.randomUUID() + ".tmp";
+  try {
+    await Deno.writeTextFile(
+      file,
+      JSON.stringify({ version: 1, scope, state: stateCopy, checksum }),
+      { mode: 0o600, createNew: true },
+    );
+    using f = await Deno.open(file, { write: true });
+    await f.sync();
+    await Deno.rename(file, dir + "/state.json");
+    using parent = await Deno.open(dir, { read: true });
+    await parent.sync();
+  } catch {
+    await Deno.remove(file).catch(() => {});
+    throw new Error("checkpoint failed");
+  }
+}
+export async function scopeOf(config: Settings) {
+  return await digest(bytes(JSON.stringify(settings.parse(config))));
+}
+/** Explicit setup once per binding. Never invoked on retry. */
+export async function initializeSimulation(dir: string, config: Settings) {
+  try {
+    const scope = await scopeOf(config);
+    await Deno.mkdir(dir, { mode: 0o700 });
+    await Deno.writeTextFile(dir + "/lock", "", {
+      createNew: true,
+      mode: 0o600,
+    });
+    await save(dir, scope, { phase: "empty" });
+  } catch {
+    throw new Error("cannot initialize bootstrap");
+  }
+}
+export interface Journal {
+  scope: string;
+  readonly state: State;
+  advance(next: State): Promise<void>;
+}
+export async function locked<T>(
+  dir: string,
+  config: Settings,
+  run: (j: Journal) => Promise<T>,
+) {
+  const info = await Deno.lstat(dir);
+  check(info.isDirectory && (info.mode! & 0o777) === 0o700);
+  for (const path of ["lock", "state.json"]) {
+    const stat = await Deno.lstat(dir + "/" + path);
+    check(
+      stat.isFile && stat.nlink === 1 && stat.uid === info.uid &&
+        (stat.mode! & 0o777) === 0o600 && stat.size <= 4096,
+    );
+  }
+  using lock = await Deno.open(dir + "/lock", { read: true });
+  check(lock.tryLock(true));
+  const scope = await scopeOf(config);
+  const r = record.parse(
+    JSON.parse(await Deno.readTextFile(dir + "/state.json")),
+  );
+  check(
+    r.scope === scope &&
+      r.checksum === await digest(bytes(JSON.stringify([scope, r.state]))),
+  );
+  return await run({
+    scope,
+    get state() {
+      return r.state;
+    },
+    async advance(next) {
+      check(phases.indexOf(next.phase) === phases.indexOf(r.state.phase) + 1);
+      await save(dir, scope, next);
+      r.state = next;
+    },
+  });
+}

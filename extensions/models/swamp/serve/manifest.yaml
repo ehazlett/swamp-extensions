@@ -1,0 +1,21 @@
+manifestVersion: 1
+name: "@ehazlett/swamp/serve"
+version: "2026.12.16.1"
+license: AGPL-3.0-only
+description: >-
+  Install and enroll one pinned local member under the controller's VM binding.
+  Simulation only. Requires a private application runtime.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - serve.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+labels:
+  - swamp
+  - federation
