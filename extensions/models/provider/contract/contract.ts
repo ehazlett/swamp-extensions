@@ -1,0 +1,375 @@
+/**
+ * The machine provider contract: the methods every provider behavior has, their
+ * arguments and records, and the SSH target a provider hands over. Defined
+ * once here. Providers, and the packages that use their machines, import this
+ * file by relative path. See README.md beside it.
+ */
+import { z } from "npm:zod@4";
+
+const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
+const count = z.int().positive();
+
+/** A logical machine. The provider maps it to one machine of its own. */
+export const machineIdentity = z.strictObject({
+  environment: name,
+  cluster: name,
+  role: z.enum(["serve", "worker"]),
+  pool: name,
+  ordinal: z.int().min(0).max(9999),
+});
+export type MachineIdentity = z.infer<typeof machineIdentity>;
+
+/** CPU, memory and disk, requested or observed. */
+export const machineResources = z.strictObject({
+  cpus: count,
+  memoryMb: count,
+  diskGb: count,
+});
+export type MachineResources = z.infer<typeof machineResources>;
+
+/** A name in a vault. Never the secret. */
+export const vaultRef = z.strictObject({
+  vault: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
+  key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/),
+});
+export type VaultRef = z.infer<typeof vaultRef>;
+
+/** One OpenSSH public key line, without a comment. */
+export const publicKeyLine = z.string().regex(
+  /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}$/,
+);
+const keyFingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
+const address = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$/);
+const port = z.int().min(1).max(65535);
+const user = z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/);
+const hostName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+
+/**
+ * How to reach a machine over SSH. It holds no key material: `key` names the
+ * private key in a vault, and `fleet` and `host` name the `@swamp/ssh`
+ * definition and host that reach it with that key.
+ */
+export const sshTarget = z.strictObject({
+  address,
+  port,
+  user,
+  /** The key the machine must present. */
+  hostKey: publicKeyLine,
+  /** `SHA256:...` of `hostKey`, as `ssh-keygen -lf` prints it. */
+  hostKeyFingerprint: keyFingerprint,
+  key: vaultRef,
+  /** The `@swamp/ssh` definition whose hosts include this machine. */
+  fleet: z.string().min(1).max(128),
+  /** The machine's name in that fleet. */
+  host: hostName,
+});
+export type SshTarget = z.infer<typeof sshTarget>;
+
+/** An operation the provider has started and not yet finished. */
+export const operationHandle = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/),
+  kind: z.enum(["ensure", "start", "stop", "delete"]),
+  machine: machineIdentity,
+});
+export type OperationHandle = z.infer<typeof operationHandle>;
+
+export const machineState = z.enum([
+  "absent",
+  "pending",
+  "running",
+  "stopped",
+  "failed",
+]);
+
+/**
+ * What a provider knows about one machine. Every machine method writes one,
+ * named {@link machineName}. `operation` is set while a change is under way,
+ * and `ssh` once the machine can be reached.
+ */
+export const machine = z.strictObject({
+  identity: machineIdentity,
+  name: hostName,
+  state: machineState,
+  /** The provider's own id for the machine. */
+  providerId: z.string().min(1).max(128).optional(),
+  operation: operationHandle.optional(),
+  addresses: z.array(address).max(16),
+  /** Observed, not requested. */
+  resources: machineResources.optional(),
+  ssh: sshTarget.optional(),
+});
+export type Machine = z.infer<typeof machine>;
+
+/** One line a person can read. Never a secret, a token or raw output. */
+const diagnostic = z.string().regex(/^[^\r\n]{1,200}$/);
+
+export const operation = z.strictObject({
+  operation: operationHandle,
+  status: z.enum(["pending", "succeeded", "failed"]),
+  diagnostic: diagnostic.optional(),
+});
+export type Operation = z.infer<typeof operation>;
+
+export const capabilities = z.strictObject({
+  images: z.array(z.string().min(1).max(128)).min(1),
+  sizeClasses: z.array(
+    z.strictObject({ name, ...machineResources.shape }),
+  ),
+  /** The largest machine the provider makes. */
+  limits: machineResources,
+  networks: z.array(name),
+  /** Optional features, such as `stop` or `host-key-injection`. */
+  features: z.array(name),
+});
+export type Capabilities = z.infer<typeof capabilities>;
+
+/**
+ * One `@swamp/ssh` host entry for a machine. A provider that makes machines
+ * writes one per machine, named `sshHost-<host>`. swamp stores
+ * `identityContent` in a vault and keeps a reference in the record.
+ */
+export const sshHost = z.strictObject({
+  name: hostName,
+  address,
+  tags: z.array(z.string().regex(/^[a-z0-9][a-z0-9_.:=-]{0,62}$/)),
+  transport: z.strictObject({
+    kind: z.literal("ssh"),
+    user,
+    port,
+    hostKeys: z.array(publicKeyLine).min(1),
+    identitiesOnly: z.literal(true),
+    identityContent: z.string().min(1).meta({ sensitive: true }),
+  }),
+});
+export type SshHost = z.infer<typeof sshHost>;
+
+// swamp validates a method's arguments together with the definition's global
+// arguments, so the top level cannot be strict. Everything below it is.
+const target = z.object({ machine: machineIdentity });
+
+/** The arguments of each method. A provider uses these schemas as they are. */
+export const methodArguments = {
+  capabilities: z.object({}),
+  ensureMachine: z.object({
+    machine: machineIdentity,
+    size: machineResources,
+    image: z.string().min(1).max(128),
+    network: name.optional(),
+  }),
+  inspectMachine: target,
+  inspectOperation: z.object({ operation: operationHandle }),
+  startMachine: target,
+  stopMachine: target,
+  deleteMachine: target,
+};
+export type MethodName = keyof typeof methodArguments;
+export type EnsureMachine = z.infer<typeof methodArguments.ensureMachine>;
+
+/** Which record each method writes. */
+export const methodRecords: Record<
+  MethodName,
+  "capabilities" | "machine" | "operation"
+> = {
+  capabilities: "capabilities",
+  ensureMachine: "machine",
+  inspectMachine: "machine",
+  inspectOperation: "operation",
+  startMachine: "machine",
+  stopMachine: "machine",
+  deleteMachine: "machine",
+};
+
+const kept = { lifetime: "infinite" as const, garbageCollection: 20 };
+
+/** The resource specs of a provider. Spread them into the model. */
+export const resources = {
+  capabilities: {
+    description: "What the provider offers: images, sizes, limits, networks",
+    schema: capabilities,
+    ...kept,
+  },
+  machine: {
+    description: "One machine: state, addresses, resources and SSH target",
+    schema: machine,
+    ...kept,
+  },
+  operation: {
+    description: "The state of one provider operation",
+    schema: operation,
+    ...kept,
+  },
+  sshHost: {
+    description:
+      "The @swamp/ssh host entry of one machine; its key is in a vault",
+    schema: sshHost,
+    ...kept,
+  },
+};
+
+async function sha256(value: Uint8Array<ArrayBuffer>) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", value));
+}
+
+/** `SHA256:...` of a public key line, as `ssh-keygen -lf` prints it. */
+export async function fingerprint(publicKey: string) {
+  const blob = Uint8Array.fromBase64(
+    publicKeyLine.parse(publicKey).split(" ")[1],
+  );
+  return "SHA256:" + (await sha256(blob)).toBase64().replace(/=+$/, "");
+}
+
+/**
+ * The stable name of a logical machine: a readable prefix and a digest of
+ * the whole identity. It names the machine record and its fleet host.
+ */
+export async function machineName(identity: MachineIdentity) {
+  const { environment, cluster, role, pool, ordinal } = machineIdentity.parse(
+    identity,
+  );
+  const digest = await sha256(
+    new TextEncoder().encode(
+      JSON.stringify([environment, cluster, role, pool, ordinal]),
+    ),
+  );
+  const prefix = [environment, cluster, role].join("-").slice(0, 24);
+  return prefix.replace(/-+$/, "") + "-" + digest.toHex().slice(0, 16);
+}
+
+/** The record name of a machine's `@swamp/ssh` host entry. */
+export function sshHostRecord(host: string) {
+  return "sshHost-" + host;
+}
+
+/**
+ * The `hosts` expression of the `@swamp/ssh` definition that serves a
+ * provider behavior's machines. Create the definition once per provider
+ * behavior:
+ *
+ *     swamp behavior create @swamp/ssh <fleet> --global-arg name=<fleet> \
+ *       --global-arg 'transport:json={"kind":"ssh"}' \
+ *       --global-arg identityContentMode=agent \
+ *       --global-arg "hosts=$(the text this returns)"
+ */
+export function fleetHosts(providerBehavior: string) {
+  z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.@/-]{0,127}$/).parse(
+    providerBehavior,
+  );
+  return '${{ data.findBySpec("' + providerBehavior +
+    '", "sshHost").map(r, r.attributes) }}';
+}
+
+/** The vault and key in the reference swamp left for a sensitive field. */
+export function vaultReference(stored: unknown): VaultRef | null {
+  if (typeof stored !== "string") return null;
+  const match =
+    /^\$\{\{\s*vault\.get\(\s*(['"]?)([^'",()\s]+)\1\s*,\s*(['"]?)([^'",()\s]+)\3\s*\)\s*\}\}$/
+      .exec(stored);
+  if (!match) return null;
+  const parsed = vaultRef.safeParse({ vault: match[2], key: match[4] });
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Matches a private key: its armor line, or the start of an OpenSSH key
+ * body. Built from parts so that this file does not match itself.
+ */
+export const KEY_MATERIAL = new RegExp(
+  ["-----BEGIN [A-Z0-9 ]*PRIVATE", " KEY-----|b3BlbnNzaC1rZXkt", "djE"]
+    .join(""),
+);
+
+/** Fail if a private key is anywhere in a value. */
+export function assertNoKeyMaterial(value: unknown, where = "value") {
+  if (KEY_MATERIAL.test(JSON.stringify(value) ?? "")) {
+    throw new Error("key material in " + where);
+  }
+}
+
+interface HostContext {
+  definition: { name: string };
+  writeResource: (
+    spec: string,
+    name: string,
+    value: Record<string, unknown>,
+  ) => Promise<unknown>;
+  readModelData: (
+    behavior: string,
+    spec?: string,
+  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+}
+
+/**
+ * Write a machine's `@swamp/ssh` host entry with its private key, and return
+ * its SSH target. The key goes to swamp as a sensitive field, so the record
+ * holds a vault reference and the target names that vault key.
+ */
+export async function writeSshHost(
+  context: HostContext,
+  fleet: string,
+  host: Omit<SshHost, "transport"> & {
+    transport: Omit<SshHost["transport"], "kind" | "identitiesOnly">;
+  },
+): Promise<{ handle: unknown; target: SshTarget }> {
+  const record = sshHost.parse({
+    ...host,
+    transport: { ...host.transport, kind: "ssh", identitiesOnly: true },
+  });
+  const instance = sshHostRecord(record.name);
+  const handle = await context.writeResource("sshHost", instance, record);
+  const stored = (await context.readModelData(
+    context.definition.name,
+    "sshHost",
+  )).find((r) => r.name === instance);
+  const transport = stored?.attributes.transport as
+    | Record<string, unknown>
+    | undefined;
+  const key = vaultReference(transport?.identityContent);
+  if (!key) throw new Error("the private key was not stored in a vault");
+  const hostKey = record.transport.hostKeys[0];
+  const target = sshTarget.parse({
+    address: record.address,
+    port: record.transport.port,
+    user: record.transport.user,
+    hostKey,
+    hostKeyFingerprint: await fingerprint(hostKey),
+    key,
+    fleet,
+    host: record.name,
+  });
+  return { handle, target };
+}
+
+interface RunContext {
+  runModel?: (options: {
+    definition: string;
+    method: string;
+    arguments?: Record<string, unknown>;
+  }) => Promise<
+    | { ok: true; resources: { name: string; tags?: Record<string, string> }[] }
+    | { ok: false; error: { message: string } }
+  >;
+}
+
+/**
+ * Run one `@swamp/ssh` method on a target's machine and return the handles
+ * it wrote. The caller's package lists `@swamp/ssh` in its manifest
+ * `dependencies`.
+ */
+export async function sshRun(
+  context: RunContext,
+  target: SshTarget,
+  method: string,
+  args: Record<string, unknown> = {},
+) {
+  const { fleet, host } = sshTarget.parse(target);
+  if (!context.runModel) throw new Error("runModel is not available here");
+  const result = await context.runModel({
+    definition: fleet,
+    method,
+    arguments: { ...args, hosts: "name:" + host },
+  });
+  if (!result.ok) {
+    throw new Error("ssh " + method + " failed: " + result.error.message);
+  }
+  return result.resources;
+}
