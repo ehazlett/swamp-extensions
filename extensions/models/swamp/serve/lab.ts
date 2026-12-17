@@ -16,6 +16,7 @@ import {
   type Remote,
   type Runtime,
   smokeWorkflow,
+  sshDeliverSecret,
   Unavailable,
   unit,
 } from "./serve.ts";
@@ -56,50 +57,11 @@ export type Bench = z.infer<typeof benchArgs> & {
 };
 
 /**
- * Fills the secret seam for the tests: the bytes go over SSH standard input,
- * with the harness key and the pinned host key, never through `@swamp/ssh`.
- * swamp-extens-37 replaces it with `deliverSecret`.
+ * The real delivery, as the tests outside swamp use it: the harness key is
+ * read from its file at use, where a method reads the target's vault key.
  */
-export function harnessSeam(keyFile: string, dir: string): DeliverSecret {
-  return async (target, file, data, timeoutMs) => {
-    check(/^[A-Za-z0-9._\/-]+$/.test(file.path) && file.mode === "0600");
-    const known = dir + "/known_hosts";
-    await Deno.writeTextFile(
-      known,
-      "[" + target.address + "]:" + target.port + " " + target.hostKey + "\n",
-    );
-    const child = new Deno.Command("ssh", {
-      args: [
-        "-i",
-        keyFile,
-        "-o",
-        "IdentitiesOnly=yes",
-        "-o",
-        "IdentityAgent=none",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "UserKnownHostsFile=" + known,
-        "-o",
-        "GlobalKnownHostsFile=/dev/null",
-        "-p",
-        String(target.port),
-        target.user + "@" + target.address,
-        "umask 077 && cat > '" + file.path + ".new' && mv '" + file.path +
-        ".new' '" + file.path + "'",
-      ],
-      stdin: "piped",
-      stdout: "null",
-      stderr: "null",
-      signal: AbortSignal.timeout(timeoutMs),
-    }).spawn();
-    const writer = child.stdin.getWriter();
-    await writer.write(data);
-    await writer.close();
-    check((await child.status).success);
-  };
+export function harnessDelivery(keyFile: string): DeliverSecret {
+  return sshDeliverSecret(() => Deno.readTextFile(keyFile));
 }
 
 export class Lab {
@@ -192,7 +154,7 @@ export class Lab {
     return Deno.readTextFile(this.root + "/" + name);
   }
   /** Record each operation, forward it over SSH, then apply test faults. */
-  private tap(real: Remote, seam: DeliverSecret) {
+  private tap(real: Remote, delivery: DeliverSecret) {
     const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
     const around = async <T>(op: string, run: () => Promise<T>) => {
       await this.call(op);
@@ -229,7 +191,7 @@ export class Lab {
       check(file.path.startsWith(this.root + "/"));
       return around(
         "put:" + name(file.path),
-        () => seam(target, file, data, ms),
+        () => delivery(target, file, data, ms),
       );
     };
     return { remote, deliver };
@@ -327,7 +289,7 @@ export class Lab {
     };
     const { remote, deliver } = this.tap(
       bench.remote,
-      harnessSeam(bench.keyFile, this.dir),
+      harnessDelivery(bench.keyFile),
     );
     this.rig = {
       dir: this.dir + "/journal",

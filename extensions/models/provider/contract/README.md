@@ -125,9 +125,11 @@ What holds:
   `identityContentMode: agent` it never touches disk.
 - The data holds a reference per machine. Nothing a workflow passes on is a key:
   steps hand over the `ssh` target from the provider's `machine` record.
-- A method that needs the key itself, such as a `deliverSecret` that streams
-  over SSH stdin, takes it as a step argument filled from the vault:
-  `vault.get(<target>.key.vault, <target>.key.key)`.
+- A method that needs the key itself, such as serve's `deliverSecret` that
+  streams over SSH stdin, reads it inside the method with
+  `context.vaultService.get(<target>.key.vault, <target>.key.key)`. The key is
+  then never an argument. This works where the method runs on the serve or in a
+  local run, not on a remote worker.
 
 Limits to know:
 

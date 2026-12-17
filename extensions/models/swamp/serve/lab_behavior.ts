@@ -64,9 +64,10 @@ async function composed(bench: Bench, context: Context) {
       /private runtime/,
     );
     assert.equal(l.calls.length, 0);
-    // With no remote of its own, the behavior uses @swamp/ssh from its
-    // context. Only the seam and the Hub are the test's.
-    const { remote: _, ...rig } = l.rig;
+    // With no remote and no delivery of its own, the behavior uses
+    // @swamp/ssh from its context and reads the target's key from the vault
+    // the target names. Only the Hub is the test's.
+    const { remote: _, deliverSecret: __, ...rig } = l.rig;
     const op = serveModel(rig).methods.bootstrap;
     assert.deepEqual((await op.execute(l.request, ctx)).dataHandles, [{
       name: "member",
@@ -106,7 +107,7 @@ async function composed(bench: Bench, context: Context) {
 
 export const model = {
   type: "@test/serve-lab",
-  version: "2026.12.17.1",
+  version: "2026.12.17.2",
   globalArguments: z.strictObject({}),
   resources: {
     result: {

@@ -1,21 +1,20 @@
 // The serve scenarios, offline. They run in one bubblewrap sandbox against the
 // harness sshd, through the pinned @swamp/ssh inside a scratch swamp repo:
-// see check_serve.ts and scenarios.ts. Each scenario has its own test here.
+// see check_serve.ts, scenarios.ts and deliver_scenarios.ts (deliverSecret).
+// Each scenario has its own test here.
 // Set SERVE_SCENARIOS to a comma-separated list of names to run only those.
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
-import { type Line, runScenarios } from "./check_serve.ts";
+import { allNames, type Line, runScenarios } from "./check_serve.ts";
 import { pieces } from "./install.ts";
 import { release } from "./serve.ts";
 import { scenarios } from "./scenarios.ts";
 
 const only = Deno.env.get("SERVE_SCENARIOS")?.split(",").filter(Boolean);
-const names = Object.keys(scenarios).filter((name) =>
-  !only || only.includes(name)
-);
+const names = allNames.filter((name) => !only || only.includes(name));
 let started: ReturnType<typeof runScenarios> | undefined;
 const sandboxed = () => started ??= runScenarios(names);
 
-for (const name of Object.keys(scenarios)) {
+for (const name of allNames) {
   Deno.test({
     name,
     ignore: !names.includes(name),

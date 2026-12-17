@@ -21,6 +21,14 @@ import {
 } from "./federation.ts";
 import { install, installed, observe, type Sources } from "./install.ts";
 import {
+  deliverArguments,
+  type DeliverContext,
+  deliverSecret,
+  deliveryRecord,
+  sshDeliverSecret,
+  vaultValue,
+} from "./deliver.ts";
+import {
   binding,
   check,
   id,
@@ -49,6 +57,12 @@ export {
 } from "./federation.ts";
 export type { Sources } from "./install.ts";
 export {
+  deliver,
+  DeliveryError,
+  type DeliveryRecord,
+  sshDeliverSecret,
+} from "./deliver.ts";
+export {
   type DeliverSecret,
   type Guard,
   type Remote,
@@ -63,8 +77,16 @@ export interface Runtime {
   withVerifiedTarget: Guard;
   /** The SSH work that holds no secret: `sshRemote(context)`. */
   remote: Remote;
-  /** The seam for secret files. `@swamp/ssh` never carries them. */
-  deliverSecret: DeliverSecret;
+  /**
+   * The target's private key, read at use. Every secret file goes to the
+   * member with it, through `sshDeliverSecret`: never through `@swamp/ssh`.
+   */
+  sshKey?: () => Promise<string>;
+  /**
+   * In place of `sshKey`, for a caller that does not reach the member over
+   * SSH yet, and for tests that inject faults around the real delivery.
+   */
+  deliverSecret?: DeliverSecret;
   sources: Sources;
   hub: Hub;
   now?: () => number;
@@ -108,7 +130,9 @@ function validate(input: unknown, r: Runtime) {
     JSON.stringify(expected) === JSON.stringify(config.expected) &&
       JSON.stringify(target) === JSON.stringify(config.target) &&
       typeof r.withVerifiedTarget === "function" &&
-      typeof r.deliverSecret === "function" && r.remote,
+      (typeof r.deliverSecret === "function" ||
+        typeof r.sshKey === "function") &&
+      r.remote,
   );
   return config;
 }
@@ -118,7 +142,7 @@ async function channel(r: Runtime, config: Settings, scope: string) {
     scope,
     r.withVerifiedTarget,
     r.remote,
-    r.deliverSecret,
+    r.deliverSecret ?? sshDeliverSecret(r.sshKey!),
     r.deadlineMs ?? 120000,
   );
   await c.open();
@@ -310,6 +334,7 @@ const output = z.strictObject({
 });
 
 type Context = Parameters<typeof sshRemote>[0] & {
+  vaultService?: DeliverContext["vaultService"];
   writeResource: (
     spec: string,
     name: string,
@@ -328,12 +353,14 @@ function pick(input: unknown) {
 // Composition supplies capabilities in a closure. No serialized argument can
 // select a transport or impersonate a running claim. The SSH target is an
 // argument, and has to be the one the composed runtime is bound to.
+// With no `sshKey` and no `deliverSecret` in the runtime, the key is read
+// from the vault the target names, inside the method.
 export function serveModel(
   runtime?: Omit<Runtime, "remote"> & { remote?: Remote },
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.17.1",
+    version: "2026.12.17.2",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {
@@ -342,8 +369,23 @@ export function serveModel(
         lifetime: "infinite",
         garbageCollection: 25,
       },
+      delivery: {
+        description:
+          "One secret delivery: destination path, SHA-256 digest, outcome",
+        schema: deliveryRecord,
+        lifetime: "infinite",
+        garbageCollection: 25,
+      },
     },
     methods: {
+      deliverSecret: {
+        description:
+          "Stream one secret over SSH stdin into a 0600 file on a target, " +
+          "from a vault, a command on the Hub or a command on another member",
+        arguments: deliverArguments,
+        execute: (input: unknown, context: DeliverContext) =>
+          deliverSecret(input, context),
+      },
       bootstrap: {
         description:
           "Bootstrap one bound member over SSH inside the exclusive simulated apply",
@@ -359,6 +401,8 @@ export function serveModel(
               await bootstrap(pick(input), {
                 ...runtime,
                 remote: runtime.remote ?? sshRemote(context),
+                sshKey: runtime.sshKey ??
+                  (() => vaultValue(context, runtime.config.target.key, "key")),
               }),
             );
             const handle = await context.writeResource(

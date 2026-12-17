@@ -4,7 +4,8 @@ Bootstrap one swamp serve on a Linux x86-64 machine reached over SSH, and enroll
 it as a federation member of a Hub. The caller hands over an SSH target. The
 package verifies release and member payloads, grants, TLS settings, native
 enrollment and a fresh Hub check-in. It knows no provider and has no machine
-lifecycle methods.
+lifecycle methods. Its `deliverSecret` method puts one secret on a machine over
+SSH standard input (see [deliverSecret](#deliversecret)).
 
 **Offline tested only.** The tests run against an sshd in a bubblewrap sandbox
 with no network. No live member has been bootstrapped with this package, and it
@@ -19,11 +20,11 @@ and host that reach the machine. It never holds a key.
 
 Everything on the member goes through one of three calls (`remote.ts`):
 
-| Call        | Does                                                                                        | Through                                      |
-| ----------- | ------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `exec`      | Runs the member helper with fixed arguments and reads its JSON reply                        | `@swamp/ssh` `exec` (`argv`)                 |
-| `put`       | Puts a file that holds no secret: release pieces, the smoke behavior and workflow, the unit | `@swamp/ssh` `copy`, `atomic: true`          |
-| `putSecret` | Puts a secret file: `club`, `signin`, `key`, `cert`, `ca`, `join`                           | the `deliverSecret` seam, never `@swamp/ssh` |
+| Call        | Does                                                                                        | Through                                         |
+| ----------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `exec`      | Runs the member helper with fixed arguments and reads its JSON reply                        | `@swamp/ssh` `exec` (`argv`)                    |
+| `put`       | Puts a file that holds no secret: release pieces, the smoke behavior and workflow, the unit | `@swamp/ssh` `copy`, `atomic: true`             |
+| `putSecret` | Puts a secret file: `club`, `signin`, `key`, `cert`, `ca`, `join`                           | `ssh` itself (`deliver.ts`), never `@swamp/ssh` |
 
 - `copy` sets `mode: 0600`, `owner` and `verifySha256`, so the member compares
   the digest before the file is renamed into place.
@@ -50,15 +51,125 @@ Everything on the member goes through one of three calls (`remote.ts`):
   whole run (default 120 s, at most 900 s). A command that outlives the deadline
   is not a result.
 
-### The secret seam
+### Secret files
 
-`deliverSecret(target, file, data, timeoutMs)` in the runtime is the only way
-secret bytes reach the member. It must stream `data` to `file.path` on the
-target, leave the file in place atomically with mode 0600 and the given owner,
-and record nothing of the content. After it returns, serve checks the file's
-owner, mode, link count and directory through the helper. This package has no
-implementation yet: swamp-extens-37 adds `deliverSecret`. The tests fill the
-seam with the harness: `ssh` with the harness key, the bytes on standard input.
+Every secret file serve installs (`club`, `signin`, `key`, `cert`, `ca`, `join`)
+goes to the member through `sshDeliverSecret` in `deliver.ts`, the same code as
+the [`deliverSecret`](#deliversecret) method. It needs the target's private key:
+
+- `sshKey` in the runtime returns it at use, or
+- with neither `sshKey` nor `deliverSecret` in the runtime, the composed
+  `bootstrap` method reads it from the vault the target names
+  (`target.key.vault`, `target.key.key`) with `context.vaultService`.
+
+A `deliverSecret(target, file, data, timeoutMs)` function in the runtime
+replaces this. It is for a caller that does not reach the member over SSH yet
+(the cluster package's guest-agent adapter, until it selects a provider) and for
+tests that inject faults around the real delivery. After a delivery, serve
+checks the file's owner, mode, link count and directory through the helper.
+
+## deliverSecret
+
+```sh
+swamp behavior create @ehazlett/swamp/serve serve
+swamp behavior run serve deliverSecret \
+  --input 'target:json={"address":"192.0.2.7","port":22,"user":"swamp","hostKey":"ssh-ed25519 AAAA...","hostKeyFingerprint":"SHA256:...","key":{"vault":"default","key":"member-key"},"fleet":"members","host":"member"}' \
+  --input path=/var/lib/swamp-serve/join \
+  --input owner=swamp \
+  --input 'source:json={"kind":"hub","argv":["/usr/local/bin/print-join-token","demo"]}'
+```
+
+It streams one secret over SSH standard input into `path` on `target`: a 0600
+file in a 0700 directory, both owned by `owner`. In a workflow, `target` is the
+`ssh` field of the provider's `machine` record.
+
+| Argument     | Is                                                                      |
+| ------------ | ----------------------------------------------------------------------- |
+| `target`     | The SSH target that receives the secret                                 |
+| `path`       | The file to write, absolute. Its directory must already exist           |
+| `owner`      | The service account. The target's user must be this account or `root`   |
+| `source`     | Where the secret comes from: one of the three below                     |
+| `timeoutSec` | One deadline for the source and the delivery, 1 to 900, 60 when not set |
+
+### The three sources
+
+| `source`                                                 | The secret is                                                                |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `{ "kind": "vault", "vault": "...", "key": "..." }`      | A vault value, read inside the method                                        |
+| `{ "kind": "hub", "argv": ["..."] }`                     | What a command prints, run where the method runs: on the Hub. No shell       |
+| `{ "kind": "member", "target": {...}, "argv": ["..."] }` | What a command prints on another member, run there over SSH with its own key |
+
+- `hub` is for a member join token, `member` for a worker token made on a member
+  (`swamp worker token create ...` against its local serve).
+- The command's standard output is the secret, byte for byte, at most 65536
+  bytes: a trailing newline is delivered too. A command that prints more than
+  the secret needs a wrapper that prints only it. Standard error is dropped.
+- A command that exits non-zero, prints nothing or prints too much delivers
+  nothing (`source-failed`).
+- `argv` is an argument, so swamp records it. Never put a secret in it.
+- The secret is never a workflow input or a method argument, and it is in no
+  result, record, log line or error.
+- `hub` runs any command the caller names, as the user swamp runs as. Give the
+  right to run this method only to those who may run commands on the Hub.
+
+### What it records
+
+One `delivery` record per target host and path, and nothing else:
+
+```json
+{
+  "path": "/var/lib/swamp-serve/join",
+  "sha256": "9f2c...",
+  "outcome": "delivered"
+}
+```
+
+- `sha256` is the digest of the delivered bytes, which both sides computed. It
+  is `null` unless the outcome is `delivered`. A digest lets anyone who can read
+  the record test a guess, so do not deliver a secret that can be guessed.
+- `outcome` is `delivered` or why not: `invalid`, `key`, `source-failed`,
+  `host-key`, `auth`, `unreachable`, `refused-user`, `refused-directory`,
+  `refused-file`, `digest-mismatch`, `timeout`, `failed`.
+- The record is written first, then a failed delivery fails the method with
+  `secret delivery failed: <outcome>`. No error holds the secret, the key or
+  anything the machine or a command printed.
+
+### How it delivers
+
+- **`ssh` itself, never `@swamp/ssh`.** `-F /dev/null`, so neither the runner's
+  nor the system's ssh_config applies. `StrictHostKeyChecking=yes` against a
+  per-call known_hosts file that holds only the target's `hostKey`, whose
+  fingerprint must be `hostKeyFingerprint`. No agent, X11 or port forwarding, no
+  connection sharing, an emptied environment.
+- **The private key** is read from the vault the target names, inside the
+  method, and loaded over standard input into an `ssh-agent` started for the
+  call. It never touches disk and is in no argument or environment. The agent
+  and its directory are removed when the call ends, and the agent drops the key
+  after 16 minutes in any case.
+- **Checks first.** On the machine a fixed script (`remoteScript` in
+  `deliver.ts`) refuses a directory that is missing, reached through a symlink,
+  not `owner`'s or not 0700, and an existing file that is a symlink, not a
+  regular file, not `owner`'s, not 0600 or linked twice. Only after it answers
+  `ready`, on a session with the pinned host key, does a secret byte leave the
+  method.
+- **Atomic.** The bytes go into a temporary file in the same directory. The
+  machine reports its SHA-256, the method compares it with its own, and only
+  then tells the machine to rename the file into place. On a mismatch, a timeout
+  or a lost connection the temporary file is removed and the old file is
+  untouched.
+- **As root.** When the target's user is `root` and `owner` is another account,
+  the script runs itself as `owner` with `runuser`, so no file is opened with
+  more rights than the service account has.
+- The machine needs `sh`, `stat`, `mktemp`, `head`, `sha256sum` and `mv -T`
+  (coreutils or busybox), and `runuser` for the root case. The runner needs
+  `ssh`, `ssh-agent` and `ssh-add`.
+- It needs `context.vaultService`, so it runs on the serve or in a local run,
+  not on a remote worker. A workflow with a `vaults:` list must name the vaults
+  of the key and of a `vault` source.
+
+Not tested against a real machine: the root case and a foreign owner, which the
+sandbox cannot make. `deliver_test.ts` runs the script for them with `id`,
+`stat` and `runuser` replaced.
 
 ## Names on the member
 
@@ -93,7 +204,7 @@ const runtime = {
   config, // Settings: target, layout, hub, pins, ...
   withVerifiedTarget,
   remote: sshRemote(context), // @swamp/ssh through context.runModel
-  deliverSecret,
+  sshKey, // () => Promise<string>: the target's private key, read at use
   sources,
   hub,
 };
@@ -207,16 +318,18 @@ deno task test:swamp
 swamp extension push "$pkg/manifest.yaml" --dry-run
 ```
 
-The tests need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`)
-and the pinned `@swamp/ssh` pulled once: see
-`../../provider/contract/README.md`. They take about four minutes.
+The tests need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
+`ssh-add`) and the pinned `@swamp/ssh` pulled once: see
+`../../provider/contract/README.md`. They take about five minutes.
 
 | File                          | Holds                                                                               |
 | ----------------------------- | ----------------------------------------------------------------------------------- |
 | `simulation_test.ts`          | One test per scenario, one for the secret scan. It runs `check_serve.ts` once       |
 | `check_serve.ts`              | Inside the sandbox: sshd, scratch swamp repo, three fleets, the scenarios, the scan |
-| `scenarios.ts`                | The scenarios                                                                       |
-| `lab.ts`                      | One member, its Hub and the runtime; the harness seam for secrets                   |
+| `scenarios.ts`                | The bootstrap scenarios                                                             |
+| `deliver_scenarios.ts`        | The `deliverSecret` scenarios, against the same sshd                                |
+| `deliver_test.ts`             | The script a delivery runs on the machine, run locally with no SSH                  |
+| `lab.ts`                      | One member, its Hub and the runtime, with the real delivery                         |
 | `relay.ts`, `lab_behavior.ts` | Make each SSH call inside swamp with `sshRemote(context)`                           |
 | `member_fixture.ts`           | The member helper's test double                                                     |
 
@@ -230,19 +343,31 @@ and the pinned `@swamp/ssh` pulled once: see
   systemd and the swamp CLI on the member are simulated by the fixture.
 - Three fleets reach the one sshd: one pins its host key, one pins another key,
   one pins none. The last two must be refused.
-- The secrets are sentinels made at run time. After the scenarios, the check
-  reads every file the run left (swamp's data with every command `@swamp/ssh`
-  recorded, logs, reports, journals) and everything swamp printed, and fails if
-  a sentinel or a private key is in any of it. The members' private directories
-  and the sshd's key files are the only exceptions.
+- The bootstrap scenarios deliver their secret files with the real delivery and
+  the harness key. The composed one reads the key from the vault, as a real run
+  does.
+- The delivery scenarios run the `deliverSecret` method of the registered
+  behavior inside swamp for each of the three sources, and check the file's and
+  the directory's mode and owner and the record. They call the function under it
+  where `ssh` has to be replaced to inject a fault: an atomic replace, a
+  symlink, a wide mode, a second link, a wrong host key with nothing sent, a key
+  the machine refuses, a digest mismatch, a stalled source and a stalled
+  machine, a failing source command, and what `ssh`, `ssh-agent` and `ssh-add`
+  get as arguments and environment.
+- The secrets are sentinels made at run time. After each delivery scenario and
+  after the last scenario, the check reads every file the run left (swamp's data
+  with every command `@swamp/ssh` recorded, logs, reports, journals) and
+  everything swamp printed, and fails if a sentinel or a private key is in any
+  of it. The members' private directories and the sshd's key files are the only
+  exceptions.
 - `SERVE_SCENARIOS='<name>,<name>' deno task test:swamp` runs only those
   scenarios.
 
-Live deployment remains blocked on `deliverSecret`, a member helper, a provider
-that yields SSH targets, an approved Hub and disposable target, real CA and
-grants, service isolation, a verified smoke package and authorized cleanup.
-Verify native replay, real payload execution and end-to-end secret handling
-independently before use.
+Live deployment remains blocked on a member helper, a provider that yields SSH
+targets, an approved Hub and disposable target, real CA and grants, service
+isolation, a verified smoke package and authorized cleanup. Verify native
+replay, real payload execution and end-to-end secret handling independently
+before use.
 
 ## Smoke payload
 

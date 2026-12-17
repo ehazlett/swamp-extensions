@@ -5,7 +5,8 @@
  *
  * - `exec`: the fixed helper with fixed arguments, through `@swamp/ssh`.
  * - `put`: a file that holds no secret, through `@swamp/ssh` `copy`.
- * - `putSecret`: a secret file, through the {@link DeliverSecret} seam.
+ * - `putSecret`: a secret file, through {@link DeliverSecret}: `ssh` itself,
+ *   the bytes on standard input (deliver.ts). Never `@swamp/ssh`.
  *
  * `@swamp/ssh` records arguments and output verbatim in data, so no secret
  * may be in either. Nothing here knows a provider.
@@ -48,10 +49,10 @@ export interface Remote {
 }
 
 /**
- * The seam for secret bytes: club, sign-in, key, cert, ca and join files.
- * `@swamp/ssh` must never carry them. An implementation streams `data` to the
- * member and leaves `file` in place atomically. It records and returns
- * nothing of the content.
+ * How secret bytes reach the member: club, sign-in, key, cert, ca and join
+ * files. `@swamp/ssh` must never carry them. `sshDeliverSecret` in deliver.ts
+ * is the implementation: it streams `data` to the member and leaves `file` in
+ * place atomically. It records and returns nothing of the content.
  */
 export type DeliverSecret = (
   target: SshTarget,
