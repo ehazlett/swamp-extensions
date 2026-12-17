@@ -1,0 +1,23 @@
+manifestVersion: 1
+name: "@ehazlett/provider/ssh"
+version: "2026.12.17.1"
+license: AGPL-3.0-only
+description: >-
+  The machine provider contract over hosts you already have: claims hosts of a @swamp/ssh fleet for logical machines, checks their CPU, memory and disk against size classes, and hands each over as an SSH target.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - ssh.ts
+dependencies:
+  - "@swamp/ssh"
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - ssh
+  - provider
