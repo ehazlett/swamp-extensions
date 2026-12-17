@@ -27,8 +27,6 @@ const config = z.strictObject({
     freshInventory: z.literal(true),
     immutableIdentity: z.literal(true),
     worker: name,
-    keyId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
-    fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/),
     deadlineMs: z.int().min(50).max(120000),
   }),
   serviceRevision: hash,

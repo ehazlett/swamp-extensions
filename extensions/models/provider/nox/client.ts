@@ -1,5 +1,5 @@
 import { request } from "node:http";
-import { ProviderError, requireSafe, type Settings } from "./state.ts";
+import { ProviderError, requireSafe } from "./state.ts";
 
 interface Reply {
   status: number;
@@ -16,6 +16,8 @@ function exchange(
   path: string,
   timeout: number,
   body?: string,
+  method = body === undefined ? "GET" : "POST",
+  headers: Record<string, string> = {},
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const req = request({
@@ -23,8 +25,10 @@ function exchange(
       port,
       path: "/api/v1" + path,
       agent: false,
-      method: body === undefined ? "GET" : "POST",
-      headers: body === undefined ? {} : { "content-type": "application/json" },
+      method,
+      headers: body === undefined
+        ? headers
+        : { ...headers, "content-type": "application/json" },
     }, (res) => {
       const chunks: Uint8Array[] = [];
       let size = 0;
@@ -72,9 +76,9 @@ function exchange(
 export class Client {
   private readonly port: number;
   private readonly deadline: number;
-  constructor(config: Settings) {
-    this.port = Number(new URL(config.target.baseUrl).port);
-    this.deadline = performance.now() + config.policy.deadlineMs;
+  constructor(baseUrl: string, deadlineMs: number) {
+    this.port = Number(new URL(baseUrl).port);
+    this.deadline = performance.now() + deadlineMs;
   }
   private remaining() {
     const left = Math.ceil(this.deadline - performance.now());
@@ -108,8 +112,24 @@ export class Client {
     const wait = Math.min(60, Math.floor(this.remaining() / 1000));
     return this.get("/runs/" + runId + "?wait=" + wait);
   }
-  create(body: unknown) {
-    return exchange(this.port, "/vms", this.remaining(), JSON.stringify(body));
+  /**
+   * One write, sent once. A lost reply is `null`: the caller reads the state
+   * again instead of sending the write a second time.
+   */
+  send(
+    method: "POST" | "DELETE",
+    path: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+  ) {
+    return exchange(
+      this.port,
+      path,
+      this.remaining(),
+      body === undefined ? undefined : JSON.stringify(body),
+      method,
+      headers,
+    ).catch(() => null);
   }
 }
 

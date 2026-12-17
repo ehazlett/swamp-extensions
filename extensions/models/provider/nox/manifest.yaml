@@ -1,9 +1,9 @@
 manifestVersion: 1
 name: "@ehazlett/provider/nox"
-version: "2026.12.16.1"
+version: "2026.12.17.1"
 license: AGPL-3.0-only
 description: >-
-  Inspect, plan and ensure one standalone VM against a simulated Nox API on loopback.
+  The machine provider contract on a simulated Nox API on loopback: ensure, inspect, start, stop and delete VMs, each handed over as an SSH target with its own key.
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest

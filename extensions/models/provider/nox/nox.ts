@@ -1,88 +1,518 @@
-/** Inspect, plan and ensure one simulated Nox VM. */
+/**
+ * `@ehazlett/provider/nox`: the machine provider contract on a simulated Nox.
+ * See README.md.
+ */
 import { z } from "npm:zod@4";
-import { ensure, inspect, plan } from "./reconcile.ts";
-import { hash, id, ProviderError } from "./state.ts";
+import {
+  fingerprint,
+  type Machine,
+  type MachineIdentity,
+  machineName,
+  methodArguments,
+  type OperationHandle,
+  publicKeyLine,
+  resources,
+  sshHost,
+  sshHostRecord,
+  type SshTarget,
+  sshTarget,
+  vaultReference,
+  writeSshHost,
+} from "../contract/contract.ts";
+import {
+  begin,
+  clientOf,
+  ensure,
+  type Gone,
+  inspect,
+  look,
+  offer,
+  plan,
+  power,
+  powered,
+  remove,
+  removed,
+  settle,
+  vacant,
+  type View,
+  type Vm,
+} from "./reconcile.ts";
+import { deleteSecret, type Keys, vaultKeys, type Vaults } from "./keys.ts";
+import {
+  exists,
+  initializeMachine,
+  type Live,
+  machineDir,
+  policy,
+  ProviderError,
+  requireSafe,
+  type Session,
+  target,
+  withState,
+} from "./state.ts";
 
+// The cluster package imports these until it calls the methods below.
 export { ensure, inspect, plan };
 export { initializeSimulation } from "./state.ts";
 
-const globals = z.strictObject({ stateDir: z.string().startsWith("/") });
-const args = z.strictObject({ planDigest: hash });
-const observation = z.strictObject({
-  simulated: z.literal(true),
-  planDigest: hash,
-  vmName: z.string(),
-  serve: z.strictObject({
-    execution: z.literal("local"),
-    cpus: z.int(),
-    memoryMb: z.int(),
-    diskGb: z.int(),
-  }),
-  status: z.enum(["absent", "intent", "submitted", "owned"]),
-  action: z.enum(["create", "reuse", "resume"]).optional(),
-  runId: id.optional(),
-  machineId: id.optional(),
-  providerBinding: hash.optional(),
-  running: z.boolean().optional(),
-  agentReady: z.boolean().optional(),
+const globals = z.strictObject({
+  /** A private directory (0700). Each machine gets one directory in it. */
+  stateDir: z.string().startsWith("/"),
+  /** The `@swamp/ssh` definition that reads this behavior's host records. */
+  fleet: z.string().min(1).max(128),
+  /** The vault a new key waits in until its host record is written. */
+  keyVault: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
+  target,
+  policy,
 });
+type Globals = z.infer<typeof globals>;
 
-type Context = {
-  globalArgs: z.infer<typeof globals>;
+interface Context {
+  globalArgs: unknown;
+  definition: { name: string };
+  logger: { info(message: string, props?: Record<string, unknown>): void };
   writeResource: (
     spec: string,
     name: string,
-    value: z.infer<typeof observation>,
+    value: Record<string, unknown>,
   ) => Promise<unknown>;
+  readModelData: (
+    behavior: string,
+    spec?: string,
+  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+  deleteResource?: (name: string) => Promise<void>;
+  vaultService?: Vaults;
+}
+
+/** Everything one call needs to know about its machine. */
+interface Call {
+  context: Context;
+  g: Globals;
+  live: Live;
+  identity: MachineIdentity;
+  name: string;
+  dir: string;
+  keys: Keys;
+}
+
+async function call(context: Context, identity: MachineIdentity) {
+  const g = globals.parse(context.globalArgs);
+  const name = await machineName(identity);
+  const staged = ("ssh-" + context.definition.name + "-" + name)
+    .replace(/[^A-Za-z0-9_.-]/g, "-");
+  return {
+    context,
+    g,
+    live: { target: g.target, policy: g.policy },
+    identity,
+    name,
+    dir: machineDir(g.stateDir, name),
+    keys: vaultKeys(context.vaultService, g.keyVault, staged),
+  } satisfies Call;
+}
+
+/** Errors leave as fixed texts: no path, address or API body. */
+async function guarded<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof ProviderError) throw e;
+    throw new ProviderError("Nox method failed");
+  }
+}
+
+async function hostRecord(c: Call) {
+  const instance = sshHostRecord(c.name);
+  const stored = (await c.context.readModelData(
+    c.context.definition.name,
+    "sshHost",
+  )).find((r) => r.name === instance);
+  if (!stored) return null;
+  const entry = sshHost.safeParse(stored.attributes);
+  const key = vaultReference(
+    entry.success ? entry.data.transport.identityContent : null,
+  );
+  requireSafe(entry.success && key, "invalid SSH host record");
+  return { entry: entry.data, key };
+}
+
+function reachable(vm: Vm) {
+  const hostKey = publicKeyLine.safeParse(vm.simHostKey);
+  const address = vm.overlay.ip;
+  const user = vm.keys.loginUser;
+  if (!hostKey.success || !address || !user) return null;
+  return { address, user, hostKey: hostKey.data };
+}
+
+/**
+ * The SSH target of an owned machine. The host record is written once, when
+ * the machine first runs, from the stored private key, which is then removed
+ * from its first vault key: the record's own reference is the one that stays.
+ */
+async function sshFor(
+  c: Call,
+  view: View & { status: "owned" },
+  s: Session,
+): Promise<{ ssh?: SshTarget; handles: unknown[] }> {
+  const seen = reachable(view.vm);
+  const existing = await hostRecord(c);
+  if (existing) {
+    const { entry, key } = existing;
+    const [hostKey] = entry.transport.hostKeys;
+    requireSafe(
+      !seen || view.vm.state !== "running" ||
+        (seen.address === entry.address && seen.hostKey === hostKey &&
+          seen.user === entry.transport.user),
+      "SSH target changed",
+    );
+    const ssh = sshTarget.parse({
+      address: entry.address,
+      port: entry.transport.port,
+      user: entry.transport.user,
+      hostKey,
+      hostKeyFingerprint: await fingerprint(hostKey),
+      key,
+      fleet: c.g.fleet,
+      host: entry.name,
+    });
+    return { ssh, handles: [] };
+  }
+  if (!seen || view.vm.state !== "running") return { handles: [] };
+  const pair = await c.keys.load();
+  requireSafe(pair, "SSH private key missing");
+  requireSafe(
+    s.state.status === "bound" &&
+      await fingerprint(pair.publicKey) === s.state.key.fingerprint,
+    "SSH private key mismatch",
+  );
+  const { environment, cluster, role, pool } = c.identity;
+  const { handle, target: ssh } = await writeSshHost(c.context, c.g.fleet, {
+    name: c.name,
+    address: seen.address,
+    tags: [
+      "environment=" + environment,
+      "cluster=" + cluster,
+      "role=" + role,
+      "pool=" + pool,
+    ],
+    transport: {
+      user: seen.user,
+      port: 22,
+      hostKeys: [seen.hostKey],
+      identityContent: pair.privateKey,
+    },
+  });
+  await c.keys.discard();
+  return { ssh, handles: [handle] };
+}
+
+/** Remove the host record of a machine that is gone, and its vault key. */
+async function forgetHost(c: Call) {
+  const existing = await hostRecord(c);
+  if (!existing) return [];
+  const left = await deleteSecret(
+    c.context.vaultService,
+    existing.key.vault,
+    existing.key.key,
+  );
+  requireSafe(c.context.deleteResource, "host record cannot be deleted");
+  await c.context.deleteResource(sshHostRecord(c.name));
+  return left;
+}
+
+function handle(
+  c: Call,
+  id: string,
+  kind: OperationHandle["kind"],
+): OperationHandle {
+  return { id, kind, machine: c.identity };
+}
+
+const STATES: Record<string, Machine["state"]> = {
+  running: "running",
+  stopped: "stopped",
+  failed: "failed",
 };
 
-function method(description: string, run: typeof inspect) {
+/** Write the machine record for a view of the machine. */
+async function record(c: Call, view: View | Gone, s?: Session) {
+  const base = { identity: c.identity, name: c.name, addresses: [] };
+  let machine: Machine;
+  let handles: unknown[] = [];
+  switch (view.status) {
+    case "absent":
+      machine = { ...base, state: "absent" };
+      break;
+    case "intent":
+      // The create may or may not have reached Nox. Only an operator can say.
+      machine = { ...base, state: "failed" };
+      break;
+    case "submitted":
+      machine = {
+        ...base,
+        state: "pending",
+        operation: handle(c, view.runId, "ensure"),
+      };
+      break;
+    case "deleting":
+      machine = {
+        ...base,
+        state: "pending",
+        providerId: view.machineId,
+        ...view.deleteRunId
+          ? { operation: handle(c, view.deleteRunId, "delete") }
+          : {},
+      };
+      break;
+    case "owned": {
+      const { vm, action } = view;
+      const found = await sshFor(c, view, s!);
+      handles = found.handles;
+      const moving = action && !action.done;
+      machine = {
+        ...base,
+        state: moving ? "pending" : STATES[vm.state] ?? "pending",
+        providerId: view.machineId,
+        ...moving ? { operation: handle(c, action.runId, action.kind) } : {},
+        addresses: vm.overlay.ip ? [vm.overlay.ip] : [],
+        resources: {
+          cpus: vm.vcpus,
+          memoryMb: vm.memoryMb,
+          diskGb: Math.floor(vm.rootVolume.sizeBytes / 2 ** 30),
+        },
+        ...found.ssh ? { ssh: found.ssh } : {},
+      };
+    }
+  }
+  const written = await c.context.writeResource("machine", c.name, machine);
+  return { dataHandles: [written, ...handles] };
+}
+
+/** Say what a delete left in the vault. */
+function report(c: Call, left: string[]) {
+  c.context.logger.info(
+    "Deleted {machine}; left in the vault: {left}",
+    { machine: c.name, left: left.join(", ") || "nothing" },
+  );
+}
+
+/** A machine with no state: absent, unless someone else has the name. */
+async function unknown(c: Call) {
+  await vacant(clientOf(c.live), c.name);
+  return { status: "absent" as const };
+}
+
+type Target = z.infer<typeof methodArguments.inspectMachine>;
+
+function powerMethod(kind: "start" | "stop", description: string) {
   return {
     description,
-    arguments: args,
-    async execute(input: z.infer<typeof args>, context: Context) {
-      try {
-        const { stateDir } = globals.parse(context.globalArgs);
-        const { planDigest } = args.parse(input);
-        const result = observation.parse(await run(stateDir, planDigest));
-        const handle = await context.writeResource(
-          "machine",
-          result.vmName,
-          result,
+    arguments: methodArguments[`${kind}Machine`],
+    execute: (args: Target, context: Context) =>
+      guarded(async () => {
+        const c = await call(context, args.machine);
+        if (!await exists(c.dir)) {
+          await unknown(c);
+          throw new ProviderError("machine not found");
+        }
+        return await withState(
+          c.dir,
+          c.live,
+          async (s) => record(c, await power(clientOf(c.live), s, kind), s),
         );
-        return { dataHandles: [handle] };
-      } catch (e) {
-        if (e instanceof ProviderError) throw e;
-        throw new ProviderError("Nox method failed");
-      }
-    },
+      }),
   };
 }
 
+// These stop the method: the operation itself has not failed.
+const TRANSIENT = new Set([
+  "Nox deadline exceeded",
+  "provider busy",
+  "checkpoint write failed",
+  "invalid provider state",
+  "state removal failed",
+  "vault delete failed",
+  "vault read failed",
+  "vault write failed",
+  "vault unavailable",
+]);
+
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.16.1",
+  version: "2026.12.17.1",
   globalArguments: globals,
-  resources: {
-    machine: {
-      description: "A simulated VM observation for one standalone serve",
-      schema: observation,
-      lifetime: "infinite",
-      garbageCollection: 50,
-    },
-  },
+  resources: { ...resources },
   methods: {
-    inspect: method(
-      "Read the current inventory and provider checkpoint",
-      inspect,
-    ),
-    plan: method(
-      "Propose one action without changing Nox or its checkpoint",
-      plan,
-    ),
-    ensure: method(
-      "Create, resume or reuse a verified simulated machine",
-      ensure,
-    ),
+    capabilities: {
+      description: "Report the image, limits, network and features on offer",
+      arguments: methodArguments.capabilities,
+      execute: (_args: Record<string, never>, context: Context) =>
+        guarded(async () => {
+          const g = globals.parse(context.globalArgs);
+          const written = await context.writeResource(
+            "capabilities",
+            "capabilities",
+            await offer(clientOf(g), g.target, g.policy),
+          );
+          return { dataHandles: [written] };
+        }),
+    },
+    ensureMachine: {
+      description:
+        "Return the owned machine, or submit its one create and return the run",
+      arguments: methodArguments.ensureMachine,
+      execute: (
+        args: z.infer<typeof methodArguments.ensureMachine>,
+        context: Context,
+      ) =>
+        guarded(async () => {
+          const c = await call(context, args.machine);
+          const { target, policy } = c.live;
+          requireSafe(args.image === target.image, "image not offered");
+          requireSafe(
+            (args.network ?? target.network) === target.network,
+            "network not offered",
+          );
+          const settings = {
+            machine: {
+              identity: args.machine,
+              name: c.name,
+              size: args.size,
+              image: target.image,
+              network: target.network,
+            },
+            origin: {
+              baseUrl: target.baseUrl,
+              project: target.project,
+              worker: policy.worker,
+            },
+          };
+          await initializeMachine(c.g.stateDir, settings, c.live);
+          return await withState(c.dir, c.live, async (s) => {
+            requireSafe(
+              JSON.stringify(s.config.size) === JSON.stringify(args.size),
+              "machine exists with another size",
+            );
+            return record(c, await begin(clientOf(c.live), s, c.keys), s);
+          });
+        }),
+    },
+    inspectMachine: {
+      description: "Read one machine and return its SSH target",
+      arguments: methodArguments.inspectMachine,
+      execute: (args: Target, context: Context) =>
+        guarded(async () => {
+          const c = await call(context, args.machine);
+          if (!await exists(c.dir)) return record(c, await unknown(c));
+          return await withState(
+            c.dir,
+            c.live,
+            async (s) => record(c, await look(clientOf(c.live), s), s),
+          );
+        }),
+    },
+    inspectOperation: {
+      description: "Take one step of an operation and report where it stands",
+      arguments: methodArguments.inspectOperation,
+      execute: (
+        args: z.infer<typeof methodArguments.inspectOperation>,
+        context: Context,
+      ) =>
+        guarded(async () => {
+          const { id, kind, machine } = args.operation;
+          const c = await call(context, machine);
+          const handles: unknown[] = [];
+          let left: string[] = [];
+          const step = async (): Promise<boolean> => {
+            if (!await exists(c.dir)) {
+              // A delete that already finished: the end state is what counts.
+              requireSafe(kind === "delete", "unknown operation");
+              await unknown(c);
+              left = await forgetHost(c);
+              return true;
+            }
+            const gone = await withState(c.dir, c.live, async (s) => {
+              const client = clientOf(c.live);
+              const { state } = s;
+              if (kind === "delete") {
+                return await removed(client, s, id, c.keys);
+              }
+              if (kind !== "ensure") {
+                requireSafe(
+                  state.status === "bound" && state.action?.kind === kind,
+                  "unknown operation",
+                );
+                return await powered(client, s, id);
+              }
+              requireSafe(
+                (state.status === "submitted" || state.status === "bound") &&
+                  state.runId === id,
+                "unknown operation",
+              );
+              const view = state.status === "submitted"
+                ? await settle(client, s)
+                : await look(client, s);
+              if (view?.status !== "owned") return false;
+              // The machine is bound: store its key with its host entry.
+              handles.push(...(await sshFor(c, view, s)).handles);
+              return true;
+            });
+            if (typeof gone === "boolean") return gone;
+            if (!gone) return false;
+            left = [...gone.left, ...await forgetHost(c)];
+            return true;
+          };
+          let status: "pending" | "succeeded" | "failed";
+          let diagnostic: string | undefined;
+          try {
+            status = await step() ? "succeeded" : "pending";
+            if (status === "succeeded" && kind === "delete") {
+              report(c, left);
+              if (left.length) {
+                diagnostic = ("left in the vault: " + left.join(", "))
+                  .slice(0, 200);
+              }
+            }
+          } catch (e) {
+            if (!(e instanceof ProviderError) || TRANSIENT.has(e.message)) {
+              throw e;
+            }
+            status = "failed";
+            diagnostic = e.message;
+          }
+          const written = await context.writeResource(
+            "operation",
+            "operation-" + id,
+            {
+              operation: args.operation,
+              status,
+              ...diagnostic ? { diagnostic } : {},
+            },
+          );
+          return { dataHandles: [written, ...handles] };
+        }),
+    },
+    startMachine: powerMethod("start", "Start a stopped machine it owns"),
+    stopMachine: powerMethod("stop", "Stop a running machine it owns"),
+    deleteMachine: {
+      description:
+        "Delete a machine it owns, its key in the Nox library and its host record",
+      arguments: methodArguments.deleteMachine,
+      execute: (args: Target, context: Context) =>
+        guarded(async () => {
+          const c = await call(context, args.machine);
+          const view: View | Gone = await exists(c.dir)
+            ? await withState(
+              c.dir,
+              c.live,
+              (s) => remove(clientOf(c.live), s, c.keys),
+            )
+            : { ...await unknown(c), left: await c.keys.discard() };
+          if ("left" in view) {
+            report(c, [...(view as Gone).left, ...await forgetHost(c)]);
+          }
+          return record(c, view);
+        }),
+    },
   },
 };

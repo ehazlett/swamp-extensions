@@ -37,7 +37,7 @@ function method(op: Operation, args: z.ZodType<Args>) {
 }
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.17.1",
+  version: "2026.12.17.2",
   globalArguments: globals,
   resources: {
     plan: {

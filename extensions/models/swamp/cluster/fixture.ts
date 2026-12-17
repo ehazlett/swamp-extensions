@@ -8,6 +8,7 @@ import {
   release,
   smokeWorkflow,
 } from "../serve/state.ts";
+import { fingerprint as keyFingerprint } from "../../provider/contract/contract.ts";
 import { memberFlags } from "../serve/federation.ts";
 import { initializeSimulation } from "./setup.ts";
 import { model } from "../serve/measure.ts";
@@ -15,8 +16,7 @@ import { transition } from "./controller.ts";
 import { type Observation } from "./state.ts";
 
 const worker = "node-1";
-const fingerprint = "SHA256:" + "A".repeat(43);
-const keyId = "key-42";
+const keyId = "sshkey-0000002a";
 const name = "sandbox-dev-serve-d04fc52c4f707d52";
 const iso = () => new Date().toISOString();
 
@@ -41,8 +41,11 @@ export class Fixture {
     state: "running",
     agent: { current: true, staged: false },
     pending: null,
-    keys: { status: "in-sync", keys: [{ fingerprint }] },
+    keys: { status: "in-sync", keys: [] as { fingerprint: string }[] },
   };
+  // The Nox key library: the provider registers one key per machine.
+  library: { id: string; name: string; fingerprint: string; vms: string[] }[] =
+    [];
   down = false;
   dropCreate = false;
   dropAfter = "";
@@ -160,8 +163,6 @@ export class Fixture {
           freshInventory: true,
           immutableIdentity: true,
           worker,
-          keyId,
-          fingerprint,
           deadlineMs: 3000,
         },
         serviceRevision: await digest(bytes("fixture")),
@@ -250,7 +251,15 @@ export class Fixture {
       case "GET /networks/demo-lab":
         return send({ name: "demo-lab", members: [{ worker }] });
       case "GET /keys":
-        return send({ keys: [{ id: keyId, fingerprint, vms: [] }] });
+        return send({ keys: this.library, defaultKey: null });
+      case "POST /keys": {
+        const body = await req.json();
+        check(body.name === name && !this.library.length);
+        const fingerprint = await keyFingerprint(body.publicKey);
+        this.library.push({ id: keyId, name, fingerprint, vms: [] });
+        this.vm.keys.keys = [{ fingerprint }];
+        return send({ keys: this.library, defaultKey: null }, 201);
+      }
       case "GET /images":
         return send({
           images: [{
