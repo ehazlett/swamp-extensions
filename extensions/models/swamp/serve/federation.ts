@@ -1,6 +1,14 @@
 import { z } from "npm:zod@4";
-import { Channel, root } from "./channel.ts";
-import { bytes, check, id, type Journal, release } from "./state.ts";
+import { Channel } from "./remote.ts";
+import {
+  bytes,
+  check,
+  id,
+  type Journal,
+  type Layout,
+  release,
+  unit,
+} from "./state.ts";
 import { type Guest, observe } from "./install.ts";
 
 // Private adapter for pinned Swamp operations. A null member means authoritative
@@ -138,7 +146,7 @@ export class Federation {
     check(expires > this.now() && expires <= this.now() + 605000);
     const secret = bytes(issued.joinToken);
     try {
-      await this.c.put("join", secret);
+      await this.c.putSecret("join", secret);
     } finally {
       secret.fill(0);
     }
@@ -149,7 +157,7 @@ export class Federation {
     if (j.state.phase === "issuing") {
       if (!g.token) throw new Reconcile();
       await c.inspectFile("join");
-      // A dropped PUT acknowledgement leaves no controller copy. Reconcile only
+      // A delivery whose reply was lost leaves no controller copy. Reconcile only
       // an exclusive, validated stage with a matching unused Hub reservation.
       const name = c.config.member;
       const { tokens } = z.object({
@@ -177,7 +185,7 @@ export class Federation {
           "join",
           c.config.hub,
           "--token-file",
-          root + "/join",
+          c.path("join"),
         );
         g = await observe(c);
       }
@@ -191,13 +199,7 @@ export class Federation {
     }
     if (!g.running) {
       if (j.state.phase === "confirmed") check(g.link === "joined");
-      await c.apply(
-        "start",
-        "systemctl",
-        "enable",
-        "--now",
-        "aster-member.service",
-      );
+      await c.apply("start", "systemctl", "enable", "--now", unit);
     }
     if (j.state.phase === "configured") {
       await j.advance({ ...j.state, phase: "started" });
@@ -213,7 +215,14 @@ export class Federation {
       version: z.literal(release.version),
       link,
     })
-      .parse(await this.c.exec("probe", ...memberFlags, "serve", "hub"));
+      .parse(
+        await this.c.exec(
+          "probe",
+          ...memberFlags(this.c.config.layout),
+          "serve",
+          "hub",
+        ),
+      );
     const l = r.link;
     check(l.configuredHubUrl === this.c.config.hub);
     if (l.state === "joining" || l.state === "unjoined") throw new Waiting();
@@ -263,12 +272,13 @@ export class Federation {
     );
   }
 }
-export const memberFlags = [
-  "--server",
-  "https://127.0.0.1:9443",
-  "--ca-cert",
-  root + "/ca",
-  "--token-file",
-  root + "/access",
-  "--json",
-] as const;
+export const memberFlags = ({ root }: Layout) =>
+  [
+    "--server",
+    "https://127.0.0.1:9443",
+    "--ca-cert",
+    root + "/ca",
+    "--token-file",
+    root + "/access",
+    "--json",
+  ] as const;

@@ -4,12 +4,14 @@ import { ProviderError, withState } from "../../provider/nox/state.ts";
 import {
   bootstrap,
   boundMember,
-  guestGuard,
+  defaultLayout,
   initializeSimulation,
   type Runtime,
+  targetGuard,
   Unavailable,
   Waiting,
 } from "../serve/serve.ts";
+import { guestAgent, placeholderTarget } from "./guest_adapter.ts";
 import { binding, bytes, hash, id, release } from "../serve/state.ts";
 import { hub, inventory } from "./hub.ts";
 import { archive, type Controller, current, pins } from "./setup.ts";
@@ -174,19 +176,23 @@ async function runtime(
     behaviorHash,
     serviceRevision,
   } = c;
+  // Until a provider hands over an SSH target (swamp-extens-40), the member
+  // is the simulated Nox guest agent behind a placeholder target.
+  const target = await placeholderTarget(origin, c.plan.vmName);
   const config = {
     expected: binding.parse(s.binding),
     simulated: true as const,
-    nox: origin,
+    target,
+    layout: defaultLayout,
     member,
     hub: hubOrigin,
     hubName,
     workflowHash,
     behaviorHash,
     serviceRevision,
-    vmName: c.plan.vmName,
     synthetic: await pins(),
   };
+  const agent = guestAgent(target, c.plan.vmName, config.expected.machineId);
   const checkOwner = async () => {
     const actual = await load(root);
     return owns(actual, o.applyRunId, o.generation) &&
@@ -194,20 +200,36 @@ async function runtime(
       actual.binding?.providerBinding === config.expected.providerBinding;
   };
   // The outer controller lock spans the whole method, including every guarded dispatch.
-  const withVerifiedGuest = guestGuard(config, async (run) => {
+  const withVerifiedTarget = targetGuard(config, async (run) => {
     const fresh = await current(root, c.scope, c.plan);
+    const claimed = await placeholderTarget(fresh.nox, fresh.plan.vmName);
     return await run({
       planDigest: fresh.plan.digest,
-      vmName: fresh.plan.vmName,
-      nox: fresh.nox,
-      inspect: () => nox.inspect(root + "/nox", fresh.plan.digest),
+      target: claimed,
+      // The simulated VM, as the machine a provider would report.
+      inspect: async () => {
+        const vm = await nox.inspect(root + "/nox", fresh.plan.digest);
+        if (vm.status !== "owned" || vm.vmName !== fresh.plan.vmName) {
+          return { status: vm.status };
+        }
+        return {
+          status: vm.status,
+          state: vm.running && vm.agentReady ? "running" : "stopped",
+          planDigest: vm.planDigest,
+          providerBinding: vm.providerBinding,
+          machineId: vm.machineId,
+          ssh: claimed,
+        };
+      },
       current: checkOwner,
     });
   });
   return {
     dir: root + "/serve",
     config,
-    withVerifiedGuest,
+    withVerifiedTarget,
+    remote: agent.remote,
+    deliverSecret: agent.deliverSecret,
     hub,
     sources: {
       archive: () => Promise.resolve(archive()),
@@ -220,7 +242,7 @@ async function runtime(
 async function enroll(c: Controller, s: State, o: Observation) {
   const r = await runtime(c, s, o);
   if (s.initialization === "new") {
-    await r.withVerifiedGuest(r.config.expected, async () => {
+    await r.withVerifiedTarget(r.config.expected, async () => {
       s.initialization = "creating";
       await save(c.root, s);
       await initializeSimulation(r.dir, r.config);
@@ -229,7 +251,10 @@ async function enroll(c: Controller, s: State, o: Observation) {
     });
   }
   requireApply(s.initialization === "ready", "incomplete serve initialization");
-  const result = await bootstrap(s.binding, r);
+  const result = await bootstrap(
+    { ...s.binding, target: r.config.target },
+    r,
+  );
   for (const key of ["guest", "serve", "visibility", "enrollment"] as const) {
     o[key] = result[key];
   }
@@ -257,7 +282,8 @@ async function enroll(c: Controller, s: State, o: Observation) {
   s.memberId = result.memberId;
 }
 async function smoke(c: Controller, s: State, o: Observation) {
-  const member = boundMember(s.binding, await runtime(c, s, o));
+  const r = await runtime(c, s, o);
+  const member = boundMember({ ...s.binding, target: r.config.target }, r);
   s.challenge = crypto.getRandomValues(new Uint8Array(32)).toHex();
   await save(c.root, s);
   try {

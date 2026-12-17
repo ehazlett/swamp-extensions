@@ -1,5 +1,16 @@
-// Stateful guest simulator shared by bootstrap and workflow tests.
-import { bytes, check, digest, release } from "./state.ts";
+// Stateful simulator of the Nox guest agent and the member helper behind it.
+// It serves guest_adapter.ts and goes with it (swamp-extens-40). The serve
+// package tests its SSH transport with its own member fixture.
+import {
+  bytes,
+  check,
+  defaultLayout,
+  digest,
+  release,
+  unit,
+} from "../serve/state.ts";
+import { principal } from "../serve/install.ts";
+const { root, owner, helper } = defaultLayout;
 const member = "demo";
 const binary = bytes("simulated executable");
 const pin = release.version;
@@ -122,19 +133,19 @@ export class GuestFixture {
       case "inspect":
         return { ...g };
       case "prepare":
-        check(!g.scope && a.join(" ") === "aster 0700");
+        check(!g.scope && a.join(" ") === owner + " 0700");
         g.scope = scope;
         break;
       case "stat": {
         const name = a[0].split("/").at(-1)!;
         check(f.has(name));
         return {
-          owner: this.badOwner === name ? "other" : "aster",
+          owner: this.badOwner === name ? "other" : owner,
           scope,
           regular: true,
           mode: "0600",
           links: 1,
-          parentOwner: "aster",
+          parentOwner: owner,
           parentMode: "0700",
         };
       }
@@ -172,7 +183,7 @@ export class GuestFixture {
         const unit = value("unit");
         check(
           [
-            "User=aster",
+            "User=" + owner,
             "--auth-mode token",
             "--cert-file",
             "--key-file",
@@ -196,16 +207,16 @@ export class GuestFixture {
         return {
           grants: this.grants,
           client: g.client,
-          principal: g.client === "absent" ? null : "user:aster-probe",
+          principal: g.client === "absent" ? null : principal,
           valid: g.client !== "absent",
           scope,
         };
       case "grant":
-        check(a[5] === "user:aster-probe");
+        check(a[5] === principal);
         this.grants.push(a[7] + " " + a[9]);
         break;
       case "mint":
-        check(g.client === "absent" && a.at(-1) === "user:aster-probe");
+        check(g.client === "absent" && a.at(-1) === principal);
         g.client = "minted";
         break;
       case "deliver":
@@ -218,14 +229,14 @@ export class GuestFixture {
           !g.running && !g.configuredHub && g.service && g.token &&
             a.join(" ") ===
               "swamp serve hub join " + this.hubUrl +
-                " --token-file /var/lib/aster-member/join",
+                " --token-file " + root + "/join",
         );
         g.configuredHub = this.hubUrl;
         break;
       case "start":
         check(
           g.configuredHub === this.hubUrl &&
-            a.join(" ") === "systemctl enable --now aster-member.service",
+            a.join(" ") === "systemctl enable --now " + unit,
         );
         g.running = true;
         if (g.link !== "joined") {
@@ -299,10 +310,10 @@ export class GuestFixture {
       }
       check(
         url.searchParams.get("mode") === "0600" &&
-          url.searchParams.get("owner") === "aster",
+          url.searchParams.get("owner") === owner,
       );
       const path = url.searchParams.get("path")!;
-      check(path.startsWith("/var/lib/aster-member/"));
+      check(path.startsWith(root + "/"));
       const name = path.split("/").at(-1)!;
       this.call("put:" + name);
       this.files.set(name, data);
@@ -321,9 +332,9 @@ export class GuestFixture {
       );
       const input = await req.json();
       this.logs.push(JSON.stringify(input));
-      const [helper, scope, op, ...args] = input.argv;
+      const [program, scope, op, ...args] = input.argv;
       check(
-        helper === "/usr/local/libexec/aster-guest" && input.user === "root" &&
+        program === helper && input.user === "root" &&
           !input.env && !input.command,
       );
       this.call(op);

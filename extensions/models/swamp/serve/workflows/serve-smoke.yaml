@@ -1,6 +1,6 @@
 id: a8268400-ba69-4cb8-9b6f-985f8a536561
-name: aster-smoke
-description: Measure the local Linux guest for a fresh Aster challenge.
+name: "@ehazlett/swamp/serve-smoke"
+description: Measure the local Linux guest for a fresh challenge.
 inputs:
   type: object
   additionalProperties: false
@@ -15,7 +15,7 @@ jobs:
       - name: measure
         task:
           type: behavior
-          behavior: aster-measure
+          behavior: serve-measure
           methodName: measure
           inputs:
             challenge: ${{ inputs.challenge }}

@@ -1,0 +1,296 @@
+/**
+ * The SSH transport. Everything serve does on a member goes through a
+ * {@link Channel}: the claim guard and the deadline wrap every dispatch, and
+ * the work itself is one of three things.
+ *
+ * - `exec`: the fixed helper with fixed arguments, through `@swamp/ssh`.
+ * - `put`: a file that holds no secret, through `@swamp/ssh` `copy`.
+ * - `putSecret`: a secret file, through the {@link DeliverSecret} seam.
+ *
+ * `@swamp/ssh` records arguments and output verbatim in data, so no secret
+ * may be in either. Nothing here knows a provider.
+ */
+import { z } from "npm:zod@4";
+import {
+  fingerprint,
+  sshRun,
+  type SshTarget,
+  sshTarget,
+} from "../../provider/contract/contract.ts";
+import { type Binding, check, type Settings } from "./state.ts";
+
+export type Guard = <T>(
+  expected: Readonly<Binding>,
+  dispatch: () => Promise<T>,
+) => Promise<T>;
+export const maxPiece = 50 * 1024 * 1024;
+
+/** A private file on the member: 0600, owned by the service account. */
+export interface RemoteFile {
+  path: string;
+  mode: "0600";
+  owner: string;
+}
+
+/** The SSH work that holds no secret. {@link sshRemote} is the real one. */
+export interface Remote {
+  /** Refuse a target its fleet does not reach as given, with a pinned key. */
+  verify(target: SshTarget): Promise<void>;
+  /** Run one command. Its standard output, only when it exited 0 cleanly. */
+  exec(target: SshTarget, argv: string[], timeoutMs: number): Promise<string>;
+  /** Put a file in place atomically, with its mode, owner and digest checked. */
+  copy(
+    target: SshTarget,
+    file: RemoteFile,
+    data: Uint8Array,
+    timeoutMs: number,
+  ): Promise<void>;
+}
+
+/**
+ * The seam for secret bytes: club, sign-in, key, cert, ca and join files.
+ * `@swamp/ssh` must never carry them. An implementation streams `data` to the
+ * member and leaves `file` in place atomically. It records and returns
+ * nothing of the content.
+ */
+export type DeliverSecret = (
+  target: SshTarget,
+  file: RemoteFile,
+  data: Uint8Array,
+  timeoutMs: number,
+) => Promise<void>;
+
+interface SshContext {
+  runModel?: Parameters<typeof sshRun>[0]["runModel"];
+  readModelData: (
+    behavior: string,
+    spec?: string,
+  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+}
+
+const seconds = (ms: number) => {
+  check(Number.isFinite(ms) && ms > 0);
+  return Math.ceil(ms / 1000);
+};
+const ran = z.object({
+  exitCode: z.literal(0),
+  signal: z.null(),
+  error: z.undefined().optional(),
+  outputTruncated: z.literal(false).optional(),
+  stdout: z.string().max(131072),
+  stderr: z.literal(""),
+  args: z.object({ argv: z.array(z.string()), sudo: z.literal(false) }),
+});
+
+/** `@swamp/ssh`, on the target's fleet and host, through `context.runModel`. */
+export function sshRemote(context: SshContext): Remote {
+  async function record(target: SshTarget, spec: string, name: string) {
+    const found = (await context.readModelData(target.fleet, spec)).filter((
+      r,
+    ) => r.name === name);
+    check(found.length === 1);
+    return found[0].attributes;
+  }
+  async function run(
+    target: SshTarget,
+    method: string,
+    args: Record<string, unknown>,
+  ) {
+    const handles = await sshRun(context, target, method, args);
+    check(handles.length === 1);
+    return handles[0];
+  }
+  return {
+    async verify(target) {
+      const t = sshTarget.parse(target);
+      check(await fingerprint(t.hostKey) === t.hostKeyFingerprint);
+      // resolve opens no connection. It reports what the fleet would use.
+      const handle = await run(t, "resolve", {});
+      check(handle.tags?.count === "1");
+      const selection = z.object({
+        count: z.literal(1),
+        hosts: z.tuple([z.object({
+          name: z.literal(t.host),
+          address: z.literal(t.address),
+          port: z.literal(t.port),
+          user: z.literal(t.user),
+          transport: z.literal("ssh"),
+          hostKeyPolicy: z.literal("pinned"),
+        })]),
+      });
+      selection.parse(await record(t, "selection", handle.name));
+    },
+    async exec(target, argv, timeoutMs) {
+      const handle = await run(target, "exec", {
+        argv,
+        timeoutSec: seconds(timeoutMs),
+        captureOutput: true,
+      });
+      check(handle.tags?.exitCode === "0");
+      const result = ran.parse(
+        await record(target, "runResult", handle.name),
+      );
+      check(JSON.stringify(result.args.argv) === JSON.stringify(argv));
+      return result.stdout;
+    },
+    async copy(target, file, data, timeoutMs) {
+      const dir = await Deno.makeTempDir({ prefix: "swamp-serve-" });
+      try {
+        await Deno.chmod(dir, 0o700);
+        const src = dir + "/payload";
+        await Deno.writeFile(src, data, { mode: 0o600, createNew: true });
+        const handle = await run(target, "copy", {
+          src,
+          dst: file.path,
+          direction: "to",
+          atomic: true,
+          mode: file.mode,
+          owner: file.owner,
+          verifySha256: true,
+          timeoutSec: seconds(timeoutMs),
+        });
+        check(handle.tags?.exitCode === "0");
+      } finally {
+        await Deno.remove(dir, { recursive: true }).catch(() => {});
+      }
+    },
+  };
+}
+
+const metadata = z.object({
+  regular: z.literal(true),
+  links: z.literal(1),
+  owner: z.string(),
+  mode: z.literal("0600"),
+  parentMode: z.literal("0700"),
+  parentOwner: z.string(),
+  scope: z.string(),
+});
+
+export class Channel {
+  readonly #until: number;
+  constructor(
+    readonly config: Settings,
+    readonly scope: string,
+    readonly guard: Guard,
+    readonly remote: Remote,
+    readonly deliver: DeliverSecret,
+    deadlineMs: number,
+  ) {
+    check(
+      Number.isSafeInteger(deadlineMs) && deadlineMs > 0 &&
+        deadlineMs <= 900000,
+    );
+    this.#until = performance.now() + deadlineMs;
+  }
+  hasTime(delay = 0) {
+    return this.#until - performance.now() > delay;
+  }
+  remaining() {
+    const ms = Math.ceil(this.#until - performance.now());
+    check(ms > 0);
+    return ms;
+  }
+  dispatch<T>(action: () => Promise<T>) {
+    const expected = Object.freeze({ ...this.config.expected });
+    this.remaining();
+    return this.guard(expected, async () => {
+      this.remaining();
+      const result = await action();
+      // A command that outlived the deadline is not a result.
+      this.remaining();
+      return result;
+    });
+  }
+  path(name: string) {
+    return this.config.layout.root + "/" + name;
+  }
+  private file(name: string): RemoteFile {
+    check(/^[a-z0-9.-]+$/.test(name) && !name.startsWith("."));
+    return {
+      path: this.path(name),
+      mode: "0600",
+      owner: this.config.layout.owner,
+    };
+  }
+  /** Before anything else: the fleet reaches this target with a pinned key. */
+  async open() {
+    await this.dispatch(() => this.remote.verify(this.config.target));
+  }
+  async exec(...args: string[]): Promise<unknown> {
+    const argv = [this.config.layout.helper, this.scope, ...args];
+    const stdout = await this.dispatch(() =>
+      this.remote.exec(this.config.target, argv, this.remaining())
+    );
+    try {
+      return JSON.parse(stdout);
+    } catch {
+      throw new Error("invalid member response");
+    }
+  }
+  async apply(...args: string[]) {
+    z.strictObject({ ok: z.literal(true) }).parse(await this.exec(...args));
+  }
+  async inspectFile(name: string) {
+    const meta = metadata.parse(await this.exec("stat", this.path(name)));
+    const owner = this.config.layout.owner;
+    check(
+      meta.scope === this.scope && meta.owner === owner &&
+        meta.parentOwner === owner,
+    );
+  }
+  /** A file that holds no secret. Its digest is checked on the member. */
+  async put(name: string, data: Uint8Array) {
+    check(data.length > 0 && data.length <= maxPiece);
+    const file = this.file(name);
+    await this.dispatch(() =>
+      this.remote.copy(this.config.target, file, data, this.remaining())
+    );
+    // A finished copy cannot prove the directory's owner and mode.
+    await this.inspectFile(name);
+  }
+  /** A secret file. It never goes through `@swamp/ssh`. */
+  async putSecret(name: string, data: Uint8Array) {
+    check(data.length > 0 && data.length <= 65536);
+    const file = this.file(name);
+    await this.dispatch(() =>
+      this.deliver(this.config.target, file, data, this.remaining())
+    );
+    await this.inspectFile(name);
+  }
+}
+
+// The apply owns the claim and exclusion lifetime. Its callback supplies the
+// revalidated target and an authoritative final check under that same claim.
+interface Claim {
+  planDigest: string;
+  target: SshTarget;
+  /** The provider's fresh view of the machine the target belongs to. */
+  inspect(): Promise<unknown>;
+  current(): Promise<boolean>;
+}
+const same = (a: SshTarget, b: SshTarget) =>
+  JSON.stringify(sshTarget.parse(a)) === JSON.stringify(sshTarget.parse(b));
+export function targetGuard(
+  config: Settings,
+  underClaim: <T>(fn: (claim: Claim) => Promise<T>) => Promise<T>,
+): Guard {
+  const { target } = config;
+  return (expected, dispatch) =>
+    underClaim(async (claim) => {
+      check(
+        same(claim.target, target) && claim.planDigest === expected.planDigest,
+      );
+      const seen = z.object({
+        status: z.literal("owned"),
+        state: z.literal("running"),
+        planDigest: z.literal(expected.planDigest),
+        providerBinding: z.literal(expected.providerBinding),
+        machineId: z.literal(expected.machineId),
+        ssh: sshTarget,
+      }).parse(await claim.inspect());
+      check(same(seen.ssh, target));
+      check(await claim.current() === true);
+      return await dispatch();
+    });
+}

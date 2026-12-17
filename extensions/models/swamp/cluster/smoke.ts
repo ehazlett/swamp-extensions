@@ -1,6 +1,6 @@
 import { z } from "npm:zod@4";
 import { type boundMember } from "../serve/serve.ts";
-import { hash, id } from "../serve/state.ts";
+import { hash, id, measureBehavior, smokeWorkflow } from "../serve/state.ts";
 import { requireApply } from "./state.ts";
 const local = {
   worker: z.never().optional(),
@@ -31,7 +31,7 @@ const run = z.object({
   ...local,
   id,
   workflowId: id,
-  workflowName: z.literal("aster-smoke"),
+  workflowName: z.literal(smokeWorkflow),
   status: z.string(),
   inputs: z.strictObject({ challenge: hash }),
 });
@@ -67,10 +67,10 @@ export function verifyHistory(
         type: z.literal("resource"),
         workflowRunId: z.literal(runId),
         workflowId: z.literal(workflow),
-        workflow: z.literal("aster-smoke"),
+        workflow: z.literal(smokeWorkflow),
         job: z.literal("main"),
         step: z.literal("measure"),
-        modelName: z.literal("aster-measure"),
+        modelName: z.literal(measureBehavior),
         specName: z.literal("proof"),
       }),
     }).parse(resources[0]);
@@ -87,7 +87,7 @@ export async function executeSmoke(
   challenge: string,
   saveRun: (id: string) => Promise<void>,
 ) {
-  const name = z.literal("aster-smoke");
+  const name = z.literal(smokeWorkflow);
   const validation = z.object({
     workflowId: id,
     workflowName: name,

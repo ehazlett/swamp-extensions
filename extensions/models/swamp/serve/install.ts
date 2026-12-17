@@ -1,21 +1,26 @@
 import { z } from "npm:zod@4";
-import { Channel, maxPiece, root } from "./channel.ts";
+import { Channel, maxPiece } from "./remote.ts";
 import {
   bytes,
   check,
   digest,
   hash,
   type Journal,
+  type Layout,
+  measureBehavior,
   release,
   type Settings,
+  smokeWorkflow,
+  unit,
 } from "./state.ts";
 
-export const service = `[Unit]
-Description=Aster standalone member
+export const service = ({ root, owner }: Layout) =>
+  `[Unit]
+Description=Swamp serve
 After=network-online.target
 [Service]
-User=aster
-Group=aster
+User=${owner}
+Group=${owner}
 UMask=0077
 WorkingDirectory=${root}/repo
 Environment=SWAMP_API_KEY_FILE=${root}/club
@@ -65,7 +70,10 @@ export async function observe(c: Channel) {
   );
   check(g.workflow === null || g.workflow === cfg.workflowHash);
   check(g.behavior === null || g.behavior === cfg.behaviorHash);
-  check(g.service === null || g.service === await digest(bytes(service)));
+  check(
+    g.service === null ||
+      g.service === await digest(bytes(service(cfg.layout))),
+  );
   return g;
 }
 export function clean(g: Guest) {
@@ -109,7 +117,7 @@ async function binary(c: Channel, cfg: Settings, sources: Sources) {
   // Concatenate in index order into private staging. Never execute before both digests match.
   const assembled = await c.exec(
     "assemble",
-    ...parts.map((_, i) => root + "/release." + i),
+    ...parts.map((_, i) => c.path("release." + i)),
   );
   z.object({ size: z.literal(pin.archiveSize), sha256: z.literal(pin.archive) })
     .parse(assembled);
@@ -117,23 +125,23 @@ async function binary(c: Channel, cfg: Settings, sources: Sources) {
     "extract",
     "tar",
     "-xOzf",
-    root + "/release.tar.gz",
+    c.path("release.tar.gz"),
     "swamp",
   );
   z.object({ size: z.literal(pin.binarySize), sha256: z.literal(pin.binary) })
     .parse(extracted);
   z.literal("swamp " + release.version).parse(
-    await c.exec("version", root + "/swamp.new", "--version"),
+    await c.exec("version", c.path("swamp.new"), "--version"),
   );
   await c.apply("activate", pin.binary);
 }
 
-const principal = "user:aster-probe";
-const client = "aster-probe";
-const grants = [
+export const principal = "user:serve-probe";
+export const client = "serve-probe";
+export const grants = [
   "read access:swamp/federation",
-  "run,read workflow:aster-smoke",
-  "run behavior:aster-measure",
+  "run,read workflow:" + smokeWorkflow,
+  "run behavior:" + measureBehavior,
 ];
 async function access(c: Channel, j: Journal) {
   const inventory = z.object({
@@ -192,7 +200,8 @@ async function access(c: Channel, j: Journal) {
   );
   if (found.client === "minted") {
     check(j.state.phase === "client");
-    // The guest helper captures reveal privately and atomically installs the file.
+    // The helper captures reveal on the member and installs the file there.
+    // The token never crosses SSH, so it is in no command output.
     await c.apply(
       "deliver",
       "swamp",
@@ -234,7 +243,7 @@ export async function install(
     );
     if (!g.scope) {
       check(clean(g));
-      await c.apply("prepare", "aster", "0700");
+      await c.apply("prepare", c.config.layout.owner, "0700");
     }
     if (!g.binary) await binary(c, c.config, sources);
     for (const name of files) {
@@ -246,13 +255,20 @@ export async function install(
             secret,
           );
           check(/^[A-Za-z0-9._~+/=-]+$/.test(value));
-          await c.put(name, bytes("SWAMP_SIGNIN_TOKEN=" + value + "\n"));
-        } else await c.put(name, secret);
+          const line = bytes("SWAMP_SIGNIN_TOKEN=" + value + "\n");
+          try {
+            await c.putSecret(name, line);
+          } finally {
+            line.fill(0);
+          }
+        } else await c.putSecret(name, secret);
       } finally {
         secret.fill(0);
       }
     }
-    if (!g.repo) await c.apply("repo", "swamp", "repo", "init", root + "/repo");
+    if (!g.repo) {
+      await c.apply("repo", "swamp", "repo", "init", c.path("repo"));
+    }
     for (
       const [name, data, pin] of [
         ["behavior", behavior, c.config.behaviorHash],
@@ -265,13 +281,9 @@ export async function install(
       }
     }
     if (!g.service) {
-      await c.put("unit", bytes(service));
-      await c.apply(
-        "configure",
-        "version: 2",
-        "aster-member.service",
-        await digest(bytes(service)),
-      );
+      const text = bytes(service(c.config.layout));
+      await c.put("unit", text);
+      await c.apply("configure", "version: 2", unit, await digest(text));
     }
   }
   const actual = await observe(c);

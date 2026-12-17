@@ -133,9 +133,17 @@ retry.
 
 The Hub adapter posts the typed serve HubRequest to /federation and expects
 {hub, data} with the configured name. Return 503 for unavailability. The
-provider uses the loopback protocol in provider/nox. The guest simulator
-implements the helper in swamp/serve, including an independent measurement. No
-credentials, raw helper output or transport callbacks are workflow inputs.
+provider uses the loopback protocol in provider/nox. No credentials, raw helper
+output or transport callbacks are workflow inputs.
+
+swamp/serve reaches its member over SSH at a target a provider hands over. This
+package has no such provider yet, so `guest_adapter.ts` fills serve's transport
+and its secret seam with the simulated Nox guest agent's file and exec protocol,
+under a placeholder target. `guest_fixture.ts` simulates that agent and the
+member helper behind it (`/usr/local/libexec/swamp-serve-helper`, files under
+`/var/lib/swamp-serve` owned by `swamp`), including an independent measurement.
+Both go when the cluster selects a provider and uses its SSH target
+(swamp-extens-40).
 
 From the extension root, with the bundled Deno and dependencies cached, run:
 

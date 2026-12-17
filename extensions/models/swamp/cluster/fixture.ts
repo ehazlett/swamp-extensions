@@ -1,6 +1,13 @@
 /** Loopback protocol doubles only. No controller decisions are simulated here. */
-import { GuestFixture } from "../serve/guest_fixture.ts";
-import { bytes, check, digest, release } from "../serve/state.ts";
+import { GuestFixture } from "./guest_fixture.ts";
+import {
+  bytes,
+  check,
+  defaultLayout,
+  digest,
+  release,
+  smokeWorkflow,
+} from "../serve/state.ts";
 import { memberFlags } from "../serve/federation.ts";
 import { initializeSimulation } from "./setup.ts";
 import { model } from "../serve/measure.ts";
@@ -75,8 +82,9 @@ export class Fixture {
     const original = g.exec.bind(g);
     g.exec = async (scope, op, args) => {
       if (op === "member") {
-        check(g.accepted && memberFlags.every((x, i) => args[i] === x));
-        return await this.memberCommand(args.slice(memberFlags.length));
+        const flags = memberFlags(defaultLayout);
+        check(g.accepted && flags.every((x, i) => args[i] === x));
+        return await this.memberCommand(args.slice(flags.length));
       }
       if (op === "measure") return await this.measure();
       if (op === "configure") {
@@ -100,7 +108,7 @@ export class Fixture {
     const f = new Fixture(await Deno.makeTempDir());
     try {
       const workflow = await Deno.readFile(
-        new URL("../serve/workflows/aster-smoke.yaml", import.meta.url),
+        new URL("../serve/workflows/serve-smoke.yaml", import.meta.url),
       );
       const behavior = await Deno.readFile(
         new URL("../serve/measure.ts", import.meta.url),
@@ -293,7 +301,7 @@ export class Fixture {
 // The member envelope here is simulated. check_cli.ts replaces these callbacks.
 
 export function simulatedMember(f: Fixture) {
-  const workflowName = "aster-smoke";
+  const workflowName = smokeWorkflow;
   const workflowId = crypto.randomUUID();
   const history = new Map<string, unknown>();
   f.measure = async () => {

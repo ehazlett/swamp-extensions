@@ -1,6 +1,16 @@
-/** Private composition API for the applying behavior. Only Outcome is public data. */
+/**
+ * Private composition API for the applying behavior. Only Outcome is public
+ * data. The member is reached over SSH at the target in `config`.
+ */
 import { z } from "npm:zod@4";
-import { Channel, type Guard } from "./channel.ts";
+import { sshTarget } from "../../provider/contract/contract.ts";
+import {
+  Channel,
+  type DeliverSecret,
+  type Guard,
+  type Remote,
+  sshRemote,
+} from "./remote.ts";
 import {
   Federation,
   type Hub,
@@ -18,12 +28,18 @@ import {
   release,
   type Settings,
   settings,
+  smokeWorkflow,
 } from "./state.ts";
 export {
   type Binding,
+  defaultLayout,
   initializeSimulation,
+  type Layout,
+  measureBehavior,
   release,
   type Settings,
+  smokeWorkflow,
+  unit,
 } from "./state.ts";
 export {
   type Hub,
@@ -32,12 +48,23 @@ export {
   Waiting,
 } from "./federation.ts";
 export type { Sources } from "./install.ts";
-export type { Guard } from "./channel.ts";
+export {
+  type DeliverSecret,
+  type Guard,
+  type Remote,
+  type RemoteFile,
+  sshRemote,
+  targetGuard,
+} from "./remote.ts";
 
 export interface Runtime {
   dir: string;
   config: Settings;
-  withVerifiedGuest: Guard;
+  withVerifiedTarget: Guard;
+  /** The SSH work that holds no secret: `sshRemote(context)`. */
+  remote: Remote;
+  /** The seam for secret files. `@swamp/ssh` never carries them. */
+  deliverSecret: DeliverSecret;
   sources: Sources;
   hub: Hub;
   now?: () => number;
@@ -73,17 +100,29 @@ export interface Outcome {
   visibility: Verdict;
 }
 
+const bound = z.strictObject({ ...binding.shape, target: sshTarget });
 function validate(input: unknown, r: Runtime) {
-  const expected = binding.parse(input);
+  const { target, ...expected } = bound.parse(input);
   const config = settings.parse(r.config);
   check(
     JSON.stringify(expected) === JSON.stringify(config.expected) &&
-      typeof r.withVerifiedGuest === "function",
+      JSON.stringify(target) === JSON.stringify(config.target) &&
+      typeof r.withVerifiedTarget === "function" &&
+      typeof r.deliverSecret === "function" && r.remote,
   );
   return config;
 }
-function channel(r: Runtime, config: Settings, scope: string) {
-  return new Channel(config, scope, r.withVerifiedGuest, r.deadlineMs ?? 30000);
+async function channel(r: Runtime, config: Settings, scope: string) {
+  const c = new Channel(
+    config,
+    scope,
+    r.withVerifiedTarget,
+    r.remote,
+    r.deliverSecret,
+    r.deadlineMs ?? 120000,
+  );
+  await c.open();
+  return c;
 }
 
 export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
@@ -105,7 +144,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
     const config = validate(input, r);
     out.synthetic = !!config.synthetic;
     await locked(r.dir, config, async (j) => {
-      const c = channel(r, config, j.scope);
+      const c = await channel(r, config, j.scope);
       const federation = new Federation(c, r.hub, r.now ?? Date.now);
       out.phase = "guest";
       let g = await observe(c);
@@ -190,7 +229,7 @@ export function boundMember(input: unknown, r: Runtime) {
       const config = validate(input, r);
       return await locked(r.dir, config, async (j) => {
         check(j.state.phase === "confirmed");
-        const c = channel(r, config, j.scope);
+        const c = await channel(r, config, j.scope);
         const f = new Federation(c, r.hub, r.now ?? Date.now);
         const local = await f.local();
         check(local.memberId === j.state.memberId);
@@ -204,19 +243,20 @@ export function boundMember(input: unknown, r: Runtime) {
       throw new Error("member operation refused");
     }
   }
+  const flags = () => memberFlags(settings.parse(r.config).layout);
   return {
     validate: () =>
       invoke(
-        () => ["member", ...memberFlags, "workflow", "validate", "aster-smoke"],
+        () => ["member", ...flags(), "workflow", "validate", smokeWorkflow],
       ),
     submit: (challenge: string) =>
       invoke(
         () => [
           "member",
-          ...memberFlags,
+          ...flags(),
           "workflow",
           "run",
-          "aster-smoke",
+          smokeWorkflow,
           "--input",
           "challenge=" +
           z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/).parse(challenge),
@@ -227,7 +267,7 @@ export function boundMember(input: unknown, r: Runtime) {
       invoke(
         () => [
           "member",
-          ...memberFlags,
+          ...flags(),
           "workflow",
           "history",
           "get",
@@ -237,8 +277,6 @@ export function boundMember(input: unknown, r: Runtime) {
     measure: () => invoke(() => ["measure"]),
   };
 }
-
-export { guestGuard } from "./channel.ts";
 
 const verdict = z.enum(["unchecked", "pending", "verified"]);
 const output = z.strictObject({
@@ -271,20 +309,31 @@ const output = z.strictObject({
   visibility: verdict,
 });
 
-interface Context {
+type Context = Parameters<typeof sshRemote>[0] & {
   writeResource: (
     spec: string,
     name: string,
     data: Outcome,
   ) => Promise<{ name: string }>;
+};
+
+// swamp validates a method's arguments together with the definition's global
+// arguments, so the top level is not strict. bootstrap() itself is.
+const request = z.object({ ...binding.shape, target: sshTarget });
+function pick(input: unknown) {
+  const { planDigest, providerBinding, machineId, target } = Object(input);
+  return { planDigest, providerBinding, machineId, target };
 }
 
 // Composition supplies capabilities in a closure. No serialized argument can
-// select a transport or impersonate a running claim.
-export function serveModel(runtime?: Runtime) {
+// select a transport or impersonate a running claim. The SSH target is an
+// argument, and has to be the one the composed runtime is bound to.
+export function serveModel(
+  runtime?: Omit<Runtime, "remote"> & { remote?: Remote },
+) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.16.3",
+    version: "2026.12.17.1",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {
@@ -297,16 +346,21 @@ export function serveModel(runtime?: Runtime) {
     methods: {
       bootstrap: {
         description:
-          "Bootstrap one bound member inside the exclusive simulated apply",
-        arguments: binding,
+          "Bootstrap one bound member over SSH inside the exclusive simulated apply",
+        arguments: request,
         execute: async (input: unknown, context: Context) => {
           if (!runtime) {
             throw new Error(
-              "bootstrap requires the controller's private runtime",
+              "bootstrap requires the caller's private runtime",
             );
           }
           try {
-            const data = output.parse(await bootstrap(input, runtime));
+            const data = output.parse(
+              await bootstrap(pick(input), {
+                ...runtime,
+                remote: runtime.remote ?? sshRemote(context),
+              }),
+            );
             const handle = await context.writeResource(
               "bootstrap",
               "member",

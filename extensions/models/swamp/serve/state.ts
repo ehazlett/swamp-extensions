@@ -1,4 +1,5 @@
 import { z } from "npm:zod@4";
+import { sshTarget } from "../../provider/contract/contract.ts";
 
 export const release = Object.freeze({
   version: "20261213.225510.0-sha.9320de7f",
@@ -26,11 +27,32 @@ const pins = z.strictObject({
   binarySize: z.int().positive().max(release.binarySize),
   binary: hash,
 });
+const path = z.string().regex(/^(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/).max(200);
+/**
+ * Where the serve lives on the member. Generic names, used when nothing else
+ * is set. The helper is the fixed program every remote command goes through.
+ */
+export const defaultLayout = Object.freeze({
+  root: "/var/lib/swamp-serve",
+  owner: "swamp",
+  helper: "/usr/local/libexec/swamp-serve-helper",
+});
+export const layout = z.strictObject({
+  root: path,
+  owner: z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/),
+  helper: path,
+});
+export type Layout = z.infer<typeof layout>;
+/** Names on the member that do not depend on the layout. */
+export const unit = "swamp-serve.service";
+export const smokeWorkflow = "@ehazlett/swamp/serve-smoke";
+export const measureBehavior = "serve-measure";
 export const settings = z.strictObject({
   simulated: z.literal(true),
   expected: binding,
-  vmName: name,
-  nox: origin,
+  /** The member's machine, as its provider handed it over. Never a key. */
+  target: sshTarget,
+  layout,
   hub: origin,
   hubName: name,
   member: name,
@@ -38,7 +60,9 @@ export const settings = z.strictObject({
   behaviorHash: hash,
   serviceRevision: hash, // operator revision of trust roots, grants and secret references
   synthetic: pins.optional(),
-}).refine((c) => c.hub !== c.nox);
+  // @swamp/ssh copies as the login user and has no privilege step, so that
+  // user has to own the member directory or be root.
+}).refine((c) => c.target.user === "root" || c.target.user === c.layout.owner);
 export type Settings = z.infer<typeof settings>;
 
 export function check(condition: unknown): asserts condition {

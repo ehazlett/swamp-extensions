@@ -4,6 +4,7 @@ import { plan, transition } from "./controller.ts";
 import { load, locked, read, releaseReconciled } from "./state.ts";
 import { verifyHistory } from "./smoke.ts";
 import { model } from "../serve/measure.ts";
+import { measureBehavior, smokeWorkflow } from "../serve/state.ts";
 
 async function test(run: (f: Fixture) => Promise<void>) {
   const f = await Fixture.open();
@@ -11,7 +12,7 @@ async function test(run: (f: Fixture) => Promise<void>) {
     // Unit tests need no process permission. The separate CLI check runs the
     // measurement on the guest and reads the actual history.
     const workflowId = crypto.randomUUID();
-    const workflowName = "aster-smoke";
+    const workflowName = smokeWorkflow;
     let challenge = "";
     let id = "";
     f.memberCommand = (args) => {
@@ -281,10 +282,10 @@ Deno.test("reject remote, replayed, partial, wrong or contradictory smoke eviden
       type: "resource",
       workflowRunId: id,
       workflowId,
-      workflow: "aster-smoke",
+      workflow: smokeWorkflow,
       job: "main",
       step: "measure",
-      modelName: "aster-measure",
+      modelName: measureBehavior,
       specName: "proof",
     },
   };
@@ -297,7 +298,7 @@ Deno.test("reject remote, replayed, partial, wrong or contradictory smoke eviden
   const history = {
     id,
     workflowId,
-    workflowName: "aster-smoke",
+    workflowName: smokeWorkflow,
     inputs: { challenge },
     status: "succeeded",
   };

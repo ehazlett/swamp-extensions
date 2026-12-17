@@ -1,7 +1,7 @@
 // Separate process check. Run inside a loopback-only namespace with cached CLI sign-in.
 import assert from "node:assert/strict";
 import { Fixture } from "./fixture.ts";
-import { release } from "../serve/state.ts";
+import { measureBehavior, release } from "../serve/state.ts";
 import { load } from "./state.ts";
 import { transition } from "./controller.ts";
 
@@ -84,14 +84,21 @@ export async function prepare(
     "--no-vault",
   ]);
   const src = new URL("../../", import.meta.url);
-  for (const pkg of ["provider/nox", "swamp/serve", "swamp/cluster"]) {
+  // The packages as they ship, without their tests and test rigs.
+  const rig =
+    /(_test|fixture)\.ts$|^(check_|lab|relay|scenarios|conformance|ssh_harness)/;
+  for (
+    const pkg of [
+      "provider/contract",
+      "provider/nox",
+      "swamp/serve",
+      "swamp/cluster",
+    ]
+  ) {
     const dest = management + "/extensions/models/" + pkg;
     await Deno.mkdir(dest, { recursive: true });
     for await (const file of Deno.readDir(new URL(pkg + "/", src))) {
-      if (
-        !file.name.endsWith(".ts") ||
-        /(_test|fixture)\.ts$|^check_/.test(file.name)
-      ) continue;
+      if (!file.name.endsWith(".ts") || rig.test(file.name)) continue;
       await Deno.copyFile(
         new URL(pkg + "/" + file.name, src),
         dest + "/" + file.name,
@@ -120,14 +127,14 @@ export async function prepare(
         f.files.get("behavior")!,
       );
       await Deno.writeFile(
-        member + "/workflows/workflow-aster-smoke.yaml",
+        member + "/workflows/workflow-serve-smoke.yaml",
         f.files.get("workflow")!,
       );
       await command(member, [
         "behavior",
         "create",
         "@ehazlett/swamp/measure",
-        "aster-measure",
+        measureBehavior,
       ]);
       installed = true;
     }
