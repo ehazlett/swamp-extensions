@@ -8,6 +8,10 @@ export const release = Object.freeze({
   binarySize: 298779560,
   binary: "4e3f1f2cc7cfbbb19b0d3cfc38961a2f7361fe8404b4b47048128b3107126dc7",
 });
+/** Where swamp's own artifact store has the pinned release. */
+export const releaseUrl = "https://artifacts.swamp-club.com/swamp/" +
+  release.version + "/binary/linux/x86_64/swamp-" + release.version +
+  "-binary-linux-x86_64.tar.gz";
 export const hash = z.string().regex(/^[a-f0-9]{64}$/);
 export const id = z.uuid();
 export const binding = z.strictObject({

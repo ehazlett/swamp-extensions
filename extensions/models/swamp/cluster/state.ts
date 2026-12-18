@@ -18,8 +18,10 @@ const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
 const check = z.enum(["unchecked", "pending", "verified", "failed"]);
 export const observation = z.strictObject({
   schemaVersion: z.literal(2),
-  simulated: z.literal(true),
-  synthetic: z.literal(true),
+  /** False under the live setting: a real Hub, a real member. */
+  simulated: z.boolean(),
+  /** False under the live setting: the pinned release, not test pins. */
+  synthetic: z.boolean(),
   applyRunId: id,
   generation: id.nullable(),
   fingerprint: hash.nullable(),

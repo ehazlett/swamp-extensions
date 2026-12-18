@@ -1,0 +1,479 @@
+/**
+ * The live acceptance suite: the eight rows of live_acceptance.ts over the
+ * cluster's live mode, in one harness sandbox (no network but its own
+ * loopback), with the real Hub serve running `cluster-apply`, a real member
+ * and the fake Nox API (live_fixture.ts).
+ *
+ *     deno run --cached-only --allow-read --allow-write --allow-env \
+ *       --allow-net=127.0.0.1 --allow-run check_live.ts <release archive> [<row> ...]
+ *
+ * After every row, pass or fail, the secret audit reads everything the run
+ * left and printed: every file under the sandbox (the Hub's repo with its
+ * data, run history, reports, logs and vault store; the controller, serve and
+ * provider journals; the members' repos and configs; the sshd's log; the fake
+ * API's log; HOME) and the committed fixtures, for every secret of the run:
+ * each join token the member received, the shared member sign-in (key and
+ * sign-in token), the member's TLS key, its access token, the Hub's admin
+ * token, every SSH private key and every value of every vault of the Hub.
+ * Left out: the files a secret is delivered to on the member, the member's
+ * binary and runtime cache, the test's TLS directory and admin token file,
+ * the sandbox's cached sign-in, the sshd's key files and the test's capture
+ * of the join tokens.
+ *
+ * It prints one JSON line per row and one audit line. acceptance_test.ts
+ * runs it.
+ */
+import assert from "node:assert/strict";
+import {
+  insideSandbox,
+  repoRoot,
+  sandbox,
+} from "../../provider/contract/ssh_harness.ts";
+import { pinnedArchive } from "../serve/check_member.ts";
+import { release } from "../serve/state.ts";
+import type { AuditReport } from "./acceptance.ts";
+import { Audit, walk, WHOLE_KEY } from "./audit.ts";
+import { offline } from "./check_acceptance.ts";
+import { json, LiveBench, LiveCase, printed, run } from "./live_fixture.ts";
+import {
+  liveAcceptance,
+  type LiveBed,
+  type LiveProposal,
+} from "./live_acceptance.ts";
+import { type Observation, observation } from "./state.ts";
+
+const WORKFLOW = "@ehazlett/swamp/cluster-apply";
+export const livePrefix = "live: ";
+export const liveNames = Object.keys(liveAcceptance).map((n) => livePrefix + n);
+
+export interface LiveLine {
+  name: string;
+  ok: boolean;
+  ms: number;
+  audit?: AuditReport;
+  error?: string;
+  /** What the row's applies recorded, without secrets: the evidence. */
+  evidence?: Record<string, unknown>[];
+}
+export interface LiveSummary {
+  audit: true;
+  rig: "live";
+  interfaces: string[];
+  files: number;
+  fixtures: number;
+  secrets: string[];
+  planted: number;
+}
+
+const latin1 = new TextDecoder("latin1");
+
+async function check(archive: string, names: string[]) {
+  const base = Deno.env.get("TMPDIR")!;
+  const interfaces = await offline();
+  const bench = await LiveBench.open(base, archive);
+  const audit = new Audit();
+  const cases: Record<string, LiveCase> = {};
+  try {
+    // Every row's cluster and provider before the Hub starts: a serve loads
+    // its definitions at start, and holds the repo's writer lease after.
+    for (const name of names) cases[name] = await LiveCase.open(bench);
+    for (const [name, value] of Object.entries(bench.secrets)) {
+      audit.add(name, value);
+    }
+    audit.add(
+      "sshd host key",
+      await Deno.readTextFile(bench.sshd.dir + "/host_key"),
+    );
+    await bench.startHub();
+
+    const vaulted = new Set<string>();
+    const vaultSecrets = async () => {
+      const listed = await run("swamp", ["vault", "list", "--json"], {
+        cwd: bench.repo.dir,
+        keep: false,
+      });
+      const vaults: string[] = json(listed.out).results.map((
+        v: { name: string },
+      ) => v.name);
+      assert(vaults.includes("joins") && vaults.includes("default"));
+      for (const vault of vaults) {
+        const keys = await run("swamp", [
+          "vault",
+          "list-keys",
+          vault,
+          "--json",
+        ], { cwd: bench.repo.dir, keep: false });
+        for (const key of json(keys.out).secretKeys as string[]) {
+          if (vaulted.has(vault + "/" + key)) continue;
+          const read = await run("swamp", [
+            "vault",
+            "read-secret",
+            vault,
+            key,
+            "--force",
+            "--json",
+          ], { cwd: bench.repo.dir, keep: false });
+          assert(read.success, "a vault secret could not be read: " + key);
+          audit.add("vault " + vault + "/" + key, json(read.out).value);
+          vaulted.add(vault + "/" + key);
+        }
+      }
+    };
+    /** What each member received, read from the test's own captures. */
+    const known = new Set<string>();
+    let joins = 0;
+    const memberSecrets = async () => {
+      for (const c of Object.values(cases)) {
+        for (const token of await c.joinTokens()) {
+          if (known.has(token)) continue;
+          known.add(token);
+          audit.add("join token " + ++joins, token);
+        }
+        const access = (await Deno.readTextFile(c.memberRoot + "/access")
+          .catch(() => "")).trim();
+        if (access && !known.has(access)) {
+          known.add(access);
+          audit.add(c.member + " access", access);
+        }
+      }
+    };
+    const fixtures = ["extensions/models/provider", "extensions/models/swamp"]
+      .map((dir) => repoRoot() + dir);
+    const own =
+      /\/members\/case-\d+\/root\/(club|signin|key|cert|ca|access|join)$/;
+    const kept = (path: string) =>
+      own.test(path) ||
+      /\/members\/case-\d+\/(captured-join)$/.test(path) ||
+      /\/members\/case-\d+\/root\/(swamp|swamp\.new|release\.\d|release\.tar\.gz)$/
+        .test(path) ||
+      /\/members\/case-\d+\/root\/home\//.test(path) ||
+      /\/controller\/release\.tar\.gz$/.test(path) ||
+      path.startsWith(bench.tls + "/") || path === bench.adminFile ||
+      path.startsWith(bench.signinConfig + "/") ||
+      /^(host_key|user_key_\d+)$/.test(
+        path.startsWith(bench.sshd.dir + "/")
+          ? path.slice(bench.sshd.dir.length + 1)
+          : "",
+      );
+    const scan = async (vault = true): Promise<AuditReport> => {
+      if (vault) await vaultSecrets();
+      await memberSecrets();
+      const all = printed.join("\n");
+      audit.check(all, "what swamp printed");
+      assert(!WHOLE_KEY.test(all), "a private key is in what swamp printed");
+      let files = 0;
+      let fixed = 0;
+      for (const root of [base, ...fixtures]) {
+        for await (const path of walk(root)) {
+          if (kept(path)) continue;
+          const content = latin1.decode(await Deno.readFile(path));
+          audit.check(content, path);
+          assert(!WHOLE_KEY.test(content), "a private key is in " + path);
+          if (root === base) files++;
+          else fixed++;
+        }
+      }
+      return {
+        files,
+        fixtures: fixed,
+        secrets: audit.names,
+        printed: all.length,
+      };
+    };
+    const planted = async (c: LiveCase) => {
+      const forms: Record<string, (v: string) => string> = {
+        "as it is": (v) => v,
+        "base64": (v) => btoa(v),
+        "base64 at the third offset": (v) => btoa("xy" + v),
+        "base64url": (v) =>
+          btoa("xy" + v).replaceAll("+", "-").replaceAll("/", "_"),
+        "JSON": (v) => JSON.stringify({ stdout: v }),
+      };
+      const places = [
+        bench.repo.dir + "/.swamp/planted-data.json",
+        c.root + "/planted-journal.json",
+        c.dir + "/planted-provider.log",
+        c.memberRoot + "/repo/.swamp/planted-member.json",
+        Deno.env.get("HOME")! + "/planted-home",
+      ];
+      const values: Record<string, string> = {
+        "join token 1": (await c.joinTokens())[0],
+        club: bench.secrets.club,
+        signin: bench.secrets.signin,
+        "hub admin token": bench.secrets["hub admin token"],
+      };
+      let found = 0;
+      let turn = 0;
+      for (const [secret, value] of Object.entries(values)) {
+        assert(value, "no value for " + secret);
+        for (const [form, encode] of Object.entries(forms)) {
+          const place = places[turn++ % places.length];
+          await Deno.writeTextFile(place, "before " + encode(value) + " after");
+          try {
+            const error = await scan(false).then(() => null, (e: Error) => e);
+            assert(
+              error && /^secret audit: /.test(error.message),
+              "the scan missed " + secret + " " + form + " in " + place,
+            );
+            assert(!audit.find(error.message), "the scan printed a secret");
+            found++;
+          } finally {
+            await Deno.remove(place);
+          }
+        }
+      }
+      await scan();
+      return found;
+    };
+
+    const hub = (args: string[]) => bench.hub(args, "any");
+    let plantedCount = 0;
+    let last: AuditReport | undefined;
+    let failed = false;
+    for (const name of names) {
+      const c = cases[name];
+      const scenario = liveAcceptance[name.slice(livePrefix.length)];
+      const line: LiveLine = { name, ok: true, ms: 0, evidence: [] };
+      const started = performance.now();
+      const applyArgs = (fingerprint?: string) => [
+        "workflow",
+        "run",
+        WORKFLOW,
+        "--input",
+        "cluster=" + c.cluster,
+        ...fingerprint ? ["--input", "fingerprint=" + fingerprint] : [],
+      ];
+      try {
+        await c.begin();
+        await bench.relay.up();
+        const bed: LiveBed = {
+          c,
+          async plan() {
+            const r = await bench.hub(["behavior", "run", c.cluster, "plan"]);
+            return json(r.out).dataArtifacts[0].attributes as LiveProposal;
+          },
+          async proposals() {
+            const r = await run("swamp", [
+              "data",
+              "query",
+              'model("' + c.cluster + '") && specName == "plan"',
+              "--select",
+              "content",
+              "--json",
+            ], { cwd: bench.repo.dir });
+            return json(r.out).results as LiveProposal[];
+          },
+          async apply(fingerprint) {
+            const r = await hub(applyArgs(fingerprint));
+            const result = json(r.out);
+            assert(
+              result?.id,
+              "the workflow run printed no result:\n" +
+                r.out.slice(-2000) + r.err.slice(-2000),
+            );
+            const history = json(
+              (await bench.hub(["workflow", "history", "get", result.id]))
+                .out,
+            );
+            const final = history.jobs[0].steps.find((s: { name: string }) =>
+              s.name === "finalize"
+            );
+            assert(
+              final?.outputs,
+              "no finalize outputs: " +
+                JSON.stringify(history).slice(0, 3000),
+            );
+            const o = observation.parse(final.outputs);
+            equalRun(o, result.id);
+            line.evidence!.push(evidence(o));
+            return o as Observation;
+          },
+          async interrupt() {
+            await Deno.writeTextFile(c.memberDir + "/stall", "start");
+            const child = new Deno.Command("swamp", {
+              cwd: base,
+              args: [
+                ...applyArgs(),
+                "--server",
+                "https://localhost:18471",
+                "--ca-cert",
+                bench.tls + "/ca.pem",
+                "--token-file",
+                bench.adminFile,
+                "--json",
+              ],
+              stdin: "null",
+              stdout: "piped",
+              stderr: "piped",
+            }).spawn();
+            const output = child.output();
+            for (let i = 0;; i++) {
+              try {
+                await Deno.stat(c.memberDir + "/stalled");
+                break;
+              } catch {
+                assert(i < 3000, "the member never reached its start");
+                await new Promise((r) => setTimeout(r, 200));
+              }
+            }
+            // The Hub dies with the run in it, as a crash would end both.
+            await bench.stopHub(true);
+            const result = await output;
+            printed.push(
+              new TextDecoder().decode(result.stdout),
+              new TextDecoder().decode(result.stderr),
+            );
+            await new Deno.Command("pkill", { args: ["-x", "sleep"] }).output();
+            await Deno.remove(c.memberDir + "/stalled");
+            await bench.startHub();
+          },
+          logins: async () => (await bench.sshd.accepted()).length,
+          async hubDown(down) {
+            if (down) bench.relay.down();
+            else await bench.relay.up();
+          },
+          hubDownAfter(logins) {
+            bench.relay.downWhen(async () =>
+              (await bench.sshd.accepted()).length > logins
+            );
+          },
+          audit: () => scan(),
+          async planted() {
+            plantedCount = await planted(c);
+            return plantedCount;
+          },
+        };
+        await scenario.run(bed);
+      } catch (error) {
+        line.ok = false;
+        line.error = String((error as Error).stack ?? error).slice(0, 6000);
+        // What the Hub's run said, for the failure.
+        const report = await hub([
+          "report",
+          "get",
+          "@swamp/workflow-summary",
+          "--workflow",
+          WORKFLOW,
+        ]).catch(() => null);
+        if (report) line.error += "\n" + report.out.slice(-3000);
+      }
+      bench.relay.stop();
+      await bench.relay.up().catch(() => {});
+      try {
+        // What an operator reads about the runs is output too.
+        await hub([
+          "report",
+          "get",
+          "@swamp/method-summary",
+          "--model",
+          c.cluster,
+        ]);
+        await c.rig.flush();
+        last = line.audit = await scan();
+      } catch (error) {
+        line.ok = false;
+        const message = String((error as Error).message ?? error).slice(0, 500);
+        line.error = line.error ? message + "\n" + line.error : message;
+      }
+      await c.end().catch(() => {});
+      line.ms = Math.round(performance.now() - started);
+      if (audit.find(JSON.stringify(line))) {
+        line.ok = false;
+        line.error = "a secret is in a failure";
+        delete line.audit;
+      }
+      failed ||= !line.ok;
+      console.log(JSON.stringify(line));
+    }
+    if (last) {
+      const summary: LiveSummary = {
+        audit: true,
+        rig: "live",
+        interfaces,
+        files: last.files,
+        fixtures: last.fixtures,
+        secrets: last.secrets,
+        planted: plantedCount,
+      };
+      console.log(JSON.stringify(summary));
+    }
+    if (failed) Deno.exit(1);
+  } finally {
+    await bench.close();
+  }
+}
+
+function equalRun(o: Observation, id: string) {
+  assert.equal(o.applyRunId, id);
+}
+/** An apply's record, as evidence: IDs, version and checks, no secret. */
+function evidence(o: Observation) {
+  const {
+    status,
+    reason,
+    simulated,
+    synthetic,
+    resolvedVersion,
+    providerId,
+    providerBinding,
+    machineId,
+    operationId,
+    memberId,
+    instanceId,
+    smokeRunId,
+    guest,
+    serve,
+    enrollment,
+    visibility,
+    smoke,
+    placement,
+  } = o;
+  return {
+    status,
+    reason,
+    simulated,
+    synthetic,
+    resolvedVersion,
+    providerId,
+    providerBinding,
+    machineId,
+    operationId,
+    memberId,
+    instanceId,
+    smokeRunId,
+    checks: { guest, serve, enrollment, visibility, smoke, placement },
+  };
+}
+
+/** Run the live rows in one sandbox. One line per row, one audit line. */
+export async function runLive(names: string[]) {
+  const result = await sandbox(new URL(import.meta.url), [
+    await pinnedArchive(),
+    ...names,
+  ]);
+  const lines: (LiveLine | LiveSummary)[] = [];
+  for (const line of result.stdout.split("\n")) {
+    try {
+      lines.push(JSON.parse(line));
+    } catch { /* not a result line */ }
+  }
+  return { ...result, lines };
+}
+
+if (import.meta.main) {
+  if (insideSandbox()) {
+    const [archive, ...rest] = Deno.args;
+    const names = rest.length ? rest : liveNames;
+    for (const n of names) assert(liveNames.includes(n), "unknown: " + n);
+    assert.equal(release.version.length > 0, true);
+    await check(archive, names);
+  } else {
+    const names = Deno.args.length ? Deno.args : liveNames;
+    const result = await runLive(names);
+    console.log(result.stdout.trim());
+    if (result.code !== 0) {
+      console.error(result.stderr.slice(-8000));
+      Deno.exit(1);
+    }
+  }
+}

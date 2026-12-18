@@ -21,7 +21,7 @@ import {
 } from "./remote.ts";
 import { sshDeliverSecret, vaultValue } from "./deliver.ts";
 import { hubScript } from "./hub_script.ts";
-import { release as pinnedRelease } from "./state.ts";
+import { release as pinnedRelease, releaseUrl } from "./state.ts";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const absolute = z.string().regex(/^(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/).max(
@@ -58,9 +58,7 @@ export type HubRelease = z.infer<typeof hubRelease>;
 /** The pinned release, from swamp's own artifact store. */
 export const defaultHubRelease: HubRelease = Object.freeze({
   ...pinnedRelease,
-  url: "https://artifacts.swamp-club.com/swamp/" + pinnedRelease.version +
-    "/binary/linux/x86_64/swamp-" + pinnedRelease.version +
-    "-binary-linux-x86_64.tar.gz",
+  url: releaseUrl,
 });
 
 /** Where things go on the machine. The defaults are for a real host. */

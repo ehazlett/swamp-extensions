@@ -1,13 +1,14 @@
 import { z } from "npm:zod@4";
-import { readHub } from "../serve/serve.ts";
+import { type HubAccess, readHub } from "../serve/serve.ts";
 import { id } from "../serve/state.ts";
 import type { Controller } from "./setup.ts";
 import { requireApply } from "./state.ts";
 
-// The cluster only reads the Hub, through serve's transport: the member record
-// and the token reservations. Serve itself asks for the join token, so no
-// cluster code receives it.
-export async function inventory(c: Controller) {
+// The cluster only reads the Hub, through serve's transport (live: the Hub's
+// federation behavior): the member record and the token reservations. Serve
+// itself has the join token minted and delivered, so no cluster code
+// receives it.
+export async function inventory(c: Controller, live?: HubAccess) {
   const read = async (
     op: "federation.member.get" | "federation.token.list",
   ) => {
@@ -17,6 +18,7 @@ export async function inventory(c: Controller) {
       op,
       c.member,
       AbortSignal.timeout(3000),
+      live,
     );
   };
   const { now, member } = z.object({

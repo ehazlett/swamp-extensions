@@ -155,7 +155,7 @@ async function openssl(args: string[]) {
 }
 
 /** A CA and two leaf certificates for localhost. */
-async function certificates(dir: string) {
+export async function certificates(dir: string) {
   await Deno.mkdir(dir, { mode: 0o700 });
   const key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"];
   await openssl([
@@ -244,7 +244,7 @@ esac
 `;
 }
 
-class Serve {
+export class Serve {
   constructor(readonly child: Deno.ChildProcess) {}
   async stop() {
     try {
@@ -254,7 +254,7 @@ class Serve {
   }
 }
 
-async function waitReady(url: string, ca: string) {
+export async function waitReady(url: string, ca: string) {
   const deadline = Date.now() + 90000;
   while (Date.now() < deadline) {
     const r = await run("curl", ["-fsS", "--cacert", ca, url + "/ready"], {

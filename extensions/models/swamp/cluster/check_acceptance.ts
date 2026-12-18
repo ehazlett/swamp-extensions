@@ -69,7 +69,7 @@ const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const latin1 = new TextDecoder("latin1");
 
 /** Nothing here can reach anything but this sandbox's loopback. */
-async function offline() {
+export async function offline() {
   // Deno keeps /sys and /proc to itself: ask the kernel through a process.
   const read = async (command: string, args: string[]) => {
     const result = await new Deno.Command(command, { args, stdin: "null" })

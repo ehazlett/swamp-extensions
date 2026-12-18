@@ -7,6 +7,7 @@ import {
 import {
   bootstrap,
   boundMember,
+  federationHub,
   initializeSimulation,
   type Runtime,
   sshRemote,
@@ -18,7 +19,15 @@ import {
 import { binding, hash, id, release } from "../serve/state.ts";
 import { inventory } from "./hub.ts";
 import { type Context, provider } from "./provider.ts";
-import { archive, type Controller, current, pins } from "./setup.ts";
+import {
+  archive,
+  type Controller,
+  current,
+  joinKey,
+  pins,
+  releaseArchive,
+  resolvedRelease,
+} from "./setup.ts";
 import { executeSmoke } from "./smoke.ts";
 import { serveIdentity } from "./validation.ts";
 import {
@@ -38,10 +47,20 @@ export type { Context } from "./provider.ts";
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
 export const proposal = z.strictObject({
-  simulated: z.literal(true),
+  /** False under the live setting. */
+  simulated: z.boolean(),
+  synthetic: z.boolean(),
   provider: name,
   vmName: name,
   resolvedVersion: z.literal(release.version),
+  /** The build `stable` resolves to, with its digests: what gets installed. */
+  release: z.strictObject({
+    version: z.literal(release.version),
+    archiveSize: z.int().positive(),
+    archive: hash,
+    binarySize: z.int().positive(),
+    binary: hash,
+  }),
   serve: z.strictObject({
     execution: z.literal("local"),
     cpus: z.int(),
@@ -53,7 +72,23 @@ export const proposal = z.strictObject({
 });
 function publicPlan(c: Controller) {
   const { provider, vmName, resolvedVersion } = c.plan;
-  return { provider, vmName, resolvedVersion };
+  return {
+    provider,
+    vmName,
+    resolvedVersion,
+    simulated: !c.live,
+    synthetic: !c.live,
+  };
+}
+/** The live setting: the Hub's own federation behavior. */
+function hubAccess(c: Controller, context: Context) {
+  return c.live && c.federation
+    ? federationHub(context, {
+      behavior: c.federation.behavior,
+      vault: c.federation.vault,
+      key: joinKey(c.member),
+    })
+    : undefined;
 }
 const dimensions = ["cpus", "memoryMb", "diskGb"] as const;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -146,7 +181,7 @@ async function propose(c: Controller, s: State, context: Context) {
     : making
     ? "resume"
     : "reuse";
-  const members = await inventory(c);
+  const members = await inventory(c, hubAccess(c, context));
   if (action !== "reuse" || s.initialization === "new") {
     requireApply(
       !members.member && !members.reservations.length,
@@ -190,7 +225,7 @@ async function propose(c: Controller, s: State, context: Context) {
     request,
     proposal: proposal.parse({
       ...publicPlan(c),
-      simulated: true,
+      release: await resolvedRelease(c.live),
       serve: c.plan.serve,
       action,
       fingerprint,
@@ -323,9 +358,11 @@ async function runtime(
   // The target the provider handed over when the machine became ready.
   requireApply(s.target && s.binding, "machine not ready");
   const target = sshTarget.parse(s.target);
+  const live = hubAccess(c, context);
+  const join = { vault: c.federation?.vault ?? "", key: joinKey(member) };
   const config = {
     expected: binding.parse(s.binding),
-    simulated: true as const,
+    simulated: !c.live,
     target,
     layout,
     member,
@@ -334,7 +371,11 @@ async function runtime(
     workflowHash,
     behaviorHash,
     serviceRevision,
-    synthetic: await pins(),
+    // Live: the pinned release, and the Hub's federation behavior with the
+    // vault key it mints the join token into. The simulation: test pins.
+    ...c.live
+      ? { federation: { behavior: c.federation!.behavior, ...join } }
+      : { synthetic: await pins() },
   };
   const checkOwner = async () => {
     const actual = await load(root);
@@ -376,8 +417,9 @@ async function runtime(
     });
   });
   // Serve reads every secret itself, at use, from the vaults these names
-  // point to: the target's key and the five files, and asks the Hub for the
-  // join token itself. No value passes here.
+  // point to: the target's key, the five files and, live, the join token
+  // the Hub's federation behavior minted into its vault. In the simulation
+  // serve asks the Hub for the token itself. No value passes here.
   const secrets = vaultSecrets(context, c.sources);
   return {
     dir: root + "/serve",
@@ -385,13 +427,20 @@ async function runtime(
     withVerifiedTarget,
     remote: sshRemote(context),
     sshKey: secrets.sshKey(target),
-    // No Hub transport: serve asks the Hub itself, at `config.hub` with
-    // `config.hubName`, so the join token never passes through here.
+    // No Hub transport: serve asks the Hub itself. Live, through the Hub's
+    // federation behavior, which returns no token.
+    hubAccess: live,
+    // A first live bootstrap copies the 100 MB release and waits for the
+    // first check-in.
+    deadlineMs: c.live ? 600000 : undefined,
     sources: {
-      archive: () => Promise.resolve(archive()),
+      archive: c.live
+        ? () => releaseArchive(root)
+        : () => Promise.resolve(archive()),
       behavior: () => privateBytes(root + "/behavior"),
       workflow: () => privateBytes(root + "/workflow"),
       secret: secrets.secret,
+      ...c.live ? { join: secrets.join(join) } : {},
     },
   };
 }
