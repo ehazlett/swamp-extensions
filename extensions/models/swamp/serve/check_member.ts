@@ -592,7 +592,7 @@ async function check(archivePath: string) {
           behavior: () => Promise.resolve(behavior),
           secret: (name) => Promise.resolve(bytes(secrets[name])),
         },
-        hub,
+        hubTransport: hub,
         deadlineMs: 900000,
       };
       await initializeSimulation(rig.dir, rig.config);
