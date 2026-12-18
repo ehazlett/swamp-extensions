@@ -12,6 +12,7 @@ import {
   targetGuard,
 } from "./serve.ts";
 import { bytes, check } from "./state.ts";
+import { grants } from "./install.ts";
 import {
   type Bench,
   hub,
@@ -359,7 +360,7 @@ export const scenarios: Record<string, Scenario> = {
         s.grants.length = 0;
       });
       equal((await expect(l, "blocked", "grants gone")).phase, "install");
-      equal(l.count("grant"), 3);
+      equal(l.count("grant"), grants.length);
       equal(l.count("start"), 1);
     }),
 
