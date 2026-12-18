@@ -33,6 +33,8 @@ function machine(vmName: string) {
       keys: [] as { fingerprint: string }[],
     },
     simHostKey: hostKey,
+    /** Where the VM answers SSH, when a test has an sshd for it. */
+    simSshPort: undefined as number | undefined,
   };
 }
 
@@ -98,6 +100,8 @@ export class Fake {
   runCode = 200;
   createResponse: "ok" | "drop" | "race" | "invalid" = "ok";
   postHook = () => {};
+  /** Called with each public key the library takes, as a VM would get it. */
+  keyHook: (publicKey: string) => void | Promise<void> = () => {};
   listHook = () => {};
   hold: Promise<void> | undefined;
   redirect = "";
@@ -201,6 +205,7 @@ export class Fake {
         publicKey: input.publicKey,
         vms: [],
       });
+      await this.keyHook(input.publicKey);
       if (this.gone(this.drop, route, res)) return;
       return send(shown(), 201);
     }

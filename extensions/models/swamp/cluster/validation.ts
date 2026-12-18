@@ -1,4 +1,8 @@
 /** Standalone cluster planning and the input guard for mutating methods. */
+import {
+  type MachineIdentity,
+  machineName,
+} from "../../provider/contract/contract.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -30,7 +34,7 @@ function fields(
 function name(value: unknown, path: string): string {
   requireInput(
     typeof value === "string" && /^[a-z][a-z0-9-]{0,40}$/.test(value),
-    `${path} must be a lowercase Nox name of 1 to 41 characters`,
+    `${path} must be a lowercase name of 1 to 41 characters`,
   );
   return value;
 }
@@ -107,17 +111,63 @@ function resolveVersion(config: Fields): string {
   return pin;
 }
 
+const made = [
+  "baseUrl",
+  "project",
+  "network",
+  "image",
+  "credentialRef",
+  "limits",
+] as const;
+const existing = ["hosts", "sizeClass", "limits"] as const;
+// Images this package knows the smallest disk of, in GiB.
+const minimumDisk: Record<string, number> = { "debian-13": 3 };
+
+/**
+ * The operator's entry for one provider. Two shapes are admitted, told apart
+ * by their fields and never by a provider type:
+ *
+ * - a provider that makes machines: an API origin, a project, one network, one
+ *   image, a credential reference and limits;
+ * - a provider over hosts that already exist: a host selector, a size class
+ *   and limits. It has no image and no network.
+ *
+ * Either may name the provider behavior. Without `behavior` it is the entry's
+ * own name.
+ */
 function providerConfig(config: Fields, provider: string) {
   const providers = fields(config.providers, "operator providers");
   requireInput(Object.hasOwn(providers, provider), "unknown provider");
+  const entry = fields(providers[provider], "provider");
+  const owned = Object.hasOwn(entry, "hosts") ||
+    Object.hasOwn(entry, "sizeClass");
   const target = fields(providers[provider], "provider", [
-    "baseUrl",
-    "project",
-    "network",
-    "image",
-    "credentialRef",
-    "limits",
+    "behavior",
+    ...owned ? existing : made,
   ]);
+  const behavior = target.behavior ?? provider;
+  requireInput(
+    typeof behavior === "string" &&
+      /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(behavior),
+    "provider.behavior must be a behavior name",
+  );
+  const limits = sizes(
+    fields(target.limits, "provider.limits", resources),
+    "provider.limits",
+  );
+  if (owned) {
+    const { hosts } = target;
+    requireInput(
+      typeof hosts === "string" && /^[\x21-\x7e]{1,512}$/.test(hosts),
+      "provider.hosts must be a host selector",
+    );
+    return {
+      behavior,
+      hosts,
+      sizeClass: name(target.sizeClass, "provider.sizeClass"),
+      limits,
+    };
+  }
   const { baseUrl, credentialRef, image } = target;
   const url = typeof baseUrl === "string" ? URL.parse(baseUrl) : null;
   requireInput(
@@ -133,50 +183,73 @@ function providerConfig(config: Fields, provider: string) {
     "provider.credentialRef must be a vault reference",
   );
   requireInput(
-    image === "debian-13",
+    typeof image === "string" && Object.hasOwn(minimumDisk, image),
     "provider.image has no supported disk minimum",
   );
   const project = name(target.project, "provider.project");
   requireInput(project.length <= 31, "provider.project exceeds 31 characters");
 
   return {
+    behavior,
     baseUrl: url.origin,
     project,
     network: name(target.network, "provider.network"),
     image,
     credentialRef,
-    limits: sizes(
-      fields(target.limits, "provider.limits", resources),
-      "provider.limits",
-    ),
+    limits,
   };
 }
 
-export type ProviderConfig = ReturnType<typeof providerConfig>;
+type Sizes = ReturnType<typeof sizes>;
+/** Every field but `behavior` and `limits` belongs to one of the two shapes. */
+export type ProviderConfig = {
+  behavior: string;
+  limits: Sizes;
+  baseUrl?: string;
+  project?: string;
+  network?: string;
+  image?: string;
+  credentialRef?: string;
+  hosts?: string;
+  sizeClass?: string;
+};
 
-// Nox ui/shared/catalog.ts accepts both custom choices and presets (10 and 40 GiB).
-function checkShape(
-  serve: ProviderConfig["limits"],
-  limits: ProviderConfig["limits"],
-) {
+// The sizes a machine can be made in: custom choices and presets (10 and 40
+// GiB). Hosts that already exist are whatever size they are.
+function checkShape(serve: Sizes, target: ProviderConfig) {
   for (const field of resources) {
     requireInput(
-      serve[field] <= limits[field],
+      serve[field] <= target.limits[field],
       `serve.${field} exceeds provider limit`,
     );
   }
+  if (target.image === undefined) return;
   requireInput(
     [512, 1024, 2048, 4096, 8192, 16384].includes(serve.memoryMb),
-    "serve.memoryMb must be a Nox catalog size",
+    "serve.memoryMb must be a provider catalog size",
   );
   requireInput(
     [1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64].includes(serve.diskGb),
-    "serve.diskGb must be a Nox catalog size",
+    "serve.diskGb must be a provider catalog size",
   );
+  const least = minimumDisk[target.image];
   requireInput(
-    serve.diskGb >= 3,
-    "serve.diskGb must be at least 3 for debian-13",
+    serve.diskGb >= least,
+    `serve.diskGb must be at least ${least} for ${target.image}`,
   );
+}
+
+/** The logical machine of the one serve of a cluster. */
+export function serveIdentity(
+  plan: { environment: string; cluster: string },
+): MachineIdentity {
+  return {
+    environment: plan.environment,
+    cluster: plan.cluster,
+    role: "serve",
+    pool: "serve",
+    ordinal: 0,
+  };
 }
 
 // Hash only fixed-order records constructed here, never untrusted serialized objects.
@@ -191,16 +264,14 @@ async function prepare(desired: unknown, operator: unknown) {
   const spec = parseDesired(desired);
   const config = fields(operator, "operator configuration");
   const resolvedVersion = resolveVersion(config);
-  const target = providerConfig(config, spec.provider);
-  checkShape(spec.serve, target.limits);
-  const identity = [spec.environment, spec.cluster, "serve", 0];
-  const suffix = (await digest(identity)).slice(0, 16);
-  const prefix = `${spec.environment}-${spec.cluster}-serve`.slice(0, 24);
+  const target: ProviderConfig = providerConfig(config, spec.provider);
+  checkShape(spec.serve, target);
   const proposal = {
     schemaVersion: 1 as const,
     ...spec,
     workerPools: [] as const,
-    vmName: `${prefix}-${suffix}`,
+    // The name every provider gives this logical machine.
+    vmName: await machineName(serveIdentity(spec)),
     resolvedVersion,
   };
   const plan = { ...proposal, digest: await digest([proposal, target]) };

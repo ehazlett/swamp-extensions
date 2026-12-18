@@ -48,6 +48,8 @@ const machine = z.object({
   pending: z.null(),
   // Simulation only: live Nox reports no SSH host key for a VM.
   simHostKey: z.string().optional(),
+  // Simulation only: where the fake's VM answers SSH. A real VM answers on 22.
+  simSshPort: z.int().min(1).max(65535).optional(),
 });
 export type Vm = z.infer<typeof machine>;
 const names = z.array(

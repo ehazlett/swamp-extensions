@@ -2,6 +2,7 @@ import { z } from "npm:zod@4";
 import { hash, id } from "../serve/state.ts";
 import {
   type Args,
+  type Context as Calls,
   type Operation,
   plan,
   proposal,
@@ -10,7 +11,9 @@ import {
 } from "./controller.ts";
 import { observation } from "./state.ts";
 const globals = z.strictObject({ stateDir: z.string().startsWith("/") });
-type Context = {
+// runModel and the vault service exist only where a method runs on the
+// orchestrator. Keep every step of the apply workflow without a placement.
+type Context = Calls & {
   globalArgs: unknown;
   writeResource(spec: string, name: string, data: unknown): Promise<unknown>;
 };
@@ -24,7 +27,7 @@ function method(op: Operation, args: z.ZodType<Args>) {
     async execute(input: unknown, ctx: Context) {
       const { stateDir } = globals.parse(ctx.globalArgs);
       const value = observation.parse(
-        await transition(stateDir, op, args.parse(input)),
+        await transition(stateDir, op, args.parse(input), ctx),
       );
       const handle = await ctx.writeResource(
         "apply",
@@ -37,7 +40,7 @@ function method(op: Operation, args: z.ZodType<Args>) {
 }
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.17.2",
+  version: "2026.12.18.1",
   globalArguments: globals,
   resources: {
     plan: {
@@ -55,11 +58,14 @@ export const model = {
   },
   methods: {
     plan: {
-      description: "Inspect one simulated logical serve",
+      description: "Inspect one logical serve through its provider. Reads only",
       arguments: z.object({}),
       async execute(_: unknown, ctx: Context) {
         try {
-          const result = await plan(globals.parse(ctx.globalArgs).stateDir);
+          const result = await plan(
+            globals.parse(ctx.globalArgs).stateDir,
+            ctx,
+          );
           return {
             dataHandles: [await ctx.writeResource("plan", "proposal", result)],
           };

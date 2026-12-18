@@ -1,10 +1,18 @@
 id: 834e2cdb-7645-4cd1-b44d-495e80de7f2a
-name: cluster-apply
-description: Reconcile and verify one simulated local member.
+name: "@ehazlett/swamp/cluster-apply"
+description: >-
+  Reconcile and verify one standalone serve on a machine of the provider the
+  cluster's operator configuration selects. Every step runs on the
+  orchestrator: none takes a placement.
 inputs:
   type: object
   additionalProperties: false
   properties:
+    cluster:
+      type: string
+      description: The cluster behavior to apply.
+      default: aster-cluster
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
     fingerprint:
       type: string
       default: ""
@@ -15,7 +23,7 @@ jobs:
       - name: validate
         task:
           type: behavior
-          behavior: aster-cluster
+          behavior: ${{ inputs.cluster }}
           methodName: validate
           inputs:
             run: ${{ run.id }}
@@ -26,7 +34,7 @@ jobs:
         guard: ${{ !(has(steps.validate) && has(steps.validate.outputs) && steps.validate.outputs.status == "progress") }}
         task:
           type: behavior
-          behavior: aster-cluster
+          behavior: ${{ inputs.cluster }}
           methodName: claim
           inputs:
             run: ${{ run.id }}
@@ -37,7 +45,7 @@ jobs:
         guard: ${{ !(has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.status == "progress") }}
         task:
           type: behavior
-          behavior: aster-cluster
+          behavior: ${{ inputs.cluster }}
           methodName: propose
           inputs:
             run: ${{ run.id }}
@@ -50,7 +58,7 @@ jobs:
         guard: ${{ !(has(steps.propose) && has(steps.propose.outputs) && steps.propose.outputs.status == "progress") }}
         task:
           type: behavior
-          behavior: aster-cluster
+          behavior: ${{ inputs.cluster }}
           methodName: ensure
           inputs:
             run: ${{ run.id }}
@@ -62,7 +70,7 @@ jobs:
         guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress") }}
         task:
           type: behavior
-          behavior: aster-cluster
+          behavior: ${{ inputs.cluster }}
           methodName: bootstrap
           inputs:
             run: ${{ run.id }}
@@ -74,7 +82,7 @@ jobs:
         guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress") }}
         task:
           type: behavior
-          behavior: aster-cluster
+          behavior: ${{ inputs.cluster }}
           methodName: smoke
           inputs:
             run: ${{ run.id }}
@@ -85,7 +93,7 @@ jobs:
             condition: { type: always }
         task:
           type: behavior
-          behavior: aster-cluster
+          behavior: ${{ inputs.cluster }}
           methodName: finalize
           inputs:
             run: ${{ run.id }}

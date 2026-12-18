@@ -51,7 +51,7 @@ import {
   withState,
 } from "./state.ts";
 
-// The cluster package imports these until it calls the methods below.
+// The package's own tests still drive the logic under the methods directly.
 export { ensure, inspect, plan };
 export { initializeSimulation } from "./state.ts";
 
@@ -141,7 +141,7 @@ function reachable(vm: Vm) {
   const address = vm.overlay.ip;
   const user = vm.keys.loginUser;
   if (!hostKey.success || !address || !user) return null;
-  return { address, user, hostKey: hostKey.data };
+  return { address, user, hostKey: hostKey.data, port: vm.simSshPort ?? 22 };
 }
 
 /**
@@ -162,7 +162,8 @@ async function sshFor(
     requireSafe(
       !seen || view.vm.state !== "running" ||
         (seen.address === entry.address && seen.hostKey === hostKey &&
-          seen.user === entry.transport.user),
+          seen.user === entry.transport.user &&
+          seen.port === entry.transport.port),
       "SSH target changed",
     );
     const ssh = sshTarget.parse({
@@ -197,7 +198,7 @@ async function sshFor(
     ],
     transport: {
       user: seen.user,
-      port: 22,
+      port: seen.port,
       hostKeys: [seen.hostKey],
       identityContent: pair.privateKey,
     },
@@ -339,7 +340,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.17.1",
+  version: "2026.12.18.1",
   globalArguments: globals,
   resources: { ...resources },
   methods: {

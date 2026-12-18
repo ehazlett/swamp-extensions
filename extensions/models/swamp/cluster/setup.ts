@@ -1,8 +1,18 @@
 import { z } from "npm:zod@4";
-import { initializeSimulation as initNox } from "../../provider/nox/nox.ts";
-import { withState } from "../../provider/nox/state.ts";
-import { bytes, digest, hash, release } from "../serve/state.ts";
-import { type ClusterPlan, withValidatedCluster } from "./validation.ts";
+import { vaultRef } from "../../provider/contract/contract.ts";
+import {
+  bytes,
+  defaultLayout,
+  digest,
+  hash,
+  layout,
+  release,
+} from "../serve/state.ts";
+import {
+  type ClusterPlan,
+  type ProviderConfig,
+  withValidatedCluster,
+} from "./validation.ts";
 import {
   checksum,
   privateBytes,
@@ -21,13 +31,18 @@ const config = z.strictObject({
   hub: origin,
   hubName: name,
   member: name,
-  policy: z.strictObject({
-    simulation: z.literal(true),
-    globalExclusion: z.literal(true),
-    freshInventory: z.literal(true),
-    immutableIdentity: z.literal(true),
-    worker: name,
-    deadlineMs: z.int().min(50).max(120000),
+  /** Where the serve lives on the member. The generic names when not set. */
+  layout: layout.default({ ...defaultLayout }),
+  /**
+   * Where the serve's five secret files come from: a vault and a key name
+   * each. Serve reads the values at use. This package never holds one.
+   */
+  sources: z.strictObject({
+    club: vaultRef,
+    signin: vaultRef,
+    key: vaultRef,
+    cert: vaultRef,
+    ca: vaultRef,
   }),
   serviceRevision: hash,
   workflowHash: hash,
@@ -35,11 +50,12 @@ const config = z.strictObject({
 });
 export type Controller = z.infer<typeof config> & {
   plan: ClusterPlan;
-  nox: string;
+  /** The operator's entry for the selected provider. Never published. */
+  target: ProviderConfig;
   scope: string;
   root: string;
 };
-type Setup = z.infer<typeof config> & { desired: unknown; operator: unknown };
+type Setup = z.input<typeof config> & { desired: unknown; operator: unknown };
 export const archive = () => bytes("compressed test payload");
 export async function pins() {
   const binary = bytes("simulated executable");
@@ -69,9 +85,11 @@ async function validated<T>(
           plan.resolvedVersion === release.version,
           "unsupported pinned version",
         );
+        // A provider that names an API origin must name a loopback simulator.
         requireApply(
-          origin.safeParse(target.baseUrl).success,
-          "loopback Nox required",
+          target.baseUrl === undefined ||
+            origin.safeParse(target.baseUrl).success,
+          "loopback provider required",
         );
         return fn(plan, target);
       },
@@ -107,14 +125,15 @@ export async function initializeSimulation(
     }
     await write(root + "/workflow", workflow);
     await write(root + "/behavior", behavior);
-    await initNox(root + "/nox", { plan, target, policy: c.policy });
     await save(root, {
-      version: 1,
+      version: 2,
       scope: await checksum([plan.digest, c]),
       attempt: null,
       owner: null,
       binding: null,
-      noxRunId: null,
+      providerId: null,
+      operation: null,
+      target: null,
       memberId: null,
       initialization: "new",
       challenge: null,
@@ -126,7 +145,13 @@ export async function current(
   scope: string,
   supplied?: ClusterPlan,
 ): Promise<Controller> {
-  const c = config.parse(await read(root + "/config.json"));
+  const stored = await read(root + "/config.json");
+  const c = config.parse(stored);
+  // The file holds the parsed settings, defaults included.
+  requireApply(
+    JSON.stringify(c) === JSON.stringify(stored),
+    "noncanonical state",
+  );
   return await validated(
     await read(root + "/desired.json"),
     await read(root + "/operator.json"),
@@ -143,13 +168,7 @@ export async function current(
           "payload changed",
         );
       }
-      await withState(root + "/nox", plan.digest, async (session) => {
-        requireApply(
-          await checksum(session.config.policy) === await checksum(c.policy),
-          "provider policy changed",
-        );
-      });
-      return { ...c, root, scope, plan, nox: target.baseUrl };
+      return { ...c, root, scope, plan, target };
     },
   );
 }

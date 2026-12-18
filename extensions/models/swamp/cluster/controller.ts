@@ -1,21 +1,26 @@
 import { z } from "npm:zod@4";
-import * as nox from "../../provider/nox/nox.ts";
-import { ProviderError, withState } from "../../provider/nox/state.ts";
+import {
+  type Capabilities,
+  type Machine,
+  sshTarget,
+} from "../../provider/contract/contract.ts";
 import {
   bootstrap,
   boundMember,
-  defaultLayout,
   initializeSimulation,
   type Runtime,
+  sshRemote,
   targetGuard,
   Unavailable,
+  vaultSecrets,
   Waiting,
 } from "../serve/serve.ts";
-import { guestAgent, placeholderTarget } from "./guest_adapter.ts";
-import { binding, bytes, hash, id, release } from "../serve/state.ts";
+import { binding, hash, id, release } from "../serve/state.ts";
 import { hub, inventory } from "./hub.ts";
+import { type Context, provider } from "./provider.ts";
 import { archive, type Controller, current, pins } from "./setup.ts";
 import { executeSmoke } from "./smoke.ts";
+import { serveIdentity } from "./validation.ts";
 import {
   checksum,
   empty,
@@ -29,6 +34,7 @@ import {
   save,
   type State,
 } from "./state.ts";
+export type { Context } from "./provider.ts";
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
 export const proposal = z.strictObject({
@@ -49,141 +55,279 @@ function publicPlan(c: Controller) {
   const { provider, vmName, resolvedVersion } = c.plan;
   return { provider, vmName, resolvedVersion };
 }
-async function propose(c: Controller, s: State) {
+const dimensions = ["cpus", "memoryMb", "diskGb"] as const;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// How long one provider answer about the machine stands in for the next
+// ones inside one method. swamp allows 100 runModel calls in a method, a
+// first bootstrap makes over 50 SSH calls, and one provider answer can cost
+// several calls, so the machine cannot be read again before every command.
+const MACHINE_VIEW_MS = 30000;
+// Bounds of the two loops that call the provider.
+const OPERATION_POLLS = 8;
+const READINESS_ATTEMPTS = 4;
+
+/** What the request needs from the provider, checked against what it offers. */
+function offered(c: Controller, caps: Capabilities) {
+  const { target, plan } = c;
+  const image = target.image ??
+    (caps.images.length === 1 ? caps.images[0] : undefined);
+  requireApply(
+    image !== undefined && caps.images.includes(image),
+    "image not offered by the provider",
+  );
+  requireApply(
+    target.network === undefined || caps.networks.includes(target.network),
+    "network not offered by the provider",
+  );
+  for (const d of dimensions) {
+    requireApply(
+      plan.serve[d] <= caps.limits[d],
+      "size not offered by the provider",
+    );
+  }
+  if (target.sizeClass !== undefined) {
+    const found = caps.sizeClasses.find((k) => k.name === target.sizeClass);
+    requireApply(
+      found && dimensions.every((d) => plan.serve[d] <= found[d]),
+      "size class not offered by the provider",
+    );
+  }
+  const { cpus, memoryMb, diskGb } = plan.serve;
+  return {
+    machine: serveIdentity(plan),
+    size: { cpus, memoryMb, diskGb },
+    image,
+    ...target.network === undefined ? {} : { network: target.network },
+  };
+}
+
+// The provider's id is whatever the provider uses. Serve binds a UUID, so
+// the machine ID is derived from the provider's id, and `providerId` keeps it.
+function uuid(hex: string) {
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    "89ab"[parseInt(hex[16], 16) & 3] + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
+}
+/** The binding of the machine a provider reports for this plan. */
+async function bindingOf(c: Controller, m: Machine) {
+  requireApply(m.name === c.plan.vmName && m.providerId, "unverified machine");
+  const providerBinding = await checksum([
+    c.target.behavior,
+    m.name,
+    m.providerId,
+  ]);
+  return binding.parse({
+    planDigest: c.plan.digest,
+    providerBinding,
+    machineId: uuid(await checksum(["machine", providerBinding])),
+  });
+}
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+async function propose(c: Controller, s: State, context: Context) {
   requireApply(
     s.initialization !== "creating",
     "incomplete serve initialization",
   );
-  const machine = await nox.plan(c.root + "/nox", c.plan.digest);
+  const p = provider(context, c.target.behavior);
+  // Reads only. An unknown or uninstalled provider behavior stops here.
+  const request = offered(c, await p.capabilities());
+  const machine = await p.inspectMachine(request.machine);
+  requireApply(machine.name === c.plan.vmName, "unverified machine");
+  const making = machine.operation?.kind === "ensure";
+  const action = machine.state === "absent"
+    ? "create"
+    : making
+    ? "resume"
+    : "reuse";
   const members = await inventory(c);
-  if (machine.action !== "reuse" || s.initialization === "new") {
+  if (action !== "reuse" || s.initialization === "new") {
     requireApply(
       !members.member && !members.reservations.length,
       "Hub name reserved",
     );
   }
+  // A machine the provider calls failed and cannot identify is for an
+  // operator, bound or not: nothing here may write to it.
+  if (!machine.providerId) {
+    requireApply(machine.state !== "failed", "machine failed");
+  }
   if (s.binding) {
     requireApply(
-      machine.status === "owned" &&
-        machine.providerBinding === s.binding.providerBinding &&
-        machine.machineId === s.binding.machineId,
-      "VM binding changed",
+      machine.providerId && machine.providerId === s.providerId &&
+        same(await bindingOf(c, machine), s.binding),
+      "machine binding changed",
     );
   }
   if (s.memberId && members.member) {
     requireApply(members.member === s.memberId, "member binding changed");
   }
-  if (s.noxRunId) {
+  if (s.operation && making) {
     requireApply(
-      "runId" in machine && machine.runId === s.noxRunId,
-      "Nox run changed",
+      same(machine.operation, s.operation),
+      "provider operation changed",
     );
   }
+  if (s.target && machine.ssh) {
+    requireApply(same(machine.ssh, s.target), "SSH target changed");
+  }
+  const { state, providerId, operation, ssh } = machine;
   const fingerprint = await checksum([
     c.scope,
-    machine,
+    { state, providerId, operation, ssh },
     members,
     s.binding,
     s.memberId,
     s.initialization,
   ]);
-  return proposal.parse({
-    ...publicPlan(c),
-    simulated: true,
-    serve: c.plan.serve,
-    action: machine.action,
-    fingerprint,
-  });
+  return {
+    request,
+    proposal: proposal.parse({
+      ...publicPlan(c),
+      simulated: true,
+      serve: c.plan.serve,
+      action,
+      fingerprint,
+    }),
+  };
 }
-export async function plan(root: string) {
+export async function plan(root: string, context: Context) {
   return await locked(
     root,
-    async (s) => propose(await current(root, s.scope), s),
+    async (s) =>
+      (await propose(await current(root, s.scope), s, context)).proposal,
   );
 }
 export function reason(error: unknown) {
-  if (error instanceof Refusal || error instanceof ProviderError) {
-    return error.message;
-  }
+  if (error instanceof Refusal) return error.message.slice(0, 160);
   if (error instanceof Unavailable) return "Hub unavailable";
   if (error instanceof Waiting) return "Hub check-in pending";
   return "invalid state or operation refused";
 }
 
-async function ensure(c: Controller, s: State, o: Observation) {
-  const dir = c.root + "/nox";
-  requireApply(
-    o.fingerprint === (await propose(c, s)).fingerprint,
-    "stale plan",
-  );
+async function ensure(
+  c: Controller,
+  s: State,
+  o: Observation,
+  context: Context,
+) {
+  const p = provider(context, c.target.behavior);
+  const { request, proposal: fresh } = await propose(c, s, context);
+  requireApply(o.fingerprint === fresh.fingerprint, "stale plan");
   await current(c.root, c.scope, c.plan);
   requireApply(
     owns(await load(c.root), o.applyRunId, o.generation),
     "claim lost",
   );
-  const machine = await nox.ensure(dir, c.plan.digest).catch(async (error) => {
-    // Inventory may be down too. Only the validated provider journal can supply this ID.
-    await withState(dir, c.plan.digest, (session) => {
-      if ("runId" in session.state) {
-        s.noxRunId = o.noxRunId = session.state.runId;
-      }
-      return Promise.resolve();
-    });
-    throw error;
-  });
-  requireApply(
-    machine.status === "owned" && machine.vmName === c.plan.vmName,
-    "unverified VM",
-  );
-  s.noxRunId = o.noxRunId = machine.runId;
-  s.binding = binding.parse({
-    planDigest: c.plan.digest,
-    providerBinding: machine.providerBinding,
-    machineId: machine.machineId,
-  });
-  o.providerBinding = s.binding.providerBinding;
-  o.machineId = s.binding.machineId;
-  await save(c.root, s);
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const vm = await nox.inspect(dir, c.plan.digest);
+  let machine = await p.ensureMachine(request);
+  if (machine.operation && machine.operation.kind !== "ensure") {
+    // The provider is busy with the machine for someone else's request.
+    o.status = "pending";
+    o.reason = "machine " + machine.operation.kind + " pending";
+    return;
+  }
+  if (machine.operation) {
     requireApply(
-      vm.status === "owned" && vm.providerBinding === o.providerBinding &&
-        vm.machineId === o.machineId,
-      "VM changed",
+      !s.operation || same(machine.operation, s.operation),
+      "provider operation changed",
     );
-    if (vm.running && vm.agentReady) {
-      o.guest = "verified";
+    // Saved before the first poll: a lost reply must not lose the handle.
+    s.operation = machine.operation;
+    o.operationId = machine.operation.id;
+    await save(c.root, s);
+    let done = false;
+    for (let poll = 0; poll < OPERATION_POLLS && !done; poll++) {
+      if (poll) await sleep(250);
+      const step = await p.inspectOperation(machine.operation);
+      requireApply(
+        step.status !== "failed",
+        "provider operation failed: " + (step.diagnostic ?? "no diagnostic"),
+      );
+      done = step.status === "succeeded";
+    }
+    if (!done) {
+      o.status = "pending";
+      o.reason = "machine creation pending";
       return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    machine = await p.inspectMachine(request.machine);
+  }
+  requireApply(machine.name === c.plan.vmName, "unverified machine");
+  // SSH readiness: the provider says the machine runs and hands over its
+  // target, the fleet reaches that target with a pinned key, and a command
+  // runs there.
+  const remote = sshRemote(context);
+  for (let attempt = 0; attempt < READINESS_ATTEMPTS; attempt++) {
+    if (attempt) {
+      await sleep(500);
+      machine = await p.inspectMachine(request.machine);
+    }
+    // A provider that cannot reach the machine yet may not know its id.
+    if (!machine.providerId) continue;
+    const bound = await bindingOf(c, machine);
+    requireApply(
+      !s.binding || same(bound, s.binding),
+      "machine binding changed",
+    );
+    if (!s.binding) {
+      s.binding = bound;
+      s.providerId = machine.providerId;
+      await save(c.root, s);
+    }
+    o.providerId = machine.providerId;
+    o.providerBinding = bound.providerBinding;
+    o.machineId = bound.machineId;
+    const { ssh, resources } = machine;
+    if (machine.state !== "running" || !ssh) continue;
+    requireApply(!s.target || same(ssh, s.target), "SSH target changed");
+    // A provider may hand over a machine smaller than it was asked for.
+    requireApply(
+      resources && dimensions.every((d) => resources[d] >= request.size[d]),
+      "machine below the requested size",
+    );
+    const ready = await remote.verify(ssh).then(
+      () => remote.exec(ssh, ["true"], 10000),
+    ).then(() => true, () => false);
+    if (!ready) continue;
+    s.target = ssh;
+    await save(c.root, s);
+    o.guest = "verified";
+    return;
   }
   o.guest = "pending";
   o.status = "pending";
-  o.reason = "guest readiness pending";
+  o.reason = "SSH readiness pending";
 }
 async function runtime(
   c: Controller,
   s: State,
   o: Observation,
+  context: Context,
 ): Promise<Runtime> {
   const {
     root,
-    nox: origin,
     member,
     hub: hubOrigin,
     hubName,
     workflowHash,
     behaviorHash,
     serviceRevision,
+    layout,
   } = c;
-  // Until a provider hands over an SSH target (swamp-extens-40), the member
-  // is the simulated Nox guest agent behind a placeholder target.
-  const target = await placeholderTarget(origin, c.plan.vmName);
+  // The target the provider handed over when the machine became ready.
+  requireApply(s.target && s.binding, "machine not ready");
+  const target = sshTarget.parse(s.target);
   const config = {
     expected: binding.parse(s.binding),
     simulated: true as const,
     target,
-    layout: defaultLayout,
+    layout,
     member,
     hub: hubOrigin,
     hubName,
@@ -192,55 +336,70 @@ async function runtime(
     serviceRevision,
     synthetic: await pins(),
   };
-  const agent = guestAgent(target, c.plan.vmName, config.expected.machineId);
   const checkOwner = async () => {
     const actual = await load(root);
     return owns(actual, o.applyRunId, o.generation) &&
       actual.attempt?.phase === o.phase &&
       actual.binding?.providerBinding === config.expected.providerBinding;
   };
+  // The provider's view of the machine, read at the first command of this
+  // method and again once it is older than MACHINE_VIEW_MS. The claim and the
+  // configuration are read again before every command.
+  let seen: { at: number; view: unknown } | undefined;
+  const view = async (fresh: Controller) => {
+    if (seen && performance.now() - seen.at < MACHINE_VIEW_MS) return seen.view;
+    const m = await provider(context, fresh.target.behavior).inspectMachine(
+      serveIdentity(fresh.plan),
+    );
+    const owned = m.providerId && m.name === fresh.plan.vmName;
+    seen = {
+      at: performance.now(),
+      view: owned
+        ? {
+          status: "owned",
+          state: m.state,
+          ...await bindingOf(fresh, m),
+          ssh: m.ssh,
+        }
+        : { status: m.state },
+    };
+    return seen.view;
+  };
   // The outer controller lock spans the whole method, including every guarded dispatch.
   const withVerifiedTarget = targetGuard(config, async (run) => {
     const fresh = await current(root, c.scope, c.plan);
-    const claimed = await placeholderTarget(fresh.nox, fresh.plan.vmName);
     return await run({
       planDigest: fresh.plan.digest,
-      target: claimed,
-      // The simulated VM, as the machine a provider would report.
-      inspect: async () => {
-        const vm = await nox.inspect(root + "/nox", fresh.plan.digest);
-        if (vm.status !== "owned" || vm.vmName !== fresh.plan.vmName) {
-          return { status: vm.status };
-        }
-        return {
-          status: vm.status,
-          state: vm.running && vm.agentReady ? "running" : "stopped",
-          planDigest: vm.planDigest,
-          providerBinding: vm.providerBinding,
-          machineId: vm.machineId,
-          ssh: claimed,
-        };
-      },
+      target,
+      inspect: () => view(fresh),
       current: checkOwner,
     });
   });
+  // Serve reads every secret itself, at use, from the vaults these names
+  // point to: the target's key and the five files. No value passes here.
+  const secrets = vaultSecrets(context, c.sources);
   return {
     dir: root + "/serve",
     config,
     withVerifiedTarget,
-    remote: agent.remote,
-    deliverSecret: agent.deliverSecret,
+    remote: sshRemote(context),
+    sshKey: secrets.sshKey(target),
     hub,
     sources: {
       archive: () => Promise.resolve(archive()),
       behavior: () => privateBytes(root + "/behavior"),
       workflow: () => privateBytes(root + "/workflow"),
-      secret: () => Promise.resolve(bytes(crypto.randomUUID())),
+      secret: secrets.secret,
     },
   };
 }
-async function enroll(c: Controller, s: State, o: Observation) {
-  const r = await runtime(c, s, o);
+async function enroll(
+  c: Controller,
+  s: State,
+  o: Observation,
+  context: Context,
+) {
+  const r = await runtime(c, s, o, context);
   if (s.initialization === "new") {
     await r.withVerifiedTarget(r.config.expected, async () => {
       s.initialization = "creating";
@@ -281,8 +440,13 @@ async function enroll(c: Controller, s: State, o: Observation) {
   );
   s.memberId = result.memberId;
 }
-async function smoke(c: Controller, s: State, o: Observation) {
-  const r = await runtime(c, s, o);
+async function smoke(
+  c: Controller,
+  s: State,
+  o: Observation,
+  context: Context,
+) {
+  const r = await runtime(c, s, o, context);
   const member = boundMember({ ...s.binding, target: r.config.target }, r);
   s.challenge = crypto.getRandomValues(new Uint8Array(32)).toHex();
   await save(c.root, s);
@@ -328,7 +492,8 @@ function attempt(s: State, run: string, phase: Operation): Observation {
   return {
     ...empty(run),
     phase,
-    noxRunId: s.noxRunId,
+    operationId: s.operation?.id ?? null,
+    providerId: s.providerId,
     memberId: s.memberId,
     machineId: s.binding?.machineId ?? null,
     providerBinding: s.binding?.providerBinding ?? null,
@@ -338,6 +503,7 @@ export async function transition(
   root: string,
   op: Operation,
   args: Args,
+  context: Context,
 ): Promise<Observation> {
   const { run, generation, fingerprint } = args;
   id.parse(run);
@@ -349,6 +515,12 @@ export async function transition(
           requireApply(!s.owner, "controller busy");
           const c = await current(root, s.scope);
           Object.assign(o, publicPlan(c));
+          // Before the claim, the first write: the provider behavior exists,
+          // answers, and offers what the request needs.
+          offered(
+            c,
+            await provider(context, c.target.behavior).capabilities(),
+          );
           if (op === "validate") return o;
           o.generation = crypto.randomUUID();
           s.owner = { run, generation: o.generation };
@@ -403,7 +575,7 @@ export async function transition(
         const c = await current(root, s.scope);
         switch (op) {
           case "propose": {
-            const p = await propose(c, s);
+            const { proposal: p } = await propose(c, s, context);
             o.fingerprint = p.fingerprint;
             requireApply(
               !fingerprint || p.fingerprint === fingerprint,
@@ -412,13 +584,13 @@ export async function transition(
             break;
           }
           case "ensure":
-            await ensure(c, s, o);
+            await ensure(c, s, o, context);
             break;
           case "bootstrap":
-            await enroll(c, s, o);
+            await enroll(c, s, o, context);
             break;
           case "smoke":
-            await smoke(c, s, o);
+            await smoke(c, s, o, context);
             break;
         }
       } catch (error) {

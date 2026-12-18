@@ -82,6 +82,7 @@ export function verifyHistory(
   }
   return output;
 }
+export const MAX_HISTORY_POLLS = 12;
 export async function executeSmoke(
   member: ReturnType<typeof boundMember>,
   challenge: string,
@@ -100,11 +101,13 @@ export async function executeSmoke(
     detached: z.literal(true),
   }).parse(await member.submit(challenge));
   await saveRun(receipt.runId);
-  const until = performance.now() + 30000;
+  // Every read of the history is four SSH calls, and swamp allows 100 calls
+  // in one method: bound the polls as well as the time.
+  const until = performance.now() + 45000;
   for (
-    let delay = 50;
-    performance.now() < until;
-    delay = Math.min(1000, delay * 2)
+    let delay = 100, polls = 0;
+    performance.now() < until && polls < MAX_HISTORY_POLLS;
+    delay = Math.min(4000, delay * 2), polls++
   ) {
     const history = await member.history(receipt.runId);
     const result = verifyHistory(

@@ -1,0 +1,95 @@
+/**
+ * The cluster's only way to a machine provider: the contract methods of the
+ * provider behavior the operator's configuration names, run through
+ * `context.runModel`. Nothing here knows which provider that is.
+ *
+ * `runModel` exists only where the method runs on the orchestrator, takes the
+ * provider behavior's lock for each call, and counts towards swamp's limit of
+ * 100 calls in one method execution, with every call the provider makes
+ * itself. Callers bound their loops.
+ */
+import { z } from "npm:zod@4";
+import {
+  capabilities,
+  KEY_MATERIAL,
+  machine,
+  type MachineIdentity,
+  methodArguments,
+  type MethodName,
+  methodRecords,
+  operation,
+  type OperationHandle,
+} from "../../provider/contract/contract.ts";
+import { Refusal, requireApply } from "./state.ts";
+
+export interface Context {
+  runModel?: (options: {
+    definition: string;
+    method: string;
+    arguments?: Record<string, unknown>;
+  }) => Promise<
+    | { ok: true; resources: { name: string; tags?: Record<string, string> }[] }
+    | { ok: false; error: { message: string } }
+  >;
+  readModelData: (
+    behavior: string,
+    spec?: string,
+  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+  /** swamp's vaults. Serve reads from them. This package never does. */
+  vaultService?: { get(vault: string, key: string): Promise<string> };
+}
+
+/** One printable line of what a provider said, or nothing of it. */
+export function diagnostic(message: unknown) {
+  const text = typeof message === "string" ? message : "";
+  if (KEY_MATERIAL.test(text)) return "diagnostic withheld";
+  const line = text.split(/\r?\n/)[0].replace(/[^\x20-\x7e]/g, "?").trim();
+  return line.slice(0, 120) || "no diagnostic";
+}
+
+/** The contract methods of one provider behavior. Every result is checked. */
+export function provider(context: Context, behavior: string) {
+  async function run<T>(
+    method: MethodName,
+    input: Record<string, unknown>,
+    schema: z.ZodType<T>,
+  ): Promise<T> {
+    requireApply(
+      context.runModel,
+      "provider calls need the orchestrator: run this step without a placement",
+    );
+    const args = methodArguments[method].parse(input);
+    const result = await context.runModel({
+      definition: behavior,
+      method,
+      arguments: args,
+    });
+    // An unknown behavior, a provider that is not installed and a method that
+    // failed all end here, before anything is read or written.
+    if (!result.ok) {
+      throw new Refusal("provider: " + diagnostic(result.error.message));
+    }
+    const spec = methodRecords[method];
+    const names = new Set(result.resources.map((r) => r.name));
+    const written = (await context.readModelData(behavior, spec)).filter((r) =>
+      names.has(r.name)
+    );
+    const parsed = schema.safeParse(written[0]?.attributes);
+    requireApply(
+      written.length === 1 && parsed.success &&
+        !KEY_MATERIAL.test(JSON.stringify(parsed.data)),
+      "provider broke the contract: " + method,
+    );
+    return parsed.data;
+  }
+  return {
+    capabilities: () => run("capabilities", {}, capabilities),
+    ensureMachine: (request: z.infer<typeof methodArguments.ensureMachine>) =>
+      run("ensureMachine", request, machine),
+    inspectMachine: (identity: MachineIdentity) =>
+      run("inspectMachine", { machine: identity }, machine),
+    inspectOperation: (handle: OperationHandle) =>
+      run("inspectOperation", { operation: handle }, operation),
+  };
+}
+export type Provider = ReturnType<typeof provider>;

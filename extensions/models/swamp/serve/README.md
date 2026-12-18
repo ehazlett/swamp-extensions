@@ -63,10 +63,14 @@ the [`deliverSecret`](#deliversecret) method. It needs the target's private key:
   (`target.key.vault`, `target.key.key`) with `context.vaultService`.
 
 A `deliverSecret(target, file, data, timeoutMs)` function in the runtime
-replaces this. It is for a caller that does not reach the member over SSH yet
-(the cluster package's guest-agent adapter, until it selects a provider) and for
-tests that inject faults around the real delivery. After a delivery, serve
-checks the file's owner, mode, link count and directory through the helper.
+replaces this. It is for tests that inject faults around the real delivery.
+
+`vaultSecrets(context, files)` gives a caller both by reference:
+`sshKey(target)` for the runtime, and a `secret` source that reads each of the
+five files from the vault and key the caller names. The caller passes names and
+never holds a value (`@ehazlett/swamp/cluster` composes its runtime this way).
+After a delivery, serve checks the file's owner, mode, link count and directory
+through the helper.
 
 ## deliverSecret
 

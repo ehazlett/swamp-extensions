@@ -1,0 +1,348 @@
+/**
+ * The controller scenarios. `check_controller.ts` runs each of them in the
+ * harness sandbox against every provider rig, with the provider and
+ * `@swamp/ssh` as real behaviors behind `runModel`. One body per scenario: it
+ * sees the rig's interface and never which provider is behind it.
+ *
+ * A scenario that `needs` a create operation has no form for a provider that
+ * hands over hosts that already exist. controller_test.ts lists those, with
+ * the reason.
+ */
+import assert from "node:assert/strict";
+import { apply, type Fixture } from "./fixture.ts";
+import { plan } from "./controller.ts";
+import { load, locked, read, releaseReconciled } from "./state.ts";
+
+const equal: typeof assert.equal = assert.equal;
+type Entry = Record<string, unknown>;
+
+export interface Scenario {
+  /** What the provider must be able to do for the scenario to exist. */
+  needs?: "operation";
+  /** A change to the operator's provider entry before setup. */
+  entry?: (entry: Entry) => Entry;
+  run(f: Fixture): Promise<void>;
+}
+
+/** Start an apply by hand and stop after `last`. */
+async function through(f: Fixture, last: "propose" | "ensure" | "bootstrap") {
+  const run = crypto.randomUUID();
+  equal((await f.step("validate", { run })).status, "progress");
+  const claim = await f.step("claim", { run });
+  assert(claim.generation);
+  const args = { run, generation: claim.generation };
+  let result = claim;
+  for (const phase of ["propose", "ensure", "bootstrap"] as const) {
+    result = await f.step(phase, args);
+    equal(result.status, "progress", phase + ": " + result.reason);
+    if (phase === last) break;
+  }
+  return { args, result };
+}
+
+function create(status: "failed" | "missing" | "cancelled" | "drop"): Scenario {
+  return {
+    needs: "operation",
+    async run(f) {
+      const operation = f.rig.operation!;
+      if (status === "drop") operation.loseReply();
+      else operation.end(status);
+      for (let i = 0; i < 2; i++) {
+        const o = await apply(f);
+        equal(o.status, "blocked", o.reason);
+        equal(o.placement, "unchecked");
+        if (status === "drop") {
+          // The provider says so once. From then on the machine is failed,
+          // and nothing writes to it, whether or not a VM shows up.
+          assert.match(o.reason, i ? /machine failed/ : /ambiguous create/);
+          operation.show(false);
+        } else {
+          equal(o.operationId, operation.id);
+          assert.match(o.reason, /provider operation failed/);
+        }
+      }
+      equal(f.count("inspect"), 0);
+      equal(await f.rig.made(), 1);
+    },
+  };
+}
+
+export const scenarios: Record<string, Scenario> = {
+  "standalone plan is read only and stale inputs cannot apply": {
+    async run(f) {
+      const before = await load(f.root);
+      const p = await plan(f.root, f.context);
+      equal(p.action, "create");
+      equal(p.serve.cpus, f.rig.serve.cpus);
+      assert.deepEqual(await load(f.root), before);
+      equal((await apply(f, "f".repeat(64))).reason, "stale plan");
+      equal((await load(f.root)).owner, null);
+      await Deno.writeTextFile(
+        f.root + "/desired.json",
+        JSON.stringify({ clusters: [] }),
+      );
+      assert.match((await apply(f)).reason, /one cluster/);
+      equal(await f.rig.made(), 0);
+    },
+  },
+
+  "operation saved before polling and one enrollment on repeat": {
+    async run(f) {
+      const first = await apply(f, (await plan(f.root, f.context)).fingerprint);
+      equal(first.status, "verified", first.phase + ": " + first.reason);
+      assert(first.simulated && first.synthetic);
+      // The fixture checks the journal before each poll of an operation.
+      equal(first.operationId, f.rig.operation?.id ?? null);
+      assert(first.providerId && first.machineId);
+      // Nothing ran on the member before the provider handed it over.
+      assert(
+        f.calls.indexOf("inspect") > f.calls.lastIndexOf(
+          "provider:ensureMachine",
+        ),
+      );
+      const again = await apply(f);
+      equal(again.status, "verified", again.phase + ": " + again.reason);
+      for (
+        const key of [
+          "machineId",
+          "providerId",
+          "memberId",
+          "operationId",
+          "providerBinding",
+        ] as const
+      ) equal(again[key], first[key]);
+      assert.notEqual(again.marker, first.marker);
+      assert.notEqual(again.smokeRunId, first.smokeRunId);
+      equal(await f.rig.made(), 1);
+      equal(f.count("join"), 1);
+      await f.rig.replace();
+      const calls = f.count("inspect");
+      equal((await apply(f)).status, "blocked");
+      equal(f.count("inspect"), calls);
+    },
+  },
+
+  "claim exclusion, stale generation for same run and stale release": {
+    async run(f) {
+      const run = crypto.randomUUID();
+      const otherRun = crypto.randomUUID();
+      const claim = await f.step("claim", { run });
+      assert(claim.generation, claim.reason);
+      equal(
+        (await f.step("claim", { run: otherRun })).reason,
+        "controller busy",
+      );
+      await locked(f.root, async () => {
+        equal(
+          (await f.step("claim", { run: otherRun })).reason,
+          "controller busy",
+        );
+      });
+      const old = {
+        run,
+        generation: claim.generation,
+        fingerprint: "f".repeat(64),
+      };
+      await f.step("propose", old);
+      await f.step("finalize", old);
+      const newer = await f.step("claim", { run });
+      assert(newer.generation && newer.generation !== old.generation);
+      const active = { run, generation: newer.generation };
+      equal((await f.step("propose", active)).status, "progress");
+      const snapshot = await load(f.root);
+      const count = f.calls.length;
+      for (const op of ["ensure", "bootstrap", "smoke", "finalize"] as const) {
+        equal((await f.step(op, old)).reason, "stale claim");
+      }
+      assert.deepEqual(await load(f.root), snapshot);
+      equal(f.calls.length, count);
+    },
+  },
+
+  "create failed stops the member and never creates twice": create("failed"),
+  "create missing stops the member and never creates twice": create("missing"),
+  "create cancelled stops the member and never creates twice": create(
+    "cancelled",
+  ),
+  "create with a lost reply stops the member and never creates twice": create(
+    "drop",
+  ),
+
+  "Hub outage before creation and after interrupted join": {
+    async run(f) {
+      f.down = true;
+      equal((await apply(f)).enrollment, "pending");
+      equal(await f.rig.made(), 0);
+      f.down = false;
+      f.dropAfter = "start";
+      equal((await apply(f)).status, "blocked");
+      assert((await f.memberState()).accepted);
+      equal(f.count("member"), 0);
+      const retry = await apply(f);
+      equal(retry.status, "verified", retry.phase + ": " + retry.reason);
+      f.down = true;
+      const pending = await apply(f);
+      equal(pending.visibility, "pending");
+      equal(pending.memberId, retry.memberId);
+      equal(pending.smokeRunId, null);
+      equal((await load(f.root)).owner, null);
+      f.down = false;
+      equal((await apply(f)).status, "verified");
+      for (const op of ["join", "start", "federation.token.create"]) {
+        equal(f.count(op), 1, op);
+      }
+      equal(await f.rig.made(), 1);
+    },
+  },
+
+  "late check-in delay prevents smoke submission": {
+    async run(f) {
+      const { args } = await through(f, "bootstrap");
+      // The member's check-in goes stale once it is enrolled.
+      f.hubStatus = "stale";
+      await f.step("smoke", args);
+      const o = await f.step("finalize", args);
+      equal(o.phase, "smoke");
+      equal(o.status, "pending");
+      equal(o.visibility, "pending");
+      equal(o.smoke, "unchecked");
+      equal(o.smokeRunId, null);
+      equal(f.count("member"), 0);
+    },
+  },
+
+  "Hub outage after submission preserves the pending smoke run": {
+    async run(f) {
+      f.downAfterSubmit = true;
+      const o = await apply(f);
+      equal(o.status, "pending", o.phase + ": " + o.reason);
+      equal(o.visibility, "pending");
+      equal(o.smoke, "pending");
+      assert(o.smokeRunId);
+      equal(o.placement, "unchecked");
+      equal((await load(f.root)).owner, null);
+    },
+  },
+
+  "collision and tampered payloads stop before dispatch": {
+    async run(f) {
+      await f.rig.occupy(true);
+      const taken = await apply(f);
+      equal(taken.status, "blocked");
+      assert.match(taken.reason, f.rig.occupied);
+      await f.rig.occupy(false);
+      await Deno.writeTextFile(f.root + "/behavior", "altered");
+      equal((await apply(f)).reason, "payload changed");
+      equal(await f.rig.made(), 0);
+      equal(f.count("inspect"), 0);
+    },
+  },
+
+  "refuse unknown initialization, corrupt or missing journals": {
+    async run(f) {
+      await Deno.mkdir(f.root + "/serve");
+      assert.match((await apply(f)).reason, /refused/);
+      equal((await apply(f)).reason, "incomplete serve initialization");
+      equal(f.count("inspect"), 0);
+      const file = f.root + "/controller.json";
+      const input = await read(file);
+      await Deno.writeTextFile(
+        file,
+        JSON.stringify({ ...input as object, checksum: "f".repeat(64) }),
+      );
+      equal((await apply(f)).reason, "corrupt controller checkpoint");
+      await Deno.remove(file);
+      equal((await apply(f)).status, "blocked");
+      equal(await f.rig.made(), 1);
+    },
+  },
+
+  "independent measurement mismatch and validation refusal": {
+    async run(f) {
+      await f.editSmoke((c) => c.measure = "b".repeat(64));
+      const o = await apply(f);
+      assert(o.smokeRunId, o.phase + ": " + o.reason);
+      equal(o.placement, "failed");
+      equal(o.status, "blocked");
+      await f.editSmoke((c) => {
+        delete c.measure;
+        c.validate = { passed: false };
+      });
+      const commands = f.count("member");
+      const runs = Object.keys((await f.smoke()).runs).length;
+      const failed = await apply(f);
+      equal(failed.smoke, "failed");
+      equal(failed.smokeRunId, null);
+      // Only the validation ran: nothing was submitted.
+      equal(f.count("member"), commands + 1);
+      equal(Object.keys((await f.smoke()).runs).length, runs);
+    },
+  },
+
+  "operator recovery releases only the reconciled generation and preserves the machine":
+    {
+      async run(f) {
+        const { args, result: ensured } = await through(f, "ensure");
+        assert(ensured.machineId);
+        await assert.rejects(
+          () => releaseReconciled(f.root, args.run, crypto.randomUUID()),
+          /stale claim/,
+        );
+        equal((await apply(f)).reason, "controller busy");
+        await releaseReconciled(f.root, args.run, args.generation);
+        const retry = await apply(f);
+        equal(retry.status, "verified", retry.phase + ": " + retry.reason);
+        equal(retry.machineId, ensured.machineId);
+        equal(await f.rig.made(), 1);
+      },
+    },
+
+  "SSH readiness timeout keeps the known machine and never starts bootstrap": {
+    async run(f) {
+      // The machine is there and does not let the controller in yet.
+      await f.bench.ssh(false);
+      const pending = await apply(f);
+      equal(pending.guest, "pending", pending.phase + ": " + pending.reason);
+      equal(pending.status, "pending");
+      equal(pending.reason, "SSH readiness pending");
+      equal(pending.operationId, f.rig.operation?.id ?? null);
+      equal(f.count("inspect"), 0);
+      await f.bench.ssh(true);
+      const ready = await apply(f);
+      equal(ready.status, "verified", ready.phase + ": " + ready.reason);
+      equal(await f.rig.made(), 1);
+    },
+  },
+
+  "edited and duplicate operator input fail closed": {
+    async run(f) {
+      const path = f.root + "/operator.json";
+      const source = await Deno.readTextFile(path);
+      await Deno.writeTextFile(
+        path,
+        source.replace('"' + f.rig.behavior + '"', '"elsewhere"'),
+      );
+      equal((await apply(f)).reason, "stale configuration");
+      await Deno.writeTextFile(path, '{"profiles":{},' + source.slice(1));
+      equal((await apply(f)).reason, "noncanonical state");
+      equal(f.calls.length, 0);
+    },
+  },
+
+  "an unknown provider behavior is refused before any write": {
+    // The operator names a behavior that no one created.
+    entry: (entry) => ({ ...entry, behavior: "no-such-provider" }),
+    async run(f) {
+      const before = await load(f.root);
+      const o = await apply(f);
+      equal(o.status, "blocked");
+      equal(o.phase, "validate");
+      assert.match(o.reason, /^provider: .*no-such-provider.*not found/);
+      // Not even the claim was written, and the provider made nothing.
+      assert.deepEqual(await load(f.root), before);
+      equal(await f.rig.made(), 0);
+      equal(f.count("federation.member.get"), 0);
+      await assert.rejects(() => plan(f.root, f.context), /^Error: provider: /);
+    },
+  },
+};

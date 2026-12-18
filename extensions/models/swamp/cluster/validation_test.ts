@@ -273,12 +273,12 @@ Deno.test("reject invalid names, overrides, malformed and unsupported sizes", as
   await rejectsBoth(
     withServe({ memoryMb: 513 }),
     operator,
-    "serve.memoryMb must be a Nox catalog size",
+    "serve.memoryMb must be a provider catalog size",
   );
   await rejectsBoth(
     withServe({ diskGb: 17 }),
     operator,
-    "serve.diskGb must be a Nox catalog size",
+    "serve.diskGb must be a provider catalog size",
   );
   await rejectsBoth(
     withServe({ diskGb: 2 }),
@@ -347,7 +347,8 @@ Deno.test("dispatch once with a detached validated snapshot with and without a s
       (plan, provider) => {
         writes++;
         assertEquals(plan, expected);
-        assertEquals(provider, target);
+        // The operator's entry, and the behavior it selects: its own name.
+        assertEquals(provider, { behavior: "nox-01", ...target });
         assert(plan !== supplied);
         return "dispatched";
       },
@@ -383,4 +384,115 @@ Deno.test("stable plans and distinct bounded names for ambiguous identities", as
     names.add(vmName);
   }
   assertEquals(names.size, 4);
+});
+
+// The second provider shape: hosts that already exist. No image, no network,
+// a host selector and a size class.
+const hosts = {
+  hosts: "tag:small",
+  sizeClass: "small",
+  limits: { cpus: 2, memoryMb: 3800, diskGb: 38 },
+};
+const byo = { ...desired, provider: "lab" };
+const both = {
+  profiles: { stable: pin },
+  providers: { "nox-01": target, lab: hosts },
+};
+const onHosts = (changes: Record<string, unknown>) => ({
+  ...byo,
+  clusters: [{ ...cluster, serve: { ...shape, ...changes } }],
+});
+
+Deno.test("the catalog admits a provider over existing hosts beside one that makes machines", async () => {
+  // The first provider still plans as it did.
+  await standalone(desired, both);
+  const size = { cpus: 2, memoryMb: 3800, diskGb: 38 };
+  const plan = await planCluster(onHosts(size), both);
+  assertEquals(plan.provider, "lab");
+  // A host is whatever size it is: no catalog sizes, no image minimum.
+  assertEquals(plan.serve, { execution: "local", ...size });
+  assertEquals(plan.vmName, (await planCluster(desired, both)).vmName);
+  assertNotEquals(plan.digest, (await planCluster(desired, both)).digest);
+  let seen: unknown;
+  await withValidatedCluster(onHosts(size), both, plan, (_plan, provider) => {
+    seen = provider;
+  });
+  assertEquals(seen, { behavior: "lab", ...hosts });
+  // The entry may name the provider behavior. It is bound into the digest.
+  const named = {
+    ...both,
+    providers: { ...both.providers, lab: { ...hosts, behavior: "byo-lab" } },
+  };
+  await withValidatedCluster(onHosts(size), named, undefined, (next, p) => {
+    assertEquals(p.behavior, "byo-lab");
+    assertNotEquals(next.digest, plan.digest);
+  });
+  await rejectsApply(onHosts(size), named, plan, "plan is invalid or stale");
+});
+
+Deno.test("reject unknown providers and unsupported shapes of either kind before any write", async () => {
+  const withHosts = (change: Record<string, unknown>) => ({
+    ...both,
+    providers: { ...both.providers, lab: { ...hosts, ...change } },
+  });
+  const small = { cpus: 1, memoryMb: 512, diskGb: 10 };
+  await rejectsBoth(
+    { ...byo, provider: "elsewhere" },
+    both,
+    "unknown provider",
+  );
+  // A size above what the hosts are.
+  for (const key of ["cpus", "memoryMb", "diskGb"]) {
+    await rejectsBoth(
+      onHosts({ ...small, [key]: 99999 }),
+      both,
+      `serve.${key} exceeds provider limit`,
+    );
+  }
+  // Hosts have no image, network, API origin or credential of the cluster's.
+  for (
+    const key of ["image", "network", "baseUrl", "project", "credentialRef"]
+  ) {
+    await rejectsBoth(
+      onHosts(small),
+      withHosts({ [key]: (target as Record<string, unknown>)[key] }),
+      "provider contains an unsupported field",
+    );
+  }
+  // A provider that makes machines takes no selector or size class.
+  for (
+    const [key, value] of Object.entries({ hosts: "tag:x", sizeClass: "x" })
+  ) {
+    await rejectsBoth(desired, {
+      ...both,
+      providers: { ...both.providers, "nox-01": { ...target, [key]: value } },
+    }, "provider contains an unsupported field");
+  }
+  for (
+    const [key, value] of [
+      ["hosts", undefined],
+      ["hosts", ""],
+      ["hosts", "tag:small\n" + marker],
+      ["hosts", 7],
+      ["sizeClass", undefined],
+      ["sizeClass", "Small"],
+      ["sizeClass", marker + "/x"],
+      ["limits", undefined],
+      ["limits", { ...hosts.limits, diskGb: 0 }],
+      ["behavior", ""],
+      ["behavior", "../" + marker],
+      ["behavior", 3],
+      [marker, true],
+    ] as const
+  ) {
+    await rejectsBoth(
+      onHosts(small),
+      withHosts({ [key]: value }),
+      key === marker ? "unsupported field" : `provider.${key}`,
+    );
+  }
+  await rejectsBoth(desired, {
+    ...both,
+    providers: { ...both.providers, "nox-01": { ...target, behavior: "a b" } },
+  }, "provider.behavior");
 });

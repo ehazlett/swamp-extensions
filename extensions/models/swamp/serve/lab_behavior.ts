@@ -107,7 +107,7 @@ async function composed(bench: Bench, context: Context) {
 
 export const model = {
   type: "@test/serve-lab",
-  version: "2026.12.17.2",
+  version: "2026.12.18.1",
   globalArguments: z.strictObject({}),
   resources: {
     result: {

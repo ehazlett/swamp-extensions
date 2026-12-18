@@ -3,7 +3,11 @@
  * data. The member is reached over SSH at the target in `config`.
  */
 import { z } from "npm:zod@4";
-import { sshTarget } from "../../provider/contract/contract.ts";
+import {
+  type SshTarget,
+  sshTarget,
+  type VaultRef,
+} from "../../provider/contract/contract.ts";
 import {
   Channel,
   type DeliverSecret,
@@ -71,6 +75,26 @@ export {
   targetGuard,
 } from "./remote.ts";
 
+/**
+ * The secrets of a bootstrap, by reference. The caller names where each one
+ * is (the vault and key of the five secret files; the target names its own
+ * key) and never holds a value: each is read here, inside the method, when it
+ * is delivered. It needs `context.vaultService`, so it works on the serve or
+ * in a local run, not on a remote worker.
+ */
+export function vaultSecrets(
+  context: Pick<DeliverContext, "vaultService">,
+  files: Record<Parameters<Sources["secret"]>[0], VaultRef>,
+) {
+  return {
+    sshKey: (target: SshTarget) => () => vaultValue(context, target.key, "key"),
+    secret: async (name: Parameters<Sources["secret"]>[0]) =>
+      new TextEncoder().encode(
+        await vaultValue(context, files[name], "source-failed"),
+      ),
+  };
+}
+
 export interface Runtime {
   dir: string;
   config: Settings;
@@ -83,8 +107,8 @@ export interface Runtime {
    */
   sshKey?: () => Promise<string>;
   /**
-   * In place of `sshKey`, for a caller that does not reach the member over
-   * SSH yet, and for tests that inject faults around the real delivery.
+   * In place of `sshKey`, for tests that inject faults around the real
+   * delivery.
    */
   deliverSecret?: DeliverSecret;
   sources: Sources;
@@ -360,7 +384,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.17.2",
+    version: "2026.12.18.1",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

@@ -1,4 +1,8 @@
 import { z } from "npm:zod@4";
+import {
+  operationHandle,
+  sshTarget,
+} from "../../provider/contract/contract.ts";
 import { binding, bytes, digest, hash, id, release } from "../serve/state.ts";
 
 export class Refusal extends Error {}
@@ -13,7 +17,7 @@ export const checksum = (value: unknown) =>
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
 const check = z.enum(["unchecked", "pending", "verified", "failed"]);
 export const observation = z.strictObject({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(2),
   simulated: z.literal(true),
   synthetic: z.literal(true),
   applyRunId: id,
@@ -23,8 +27,11 @@ export const observation = z.strictObject({
   vmName: name.nullable(),
   resolvedVersion: z.literal(release.version).nullable(),
   providerBinding: hash.nullable(),
+  /** Derived from the provider's own id, which `providerId` holds. */
   machineId: id.nullable(),
-  noxRunId: id.nullable(),
+  providerId: z.string().min(1).max(128).nullable(),
+  /** The provider operation that made the machine, when it had one. */
+  operationId: z.string().min(1).max(128).nullable(),
   memberId: id.nullable(),
   instanceId: id.nullable(),
   smokeRunId: id.nullable(),
@@ -51,7 +58,7 @@ export const observation = z.strictObject({
 export type Observation = z.infer<typeof observation>;
 export function empty(applyRunId: string): Observation {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     simulated: true,
     synthetic: true,
     applyRunId,
@@ -62,7 +69,8 @@ export function empty(applyRunId: string): Observation {
     resolvedVersion: null,
     providerBinding: null,
     machineId: null,
-    noxRunId: null,
+    providerId: null,
+    operationId: null,
     memberId: null,
     instanceId: null,
     smokeRunId: null,
@@ -80,12 +88,16 @@ export function empty(applyRunId: string): Observation {
   };
 }
 export const journal = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   scope: hash,
   attempt: observation.nullable(),
   owner: z.strictObject({ run: id, generation: id }).nullable(),
   binding: binding.nullable(),
-  noxRunId: id.nullable(),
+  providerId: z.string().min(1).max(128).nullable(),
+  /** Saved before the first poll of the operation. */
+  operation: operationHandle.nullable(),
+  /** The SSH target the provider handed over. It holds no key. */
+  target: sshTarget.nullable(),
   memberId: id.nullable(),
   initialization: z.enum(["new", "creating", "ready"]),
   challenge: hash.nullable(),

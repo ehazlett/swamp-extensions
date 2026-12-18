@@ -115,13 +115,14 @@ Each machine gets its own Ed25519 key, made in memory.
    the record holds a reference. That reference is the target's `key`. The first
    vault key is then deleted.
 
-The SSH target is the VM's overlay address, port 22, its login user, its host
-key and fingerprint, the vault reference, and the fleet and host name. It never
-holds key material, and neither do the records, the logs, the checkpoint or
-anything sent to Nox. The host key is `simHostKey` of the fake's VM: live Nox
-reports none, and how a new VM's host key is trusted is open decision 2 of
-`docs/aster-plan.md`. The host record is written once. A running VM that later
-reports another address, host key or user raises `SSH target changed`.
+The SSH target is the VM's overlay address, port 22 (the fake can say another:
+`simSshPort`), its login user, its host key and fingerprint, the vault
+reference, and the fleet and host name. It never holds key material, and neither
+do the records, the logs, the checkpoint or anything sent to Nox. The host key
+is `simHostKey` of the fake's VM: live Nox reports none, and how a new VM's host
+key is trusted is open decision 2 of `docs/aster-plan.md`. The host record is
+written once. A running VM that later reports another address, host key or user
+raises `SSH target changed`.
 
 A vault that cannot be read is never taken for an empty one. A bound machine
 whose private half is gone from the vault raises `SSH private key missing`
@@ -144,18 +145,11 @@ nothing.
 
 ## The cluster package
 
-`@ehazlett/swamp/cluster` still imports `inspect`, `plan`, `ensure` and
-`initializeSimulation` from `nox.ts` and calls them with a plan digest and one
-state directory per serve, initialized by its own setup. They run the same logic
-as the methods above, and `ensure` also waits for the run within the deadline.
-`plan` answers what `inspectMachine` answers, plus the checks `ensureMachine`
-makes before it writes. They are not behavior methods any more.
-
-These calls have no vault, so their key's private half lasts only as long as the
-process: such a machine cannot be reached over SSH, and a key registration
-interrupted between two processes stops with `unverified SSH key`. The operator
-policy no longer takes `keyId` or `fingerprint`. The cluster moves to the
-contract methods in swamp-extens-40.
+`@ehazlett/swamp/cluster` reaches this provider only through the contract
+methods, by the name of its behavior. It imports nothing from this package.
+`inspect`, `plan`, `ensure` and `initializeSimulation` are still exported from
+`nox.ts` for this package's own tests of the logic under the methods. They are
+not behavior methods.
 
 ## Fake endpoint contract
 
@@ -189,6 +183,9 @@ these guarantees throughout the operation.
 - Project, name and SSH or console fingerprints alone cannot establish
   ownership. A replaced or renamed VM blocks further use.
 - `simHostKey` is the VM's SSH host key.
+- `simSshPort`, when the fake sets it, is the port its VM answers SSH on, so an
+  offline test can put an sshd on loopback behind the VM. Without it the target
+  says 22.
 
 ## Offline checks
 
