@@ -242,6 +242,13 @@ strict patterns:
 10. `ready` waits for the loopback `/ready` and records the `instanceId`.
     Anonymous `/api/v1/health` must be refused (401 or 403).
 
+**The account's own sign-in.** swamp runs no command, `serve` included, without
+a Swamp Club sign-in. Give the account one before `install`: either
+`secrets.clubApiKey`, or a `swamp auth login` run once as the account, with
+`HOME`, `SWAMP_HOME` and `SWAMP_CONFIG_DIR` set as in its unit, under a terminal
+for the device code. Without one, `install` stops at `repo` with
+`not-signed-in`.
+
 **Device sign-in.** Leave out `oauth.clientId` and `secrets.oauthClientSecret`
 (they go together), and `secrets.clubApiKey` if you have none. The serve then
 registers its own OAuth client at first start, through Swamp Club's device

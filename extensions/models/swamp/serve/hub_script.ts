@@ -92,8 +92,11 @@ repo)
   if [ -d "$root/repo/.swamp" ]; then
     printf '{"repo":"kept"}\n'; exit 0
   fi
-  (cd "$root" && as "$bin" repo init repo --tool none --json >/dev/null) ||
+  out=$(cd "$root" && as "$bin" repo init repo --tool none --json 2>&1) || {
+    # swamp runs nothing without a Swamp Club sign-in of the owner's own.
+    case $out in *auth_gate_blocked*) fail not-signed-in ;; esac
     fail repo-init
+  }
   [ -d "$root/repo/.swamp" ] || fail repo-init
   printf '{"repo":"created"}\n'
   ;;
