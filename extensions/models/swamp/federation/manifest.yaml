@@ -1,0 +1,24 @@
+manifestVersion: 1
+name: "@ehazlett/swamp/federation"
+version: "2026.12.18.1"
+license: AGPL-3.0-only
+description: >-
+  The Hub side of swamp serve federation, run on the Hub: mint, list and
+  revoke member join tokens, remove members and read their status. A minted
+  token goes straight into a vault key; records hold only the member name,
+  expiry, vault reference and SHA-256 digest. Offline tested only.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - federation.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - swamp
+  - federation

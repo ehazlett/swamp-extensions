@@ -1,0 +1,7 @@
+version: 1
+accept:
+  # tokenFile is the path of a file on the Hub, passed as --token-file; the
+  # admin token itself is never an argument.
+  - rule: secret-unsafe-docs
+    file: README.md
+    line: 52
