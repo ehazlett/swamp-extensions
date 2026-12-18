@@ -325,7 +325,7 @@ const runtime = {
   remote: sshRemote(context), // @swamp/ssh through context.runModel
   sshKey, // () => Promise<string>: the target's private key, read at use
   sources,
-  hub,
+  // No Hub callback: serve makes every Hub request itself, to config.hub.
 };
 const outcome = await bootstrap(request, runtime);
 if (outcome.status === "ready") {
@@ -377,15 +377,25 @@ if (outcome.status === "ready") {
 
 ## Hub boundary
 
-The application supplies a private Hub callback receiving the configured origin,
-a typed `HubRequest` and AbortSignal. Use the pinned federation member get,
-token list and token create operations, with separate read and admin authority.
-Return `{ hub, data }` with the expected Hub name and the matching payload.
-Include authoritative null for an absent member, Hub now and per-instance live
-detail for a member, and unused token metadata for the target. Return token
-bytes only inside the private issuance response. Throw `Unavailable` for
-transient outages and honor cancellation. Reads retry within the deadline.
-Issuance never retries automatically.
+Serve makes every Hub request itself, through its own transport (`hubTransport`
+in `federation.ts`), to the origin and Hub name in `config`. The application
+passes no Hub callback, so the join token that token creation returns reaches no
+caller's code: serve hands it straight to the member over SSH standard input.
+The transport posts a typed `HubRequest` (the pinned federation member get,
+token list and token create operations) to `<origin>/federation` and expects
+`{ hub, data }` with the expected Hub name: authoritative null for an absent
+member, Hub now and per-instance live detail for a member, and unused token
+metadata for the target. A 503 or a broken connection is `Unavailable`. Reads
+retry within the deadline. Issuance never retries automatically. This phase's
+transport is the loopback simulation only: it refuses any origin but
+`http://127.0.0.1:<port>`.
+
+An application that needs to look at the Hub itself calls
+`readHub(origin, hubName, op, name, signal)`, which allows only the member get
+and token list reads and returns the reply's `data`.
+
+`Runtime.hubTransport` replaces serve's transport for simulation tests that
+inject faults (`lab.ts`). An application leaves it out.
 
 ## Member helper
 

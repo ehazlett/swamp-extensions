@@ -1,3 +1,4 @@
+import { request as post } from "node:http";
 import { z } from "npm:zod@4";
 import { Channel } from "./remote.ts";
 import {
@@ -11,8 +12,9 @@ import {
 } from "./state.ts";
 import { type Guest, observe } from "./install.ts";
 
-// Private adapter for pinned Swamp operations. A null member means authoritative
-// absence. Only transport unavailability is retried. Never retry token creation.
+// Pinned Swamp operations, made by serve itself (`hubTransport`). A null member
+// means authoritative absence. Only transport unavailability is retried. Never
+// retry token creation.
 export type HubRequest =
   | { op: "federation.member.get" | "federation.token.list"; name: string }
   | { op: "federation.token.create"; name: string; duration: "10m" };
@@ -22,6 +24,79 @@ export type Hub = (
   signal: AbortSignal,
 ) => Promise<unknown>;
 export class Unavailable extends Error {}
+
+// Serve's own Hub transport: serve makes every Hub request, so the join token
+// that `federation.token.create` returns reaches no caller's code. Simulation
+// only: a direct connection to a loopback origin, one request, no ambient
+// proxy or redirects. A 503 or a broken connection is Unavailable.
+export const hubTransport: Hub = (origin, body, signal) =>
+  new Promise((resolve, reject) => {
+    const port = Number(new URL(origin).port);
+    if (!port || origin !== "http://127.0.0.1:" + port) {
+      return reject(new Error());
+    }
+    const req = post({
+      hostname: "127.0.0.1",
+      port,
+      method: "POST",
+      path: "/federation",
+      agent: false,
+      signal,
+      headers: { "content-type": "application/json" },
+    }, (res) => {
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      res.on("data", (chunk: Uint8Array) => {
+        length += chunk.length;
+        if (length > 131072) {
+          reject(new Error());
+          res.destroy();
+        } else chunks.push(chunk);
+      });
+      res.on("error", () => reject(new Unavailable()));
+      res.on("end", () => {
+        if (res.statusCode === 503 || !res.complete) {
+          return reject(new Unavailable());
+        }
+        if (res.statusCode !== 200) return reject(new Error());
+        try {
+          const data = new Uint8Array(length);
+          let offset = 0;
+          for (const chunk of chunks) {
+            data.set(chunk, offset);
+            offset += chunk.length;
+          }
+          resolve(
+            JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data)),
+          );
+        } catch {
+          reject(new Error());
+        }
+      });
+    });
+    req.on("error", () => reject(new Unavailable()));
+    req.end(JSON.stringify(body));
+  });
+
+/**
+ * One read from the Hub, through serve's transport: the member record or the
+ * token reservations, never a token. Returns the reply's `data` after
+ * checking the Hub's name.
+ */
+export async function readHub(
+  origin: string,
+  hubName: string,
+  op: "federation.member.get" | "federation.token.list",
+  name: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (op !== "federation.member.get" && op !== "federation.token.list") {
+    throw new Error("not a Hub read");
+  }
+  return z.object({ hub: z.literal(hubName), data: z.unknown() }).parse(
+    await hubTransport(origin, { op, name }, signal),
+  ).data;
+}
 export class Reconcile extends Error {}
 export class Waiting extends Error {}
 const time = z.iso.datetime({ precision: 3 }).transform((s) => Date.parse(s));

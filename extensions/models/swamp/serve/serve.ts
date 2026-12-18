@@ -18,6 +18,7 @@ import {
 import {
   Federation,
   type Hub,
+  hubTransport,
   memberFlags,
   Reconcile,
   Unavailable,
@@ -57,6 +58,7 @@ export {
 export {
   type Hub,
   type HubRequest,
+  readHub,
   Unavailable,
   Waiting,
 } from "./federation.ts";
@@ -113,7 +115,12 @@ export interface Runtime {
    */
   deliverSecret?: DeliverSecret;
   sources: Sources;
-  hub: Hub;
+  /**
+   * In place of serve's own Hub transport, for simulation tests that inject
+   * faults. An application leaves it out: serve then makes every Hub request
+   * itself, to `config.hub`, and the join token reaches no caller's code.
+   */
+  hubTransport?: Hub;
   now?: () => number;
   deadlineMs?: number;
 }
@@ -195,7 +202,11 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
     out.synthetic = !!config.synthetic;
     await locked(r.dir, config, async (j) => {
       const c = await channel(r, config, j.scope);
-      const federation = new Federation(c, r.hub, r.now ?? Date.now);
+      const federation = new Federation(
+        c,
+        r.hubTransport ?? hubTransport,
+        r.now ?? Date.now,
+      );
       out.phase = "guest";
       let g = await observe(c);
       out.guest = "verified";
@@ -281,7 +292,11 @@ export function boundMember(input: unknown, r: Runtime) {
       return await locked(r.dir, config, async (j) => {
         check(j.state.phase === "confirmed");
         const c = await channel(r, config, j.scope);
-        const f = new Federation(c, r.hub, r.now ?? Date.now);
+        const f = new Federation(
+          c,
+          r.hubTransport ?? hubTransport,
+          r.now ?? Date.now,
+        );
         const local = await f.local();
         check(local.memberId === j.state.memberId);
         await f.confirm(local, await f.read());
@@ -388,7 +403,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.18.3",
+    version: "2026.12.18.4",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

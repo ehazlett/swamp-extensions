@@ -317,7 +317,7 @@ export class Lab {
         behavior: () => Promise.resolve(behavior),
         secret: (n) => Promise.resolve(this.secret(n)),
       },
-      hub: async (origin, req) => {
+      hubTransport: async (origin, req) => {
         check(origin === hub && req.name === member);
         await this.call(req.op);
         this.logs.push(JSON.stringify(req));

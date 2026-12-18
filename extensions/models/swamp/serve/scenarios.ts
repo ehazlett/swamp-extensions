@@ -676,7 +676,7 @@ export const scenarios: Record<string, Scenario> = {
     lab(b, async (l) => {
       await b.reserve?.(10);
       l.rig.deadlineMs = 3000;
-      l.rig.hub = () => new Promise(() => {});
+      l.rig.hubTransport = () => new Promise(() => {});
       const result = await l.run();
       equal(result.enrollment, "pending");
       equal(result.reason, "hub-unavailable");

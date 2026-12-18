@@ -16,7 +16,7 @@ import {
   Waiting,
 } from "../serve/serve.ts";
 import { binding, hash, id, release } from "../serve/state.ts";
-import { hub, inventory } from "./hub.ts";
+import { inventory } from "./hub.ts";
 import { type Context, provider } from "./provider.ts";
 import { archive, type Controller, current, pins } from "./setup.ts";
 import { executeSmoke } from "./smoke.ts";
@@ -376,7 +376,8 @@ async function runtime(
     });
   });
   // Serve reads every secret itself, at use, from the vaults these names
-  // point to: the target's key and the five files. No value passes here.
+  // point to: the target's key and the five files, and asks the Hub for the
+  // join token itself. No value passes here.
   const secrets = vaultSecrets(context, c.sources);
   return {
     dir: root + "/serve",
@@ -384,7 +385,8 @@ async function runtime(
     withVerifiedTarget,
     remote: sshRemote(context),
     sshKey: secrets.sshKey(target),
-    hub,
+    // No Hub transport: serve asks the Hub itself, at `config.hub` with
+    // `config.hubName`, so the join token never passes through here.
     sources: {
       archive: () => Promise.resolve(archive()),
       behavior: () => privateBytes(root + "/behavior"),

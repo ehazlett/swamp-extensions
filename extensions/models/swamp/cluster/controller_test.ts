@@ -122,6 +122,29 @@ Deno.test("no shipped file of the package names a provider package", async () =>
   );
 });
 
+Deno.test("no shipped file of the package can receive the Hub join token", async () => {
+  // Serve asks the Hub for the token itself: the cluster names no Hub
+  // transport, no token creation and no token field, and reads the Hub only
+  // through serve's readHub.
+  const banned =
+    /hubTransport|\bhub:\s*hub\b|federation\.token\.create|joinToken|type Hub\b|node:http/;
+  for (const file of shipped["swamp/cluster"]) {
+    const text = await Deno.readTextFile(new URL(file, import.meta.url));
+    const hit = text.split("\n").find((line) => banned.test(line));
+    assert.equal(hit, undefined, file + " can reach the join token: " + hit);
+  }
+  const hub = await Deno.readTextFile(new URL("hub.ts", import.meta.url));
+  assert(hub.includes("readHub("));
+  // The check does find the transport where there is one.
+  assert(
+    banned.test(
+      await Deno.readTextFile(
+        new URL("../serve/federation.ts", import.meta.url),
+      ),
+    ),
+  );
+});
+
 Deno.test("a provider that names an API origin must name a loopback one", async () => {
   const dir = await Deno.makeTempDir();
   try {

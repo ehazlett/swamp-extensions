@@ -231,10 +231,11 @@ simulated and synthetic fields remain true even with real CLI execution.
 - **Secrets.** Serve reads the target's private key and the five secret files
   from the vault inside its own code (`vaultSecrets`), when it delivers each one
   over SSH standard input, the way its `deliverSecret` method does. The cluster
-  passes vault and key names. It reads no vault and holds no secret value. The
-  join token is the exception this phase leaves: the Hub simulation returns it
-  to serve through the Hub callback in `hub.ts`, which passes the reply on
-  unread.
+  passes vault and key names. It reads no vault and holds no secret value. Serve
+  also asks the Hub for the join token itself, through its own transport, at the
+  Hub origin and name in its settings: no cluster code receives it. The cluster
+  reads the Hub only through serve's `readHub` (member record and token
+  reservations, never a token), in `hub.ts`.
 
 ### Call limits
 
@@ -282,9 +283,10 @@ member as part of retry.
 
 ## Simulation and repeatable checks
 
-The Hub adapter posts the typed serve HubRequest to /federation and expects
-{hub, data} with the configured name. Return 503 for unavailability. No
-credentials, raw helper output or transport callbacks are workflow inputs.
+Serve's Hub transport posts the typed serve HubRequest to /federation and
+expects {hub, data} with the configured name; the fixture's Hub returns 503 for
+unavailability. The cluster hands serve no Hub transport. No credentials, raw
+helper output or transport callbacks are workflow inputs.
 
 From the extension root, with the bundled Deno and dependencies cached, run:
 
