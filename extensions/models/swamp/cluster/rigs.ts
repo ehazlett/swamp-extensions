@@ -2,14 +2,14 @@
  * Test rig: the two providers a cluster is tested over, each a real behavior
  * of the scratch swamp repo. The scenarios see only {@link ProviderRig}.
  *
- * - `nox`: `@ehazlett/provider/nox` on the fake Nox API. The fake's VM answers
- *   SSH at the harness sshd.
+ * - `nox`: `@ehazlett/provider/nox` on the fake Nox API, with its API token in
+ *   the vault. The fake's VM answers SSH at the harness sshd.
  * - `ssh`: `@ehazlett/provider/ssh` over an operator's `@swamp/ssh` fleet
  *   whose one host is the harness sshd.
  */
 import assert from "node:assert/strict";
 import { fleetHosts } from "../../provider/contract/contract.ts";
-import { Fake } from "../../provider/nox/nox_fixture.ts";
+import { Fake, TOKEN } from "../../provider/nox/nox_fixture.ts";
 import type { Bench } from "./fixture.ts";
 
 const VAULT = "default";
@@ -70,10 +70,8 @@ export interface ProviderRig {
     readonly id: string;
     /** How the create run ends. */
     end(status: string): void;
-    /** The create is accepted and its reply is lost. */
-    loseReply(): void;
-    /** The machine the lost create made is seen, or not. */
-    show(visible: boolean): void;
+    /** Every reply to the create is lost after it took effect, or none. */
+    loseReply(lost: boolean): void;
   };
   close(): Promise<void>;
 }
@@ -99,20 +97,21 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
   const stateDir = c.dir + "/provider";
   await Deno.mkdir(stateDir, { mode: 0o700 });
   const fake = new Fake(stateDir + "/" + c.vmName, c.vmName);
-  // The VM is the harness sshd: its address, user, host key and port.
+  // The VM is the harness sshd: its address, user and host key, which Nox
+  // reads in the guest.
   fake.vm.overlay.ip = sshd.address;
   fake.vm.keys.loginUser = sshd.user;
-  fake.vm.simHostKey = sshd.hostKey;
-  fake.vm.simSshPort = sshd.port;
+  fake.guestKey = sshd.hostKey;
   // A VM gets the key the provider registered for it.
   fake.keyHook = (publicKey) => bench.authorize(publicKey);
   const baseUrl = await fake.open();
+  await repo.putSecret(VAULT, "nox-token", TOKEN);
   const target = {
     baseUrl,
     project: "aster-test",
     network: "demo-lab",
     image: "debian-13",
-    credentialRef: "vault:aster-test/nox",
+    credentialRef: "vault:" + VAULT + "/nox-token",
     limits: { cpus: 4, memoryMb: 8192, diskGb: 64 },
   };
   await repo.define("@ehazlett/provider/nox", behavior, {
@@ -120,14 +119,9 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     fleet,
     keyVault: VAULT,
     target,
-    policy: {
-      simulation: true,
-      globalExclusion: true,
-      freshInventory: true,
-      immutableIdentity: true,
-      worker: "node-1",
-      deadlineMs: 5000,
-    },
+    policy: { worker: "node-1", deadlineMs: 5000 },
+    // No jump host here: the sandbox's sshd listens on a port of its own.
+    sshPort: sshd.port,
   });
   await repo.define("@swamp/ssh", fleet, {
     name: fleet,
@@ -143,34 +137,36 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     behavior,
     serve: { cpus: 2, memoryMb: 4096, diskGb: 40 },
     cost: 1,
-    made: () => Promise.resolve(fake.posts.length),
+    // One VM per create request Nox kept; a request sent again is not one.
+    made: () => Promise.resolve(fake.kept.size),
     creates: () =>
-      Promise.resolve(fake.requests.filter((r) => !r.startsWith("GET "))),
-    owned: () =>
       Promise.resolve(
-        fake.visible && fake.completed ? fake.vm.simMachineId : null,
+        [...fake.kept.values()].map((k) => "create " + k.id),
       ),
+    owned: () =>
+      Promise.resolve(fake.visible && fake.completed ? fake.vm.id : null),
     lostCreate: {
       faults: [{
         held: 1,
-        name: "the create is accepted and its reply is lost",
+        name: "the create is accepted and its replies are lost",
         arrange() {
           fake.createResponse = "drop";
           return Promise.resolve();
         },
         clear() {
-          // From here on the API answers again. Nothing may ask it to create.
+          // From here on the API answers again, and the same request gets
+          // the create's own answer.
           fake.createResponse = "ok";
           return Promise.resolve();
         },
       }],
-      ends: "ambiguous",
-      reason: /ambiguous create|machine failed/,
+      ends: "recovered",
+      reason: /create reply lost/,
     },
     collisions: [{
       name: "a VM of the machine's name that this provider did not make",
       arrange() {
-        fake.visible = true;
+        fake.foreign();
         return Promise.resolve();
       },
       clear() {
@@ -188,12 +184,13 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     },
     occupy(taken) {
       // A VM of the machine's name that this provider did not make.
-      fake.visible = taken;
+      if (taken) fake.foreign();
+      else fake.visible = false;
       return Promise.resolve();
     },
     occupied: /VM name collision/,
     replace() {
-      fake.vm.simMachineId = crypto.randomUUID();
+      fake.replace();
       return Promise.resolve();
     },
     operation: {
@@ -201,15 +198,12 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
       end(status) {
         fake.runStatus = status;
       },
-      loseReply() {
-        fake.createResponse = "drop";
-      },
-      show(visible) {
-        fake.visible = visible;
+      loseReply(lost) {
+        fake.createResponse = lost ? "drop" : "ok";
       },
     },
     async close() {
-      assert(!fake.error && !fake.receivedAuth, "the fake Nox was misused");
+      assert(!fake.error && !fake.badAuth.length, "the fake Nox was misused");
       for (const body of fake.sent) {
         assert(!/PRIVATE KEY|b3BlbnNzaC1rZXkt/.test(body), "key sent to Nox");
       }

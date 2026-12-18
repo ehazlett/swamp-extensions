@@ -99,11 +99,12 @@ to their sshd and nothing else (`ssh -W`). Nox's edge is one: its
   `-F /dev/null`, the jump host's key pinned inline (`KnownHostsCommand`, so no
   file), only `identityFile` offered (`IdentityAgent=none`) and no agent
   forwarding, port forwarding or connection sharing.
-- The fleet's host entry for the machine gets that text as `proxyCommand`.
-  `@swamp/ssh` passes it as given and reports it only as `proxyDigest`, which
-  `proxyCommandDigest(command)` computes. Serve compares the two before its
-  first command. `-J` (`proxyJump`) would not do: OpenSSH applies no
-  command-line option, so no pinned key, to the jump hop.
+- The fleet's host entry for the machine gets that text as `proxyCommand`:
+  `writeSshHost(context, fleet, host, jump)` writes it, and returns the target
+  with its `jump`. `@swamp/ssh` passes it as given and reports it only as
+  `proxyDigest`, which `proxyCommandDigest(command)` computes. Serve compares
+  the two before its first command. `-J` (`proxyJump`) would not do: OpenSSH
+  applies no command-line option, so no pinned key, to the jump hop.
 - The machine's own key stays in the vault and in the per-call agent. The jump
   host never sees it: it only relays the bytes, and the machine checks the key.
   The jump host's key is a different one, a file on the runner, because ssh runs

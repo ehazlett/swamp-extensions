@@ -8,7 +8,8 @@
  *    host, and its key is the only one left in the vault;
  * 3. delete removes the machine, the library key, the host record and the
  *    vault key;
- * 4. no private key is in any data, log, report or output.
+ * 4. no private key, and not the API token, is in any data, log, report or
+ *    output.
  *
  * Run it with `deno run --cached-only --allow-read --allow-write --allow-env
  * --allow-run check_swamp.ts`, or as a test (`nox_test.ts`).
@@ -22,7 +23,7 @@ import {
   type Operation,
 } from "../contract/contract.ts";
 import { insideSandbox, Repo, sandbox } from "../contract/ssh_harness.ts";
-import { Fake } from "./nox_fixture.ts";
+import { Fake, TOKEN } from "./nox_fixture.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const VAULT = "default";
@@ -58,18 +59,13 @@ async function check() {
         project: "aster-test",
         network: "demo-lab",
         image: "debian-13",
-        credentialRef: "vault:aster-test/nox",
+        credentialRef: "vault:" + VAULT + "/nox-token",
         limits: { cpus: 4, memoryMb: 8192, diskGb: 64 },
       },
-      policy: {
-        simulation: true,
-        globalExclusion: true,
-        freshInventory: true,
-        immutableIdentity: true,
-        worker: "node-1",
-        deadlineMs: 5000,
-      },
+      policy: { worker: "node-1", deadlineMs: 5000 },
     };
+    // The API token: only in the vault, and in the requests' header.
+    await repo.putSecret(VAULT, "nox-token", TOKEN);
     await repo.swamp([
       "behavior",
       "create",
@@ -127,7 +123,8 @@ async function check() {
     };
     const vaultKeys = async () => {
       const listed = await repo.swamp(["vault", "list-keys", VAULT]);
-      return (listed.secretKeys as string[]).toSorted();
+      return (listed.secretKeys as string[]).filter((k) => k !== "nox-token")
+        .toSorted();
     };
 
     const offer = await provider<{ images: string[] }>("capabilities");
@@ -184,7 +181,7 @@ async function check() {
     await repo.swamp(["behavior", "validate", "nox-ssh"], { fail: true });
     assert.deepEqual([...Deno.readDirSync(state)], []);
     assert.equal(fake.posts.length, 1);
-    assert(!fake.error && !fake.receivedAuth);
+    assert(!fake.error && !fake.badAuth.length);
 
     // 4. No private key anywhere, nor in anything sent to Nox.
     const files = await repo.audit(base);

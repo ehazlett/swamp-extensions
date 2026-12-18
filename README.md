@@ -23,7 +23,7 @@ Extensions for [Swamp](https://github.com/swamp-club/swamp), published under
 | [`@ehazlett/lb`](extensions/models/lb/README.md)                           | Load balancing across a pool of backends                                      |
 | [`@ehazlett/nox`](extensions/models/nox/README.md)                         | A VM fleet built on vm, overlay, strata, pki, gateway and lb                  |
 | [`@ehazlett/e2e`](extensions/models/e2e/README.md)                         | End-to-end tests for the VM packages (not for real hosts)                     |
-| [`@ehazlett/provider/nox`](extensions/models/provider/nox/README.md)       | Machine provider on a simulated Nox API (offline tested only)                 |
+| [`@ehazlett/provider/nox`](extensions/models/provider/nox/README.md)       | Machine provider on the Nox API (offline tested against a fake of it)         |
 | [`@ehazlett/provider/ssh`](extensions/models/provider/ssh/README.md)       | Machine provider over hosts you already have, in a `@swamp/ssh` fleet         |
 | [`@ehazlett/swamp/serve`](extensions/models/swamp/serve/README.md)         | Install and enroll a swamp serve over SSH (offline tested only)               |
 | [`@ehazlett/swamp/cluster`](extensions/models/swamp/cluster/README.md)     | Plan and apply one serve on a machine from any provider (offline tested only) |

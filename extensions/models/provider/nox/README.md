@@ -1,33 +1,42 @@
 # @ehazlett/provider/nox
 
-The machine provider contract (`../contract/README.md`) on a loopback Nox
-simulator. One provider behavior makes, reads, starts, stops and deletes VMs,
-and hands each over as an SSH target with its own key.
+The machine provider contract (`../contract/README.md`) on the Nox API. One
+provider behavior makes, reads, starts, stops and deletes VMs, and hands each
+over as an SSH target with its own key and the guest's own host key pinned.
 
-Everything here is simulated. Live Nox has no confirmed immutable VM identifier
-or global name reservation, its snapshots can be stale, submitting a create can
-change project membership before the run succeeds, and it reports no SSH host
-key for a VM. This provider has no live mode and sends no credentials.
+It is tested offline against a fake of the Nox API (`nox_fixture.ts`) with the
+shapes and rules of the live one. It needs Nox with VM ids, keyed creates and
+guest host keys (nox-76, live since 2026-12-18; nox `docs/design/api.md`, "VM
+identity, idempotent create and SSH host keys").
 
 ## Setup
 
 ```sh
 install -d -m 700 /var/lib/aster/nox
+swamp vault put aster nox-token   # a Nox API token, from stdin
 swamp behavior create @ehazlett/provider/nox nox \
   --global-arg stateDir=/var/lib/aster/nox \
   --global-arg fleet=nox-ssh \
   --global-arg keyVault=default \
-  --global-arg 'target:json={"baseUrl":"http://127.0.0.1:8080","project":"aster-test","network":"demo-lab","image":"debian-13","credentialRef":"vault:aster-test/nox","limits":{"cpus":4,"memoryMb":8192,"diskGb":64}}' \
-  --global-arg 'policy:json={"simulation":true,"globalExclusion":true,"freshInventory":true,"immutableIdentity":true,"worker":"node-1","deadlineMs":5000}'
+  --global-arg 'target:json={"baseUrl":"https://nox.example.com","project":"aster","network":"lab","image":"debian-13","credentialRef":"vault:aster/nox-token","limits":{"cpus":4,"memoryMb":8192,"diskGb":64}}' \
+  --global-arg 'policy:json={"worker":"node-1","deadlineMs":60000}' \
+  --global-arg jumpIdentityFile=/etc/aster/nox-jump-key
 ```
 
-| Global argument | Holds                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `stateDir`      | An absolute private directory (0700) that exists. Each machine gets one directory in it                                            |
-| `fleet`         | The `@swamp/ssh` definition whose `hosts` is `fleetHosts("<this behavior>")`. Create it once, as the contract README shows         |
-| `keyVault`      | The vault a new private key waits in until the machine's host record holds it                                                      |
-| `target`        | The simulator's loopback origin, the project, the one network and image on offer, a synthetic credential reference and the limits  |
-| `policy`        | What the operator vouches for the simulator (the four literals), the worker that hosts the VMs and the deadline of one call, in ms |
+| Global argument    | Holds                                                                                                                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stateDir`         | An absolute private directory (0700) that exists. Each machine gets one directory in it                                                                                                                            |
+| `fleet`            | The `@swamp/ssh` definition whose `hosts` is `fleetHosts("<this behavior>")`. Create it once, as the contract README shows                                                                                         |
+| `keyVault`         | The vault a new private key waits in until the machine's host record holds it                                                                                                                                      |
+| `target`           | The Nox origin (HTTPS; plain HTTP only on `127.0.0.1`, for an offline fake), the project, the one network and image on offer, the vault reference of the API token (`vault:<vault>/<key>`) and the limits          |
+| `policy`           | The Nox worker that hosts new VMs and the deadline of one call, in ms (at most 120000)                                                                                                                             |
+| `jumpIdentityFile` | Optional. A private key file on the runner that Nox's edge jump host admits (a key in the token user's Nox key library). Set, every target goes through the jump host. Unset, targets use the VM's overlay address |
+| `sshPort`          | Optional, without a jump host only: the port the VMs' sshd answers on (default 22)                                                                                                                                 |
+
+The API token is read from the vault inside each method and sent only as the
+`Authorization: Bearer` header. It is never a record, a log line, an error, an
+argument or part of a checkpoint. A token's user needs the admin role to create
+and delete VMs, and console access (operator or admin) for the jump host.
 
 The `fleet` definition has no host until the first machine runs, and
 `@swamp/ssh` refuses an empty fleet: validate it after that.
@@ -35,10 +44,12 @@ The `fleet` definition has no host until the first machine runs, and
 A machine's directory holds `operator.json`, `lock` and `checkpoint.json`
 (0600). `operator.json` is the machine's identity, size, image and network, and
 the Nox origin, project and worker it was made on: a machine is refused once
-those provider settings change. The checkpoint stores the phase, the run and
-machine IDs and the key's library ID and fingerprint. Its checksum detects
-corruption. Protect the files against tampering and rollback, and never replace
-a lock. No file holds a private key.
+those provider settings change. The checkpoint stores the phase, the create's
+request key, its run, the VM's Nox `id` and the key's library ID and
+fingerprint. Its checksum detects corruption. Protect the files against
+tampering and rollback, and never replace a lock. No file holds a private key or
+the API token. A checkpoint of the simulated provider (2026.12.18.3 and before)
+is refused with `checkpoint mismatch`.
 
 ## Methods
 
@@ -56,39 +67,66 @@ The seven contract methods, with the contract's arguments and records.
 
 Machine states map like this:
 
-| The provider knows                                   | `state`                             |
-| ---------------------------------------------------- | ----------------------------------- |
-| Nothing, and Nox has no VM of that name              | `absent`                            |
-| A create was sent and its answer was lost            | `failed`. An operator has to decide |
-| A create run is saved                                | `pending`, with the operation       |
-| A verified VM that is `running`, `stopped`, `failed` | the same                            |
-| A verified VM in any other state, or one that moves  | `pending`                           |
-| A delete is under way                                | `pending`                           |
+| The provider knows                                   | `state`                                       |
+| ---------------------------------------------------- | --------------------------------------------- |
+| Nothing, and Nox has no VM of that name              | `absent`                                      |
+| A create was sent and its answer is not in yet       | `pending`, no operation: the next ensure asks |
+| A create Nox refused for good (`create request ...`) | `failed`. An operator has to decide           |
+| A create run is saved                                | `pending`, with the operation                 |
+| A verified VM that is `running`, `stopped`, `failed` | the same                                      |
+| A verified VM in any other state, or one that moves  | `pending`                                     |
+| A delete is under way                                | `pending`                                     |
 
 What every method keeps:
 
-- **One create.** The intent is saved before the single POST and the run ID
-  before the first poll. A dropped response leaves the intent and raises
-  `ambiguous create`: stop for operator reconciliation even if a matching VM
-  appears. No path retries a create.
-- **Binding only after attribution.** The machine is bound when its create run
-  succeeded and both VM reads agree on the run's machine ID, with the size,
-  project, worker, network, image and the one key the provider sent. A VM that
-  was replaced, renamed, resized or re-keyed raises
-  `VM binding missing or changed`, and nothing acts on it.
+- **One create, keyed.** A fresh `requestId` is saved with the intent before the
+  POST, and the run ID and the VM's `id` from the reply before the first poll.
+  Nox answers the same key and body with the first create's `{runId, id}` and
+  starts nothing, so a lost reply, a 429, a `502 swamp_error` or a 503 is
+  answered by sending the same request again, within the call's deadline and
+  then from the next `ensureMachine` (`create reply lost` until then). Never a
+  second VM. `409 idempotency_conflict` (`create request conflict`) and
+  `409 idempotency_expired` (`create request expired`) are for an operator: the
+  machine is `failed` and nothing is sent again. `409 vm_exists` is another
+  create of the name (`VM name collision`), and any other refusal (`400`, `404`)
+  made nothing: both forget the intent, so the next ensure starts with a new
+  key. The per-machine lock serialises the creates of one name, and the pinned
+  worker keeps two of them off two hosts.
+- **Binding by the VM's id.** The machine is bound when its create run succeeded
+  with `inputs.id` and `inputs.name` of the create, and `GET /vms?id=` shows
+  that VM with the create's `createRequestId`, the project, network, image (when
+  Nox knows it), size and the one key the provider sent. From then on it is
+  found by `?id=` only: a rename or a migration to another worker keeps the
+  binding, and start, stop and delete use its current name. A VM that was
+  replaced (another id), resized, re-keyed or moved to another project or
+  network raises `VM binding missing or changed`, and nothing acts on it.
+- **Reads are retried, absence is confirmed.** 429s, 5xx (503
+  `fleet_unavailable`, `owner_elsewhere` during a rollout) and lost replies are
+  read again within the deadline. A VM that Nox has not shown yet after its
+  create is `pending`; two VMs under one id (a rename Nox has not caught up
+  with) or a VM still being filled in are read again; a bound VM is gone only
+  when two reads agree. `401` is `Nox credential refused` and `403`
+  `Nox permission refused`, from every method; any other refusal is one fixed
+  line, never an API body.
 - **An unowned name is a collision.** A VM of the name that this provider did
   not make raises `VM name collision` from every method, before any write.
 - **Start, stop and delete verify first.** They act only on a bound machine they
-  just verified, send their write once, and are idempotent: a machine in the end
-  state is returned as it is, a saved run is returned again, and after a lost
-  reply the next call reads the VM before it sends anything. A machine the
-  provider never made is `machine not found` for start and stop and `absent` for
-  delete. A machine whose create is unresolved is `machine not owned`.
+  just verified, send their write once (again only after Nox's 429 or 503, which
+  start nothing), and are idempotent: a machine in the end state is returned as
+  it is, a saved run is returned again, and after a lost reply the next call
+  reads the VM before it sends anything. Delete sends `X-Nox-Confirm` with the
+  VM's current name. A machine the provider never made is `machine not found`
+  for start and stop and `absent` for delete. A machine whose create is
+  unresolved is `machine not owned`.
+- **A created VM is not a ready guest.** The `ensure` operation succeeds when
+  the VM is bound. The SSH target comes later, once the VM runs and Nox has read
+  the guest's host keys (below); until then the machine has no `ssh`.
 - **One call per machine.** Each call holds the machine's lock, and a concurrent
   one raises `provider busy`. `policy.deadlineMs` covers the HTTP of one call.
 - **A failed operation changes nothing but its own run.** A failed create stays
-  saved and is reported again. A failed start, stop or delete run is reported
-  once and forgotten, so the next call sends a new one.
+  saved and is reported again (Nox replays a failed create too). A failed start,
+  stop or delete run is reported once and forgotten, so the next call sends a
+  new one.
 
 A machine whose create is `failed` or unresolved cannot be deleted through the
 provider in this phase: its directory, its library key and its vault key stay
@@ -100,7 +138,8 @@ Each machine gets its own Ed25519 key, made in memory.
 
 1. The private half is written to `keyVault` as `ssh-<behavior>-<machine>` and
    read back. Only then is the public half sent to the Nox key library, under
-   the machine's name.
+   the machine's name (Nox takes 32 characters: a longer name keeps its start
+   and its 16-digit digest).
 2. Nox is asked what it holds before and after that one write, and the key is
    found by fingerprint. A retry after a lost request, a lost reply or a crash
    finds the stored private half and the library entry, and never makes or sends
@@ -115,14 +154,29 @@ Each machine gets its own Ed25519 key, made in memory.
    the record holds a reference. That reference is the target's `key`. The first
    vault key is then deleted.
 
-The SSH target is the VM's overlay address, port 22 (the fake can say another:
-`simSshPort`), its login user, its host key and fingerprint, the vault
-reference, and the fleet and host name. It never holds key material, and neither
-do the records, the logs, the checkpoint or anything sent to Nox. The host key
-is `simHostKey` of the fake's VM: live Nox reports none, and how a new VM's host
-key is trusted is open decision 2 of `docs/aster-plan.md`. The host record is
-written once. A running VM that later reports another address, host key or user
-raises `SSH target changed`.
+### The host key and the route
+
+The SSH target pins the guest's own Ed25519 host key, as Nox read it from the
+guest's `/etc/ssh/ssh_host_*_key.pub` through its agent (`Vm.sshHostKeys`, shown
+once two reads 10 s apart agree). Nothing is trusted on first use and nothing is
+injected (open decision 2 of `docs/aster-plan.md`). Until Nox has the keys the
+machine is handed over without `ssh`, and the caller reads it again. A listed
+Ed25519 key whose fingerprint does not match it is `invalid SSH host key`; a
+guest with none is `VM has no Ed25519 host key`.
+
+With `jumpIdentityFile`, the target goes through Nox's edge jump host: its
+`jump` is the host, port, user and host key of `GET /api/v1/ssh`, with that
+file, and the target's address is `<name>.<network>` on port 22, which the jump
+host relays to the VM's own sshd. The host record carries the matching
+`jumpProxyCommand` as `proxyCommand` (see the contract README). Without it, the
+target is the VM's overlay address on `sshPort` (22).
+
+The target also has the login user (`keys.loginUser`), the vault reference, and
+the fleet and host name. It never holds key material, and neither do the
+records, the logs, the checkpoint or anything sent to Nox. The host record is
+written once. A running VM that later reports another address, host key or user,
+or a jump host with another address, port, user or key, raises
+`SSH target changed`.
 
 A vault that cannot be read is never taken for an empty one. A bound machine
 whose private half is gone from the vault raises `SSH private key missing`
@@ -147,45 +201,36 @@ nothing.
 
 `@ehazlett/swamp/cluster` reaches this provider only through the contract
 methods, by the name of its behavior. It imports nothing from this package.
-`inspect`, `plan`, `ensure` and `initializeSimulation` are still exported from
-`nox.ts` for this package's own tests of the logic under the methods. They are
-not behavior methods.
 
 ## Fake endpoint contract
 
-`nox_fixture.ts` is a working HTTP fake. It uses the Nox `/api/v1` routes and
-response shapes:
+`nox_fixture.ts` is a working HTTP fake of the Nox `/api/v1` routes the provider
+uses, with their shapes and rules (nox `docs/design/api.md` and
+`control/noxd/internal/apispec/spec.json`):
 
-- `GET /vms` (a bare array) and `GET /vms/<name>` (404 `unknown_vm` when
-  absent), `GET /hosts`, `GET /networks/<name>`, `GET /images`.
-- `GET /keys`, `POST /keys` with `{name, publicKey}` (201 with the library, 409
-  `key_name_taken` or `key_exists`) and `DELETE /keys/<id>` (200 with the
-  library, 404 `unknown_key`).
-- `POST /vms` (202 with `runId`), `POST /vms/<name>/actions/start` and `/stop`
+- Every request needs `Authorization: Bearer <token>` (401 `bad_token`).
+- `GET /vms?id=<uuid>` (a bare array) and `GET /vms/<name>` (404 `unknown_vm`
+  when absent), `GET /hosts`, `GET /networks/<name>`, `GET /images`, `GET /ssh`.
+- `GET /keys`, `POST /keys` with `{name, publicKey}` (a name of at most 32
+  characters; 200 with the library, 409 `key_name_taken` or `key_exists`) and
+  `DELETE /keys/<id>` (200 with the library, 404 `unknown_key`).
+- `POST /vms` with `requestId` (202 with `{runId, id}`; the same key and body
+  replay that answer, another body is 409 `idempotency_conflict`; 409
+  `vm_exists` for a name it knows), `POST /vms/<name>/actions/start` and `/stop`
   (202 with `runId`), and `DELETE /vms/<name>` with the header
   `X-Nox-Confirm: <name>` (202 with `runId`).
 - `GET /runs/<id>?wait=<seconds>` with `workflow` `create-vm`, `vm-action` or
-  `delete-vm`, and `inputs.name` (and `inputs.action`).
+  `delete-vm`, and `inputs.name`, `inputs.id` (create and delete) and
+  `inputs.action`.
+- A VM has `id`, `createRequestId`, `overlay.ip`, `keys.loginUser`, and
+  `sshHostKeys` once the guest's keys were read (`hostKeysAfter` reads later).
 
-A VM's address is `overlay.ip` and its login user `keys.loginUser`. The fake
-reports `root`: `@ehazlett/swamp/serve` accepts a target whose user is `root` or
-its service account. The worker must be online and ready with capacity, network
-membership and a ready image.
-
-The following evidence is **simulation-only**. The controlled fake must enforce
-these guarantees throughout the operation.
-
-- Both VM reads, including the absence response, require headers
-  `X-Aster-Inventory: complete-fresh`, `X-Aster-Exclusion: global` and
-  `X-Aster-Identity: immutable`.
-- The successful `create-vm` run with matching `inputs.name` and both VM
-  representations must agree on the same unique `simMachineId` UUID.
-- Project, name and SSH or console fingerprints alone cannot establish
-  ownership. A replaced or renamed VM blocks further use.
-- `simHostKey` is the VM's SSH host key.
-- `simSshPort`, when the fake sets it, is the port its VM answers SSH on, so an
-  offline test can put an sshd on loopback behind the VM. Without it the target
-  says 22.
+Its knobs stand for what live Nox does: replies lost after the write took
+effect, a `502 swamp_error` after a create took effect, 503 `fleet_unavailable`
+and `owner_elsewhere`, a VM not shown for a few reads after its create, a
+rename, a VM of the name made by someone else, and refused keys. The VM answers
+SSH where a test says: the acceptance rig points its address, user and guest
+host key at the sandbox's sshd and sets the provider's `sshPort`.
 
 ## Offline checks
 
@@ -215,10 +260,14 @@ this provider behind the real `cluster-apply` workflow: see the README of
 the key this provider made for it. What that suite shows of this provider:
 
 - A plan sends GETs only, and a repeated apply sends no write at all.
-- A create whose reply is lost stops the apply with `ambiguous create`. Later
-  applies stop with `machine failed`, and there is one `POST /vms`, ever.
+- A create whose replies are lost stops the apply with `create reply lost`. The
+  next apply sends the same request, gets the create's own run and VM, and
+  verifies it: one VM, ever.
 - A VM of the machine's name that this provider did not make stops the apply
   with `VM name collision` before any write.
-- The machine's private key is in the vault and nowhere else: not in swamp's
-  data, the run history, the reports, the checkpoint, the CLI output or any
-  request the fake API received.
+- The machine's private key and the API token are in the vault and nowhere else:
+  not in swamp's data, the run history, the reports, the checkpoint, the CLI
+  output or any request body the fake API received.
+
+The live run against Nox is a later step of swamp-extens-29; this package writes
+nothing to a live Nox in its tests.

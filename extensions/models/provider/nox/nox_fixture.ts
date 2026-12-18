@@ -1,40 +1,78 @@
 /**
  * Test fixture: a loopback fake of the Nox `/api/v1` routes the provider
- * uses. Its state is independent of the provider. Checkpoint samples observe
- * ordering only, never decide whether a request succeeds.
+ * uses, with the shapes and rules of the live API (nox `docs/design/api.md`,
+ * "VM identity, idempotent create and SSH host keys"). Its state is
+ * independent of the provider. Checkpoint samples observe ordering only,
+ * never decide whether a request succeeds.
  */
 import assert from "node:assert/strict";
-import { createServer, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { fingerprint } from "../contract/contract.ts";
 import { generateKey } from "./keys.ts";
 
-/** The SSH host key and address every fake VM reports. */
+/** The guest SSH host key and address every fake VM reports. */
 export const hostKey = (await generateKey()).publicKey;
 export const address = "10.42.0.7";
+/** The API token the fake accepts. */
+export const TOKEN = "nox_" + crypto.randomUUID().replaceAll("-", "");
 const END = { start: "running", stop: "stopped" } as const;
+
+/** The guest's host keys as Nox lists them. */
+export async function hostKeys(ed25519: string) {
+  const ecdsa = "ecdsa-sha2-nistp256 " + btoa("not a real ecdsa key, a fake");
+  return [
+    {
+      type: "ecdsa-sha2-nistp256",
+      publicKey: ecdsa,
+      fingerprint: await fingerprint(ecdsa),
+    },
+    {
+      type: "ssh-ed25519",
+      publicKey: ed25519,
+      fingerprint: await fingerprint(ed25519),
+    },
+  ];
+}
 
 function machine(vmName: string) {
   return {
     name: vmName,
-    simMachineId: crypto.randomUUID() as string,
-    project: "aster-test",
+    id: null as string | null,
+    createRequestId: null as string | null,
+    project: "aster-test" as string | null,
     worker: "node-1",
-    overlay: { network: "demo-lab", ip: address },
-    image: "debian-13",
+    host: "node-1",
+    overlay: {
+      network: "demo-lab",
+      ip: address,
+      tags: [] as string[],
+      fqdn: vmName + ".demo-lab.internal",
+    },
+    ip: null,
+    image: "debian-13" as string | null,
     vcpus: 2,
     memoryMb: 4096,
-    rootVolume: { sizeBytes: 40 * 2 ** 30 },
+    rootVolume: { sizeBytes: 40 * 2 ** 30, allocatedBytes: 0, path: "/x" } as
+      | { sizeBytes: number; allocatedBytes: number; path: string }
+      | null,
     state: "running",
-    agent: { current: true, staged: false },
+    agent: { version: "1", current: true, staged: false },
     pending: null,
+    lastError: null,
+    nested: false,
     keys: {
       status: "in-sync",
-      loginUser: "root",
-      keys: [] as { fingerprint: string }[],
+      loginUser: "root" as string | null,
+      keys: [] as { label: string; publicKey: string; fingerprint: string }[],
     },
-    simHostKey: hostKey,
-    /** Where the VM answers SSH, when a test has an sshd for it. */
-    simSshPort: undefined as number | undefined,
+    sshHostKeys: null as
+      | { type: string; publicKey: string; fingerprint: string }[]
+      | null,
+    sshHostKeysObservedAt: null as string | null,
   };
 }
 
@@ -44,20 +82,42 @@ interface Run {
   done: () => void;
 }
 
+interface Kept {
+  body: string;
+  user: string;
+  runId: string;
+  id: string;
+}
+
+/** A request body with its keys sorted: Nox compares bodies this way. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.keys(value).sort().map((k) =>
+      JSON.stringify(k) + ":" +
+      canonical((value as Record<string, unknown>)[k])
+    ).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+
 export class Fake {
   readonly vm: ReturnType<typeof machine>;
+  /** The run ID of the (first) create. */
   readonly runId = crypto.randomUUID();
+  /** The id Nox mints for the (first) VM. */
+  readonly vmId = crypto.randomUUID();
   readonly runs = new Map<string, Run>();
   readonly requests: string[] = [];
   readonly phases: string[] = [];
-  readonly posts: unknown[] = [];
+  /** Every create body that reached the fake. */
+  readonly posts: Record<string, unknown>[] = [];
+  /** Creates that started a run: one per request key. */
+  readonly kept = new Map<string, Kept>();
   /** Everything the provider sent: bodies and the confirm header. */
   readonly sent: string[] = [];
-  readonly headers: Record<string, string> = {
-    "x-aster-inventory": "complete-fresh",
-    "x-aster-exclusion": "global",
-    "x-aster-identity": "immutable",
-  };
+  /** Every Authorization header that was not the token. */
+  readonly badAuth: string[] = [];
   host = {
     worker: "node-1",
     ready: true,
@@ -74,10 +134,25 @@ export class Fake {
       hosts: ["node-1"],
       arches: ["x86_64"],
       minDiskGb: 3,
+      loginUser: "debian",
     }],
     memoryMb: [4096],
     diskGb: [32, 48],
     presets: [{ memoryMb: 8192, diskGb: 40 }],
+  };
+  /** `GET /ssh`: the edge jump host. */
+  ssh = {
+    enabled: true,
+    host: "edge.example.test" as string | null,
+    port: 2222 as number | null,
+    hostKey: hostKey + " root@edge" as string | null,
+    knownHosts: null,
+    user: "aster",
+    allowed: true,
+    keys: 1,
+    jump: "aster@edge.example.test:2222",
+    command: null,
+    edges: [],
   };
   library: {
     id: string;
@@ -90,15 +165,38 @@ export class Fake {
   readonly drop = new Set<string>();
   /** Writes that are lost before they take effect. One use each. */
   readonly lose = new Set<string>();
+  /** The VM is published (shown by the reads). */
   visible = false;
+  /** The create run succeeded: the VM is published from the next read on. */
   completed = false;
+  /** Reads by id after the create that do not show the VM yet. */
   hiddenLists = 0;
+  /** Reads that answer 503 `fleet_unavailable` first. */
+  unavailable = 0;
+  /** Reads of the VM before Nox has read its host keys. */
+  hostKeysAfter = 0;
+  /** The guest's Ed25519 host key, once Nox read it. */
+  guestKey = hostKey;
   statuses: string[] = [];
   runStatus = "succeeded";
-  runName: string;
-  runMachine: string | undefined;
+  /** Overrides of the create run's inputs. */
+  runInputs: Record<string, unknown> = {};
   runCode = 200;
-  createResponse: "ok" | "drop" | "race" | "invalid" = "ok";
+  /**
+   * How the create is answered while set: `drop` loses every reply after
+   * the create took effect, `bad-gateway` answers one 502 `swamp_error`
+   * after the create took effect, `race` is another create of the name,
+   * `conflict` and `expired` are Nox refusing the key, `refuse` a 400.
+   */
+  createResponse:
+    | "ok"
+    | "drop"
+    | "bad-gateway"
+    | "race"
+    | "conflict"
+    | "expired"
+    | "refuse"
+    | "invalid" = "ok";
   postHook = () => {};
   /** Called with each public key the library takes, as a VM would get it. */
   keyHook: (publicKey: string) => void | Promise<void> = () => {};
@@ -108,18 +206,16 @@ export class Fake {
   stall = false;
   marker = crypto.randomUUID();
   error = false;
-  receivedAuth = false;
   readonly server = createServer((req, res) => {
     const route = req.method + " " + req.url!.slice("/api/v1".length);
     this.requests.push(route);
-    if (req.headers.authorization) this.receivedAuth = true;
     const confirm = req.headers["x-nox-confirm"];
     if (typeof confirm === "string") this.sent.push(confirm);
     let body = "";
     req.on("data", (chunk) => body += chunk);
     req.on("end", () => {
       this.sent.push(body);
-      this.reply(res, route, body, confirm).catch(() => {
+      this.reply(req, res, route, body, confirm).catch(() => {
         this.error = true;
         res.destroy();
       });
@@ -127,8 +223,6 @@ export class Fake {
   });
   constructor(readonly dir: string, readonly name: string) {
     this.vm = machine(name);
-    this.runName = name;
-    this.runMachine = this.vm.simMachineId;
   }
   checkpoint() {
     try {
@@ -141,28 +235,63 @@ export class Fake {
   count(prefix: string) {
     return this.requests.filter((r) => r.startsWith(prefix)).length;
   }
+  /** Rename the VM, as `POST /vms/<name>/rename` would. */
+  rename(to: string) {
+    this.vm.name = to;
+    this.vm.overlay.fqdn = to + ".demo-lab.internal";
+    for (const key of this.library) {
+      key.vms = key.vms.map((vm) => vm === this.name ? to : vm);
+    }
+  }
+  /** Replace the VM by another of the same name: a new id. */
+  replace() {
+    this.vm.id = crypto.randomUUID();
+  }
+  /** Show a VM of the name that the provider did not make. */
+  foreign() {
+    this.vm.id = crypto.randomUUID();
+    this.vm.createRequestId = null;
+    this.visible = true;
+  }
   /** True when the write named `key` should vanish at this point. */
   private gone(set: Set<string>, key: string, res: ServerResponse) {
     if (!set.delete(key)) return false;
     res.destroy();
     return true;
   }
+  /** The VM as the reads show it, host keys included once Nox read them. */
+  private async shown() {
+    if (
+      this.completed && this.vm.state === "running" &&
+      this.vm.sshHostKeys === null
+    ) {
+      if (this.hostKeysAfter > 0) this.hostKeysAfter--;
+      else {
+        this.vm.sshHostKeys = await hostKeys(this.guestKey);
+        this.vm.sshHostKeysObservedAt = new Date().toISOString();
+      }
+    }
+    return this.vm;
+  }
   async reply(
+    req: IncomingMessage,
     res: ServerResponse,
     route: string,
     body: string,
     confirm: unknown,
   ) {
     const send = (data: unknown, status = 200) => {
-      res.writeHead(status, {
-        ...this.headers,
-        "content-type": "application/json",
-      });
+      res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(data));
     };
     const problem = (error: string, status: number) =>
       send({ error, message: this.marker }, status);
-    const shown = () => ({ keys: this.library, defaultKey: null });
+    const shownKeys = () => ({ keys: this.library, defaultKey: null });
+    if (req.headers.authorization !== "Bearer " + TOKEN) {
+      this.badAuth.push(String(req.headers.authorization));
+      return problem("bad_token", 401);
+    }
+    if (req.headers.cookie) return problem("bad_request", 400);
     if (this.redirect) {
       res.setHeader("location", this.redirect);
       return send({}, 307);
@@ -172,25 +301,39 @@ export class Fake {
       res.write("[");
       return;
     }
-    const vmPath = "/vms/" + this.name;
+    const get = route.startsWith("GET ");
+    if (get && this.unavailable > 0) {
+      this.unavailable--;
+      return problem("fleet_unavailable", 503);
+    }
     if (route === "GET /hosts") return send([this.host]);
     if (route === "GET /networks/demo-lab") return send(this.network);
     if (route === "GET /images") return send(this.images);
-    if (route === "GET /keys") return send(shown());
-    if (route === "GET /vms") {
+    if (route === "GET /keys") return send(shownKeys());
+    if (route === "GET /ssh") return send(this.ssh);
+    const byId = /^GET \/vms\?id=(.*)$/.exec(route);
+    if (byId) {
+      if (!/^[0-9a-f-]{36}$/.test(byId[1])) return problem("bad_field", 400);
       this.listHook();
       if (this.hiddenLists > 0) this.hiddenLists--;
       else if (this.completed) this.visible = true;
-      return send(this.visible ? [this.vm] : []);
+      return send(
+        this.visible && this.vm.id === byId[1] ? [await this.shown()] : [],
+      );
     }
     if (route.startsWith("GET /vms/")) {
+      this.listHook();
+      if (this.completed && !this.hiddenLists) this.visible = true;
       return this.visible && route === "GET /vms/" + this.vm.name
-        ? send(this.vm)
+        ? send(await this.shown())
         : problem("unknown_vm", 404);
     }
     if (route === "POST /keys") {
       if (this.gone(this.lose, route, res)) return;
       const input = JSON.parse(body);
+      if (!/^[A-Za-z0-9._+-]{1,32}$/.test(input.name)) {
+        return problem("bad_field", 400);
+      }
       const print = await fingerprint(input.publicKey);
       if (this.library.some((k) => k.name === input.name)) {
         return problem("key_name_taken", 409);
@@ -207,7 +350,7 @@ export class Fake {
       });
       await this.keyHook(input.publicKey);
       if (this.gone(this.drop, route, res)) return;
-      return send(shown(), 201);
+      return send(shownKeys());
     }
     if (route.startsWith("DELETE /keys/")) {
       if (this.gone(this.lose, "DELETE /keys", res)) return;
@@ -217,57 +360,49 @@ export class Fake {
       if (index < 0) return problem("unknown_key", 404);
       this.library.splice(index, 1);
       if (this.gone(this.drop, "DELETE /keys", res)) return;
-      return send({ ...shown(), removedFrom: [] });
+      return send({ ...shownKeys(), removedFrom: [] });
     }
-    if (route === "POST /vms") {
-      const input = JSON.parse(body);
-      this.posts.push(input);
-      this.phases.push(this.checkpoint().status);
-      const key = this.library.find((k) => k.id === input.keys[0]);
-      if (input.keys.length !== 1 || !key) return problem("unknown_key", 404);
-      this.postHook();
-      await this.hold;
-      if (this.createResponse === "race") return problem("vm_exists", 409);
-      key.vms = [this.name];
-      this.vm.keys.keys = [{ fingerprint: key.fingerprint }];
-      if (this.createResponse === "drop") {
-        this.visible = true;
-        res.destroy();
-        return;
-      }
-      return send({
-        runId: this.createResponse === "invalid"
-          ? this.marker + "?"
-          : this.runId,
-      }, 202);
-    }
-    const action = /^POST \/vms\/[a-z0-9-]+\/actions\/([a-z]+)$/.exec(route);
+    if (route === "POST /vms") return this.create(res, body);
+    const action = /^POST \/vms\/([a-z0-9-]+)\/actions\/([a-z]+)$/.exec(route);
     if (action) {
-      if (!this.visible || !route.startsWith("POST " + vmPath + "/")) {
+      if (!this.visible || action[1] !== this.vm.name) {
         return problem("unknown_vm", 404);
       }
-      const kind = action[1] as "start" | "stop";
+      const kind = action[2] as "start" | "stop";
       if (!(kind in END)) return problem("unknown_action", 404);
       if (this.gone(this.lose, "POST action", res)) return;
       const runId = crypto.randomUUID();
       this.vm.state = kind === "start" ? "starting" : "stopping";
       this.runs.set(runId, {
         workflow: "vm-action",
-        inputs: { name: this.name, host: "node-1", action: kind, force: false },
+        inputs: {
+          name: this.vm.name,
+          host: "node-1",
+          action: kind,
+          force: false,
+        },
         done: () => this.vm.state = END[kind],
       });
       if (this.gone(this.drop, "POST action", res)) return;
       return send({ runId }, 202);
     }
-    if (route === "DELETE " + vmPath) {
-      if (confirm !== this.name) return problem("confirmation_required", 400);
-      if (!this.visible) return problem("unknown_vm", 404);
+    const remove = /^DELETE \/vms\/([a-z0-9-]+)$/.exec(route);
+    if (remove) {
+      if (confirm !== remove[1]) return problem("confirmation_required", 400);
+      if (!this.visible || remove[1] !== this.vm.name) {
+        return problem("unknown_vm", 404);
+      }
       if (this.gone(this.lose, "DELETE vm", res)) return;
       const runId = crypto.randomUUID();
       this.vm.state = "deleting";
       this.runs.set(runId, {
         workflow: "delete-vm",
-        inputs: { name: this.name, host: "node-1", overlay: "demo-lab" },
+        inputs: {
+          id: this.vm.id,
+          name: this.vm.name,
+          host: "node-1",
+          overlay: "demo-lab",
+        },
         done: () => {
           this.visible = this.completed = false;
           for (const key of this.library) key.vms = [];
@@ -278,13 +413,13 @@ export class Fake {
     }
     const poll = /^GET \/runs\/([0-9a-f-]+)\?wait=\d+$/.exec(route);
     if (poll) {
-      const create = poll[1] === this.runId;
+      const create = [...this.kept.values()].find((k) => k.runId === poll[1]);
       const run = this.runs.get(poll[1]);
       if (!create && !run) return problem("not_found", 404);
       if (create) this.phases.push(this.checkpoint().runId);
       const status = this.statuses.shift() ?? this.runStatus;
       if (status === "throttle") return send({}, 429);
-      if (status === "unavailable") return send({}, 503);
+      if (status === "unavailable") return problem("owner_elsewhere", 503);
       if (status === "succeeded" && this.runCode === 200) {
         if (create) this.completed = true;
         else run!.done();
@@ -292,13 +427,94 @@ export class Fake {
       return send({
         id: poll[1],
         workflow: create ? "create-vm" : run!.workflow,
-        inputs: create ? { name: this.runName } : run!.inputs,
         status,
-        simMachineId: create ? this.runMachine : undefined,
+        startedAt: null,
+        finishedAt: null,
+        inputs: create
+          ? {
+            id: create.id,
+            name: this.name,
+            host: "node-1",
+            ...this.runInputs,
+          }
+          : run!.inputs,
+        initiatedBy: "nox",
+        steps: [],
         error: this.marker,
       }, this.runCode);
     }
     throw new Error("unexpected request");
+  }
+  private async create(res: ServerResponse, body: string) {
+    const send = (data: unknown, status: number) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    const problem = (error: string, status: number) =>
+      send({ error, message: this.marker }, status);
+    const input = JSON.parse(body);
+    this.posts.push(input);
+    this.phases.push(this.checkpoint().status);
+    const { requestId } = input;
+    if (
+      requestId !== undefined &&
+      !/^[A-Za-z0-9_-]{16,128}$/.test(String(requestId))
+    ) return problem("bad_field", 400);
+    if (this.createResponse === "conflict") {
+      return problem("idempotency_conflict", 409);
+    }
+    if (this.createResponse === "expired") {
+      return problem("idempotency_expired", 409);
+    }
+    const kept = requestId ? this.kept.get(requestId) : undefined;
+    if (kept) {
+      // The same key: the same body replays the first answer, and nothing
+      // starts. Another body is a conflict.
+      if (kept.body !== canonical(input)) {
+        return problem("idempotency_conflict", 409);
+      }
+      if (this.createResponse === "drop") return res.destroy();
+      return send({ runId: kept.runId, id: kept.id }, 202);
+    }
+    if (this.createResponse === "refuse") return problem("unknown_image", 400);
+    const key = this.library.find((k) => k.id === input.keys[0]);
+    if (input.keys.length !== 1 || !key) return problem("unknown_key", 404);
+    if (this.createResponse === "race" || this.visible) {
+      return problem("vm_exists", 409);
+    }
+    this.postHook();
+    await this.hold;
+    // The first create gets the fake's run and id, so tests can name them.
+    const first = !this.kept.size;
+    const made = {
+      body: canonical(input),
+      user: "aster",
+      runId: first ? this.runId : crypto.randomUUID(),
+      id: first ? this.vmId : crypto.randomUUID(),
+    };
+    if (requestId) this.kept.set(requestId, made);
+    key.vms = [this.name];
+    Object.assign(this.vm, {
+      id: made.id,
+      createRequestId: requestId ?? null,
+      sshHostKeys: null,
+      sshHostKeysObservedAt: null,
+    });
+    this.vm.keys.keys = [{
+      label: key.name,
+      publicKey: key.publicKey,
+      fingerprint: key.fingerprint,
+    }];
+    if (this.createResponse === "drop") return res.destroy();
+    if (this.createResponse === "bad-gateway") {
+      // Once: the same key then gets the create's own answer.
+      this.createResponse = "ok";
+      return problem("swamp_error", 502);
+    }
+    if (this.createResponse === "invalid") {
+      return send({ runId: this.marker + "?" }, 202);
+    }
+    return send({ runId: made.runId, id: made.id }, 202);
   }
   async open() {
     await new Promise<void>((resolve) =>

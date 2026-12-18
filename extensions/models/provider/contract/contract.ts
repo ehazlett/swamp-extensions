@@ -210,7 +210,8 @@ export type Capabilities = z.infer<typeof capabilities>;
 /**
  * One `@swamp/ssh` host entry for a machine. A provider that makes machines
  * writes one per machine, named `sshHost-<host>`. swamp stores
- * `identityContent` in a vault and keeps a reference in the record.
+ * `identityContent` in a vault and keeps a reference in the record. A
+ * machine behind a jump host has the jump's `proxyCommand`.
  */
 export const sshHost = z.strictObject({
   name: hostName,
@@ -223,6 +224,8 @@ export const sshHost = z.strictObject({
     hostKeys: z.array(publicKeyLine).min(1),
     identitiesOnly: z.literal(true),
     identityContent: z.string().min(1).meta({ sensitive: true }),
+    /** `jumpProxyCommand(jump)` of a machine behind a jump host. */
+    proxyCommand: z.string().min(1).max(4096).optional(),
   }),
 });
 export type SshHost = z.infer<typeof sshHost>;
@@ -385,18 +388,29 @@ interface HostContext {
 /**
  * Write a machine's `@swamp/ssh` host entry with its private key, and return
  * its SSH target. The key goes to swamp as a sensitive field, so the record
- * holds a vault reference and the target names that vault key.
+ * holds a vault reference and the target names that vault key. With `jump`,
+ * the entry reaches the machine through `jumpProxyCommand(jump)` and the
+ * target carries the jump.
  */
 export async function writeSshHost(
   context: HostContext,
   fleet: string,
   host: Omit<SshHost, "transport"> & {
-    transport: Omit<SshHost["transport"], "kind" | "identitiesOnly">;
+    transport: Omit<
+      SshHost["transport"],
+      "kind" | "identitiesOnly" | "proxyCommand"
+    >;
   },
+  jump?: SshJump,
 ): Promise<{ handle: unknown; target: SshTarget }> {
   const record = sshHost.parse({
     ...host,
-    transport: { ...host.transport, kind: "ssh", identitiesOnly: true },
+    transport: {
+      ...host.transport,
+      kind: "ssh",
+      identitiesOnly: true,
+      ...jump ? { proxyCommand: jumpProxyCommand(jump) } : {},
+    },
   });
   const instance = sshHostRecord(record.name);
   const handle = await context.writeResource("sshHost", instance, record);
@@ -419,6 +433,7 @@ export async function writeSshHost(
     key,
     fleet,
     host: record.name,
+    ...jump ? { jump } : {},
   });
   return { handle, target };
 }

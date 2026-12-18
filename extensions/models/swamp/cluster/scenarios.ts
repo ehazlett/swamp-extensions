@@ -40,26 +40,18 @@ async function through(f: Fixture, last: "propose" | "ensure" | "bootstrap") {
   return { args, result };
 }
 
-function create(status: "failed" | "missing" | "cancelled" | "drop"): Scenario {
+function create(status: "failed" | "missing" | "cancelled"): Scenario {
   return {
     needs: "operation",
     async run(f) {
       const operation = f.rig.operation!;
-      if (status === "drop") operation.loseReply();
-      else operation.end(status);
+      operation.end(status);
       for (let i = 0; i < 2; i++) {
         const o = await apply(f);
         equal(o.status, "blocked", o.reason);
         equal(o.placement, "unchecked");
-        if (status === "drop") {
-          // The provider says so once. From then on the machine is failed,
-          // and nothing writes to it, whether or not a VM shows up.
-          assert.match(o.reason, i ? /machine failed/ : /ambiguous create/);
-          operation.show(false);
-        } else {
-          equal(o.operationId, operation.id);
-          assert.match(o.reason, /provider operation failed/);
-        }
+        equal(o.operationId, operation.id);
+        assert.match(o.reason, /provider operation failed/);
       }
       equal(f.count("inspect"), 0);
       equal(await f.rig.made(), 1);
@@ -164,9 +156,30 @@ export const scenarios: Record<string, Scenario> = {
   "create cancelled stops the member and never creates twice": create(
     "cancelled",
   ),
-  "create with a lost reply stops the member and never creates twice": create(
-    "drop",
-  ),
+  "create with a lost reply recovers the machine and never creates twice": {
+    needs: "operation",
+    async run(f) {
+      const operation = f.rig.operation!;
+      // The create is accepted and every reply to it is lost.
+      operation.loseReply(true);
+      for (let i = 0; i < 2; i++) {
+        const o = await apply(f);
+        equal(o.status, "blocked", o.reason);
+        equal(o.placement, "unchecked");
+        assert.match(o.reason, /create reply lost/);
+        equal(o.operationId, null);
+      }
+      equal(f.count("inspect"), 0);
+      equal(await f.rig.made(), 1);
+      // The same request, sent again, gets the create's own answer.
+      operation.loseReply(false);
+      const o = await apply(f);
+      equal(o.status, "verified", o.phase + ": " + o.reason);
+      equal(o.operationId, operation.id);
+      equal(o.providerId, await f.rig.owned());
+      equal(await f.rig.made(), 1);
+    },
+  },
 
   "Hub outage before creation and after interrupted join": {
     async run(f) {

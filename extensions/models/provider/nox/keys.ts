@@ -5,7 +5,7 @@
  */
 import { z } from "npm:zod@4";
 import { fingerprint, publicKeyLine } from "../contract/contract.ts";
-import type { Client } from "./client.ts";
+import { type Client, refusedCredential } from "./client.ts";
 import { type LibraryKey, ProviderError, requireSafe } from "./state.ts";
 
 export interface KeyPair {
@@ -198,28 +198,6 @@ export function vaultKeys(
   };
 }
 
-const memory = new Map<string, KeyPair>();
-
-/**
- * A key store that lasts as long as this process, for the cluster package's
- * direct calls, which have no vault. A machine made with it cannot be reached
- * over SSH, and a key registration interrupted between two processes stops
- * with `unverified SSH key`.
- */
-export function memoryKeys(scope: string): Keys {
-  return {
-    load: () => Promise.resolve(memory.get(scope) ?? null),
-    save: (pair) => {
-      memory.set(scope, pair);
-      return Promise.resolve();
-    },
-    discard: () => {
-      memory.delete(scope);
-      return Promise.resolve([]);
-    },
-  };
-}
-
 const library = z.object({
   keys: z.array(
     z.object({
@@ -239,11 +217,21 @@ async function listed(client: Client) {
 }
 
 /**
- * The library entry of this machine's key, or null when there is none. An
- * entry that has the machine's name or the key's fingerprint but is not
- * exactly this key, alone and unused by another VM, is refused.
+ * The name of a machine's key in the Nox library, which takes 32 characters
+ * at most: the machine's name, or its start and its 16-digit digest.
  */
-function claim(entries: Entry[], name: string, print: string | null) {
+export function keyName(machine: string) {
+  if (machine.length <= 32) return machine;
+  return machine.slice(0, 15).replace(/-+$/, "") + "-" + machine.slice(-16);
+}
+
+/**
+ * The library entry of this machine's key, or null when there is none. An
+ * entry that has the key's name or fingerprint but is not exactly this key,
+ * alone and unused by another VM, is refused.
+ */
+function claim(entries: Entry[], machine: string, print: string | null) {
+  const name = keyName(machine);
   const candidates = entries.filter((k) =>
     k.name === name || k.fingerprint === print
   );
@@ -252,7 +240,8 @@ function claim(entries: Entry[], name: string, print: string | null) {
   const parsed = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).safeParse(entry.id);
   requireSafe(
     candidates.length === 1 && parsed.success && entry.name === name &&
-      entry.fingerprint === print && entry.vms.every((vm) => vm === name),
+      entry.fingerprint === print &&
+      entry.vms.every((vm) => vm === machine),
     "unverified SSH key",
   );
   return { id: parsed.data, fingerprint: entry.fingerprint, vms: entry.vms };
@@ -284,7 +273,12 @@ export async function ensureKey(
   const print = await fingerprint(pair.publicKey);
   let entry = claim(await listed(client), name, print);
   if (!entry) {
-    await client.send("POST", "/keys", { name, publicKey: pair.publicKey });
+    const reply = await client.send("POST", "/keys", {
+      name: keyName(name),
+      publicKey: pair.publicKey,
+    });
+    const refused = refusedCredential(reply);
+    if (refused) throw new ProviderError(refused);
     entry = claim(await listed(client), name, print);
   }
   requireSafe(entry && !entry.vms.length, "unverified SSH key");
@@ -311,7 +305,10 @@ export async function removeKey(
   const entry = claim(await listed(client), name, print);
   if (!entry) return;
   requireSafe(!key || entry.id === key.id, "unverified SSH key");
-  await client.send("DELETE", "/keys/" + entry.id);
+  const refused = refusedCredential(
+    await client.send("DELETE", "/keys/" + entry.id),
+  );
+  if (refused) throw new ProviderError(refused);
   requireSafe(
     !claim(await listed(client), name, print),
     "SSH key removal failed",

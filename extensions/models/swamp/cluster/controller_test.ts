@@ -93,7 +93,7 @@ Deno.test("every scenario runs against both providers, but the create operation 
     "ssh: create failed stops the member and never creates twice",
     "ssh: create missing stops the member and never creates twice",
     "ssh: create cancelled stops the member and never creates twice",
-    "ssh: create with a lost reply stops the member and never creates twice",
+    "ssh: create with a lost reply recovers the machine and never creates twice",
   ]);
   assert.equal(allNames.length, 30);
 });

@@ -1,18 +1,22 @@
-import { request } from "node:http";
+/**
+ * The HTTP client of the Nox API: one direct connection per request, the
+ * bearer token on every one, and fixed one-line errors.
+ */
+import { request as plain } from "node:http";
+import { request as secure } from "node:https";
 import { ProviderError, requireSafe } from "./state.ts";
 
-interface Reply {
+export interface Reply {
   status: number;
+  /** The JSON body. Null for a 429 or 5xx whose body is not JSON. */
   body: unknown;
-  inventory: boolean;
-  exclusion: boolean;
-  identity: boolean;
 }
 
-// One direct connection per request. No environment proxy, redirects, retry
-// agent, cookies, bearer credentials or host supplied by the method caller.
+// No environment proxy, redirects, retry agent or cookies, and no host
+// supplied by the method caller: the origin is the provider's setting.
 function exchange(
-  port: number,
+  origin: URL,
+  token: string,
   path: string,
   timeout: number,
   body?: string,
@@ -20,27 +24,34 @@ function exchange(
   headers: Record<string, string> = {},
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const req = request({
-      hostname: "127.0.0.1",
-      port,
+    const tls = origin.protocol === "https:";
+    const req = (tls ? secure : plain)({
+      hostname: origin.hostname,
+      port: origin.port || (tls ? 443 : 80),
       path: "/api/v1" + path,
       agent: false,
       method,
-      headers: body === undefined
-        ? headers
-        : { ...headers, "content-type": "application/json" },
+      headers: {
+        ...headers,
+        accept: "application/json",
+        authorization: "Bearer " + token,
+        ...body === undefined ? {} : { "content-type": "application/json" },
+      },
+      ...tls ? { rejectUnauthorized: true } : {},
     }, (res) => {
       const chunks: Uint8Array[] = [];
       let size = 0;
       res.on("error", reject);
       res.on("data", (chunk: Uint8Array) => {
         size += chunk.length;
-        if (size > 1024 * 1024) {
+        if (size > 4 * 1024 * 1024) {
           reject(new ProviderError("oversized Nox response"));
           res.destroy();
         } else chunks.push(chunk);
       });
       res.on("end", () => {
+        const status = res.statusCode ?? 0;
+        let parsed: unknown = null;
         try {
           const bytes = new Uint8Array(size);
           let offset = 0;
@@ -48,19 +59,16 @@ function exchange(
             bytes.set(chunk, offset);
             offset += chunk.length;
           }
-          const status = res.statusCode ?? 0;
-          resolve({
-            status,
-            body: status === 429 || status >= 500 ? null : JSON.parse(
-              new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-            ),
-            inventory: res.headers["x-aster-inventory"] === "complete-fresh",
-            exclusion: res.headers["x-aster-exclusion"] === "global",
-            identity: res.headers["x-aster-identity"] === "immutable",
-          });
+          parsed = JSON.parse(
+            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          );
         } catch {
-          reject(new ProviderError("invalid Nox response"));
+          // A proxy or a restarting server may answer a 5xx without JSON.
+          if (status !== 429 && status < 500) {
+            return reject(new ProviderError("invalid Nox response"));
+          }
         }
+        resolve({ status, body: parsed });
       });
     });
     req.on("error", reject);
@@ -73,11 +81,39 @@ function exchange(
   });
 }
 
+/** Nox's error code of a reply, or "". */
+export function problem(reply: Reply | null) {
+  const body = reply?.body;
+  return typeof body === "object" && body !== null && "error" in body &&
+      typeof body.error === "string"
+    ? body.error
+    : "";
+}
+
+/** A reply that did nothing and may be sent again: Nox asks to retry. */
+export function retryable(reply: Reply | null) {
+  return reply !== null && (reply.status === 429 || reply.status === 503);
+}
+
+/**
+ * A credential or permission refusal, as its fixed line, or null. These
+ * stop every method, whatever it was doing.
+ */
+export function refusedCredential(reply: Reply | null) {
+  if (reply?.status === 401) return "Nox credential refused";
+  if (reply?.status === 403) return "Nox permission refused";
+  return null;
+}
+
 export class Client {
-  private readonly port: number;
+  private readonly origin: URL;
   private readonly deadline: number;
-  constructor(baseUrl: string, deadlineMs: number) {
-    this.port = Number(new URL(baseUrl).port);
+  constructor(
+    baseUrl: string,
+    private readonly token: string,
+    deadlineMs: number,
+  ) {
+    this.origin = new URL(baseUrl);
     this.deadline = performance.now() + deadlineMs;
   }
   private remaining() {
@@ -89,15 +125,26 @@ export class Client {
     const ms = Math.min(this.remaining(), 10 * 2 ** Math.min(5, attempt));
     await new Promise((resolve) => setTimeout(resolve, ms));
   }
-  async get(path: string, allowAbsent = false) {
+  /**
+   * A read. 429, 5xx (503 `fleet_unavailable`, `owner_elsewhere`, ...) and
+   * lost connections are retried within the deadline. With `absent`, a 404
+   * with that code is an answer.
+   */
+  async get(path: string, absent?: string): Promise<Reply> {
     for (let attempt = 0;; attempt++) {
       try {
-        const reply = await exchange(this.port, path, this.remaining());
+        const reply = await exchange(
+          this.origin,
+          this.token,
+          path,
+          this.remaining(),
+        );
         if (reply.status === 200) return reply;
-        if (
-          allowAbsent && reply.status === 404 &&
-          isProblem(reply.body, "unknown_vm")
-        ) return reply;
+        if (absent && reply.status === 404 && problem(reply) === absent) {
+          return reply;
+        }
+        const refused = refusedCredential(reply);
+        if (refused) throw new ProviderError(refused);
         requireSafe(
           reply.status === 429 || reply.status >= 500,
           "Nox read refused",
@@ -108,32 +155,37 @@ export class Client {
       await this.pause(attempt);
     }
   }
+  /** One read of a run, held by Nox until it ends or the wait is up. */
   operation(runId: string) {
-    const wait = Math.min(60, Math.floor(this.remaining() / 1000));
+    const wait = Math.max(
+      0,
+      Math.min(60, Math.floor(this.remaining() / 1000) - 1),
+    );
     return this.get("/runs/" + runId + "?wait=" + wait);
   }
   /**
-   * One write, sent once. A lost reply is `null`: the caller reads the state
-   * again instead of sending the write a second time.
+   * One write. A lost reply is `null`: the caller decides whether the write
+   * may be sent again.
    */
-  send(
+  async send(
     method: "POST" | "DELETE",
     path: string,
     body?: unknown,
     headers?: Record<string, string>,
-  ) {
-    return exchange(
-      this.port,
+  ): Promise<Reply | null> {
+    return await exchange(
+      this.origin,
+      this.token,
       path,
       this.remaining(),
       body === undefined ? undefined : JSON.stringify(body),
       method,
       headers,
-    ).catch(() => null);
+    ).catch((e) => {
+      if (e instanceof ProviderError && e.message !== "invalid Nox response") {
+        throw e;
+      }
+      return null;
+    });
   }
-}
-
-export function isProblem(body: unknown, code: string) {
-  return typeof body === "object" && body !== null && "error" in body &&
-    body.error === code;
 }

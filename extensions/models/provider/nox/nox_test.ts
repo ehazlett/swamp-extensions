@@ -3,6 +3,7 @@ import {
   assertNoKeyMaterial,
   type Capabilities,
   fingerprint,
+  jumpProxyCommand,
   KEY_MATERIAL,
   type Machine,
   machineName,
@@ -11,9 +12,9 @@ import {
 } from "../contract/contract.ts";
 import { checkProvider, Recorder } from "../contract/conformance.ts";
 import { sandbox } from "../contract/ssh_harness.ts";
-import { generateKey, publicKeyOf, type Vaults } from "./keys.ts";
-import { ensure, initializeSimulation, inspect, model, plan } from "./nox.ts";
-import { address, Fake, hostKey } from "./nox_fixture.ts";
+import { generateKey, keyName, publicKeyOf, type Vaults } from "./keys.ts";
+import { model } from "./nox.ts";
+import { address, Fake, hostKey, hostKeys, TOKEN } from "./nox_fixture.ts";
 
 const identity = {
   environment: "sandbox",
@@ -25,6 +26,7 @@ const identity = {
 const name = await machineName(identity);
 const size = { cpus: 2, memoryMb: 4096, diskGb: 40 };
 const request = { machine: identity, size, image: "debian-13" };
+const JUMP_KEY = "/etc/aster/jump-key";
 
 function settings(stateDir: string, baseUrl: string, deadlineMs: number) {
   return {
@@ -39,21 +41,22 @@ function settings(stateDir: string, baseUrl: string, deadlineMs: number) {
       credentialRef: "vault:aster-test/nox",
       limits: { cpus: 4, memoryMb: 8192, diskGb: 64 },
     },
-    policy: {
-      simulation: true,
-      globalExclusion: true,
-      freshInventory: true,
-      immutableIdentity: true,
-      worker: "node-1",
-      deadlineMs,
-    },
+    policy: { worker: "node-1", deadlineMs },
+  } as {
+    stateDir: string;
+    fleet: string;
+    keyVault: string;
+    target: Record<string, unknown> & { limits: unknown };
+    policy: Record<string, unknown>;
+    jumpIdentityFile?: string;
+    sshPort?: number;
   };
 }
 
 /** swamp's vault service, in memory. */
 class Vault {
-  readonly values = new Map<string, string>();
-  /** Every value it was ever given. */
+  readonly values = new Map<string, string>([["aster-test/nox", TOKEN]]);
+  /** Every value it was ever given by the provider. */
   readonly seen = new Set<string>();
   fail = new Set<"get" | "put" | "delete">();
   /** False for a worker: its vault service has no delete. */
@@ -88,6 +91,10 @@ class Vault {
           : undefined,
     });
   }
+  /** The vault keys the provider holds, without the API token. */
+  get keys() {
+    return [...this.values.keys()].filter((k) => k !== "aster-test/nox");
+  }
 }
 
 /** The provider behavior, run through the contract's recording context. */
@@ -96,8 +103,13 @@ class Provider {
   readonly logs: string[] = [];
   readonly recorder: Recorder;
   readonly globalArgs: ReturnType<typeof settings>;
-  constructor(stateDir: string, baseUrl: string, deadlineMs: number) {
-    this.globalArgs = settings(stateDir, baseUrl, deadlineMs);
+  constructor(
+    stateDir: string,
+    baseUrl: string,
+    deadlineMs: number,
+    extra: Partial<ReturnType<typeof settings>> = {},
+  ) {
+    this.globalArgs = { ...settings(stateDir, baseUrl, deadlineMs), ...extra };
     this.recorder = new Recorder(model, {
       globalArgs: this.globalArgs,
       request,
@@ -163,7 +175,10 @@ async function files(dir: string, out: string[] = []) {
   return out;
 }
 
-/** No private key in data, logs, the state directory or anything sent to Nox. */
+/**
+ * No private key in data, logs, the state directory or anything sent to Nox,
+ * and the API token nowhere but in its header.
+ */
 async function audit(root: string, f: Fake, p?: Provider) {
   const surfaces = [...await files(root), ...f.sent];
   const secrets: string[] = [];
@@ -172,6 +187,7 @@ async function audit(root: string, f: Fake, p?: Provider) {
     secrets.push(...p.vault.seen, ...p.recorder.secrets.values());
   }
   surfaces.forEach((text, i) => assertNoKeyMaterial(text, "surface " + i));
+  for (const text of surfaces) assert(!text.includes(TOKEN), "the API token");
   for (const secret of secrets) {
     assert.match(secret, KEY_MATERIAL);
     // A line from the middle of the key body, in case the armor is cut off.
@@ -189,18 +205,19 @@ const allowed = new RegExp(
 async function scenario(
   test: (f: Fake, p: Provider, root: string) => Promise<void>,
   timeout = 2000,
+  extra: Partial<ReturnType<typeof settings>> = {},
 ) {
   const root = await Deno.makeTempDir();
   const stateDir = root + "/state";
   await Deno.mkdir(stateDir, { mode: 0o700 });
   const f = new Fake(stateDir + "/" + name, name);
   try {
-    const p = new Provider(stateDir, await f.open(), timeout);
+    const p = new Provider(stateDir, await f.open(), timeout, extra);
     await test(f, p, root);
     assert(!f.error);
-    assert(!f.receivedAuth);
     assert(f.requests.every((r) => allowed.test(r)), "only known routes");
-    assert.equal(f.posts.length, f.count("POST /vms") - f.count("POST /vms/"));
+    // At most one VM, ever: every create that started a run is one key's.
+    assert(f.kept.size <= 1, "a second create");
     await audit(root, f, p);
   } finally {
     await f.close();
@@ -208,7 +225,7 @@ async function scenario(
   }
 }
 
-Deno.test("direct loopback methods read one VM without writes, submit once, wait, bind and reuse", () =>
+Deno.test("direct loopback methods read one VM without writes, create once with a request key, wait, bind and reuse", () =>
   scenario(async (f, p) => {
     const file = f.dir + "/checkpoint.json";
     const offer = await p.capabilities();
@@ -223,6 +240,8 @@ Deno.test("direct loopback methods read one VM without writes, submit once, wait
     assert.deepEqual(await p.inspect(), absent);
     assert(f.requests.every((r) => r.startsWith("GET ")));
     await assert.rejects(Deno.stat(f.dir), Deno.errors.NotFound);
+    // Nox does not show the VM for two reads after its run succeeded, its
+    // reads answer 503 during a rollout, and its run is slow to start.
     f.postHook = () => f.hiddenLists = 2;
     f.statuses = [
       "pending",
@@ -236,7 +255,10 @@ Deno.test("direct loopback methods read one VM without writes, submit once, wait
     const operation = { id: f.runId, kind: "ensure", machine: identity };
     assert.deepEqual(pending, { ...absent, state: "pending", operation });
     const [key] = f.library;
-    assert.equal(key.name, name);
+    assert.equal(key.name, keyName(name));
+    assert(key.name.length <= 32 && name.length > 32);
+    const { requestId } = f.posts[0];
+    assert.match(String(requestId), /^[A-Za-z0-9_-]{16,128}$/);
     assert.deepEqual(f.posts, [{
       name,
       project: "aster-test",
@@ -247,21 +269,25 @@ Deno.test("direct loopback methods read one VM without writes, submit once, wait
       memoryMb: 4096,
       diskGb: 40,
       keys: [key.id],
+      requestId,
     }]);
     // Intent was saved before the POST, and nothing was polled yet.
     assert.deepEqual(f.phases, ["intent"]);
+    assert.equal(f.checkpoint().requestId, requestId);
     assert.equal(f.checkpoint().runId, f.runId);
+    assert.equal(f.checkpoint().machineId, f.vmId);
     assert.equal(p.host(), undefined);
     const writes = f.requests.length;
     assert.deepEqual(await p.inspect(), pending);
-    assert(f.requests.slice(writes).every((r) => r.startsWith("GET /vms")));
+    assert.equal(f.requests.length, writes);
+    f.unavailable = 2;
     const done = await p.converge(pending);
     assert.equal(done.status, "succeeded");
-    // Four waiting states, then a success that is not visible for one more
-    // list (the inspect above used up the other).
-    assert.equal(done.polls, 6);
+    // Four waiting states (a 429 and a 503 are read again at once), then a
+    // success whose VM is not shown for two more reads.
+    assert.equal(done.polls, 7);
     // The run ID was saved before every poll.
-    assert.deepEqual(f.phases.slice(1), Array(8).fill(f.runId));
+    assert.deepEqual(f.phases.slice(1), Array(9).fill(f.runId));
     assert.equal(f.checkpoint().status, "bound");
     assert.equal((await Deno.stat(file)).mode! & 0o777, 0o600);
     assert.equal((await Deno.stat(f.dir)).mode! & 0o777, 0o700);
@@ -272,7 +298,7 @@ Deno.test("direct loopback methods read one VM without writes, submit once, wait
       identity,
       name,
       state: "running",
-      providerId: f.vm.simMachineId,
+      providerId: f.vmId,
       addresses: [address],
       resources: size,
       ssh: {
@@ -288,45 +314,105 @@ Deno.test("direct loopback methods read one VM without writes, submit once, wait
     });
     assert.deepEqual(await p.ensure(), made);
     f.vm.state = "stopped";
-    f.vm.agent.current = false;
     assert.deepEqual(await p.inspect(), { ...made, state: "stopped" });
     assert.equal(f.posts.length, 1);
     assert.equal(f.count("POST /keys"), 1);
+    assert.deepEqual(f.badAuth, []);
     const surfaces = JSON.stringify([
       [...p.recorder.records],
       await Deno.readTextFile(file),
     ]);
-    for (const value of [f.marker, "vault:", "127.0.0.1"]) {
+    for (const value of [f.marker, "vault:", "127.0.0.1", TOKEN]) {
       assert(!surfaces.includes(value));
     }
   }));
 
-Deno.test("accepted POST loses its response or acknowledgment, never adopted or repeated", async () => {
-  for (const reply of ["drop", "invalid"] as const) {
+Deno.test("a lost create reply is recovered by sending the same request, never a second VM", async () => {
+  // The create takes effect and every reply is lost until the deadline.
+  await scenario(async (f, p) => {
+    f.createResponse = "drop";
+    await assert.rejects(p.ensure(), { message: "create reply lost" });
+    const intent = f.checkpoint();
+    assert.equal(intent.status, "intent");
+    assert(f.posts.length > 1, "the request was sent again");
+    assert(f.posts.every((b) => b.requestId === intent.requestId));
+    // Until the next ensure, the machine is pending with no operation.
+    for (const visible of [false, true]) {
+      f.visible = visible;
+      const seen = await p.inspect();
+      assert.equal(seen.state, "pending");
+      assert.equal(seen.operation, undefined);
+      assert.equal(seen.providerId, undefined);
+      for (const act of [p.start, p.stop, p.remove]) {
+        await assert.rejects(act(), /machine not owned/);
+      }
+    }
+    f.createResponse = "ok";
+    const pending = await p.ensure();
+    assert.equal(pending.operation?.id, f.runId);
+    const made = await p.make();
+    assert.equal(made.providerId, f.vmId);
+    assert.equal(f.kept.size, 1);
+    assert.equal(f.count("POST /keys"), 1);
+  }, 400);
+  // 502 swamp_error after the create took effect: sent again at once.
+  await scenario(async (f, p) => {
+    f.createResponse = "bad-gateway";
+    const pending = await p.ensure();
+    assert.equal(pending.operation?.id, f.runId);
+    assert.equal(f.posts.length, 2);
+    assert.equal(f.posts[0].requestId, f.posts[1].requestId);
+    assert.equal((await p.converge(pending)).status, "succeeded");
+  });
+  // A reply that is not Nox's: the next ensure asks again.
+  await scenario(async (f, p) => {
+    f.createResponse = "invalid";
+    await assert.rejects(p.ensure(), /invalid create reply/);
+    assert.equal(f.checkpoint().status, "intent");
+    f.createResponse = "ok";
+    assert.equal((await p.ensure()).operation?.id, f.runId);
+    assert.equal(f.kept.size, 1);
+  });
+});
+
+Deno.test("a request key Nox refuses for good is for an operator, and a refused create starts afresh", async () => {
+  for (
+    const [reply, reason] of [
+      ["conflict", "create request conflict"],
+      ["expired", "create request expired"],
+    ] as const
+  ) {
     await scenario(async (f, p) => {
       f.createResponse = reply;
-      await assert.rejects(p.ensure(), /ambiguous create/);
-      assert.equal(f.checkpoint().status, "intent");
-      for (const visible of [false, true]) {
-        f.visible = visible;
-        const seen = await p.inspect();
-        assert.equal(seen.state, "failed");
-        assert.equal(seen.operation, undefined);
-        await assert.rejects(p.ensure(), /ambiguous create/);
-        for (const act of [p.start, p.stop, p.remove]) {
-          await assert.rejects(act(), /machine not owned/);
-        }
+      await assert.rejects(p.ensure(), { message: reason });
+      assert.equal(f.checkpoint().refused, reason);
+      f.createResponse = "ok";
+      const seen = await p.inspect();
+      assert.equal(seen.state, "failed");
+      await assert.rejects(p.ensure(), { message: reason });
+      for (const act of [p.start, p.stop, p.remove]) {
+        await assert.rejects(act(), /machine not owned/);
       }
       assert.equal(f.posts.length, 1);
-      assert.equal(f.count("POST /keys"), 1);
-      assert.equal(f.count("GET /runs/"), 0);
+      assert.equal(f.kept.size, 0);
     });
   }
+  await scenario(async (f, p) => {
+    f.createResponse = "refuse";
+    await assert.rejects(p.ensure(), { message: "image or size unavailable" });
+    assert.equal(f.checkpoint().status, "empty");
+    f.createResponse = "ok";
+    await p.make();
+    // Nothing was kept under the first key: the second is a new one.
+    assert.equal(f.posts.length, 2);
+    assert.notEqual(f.posts[0].requestId, f.posts[1].requestId);
+    assert.equal(f.count("POST /keys"), 1);
+  });
 });
 
 Deno.test("unowned names block every method before writes, including matching keys", () =>
   scenario(async (f, p) => {
-    f.visible = true;
+    f.foreign();
     for (const project of ["another", "aster-test"]) {
       f.vm.project = project;
       const before = structuredClone(f.vm);
@@ -337,39 +423,33 @@ Deno.test("unowned names block every method before writes, including matching ke
     }
     assert(f.requests.every((r) => r.startsWith("GET ")));
     assert.equal(f.checkpoint().status, "empty");
+    // A create of the name that Nox knows and this provider does not.
     f.visible = false;
     f.createResponse = "race";
     await assert.rejects(p.ensure(), /VM name collision/);
-    await assert.rejects(p.ensure(), /ambiguous create/);
-    assert.equal(f.posts.length, 1);
+    assert.equal(f.checkpoint().status, "empty");
+    await assert.rejects(p.ensure(), /VM name collision/);
+    assert.equal(f.posts.length, 2);
+    assert.equal(f.kept.size, 0);
   }));
 
-Deno.test("stale empty inventory and each missing guarantee forbid dispatch", () =>
+Deno.test("a name taken between the key and the create stops before the create", () =>
   scenario(async (f, p) => {
-    for (const header of Object.keys(f.headers)) {
-      const saved = f.headers[header];
-      delete f.headers[header];
-      await assert.rejects(p.ensure(), /insufficient Nox guarantees/);
-      f.headers[header] = saved;
-    }
-    f.headers["x-aster-inventory"] = "stale";
-    await assert.rejects(p.ensure(), /insufficient Nox guarantees/);
-    f.headers["x-aster-inventory"] = "complete-fresh";
-    assert(f.requests.every((r) => r.startsWith("GET ")));
-    let lists = 0;
+    let reads = 0;
     f.listHook = () => {
-      if (++lists === 2) f.visible = true;
+      if (++reads === 2) f.foreign();
     };
-    await assert.rejects(p.ensure(), /collision/);
+    await assert.rejects(p.ensure(), /VM name collision/);
     assert.equal(f.posts.length, 0);
     assert.equal(f.checkpoint().status, "empty");
     // The key made for the create that was not sent is removed with it.
     assert.equal(f.library.length, 1);
     assert(p.staged());
+    f.listHook = () => {};
     f.visible = false;
     assert.equal((await p.remove()).state, "absent");
     assert.equal(f.library.length, 0);
-    assert.equal(p.vault.values.size, 0);
+    assert.deepEqual(p.vault.keys, []);
     await assert.rejects(Deno.stat(f.dir), Deno.errors.NotFound);
   }));
 
@@ -377,7 +457,7 @@ Deno.test("a library entry that is not exactly this machine's unused key is refu
   scenario(async (f, p) => {
     const foreign = {
       id: "sshkey-0000000f",
-      name,
+      name: keyName(name),
       fingerprint: "SHA256:" + "A".repeat(43),
       publicKey: hostKey,
       vms: [] as string[],
@@ -424,17 +504,19 @@ Deno.test("the key is stored before it is registered and survives a dropped resp
     assert.match(staged, KEY_MATERIAL);
     assert.equal(f.library.length, 0);
 
-    // A vault that cannot be read is not an empty vault: no second key.
+    // A vault that cannot be read is not an empty vault: no second key. (The
+    // API token cannot be read either, so nothing reaches Nox.)
+    const requests = f.requests.length;
     p.vault.fail.add("get");
     await assert.rejects(p.ensure(), /vault read failed/);
     p.vault.fail.clear();
-    assert.equal(f.count("POST /keys"), 1);
+    assert.equal(f.requests.length, requests);
 
     // The registration arrives and its reply is lost, then the create is
     // stopped by a late collision. Nox has the key, and so does the vault.
     f.drop.add("POST /keys");
-    let lists = 0;
-    f.listHook = () => f.visible = ++lists === 2;
+    let reads = 0;
+    f.listHook = () => f.visible = ++reads === 2;
     await assert.rejects(p.ensure(), /VM name collision/);
     f.listHook = () => {};
     f.visible = false;
@@ -447,22 +529,17 @@ Deno.test("the key is stored before it is registered and survives a dropped resp
     const made = await p.make();
     assert.equal(f.count("POST /keys"), 2);
     assert.deepEqual(p.vault.seen, new Set([staged]));
-    assert.deepEqual(f.posts.map((b) => (b as { keys: string[] }).keys), [[
-      f.library[0].id,
-    ]]);
-    assert.deepEqual(f.vm.keys.keys, [{ fingerprint: print }]);
+    assert.deepEqual(f.posts.map((b) => b.keys), [[f.library[0].id]]);
+    assert.deepEqual(f.vm.keys.keys.map((k) => k.fingerprint), [print]);
     assert.deepEqual(f.checkpoint().key, {
       id: f.library[0].id,
       fingerprint: print,
     });
     // The host record now holds the key, and the first vault key is gone.
     assert.deepEqual([...p.recorder.secrets.values()], [staged]);
-    assert.equal(p.vault.values.size, 0);
+    assert.deepEqual(p.vault.keys, []);
     assert(made.ssh);
-    assert.equal(
-      p.recorder.secrets.get(made.ssh.key.key),
-      staged,
-    );
+    assert.equal(p.recorder.secrets.get(made.ssh.key.key), staged);
   }));
 
 Deno.test("a key that cannot be moved to the host record is never lost", () =>
@@ -482,12 +559,12 @@ Deno.test("a key that cannot be moved to the host record is never lost", () =>
     // The copy that could not be removed stays until the machine is deleted.
     assert.equal(p.staged(), staged);
     await p.converge(await p.remove());
-    assert.equal(p.vault.values.size, 0);
+    assert.deepEqual(p.vault.keys, []);
 
     // With no private half the machine is not handed over as reachable.
     await scenario(async (f2, p2) => {
       const op = (await p2.ensure()).operation;
-      p2.vault.values.clear();
+      p2.vault.values.delete("keys/ssh-nox-" + name);
       const lost = await p2.operation(op);
       assert.equal(lost.status, "failed");
       assert.equal(lost.diagnostic, "SSH private key missing");
@@ -495,6 +572,63 @@ Deno.test("a key that cannot be moved to the host record is never lost", () =>
       assert.equal(f2.count("POST /keys"), 1);
     });
   }));
+
+Deno.test("the API token is read from the vault in each method and goes nowhere else", () =>
+  scenario(async (f, p) => {
+    p.vault.values.delete("aster-test/nox");
+    for (const act of [p.capabilities, p.inspect, p.ensure, p.remove]) {
+      await assert.rejects(act(), { message: "Nox credential missing" });
+    }
+    p.vault.values.set("aster-test/nox", "short");
+    await assert.rejects(p.ensure(), { message: "invalid Nox credential" });
+    assert.equal(f.requests.length, 0);
+    p.vault.values.set("aster-test/nox", "nox_" + "x".repeat(40));
+    await assert.rejects(p.ensure(), { message: "Nox credential refused" });
+    assert.equal(f.count("POST "), 0);
+    assert.equal(f.badAuth.length, 1);
+    p.vault.values.set("aster-test/nox", TOKEN);
+    // A refusal mid-operation stops the method and leaves the operation be.
+    const pending = await p.ensure();
+    p.vault.values.set("aster-test/nox", "nox_" + "y".repeat(40));
+    await assert.rejects(
+      p.operation(pending.operation),
+      { message: "Nox credential refused" },
+    );
+    p.vault.values.set("aster-test/nox", TOKEN);
+    assert.equal((await p.converge(pending)).status, "succeeded");
+    assert(!f.badAuth.some((a) => a.includes(TOKEN)));
+  }));
+
+Deno.test("settings: an HTTPS or loopback origin, a vault reference, and no simulation settings", () => {
+  const base = settings("/tmp/x", "https://nox.example.test", 2000);
+  const parse = (change: Record<string, unknown>) =>
+    model.globalArguments.safeParse({ ...base, ...change }).success;
+  assert(parse({}));
+  for (
+    const baseUrl of [
+      "https://nox.example.test:8443",
+      "http://127.0.0.1:8080",
+    ]
+  ) assert(parse({ target: { ...base.target, baseUrl } }), baseUrl);
+  for (
+    const baseUrl of [
+      "http://nox.example.test",
+      "http://127.0.0.1",
+      "https://nox.example.test/",
+      "https://nox.example.test/api",
+      "https://user@nox.example.test",
+      "ftp://nox.example.test",
+    ]
+  ) assert(!parse({ target: { ...base.target, baseUrl } }), baseUrl);
+  for (const credentialRef of ["nox_token", "vault:x", "vault:/x"]) {
+    assert(!parse({ target: { ...base.target, credentialRef } }));
+  }
+  assert(!parse({ policy: { ...base.policy, simulation: true } }));
+  assert(parse({ jumpIdentityFile: JUMP_KEY }));
+  assert(parse({ sshPort: 2222 }));
+  assert(!parse({ jumpIdentityFile: JUMP_KEY, sshPort: 2222 }));
+  assert(!parse({ jumpIdentityFile: "relative/key" }));
+});
 
 Deno.test("missing or modified operator inputs and checkpoints stop before HTTP", () =>
   scenario(async (f, p, root) => {
@@ -509,8 +643,9 @@ Deno.test("missing or modified operator inputs and checkpoints stop before HTTP"
       await assert.rejects(p.ensure({ ...request, ...change }), reason);
     }
     await assert.rejects(Deno.stat(f.dir), Deno.errors.NotFound);
-    delete f.headers["x-aster-identity"];
-    await assert.rejects(p.ensure(), /insufficient Nox guarantees/);
+    f.foreign();
+    await assert.rejects(p.ensure(), /VM name collision/);
+    f.visible = false;
     f.requests.length = 0;
     const file = f.dir + "/operator.json";
     const original = await Deno.readTextFile(file);
@@ -542,9 +677,11 @@ Deno.test("missing or modified operator inputs and checkpoints stop before HTTP"
     await Deno.writeTextFile(file, original);
     // The provider settings changed under a machine made with others.
     for (
-      const change of [{ target: { project: "other" } }, {
-        policy: { worker: "other" },
-      }, { policy: { simulation: false } }]
+      const change of [
+        { target: { project: "other" } },
+        { policy: { worker: "other" } },
+        { target: { baseUrl: "https://nox.example.test" } },
+      ]
     ) {
       const moved = new Provider(root + "/state", "http://127.0.0.1:1", 2000);
       const args = moved.globalArgs as unknown as Record<string, object>;
@@ -552,59 +689,185 @@ Deno.test("missing or modified operator inputs and checkpoints stop before HTTP"
       for (const [key, value] of Object.entries(change)) {
         Object.assign(args[key], value);
       }
-      await assert.rejects(moved.ensure());
-      await assert.rejects(moved.inspect());
+      await assert.rejects(moved.ensure(), /provider settings changed/);
+      await assert.rejects(moved.inspect(), /provider settings changed/);
     }
     await Deno.writeTextFile(f.dir + "/checkpoint.json", "{");
     await assert.rejects(p.ensure(), /invalid provider state/);
     await Deno.remove(f.dir + "/checkpoint.json");
     await assert.rejects(p.ensure(), /invalid provider state/);
     await Deno.chmod(root + "/state", 0o755);
-    await assert.rejects(p.ensure(), /invalid simulation directory/);
+    await assert.rejects(p.ensure(), /invalid state directory/);
     assert.equal(f.requests.length, 0);
   }));
 
-Deno.test("bound identity cannot be replaced, renamed, lost or drifted", () =>
+Deno.test("the binding is the VM's id and create key: a rename or a migration keeps it, a replacement or drift does not", () =>
   scenario(async (f, p) => {
-    await p.make();
-    f.completed = false;
+    const made = await p.make();
     const original = structuredClone(f.vm);
+    // Renamed and moved to another worker: the same machine, found by id.
+    f.rename("renamed-vm");
+    f.vm.worker = "node-2";
+    assert.deepEqual(await p.inspect(), made);
+    assert.deepEqual(await p.ensure(), made);
+    // Start and stop act on it under its new name.
+    const stopping = await p.stop();
+    assert(f.requests.includes("POST /vms/renamed-vm/actions/stop"));
+    f.rename(name);
+    // The run carries the name the stop was sent under.
+    assert.equal((await p.converge(stopping)).status, "succeeded");
+    f.vm.state = "running";
     for (
       const patch of [
-        { name: "renamed" },
-        { simMachineId: crypto.randomUUID() },
+        { id: crypto.randomUUID() },
+        { createRequestId: "another-request-key-0" },
+        { createRequestId: null },
         { project: "other" },
-        { worker: "other" },
-        { overlay: { network: "other", ip: address } },
+        { project: null },
+        { overlay: { ...original.overlay, network: "other" } },
         { image: "other" },
         { vcpus: 1 },
         { memoryMb: 512 },
-        { rootVolume: { sizeBytes: 1 } },
-        { keys: { ...original.keys, keys: [{ fingerprint: "copied" }] } },
+        { rootVolume: { ...original.rootVolume!, sizeBytes: 1 } },
+        {
+          keys: {
+            ...original.keys,
+            keys: [{ ...original.keys.keys[0], fingerprint: "copied" }],
+          },
+        },
       ]
     ) {
       Object.assign(f.vm, original, patch);
+      // A new id is another VM: by its own id, this machine is gone.
       for (const act of [p.ensure, p.inspect]) {
-        await assert.rejects(act(), /binding missing or changed/);
+        await assert.rejects(
+          act(),
+          /binding missing or changed/,
+          JSON.stringify(patch),
+        );
       }
     }
     // The machine is this provider's, but no longer where its target says.
     for (
       const patch of [
-        { overlay: { network: "demo-lab", ip: "10.42.0.8" } },
-        { simHostKey: (await generateKey()).publicKey },
+        { overlay: { ...original.overlay, ip: "10.42.0.8" } },
+        { sshHostKeys: await hostKeys((await generateKey()).publicKey) },
         { keys: { ...original.keys, loginUser: "admin" } },
       ]
     ) {
       Object.assign(f.vm, original, patch);
       await assert.rejects(p.inspect(), /SSH target changed/);
     }
+    // Gone, by whatever means: the binding is missing.
     Object.assign(f.vm, original);
-    f.visible = false;
+    f.visible = f.completed = false;
     await assert.rejects(p.ensure(), /binding missing or changed/);
     assert.equal(f.posts.length, 1);
     assert.equal(f.count("DELETE "), 0);
   }));
+
+Deno.test("the host key is pinned from what Nox read in the guest, once it has", () =>
+  scenario(async (f, p) => {
+    f.hostKeysAfter = 2;
+    const pending = await p.ensure();
+    // The create succeeded and the VM runs. Its guest is not ready: no target.
+    assert.equal((await p.converge(pending)).status, "succeeded");
+    assert.equal(p.host(), undefined);
+    const waiting = await p.inspect();
+    assert.equal(waiting.state, "running");
+    assert.equal(waiting.ssh, undefined);
+    assert(p.staged());
+    const made = await p.inspect();
+    assert.equal(made.ssh?.hostKey, hostKey);
+    assert.equal(made.ssh?.hostKeyFingerprint, await fingerprint(hostKey));
+    assert(p.host());
+    // A guest with no Ed25519 key is not handed over.
+    await scenario(async (f2, p2) => {
+      const listed = await hostKeys(hostKey);
+      f2.vm.sshHostKeys = [listed[0]];
+      f2.vm.sshHostKeysObservedAt = new Date().toISOString();
+      const op = (await p2.ensure()).operation;
+      f2.vm.sshHostKeys = [listed[0]];
+      const result = await p2.operation(op);
+      assert.equal(result.diagnostic, "VM has no Ed25519 host key");
+      // A listed key that is not what its fingerprint says.
+      f2.vm.sshHostKeys = [{
+        ...listed[1],
+        fingerprint: listed[0].fingerprint,
+      }];
+      await assert.rejects(p2.inspect(), /invalid SSH host key/);
+      assert.equal(p2.host(), undefined);
+    });
+  }));
+
+Deno.test("through Nox's jump host, a member is <name>.<network> on port 22 with the jump pinned", () =>
+  scenario(
+    async (f, p) => {
+      const made = await p.make();
+      const jump = {
+        address: "edge.example.test",
+        port: 2222,
+        user: "aster",
+        hostKey,
+        hostKeyFingerprint: await fingerprint(hostKey),
+        identityFile: JUMP_KEY,
+      };
+      assert.deepEqual(made.ssh, {
+        address: name + ".demo-lab",
+        port: 22,
+        user: "root",
+        hostKey,
+        hostKeyFingerprint: await fingerprint(hostKey),
+        key: made.ssh!.key,
+        fleet: "nox-ssh",
+        host: name,
+        jump,
+      });
+      const record = p.host()!.attributes as {
+        transport: Record<string, unknown>;
+      };
+      assert.equal(record.transport.proxyCommand, jumpProxyCommand(jump));
+      assert.equal(record.transport.port, 22);
+      // The jump host's key changes: the target is not handed over again.
+      const other = (await generateKey()).publicKey;
+      f.ssh.hostKey = other;
+      await assert.rejects(p.inspect(), /SSH target changed/);
+      f.ssh.hostKey = hostKey;
+      assert.deepEqual(await p.inspect(), made);
+      // Nox turned it off: no target, whatever the record says.
+      f.ssh.enabled = false;
+      await assert.rejects(p.inspect(), /Nox jump host unavailable/);
+      f.ssh.enabled = true;
+      // No overlay address is needed through the jump host, only the network.
+      await scenario(
+        async (f2, p2) => {
+          f2.ssh.host = null;
+          const op = (await p2.ensure()).operation;
+          await assert.rejects(p2.operation(op), /Nox jump host unavailable/);
+          assert.equal(f2.checkpoint().status, "bound");
+          f2.ssh.host = "edge.example.test";
+          assert.equal((await p2.operation(op)).status, "succeeded");
+          assert.equal((await p2.inspect()).ssh?.address, name + ".demo-lab");
+        },
+        2000,
+        { jumpIdentityFile: JUMP_KEY },
+      );
+    },
+    2000,
+    { jumpIdentityFile: JUMP_KEY },
+  ));
+
+Deno.test("without a jump host the target takes the configured SSH port", () =>
+  scenario(
+    async (_f, p) => {
+      const made = await p.make();
+      assert.equal(made.ssh?.port, 2222);
+      assert.equal(made.ssh?.address, address);
+      assert.equal(made.ssh?.jump, undefined);
+    },
+    2000,
+    { sshPort: 2222 },
+  ));
 
 Deno.test("saved run survives a restart, then resumes by ID", () =>
   scenario(async (f, p) => {
@@ -618,7 +881,7 @@ Deno.test("saved run survives a restart, then resumes by ID", () =>
     assert.equal((await p.operation(pending.operation)).status, "pending");
     f.runStatus = "succeeded";
     assert.equal((await p.converge(pending)).status, "succeeded");
-    assert.equal((await p.inspect()).providerId, f.runMachine);
+    assert.equal((await p.inspect()).providerId, f.vmId);
     // A finished operation still answers.
     assert.equal((await p.operation(pending.operation)).status, "succeeded");
     assert.equal(f.posts.length, 1);
@@ -645,12 +908,14 @@ Deno.test("failed, missing, foreign or unprovable operations never bind or resub
     f.runCode = 404;
     await failed("Nox read refused");
     f.runCode = 200;
-    f.runName = "other";
+    f.runInputs = { name: "other" };
     await failed("invalid create operation");
-    f.runName = name;
-    f.runMachine = undefined;
-    await failed("missing create identity");
-    f.runMachine = crypto.randomUUID();
+    f.runInputs = { id: crypto.randomUUID() };
+    await failed("invalid create operation");
+    f.runInputs = { id: undefined };
+    await failed("invalid create operation");
+    f.runInputs = {};
+    f.vm.createRequestId = "another-request-key-0";
     await failed("VM binding missing or changed");
     assert.equal(f.checkpoint().status, "submitted");
     assert.deepEqual(await p.ensure(), pending);
@@ -687,7 +952,7 @@ Deno.test("two calls on one machine serialize across the whole operation", () =>
     assert.equal(f.posts.length, 1);
   }));
 
-Deno.test("storage failure before intent or after acceptance stops progression", async () => {
+Deno.test("storage failure before the intent sends nothing, after the create it is recovered", async () => {
   for (const when of ["intent", "submitted"]) {
     await scenario(async (f, p) => {
       const file = f.dir + "/checkpoint.json";
@@ -696,19 +961,24 @@ Deno.test("storage failure before intent or after acceptance stops progression",
         Deno.mkdirSync(file);
       };
       if (when === "intent") {
-        let lists = 0;
+        let reads = 0;
         f.listHook = () => {
-          if (++lists === 2) interrupt();
+          if (++reads === 2) interrupt();
         };
       } else f.postHook = interrupt;
       await assert.rejects(p.ensure(), /checkpoint write failed/);
+      f.listHook = () => {};
       await Deno.remove(file);
       await Deno.rename(file + ".saved", file);
-      if (when === "submitted") {
-        await assert.rejects(p.ensure(), /ambiguous create/);
-      }
       assert.equal(f.posts.length, when === "intent" ? 0 : 1);
       assert.equal(f.count("GET /runs/"), 0);
+      if (when === "submitted") {
+        // The intent was saved: the same request gets the same create.
+        assert.equal(f.checkpoint().status, "intent");
+        assert.equal((await p.ensure()).operation?.id, f.runId);
+        assert.equal(f.posts.length, 2);
+        assert.equal(f.kept.size, 1);
+      }
     });
   }
 });
@@ -770,7 +1040,7 @@ Deno.test("the provider conforms to the contract", () =>
     assert.deepEqual(f.library, []);
     // Nothing of the machine is left: no state, no vault key, no host record.
     assert.deepEqual([...Deno.readDirSync(root + "/state")], []);
-    assert.equal(p.vault.values.size, 0);
+    assert.deepEqual(p.vault.keys, []);
     assert.equal(p.vault.seen.size, 1);
     assert(!recorder.records.has(sshHostRecord(name)));
     assert.deepEqual(recorder.deleted, [sshHostRecord(name)]);
@@ -856,9 +1126,9 @@ Deno.test("start and stop act once on an owned machine and return its end state"
     assert.deepEqual(await p.stop(), stopped);
     assert.equal(f.count("POST /vms/"), 6);
 
-    // Someone else's machine under the name is never touched.
+    // Someone else's machine under the id is never touched.
     const writes = f.count("POST ") + f.count("DELETE ");
-    f.vm.simMachineId = crypto.randomUUID();
+    f.vm.createRequestId = "another-request-key-0";
     for (const act of [p.start, p.stop, p.remove]) {
       await assert.rejects(act(), /binding missing or changed/);
     }
@@ -874,6 +1144,8 @@ Deno.test("delete removes an owned machine, its library key, its host record and
     assert(f.requests.every((r) => r.startsWith("GET ")));
     const made = await p.make();
     assert(p.host());
+    // Renamed since: the DELETE names it by its new name, and confirms it.
+    f.rename("renamed-vm");
 
     // The DELETE needs Nox's confirmation header, and it is sent once.
     const deleting = await p.remove();
@@ -886,7 +1158,8 @@ Deno.test("delete removes an owned machine, its library key, its host record and
       operation: deleting.operation,
     });
     assert.equal(deleting.operation?.kind, "delete");
-    assert(f.sent.includes(name));
+    assert(f.sent.includes("renamed-vm"));
+    assert(f.requests.includes("DELETE /vms/renamed-vm"));
     assert.equal(f.checkpoint().status, "deleting");
     assert.deepEqual(await p.remove(), deleting);
     assert.deepEqual(await p.inspect(), deleting);
@@ -920,7 +1193,7 @@ Deno.test("delete removes an owned machine, its library key, its host record and
     assert.deepEqual(f.library, []);
     assert.equal(p.host(), undefined);
     assert.equal(p.recorder.deleted.length, 1);
-    assert.equal(p.vault.values.size, 0);
+    assert.deepEqual(p.vault.keys, []);
     await assert.rejects(Deno.stat(f.dir), Deno.errors.NotFound);
     assert.match(p.logs.at(-1)!, /left in the vault/);
 
@@ -944,11 +1217,6 @@ Deno.test("delete survives a lost reply and a machine that is already gone, and 
     assert.equal(moving.state, "pending");
     assert.equal(moving.operation, undefined);
     assert.equal(f.count("DELETE /vms/"), 1);
-    // Another VM took the name meanwhile: nothing of it is touched.
-    const mine = f.vm.simMachineId;
-    f.vm.simMachineId = crypto.randomUUID();
-    await assert.rejects(p.remove(), /binding missing or changed/);
-    f.vm.simMachineId = mine;
     // It is gone. The delete ends with the key and the state.
     f.visible = f.completed = false;
     const gone = await p.remove();
@@ -975,7 +1243,7 @@ Deno.test("a bound machine that vanished is forgotten by delete, with what stays
       "left in the vault: keys/ssh-nox-" + name + ", conformance/" +
         made.ssh!.key.key,
     );
-    assert.equal(p.vault.values.size, 1);
+    assert.equal(p.vault.keys.length, 1);
     assert.equal(p.host(), undefined);
 
     await scenario(async (f2, p2) => {
@@ -985,9 +1253,71 @@ Deno.test("a bound machine that vanished is forgotten by delete, with what stays
       assert.equal(f2.count("DELETE /vms/"), 0);
       assert.deepEqual(f2.library, []);
       assert.equal(p2.host(), undefined);
-      assert.equal(p2.vault.values.size, 0);
+      assert.deepEqual(p2.vault.keys, []);
     });
   }));
+
+Deno.test({
+  name: "an HTTPS origin with a certificate nobody vouches for gets no request",
+  ignore: (await Deno.permissions.query({ name: "run", command: "openssl" }))
+    .state !== "granted",
+  async fn() {
+    const dir = await Deno.makeTempDir();
+    let hits = 0;
+    try {
+      const made = await new Deno.Command("openssl", {
+        args: [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-subj",
+          "/CN=127.0.0.1",
+          "-addext",
+          "subjectAltName=IP:127.0.0.1",
+          "-days",
+          "1",
+          "-keyout",
+          dir + "/key.pem",
+          "-out",
+          dir + "/cert.pem",
+        ],
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).output();
+      assert(made.success);
+      const server = Deno.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        cert: await Deno.readTextFile(dir + "/cert.pem"),
+        key: await Deno.readTextFile(dir + "/key.pem"),
+        onListen: () => {},
+        onError: () => new Response(null, { status: 500 }),
+      }, () => {
+        hits++;
+        return Response.json([]);
+      });
+      try {
+        await Deno.mkdir(dir + "/state", { mode: 0o700 });
+        const p = new Provider(
+          dir + "/state",
+          "https://127.0.0.1:" + server.addr.port,
+          300,
+        );
+        for (const act of [p.capabilities, p.inspect]) {
+          await assert.rejects(act(), { message: "Nox deadline exceeded" });
+        }
+        assert.equal(hits, 0);
+      } finally {
+        await server.shutdown();
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});
 
 Deno.test("a generated key is one OpenSSH accepts", {
   ignore: (await Deno.permissions.query({ name: "run", command: "ssh-keygen" }))
@@ -1026,81 +1356,4 @@ Deno.test({
     assert.equal(result.code, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /^ok: /m);
   },
-});
-
-// The cluster package still calls these directly, by plan digest.
-const clusterName = "sandbox-dev-serve-d04fc52c4f707d52";
-const proposal = {
-  schemaVersion: 1,
-  environment: "sandbox",
-  cluster: "dev",
-  provider: "nox-01",
-  serve: { execution: "local", cpus: 2, memoryMb: 4096, diskGb: 40 },
-  workerPools: [],
-  vmName: clusterName,
-  resolvedVersion: "20261213.225510.0-sha.9320de7f",
-};
-
-Deno.test("the cluster package's functions plan, ensure and inspect by plan digest", async () => {
-  const root = await Deno.makeTempDir();
-  const f = new Fake(root + "/state", clusterName);
-  try {
-    const { target, policy } = settings("", await f.open(), 450);
-    const bytes = new TextEncoder().encode(JSON.stringify([proposal, target]));
-    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
-      .toHex();
-    const config = { plan: { ...proposal, digest: d }, target, policy };
-    await assert.rejects(
-      initializeSimulation(root + "/other", {
-        ...config,
-        policy: { ...policy, keyId: "key-42" },
-      }),
-      /cannot initialize simulation/,
-    );
-    await initializeSimulation(f.dir, config);
-    const before = await Deno.readTextFile(f.dir + "/checkpoint.json");
-    const absent = {
-      simulated: true,
-      planDigest: d,
-      vmName: clusterName,
-      serve: proposal.serve,
-      status: "absent",
-    };
-    assert.deepEqual(await inspect(f.dir, d), absent);
-    assert.deepEqual(await plan(f.dir, d), { ...absent, action: "create" });
-    assert.equal(await Deno.readTextFile(f.dir + "/checkpoint.json"), before);
-    assert(f.requests.every((r) => r.startsWith("GET ")));
-    await assert.rejects(ensure(f.dir, "0".repeat(64)), /stale cluster plan/);
-    // The saved run survives the deadline and resumes by ID.
-    f.runStatus = "running";
-    await assert.rejects(ensure(f.dir, d), /deadline/);
-    assert.equal(f.checkpoint().runId, f.runId);
-    assert.deepEqual(await inspect(f.dir, d), {
-      ...absent,
-      status: "submitted",
-      runId: f.runId,
-    });
-    assert.equal((await plan(f.dir, d)).action, "resume");
-    f.runStatus = "succeeded";
-    const made = await ensure(f.dir, d);
-    assert.deepEqual(made, await ensure(f.dir, d));
-    assert.equal(made.machineId, f.vm.simMachineId);
-    assert.equal(made.runId, f.runId);
-    assert(made.running && made.agentReady);
-    assert.match(made.providerBinding, /^[0-9a-f]{64}$/);
-    assert.equal((await plan(f.dir, d)).action, "reuse");
-    f.vm.state = "stopped";
-    const observed = await inspect(f.dir, d);
-    assert(observed.status === "owned" && !observed.running);
-    assert.equal(f.posts.length, 1);
-    assert.equal(f.count("POST /keys"), 1);
-    assert.deepEqual(f.posts.map((b) => (b as { keys: string[] }).keys), [[
-      f.library[0].id,
-    ]]);
-    assert(!f.error);
-    await audit(root, f);
-  } finally {
-    await f.close();
-    await Deno.remove(root, { recursive: true });
-  }
 });

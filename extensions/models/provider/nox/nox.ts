@@ -1,10 +1,11 @@
 /**
- * `@ehazlett/provider/nox`: the machine provider contract on a simulated Nox.
+ * `@ehazlett/provider/nox`: the machine provider contract on the Nox API.
  * See README.md.
  */
 import { z } from "npm:zod@4";
 import {
   fingerprint,
+  jumpProxyCommand,
   type Machine,
   type MachineIdentity,
   machineName,
@@ -14,6 +15,8 @@ import {
   resources,
   sshHost,
   sshHostRecord,
+  type SshJump,
+  sshJump,
   type SshTarget,
   sshTarget,
   vaultReference,
@@ -22,12 +25,10 @@ import {
 import {
   begin,
   clientOf,
-  ensure,
   type Gone,
-  inspect,
+  jumpHost,
   look,
   offer,
-  plan,
   power,
   powered,
   remove,
@@ -37,7 +38,14 @@ import {
   type View,
   type Vm,
 } from "./reconcile.ts";
-import { deleteSecret, type Keys, vaultKeys, type Vaults } from "./keys.ts";
+import {
+  absent,
+  deleteSecret,
+  type Keys,
+  vaultKeys,
+  type Vaults,
+} from "./keys.ts";
+import type { Client } from "./client.ts";
 import {
   exists,
   initializeMachine,
@@ -51,10 +59,6 @@ import {
   withState,
 } from "./state.ts";
 
-// The package's own tests still drive the logic under the methods directly.
-export { ensure, inspect, plan };
-export { initializeSimulation } from "./state.ts";
-
 const globals = z.strictObject({
   /** A private directory (0700). Each machine gets one directory in it. */
   stateDir: z.string().startsWith("/"),
@@ -64,7 +68,18 @@ const globals = z.strictObject({
   keyVault: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
   target,
   policy,
-});
+  /**
+   * A private key file on the runner that Nox's edge jump host admits. Set,
+   * targets go through the jump host (`GET /api/v1/ssh`) to the VM's own
+   * sshd at `<name>.<network>`. Unset, they go to the VM's overlay address.
+   */
+  jumpIdentityFile: sshJump.shape.identityFile.optional(),
+  /** The port the VMs' sshd answers on, without a jump host. Default 22. */
+  sshPort: z.int().min(1).max(65535).optional(),
+}).refine(
+  (g) => !(g.jumpIdentityFile && g.sshPort),
+  "the jump host reaches port 22 only",
+);
 type Globals = z.infer<typeof globals>;
 
 interface Context {
@@ -93,10 +108,40 @@ interface Call {
   name: string;
   dir: string;
   keys: Keys;
+  /** A client of this call's Nox, with its deadline. */
+  client: () => Client;
+}
+
+/**
+ * The Nox API token, read from the vault inside the method. It is only ever
+ * a request header: never a record, a log line, an error or an argument.
+ */
+async function credential(context: Context, g: Globals) {
+  const [vault, key] = g.target.credentialRef.slice("vault:".length).split(
+    "/",
+  );
+  requireSafe(
+    typeof context.vaultService?.get === "function",
+    "vault unavailable",
+  );
+  let token: string;
+  try {
+    token = await context.vaultService.get(vault, key);
+  } catch (e) {
+    throw new ProviderError(
+      absent(e) ? "Nox credential missing" : "vault read failed",
+    );
+  }
+  requireSafe(
+    typeof token === "string" && /^[\x21-\x7e]{8,1024}$/.test(token),
+    "invalid Nox credential",
+  );
+  return token;
 }
 
 async function call(context: Context, identity: MachineIdentity) {
   const g = globals.parse(context.globalArgs);
+  const token = await credential(context, g);
   const name = await machineName(identity);
   const staged = ("ssh-" + context.definition.name + "-" + name)
     .replace(/[^A-Za-z0-9_.-]/g, "-");
@@ -108,6 +153,7 @@ async function call(context: Context, identity: MachineIdentity) {
     name,
     dir: machineDir(g.stateDir, name),
     keys: vaultKeys(context.vaultService, g.keyVault, staged),
+    client: () => clientOf(g, token),
   } satisfies Call;
 }
 
@@ -136,34 +182,82 @@ async function hostRecord(c: Call) {
   return { entry: entry.data, key };
 }
 
-function reachable(vm: Vm) {
-  const hostKey = publicKeyLine.safeParse(vm.simHostKey);
-  const address = vm.overlay.ip;
-  const user = vm.keys.loginUser;
-  if (!hostKey.success || !address || !user) return null;
-  return { address, user, hostKey: hostKey.data, port: vm.simSshPort ?? 22 };
+/**
+ * The guest's Ed25519 host key, as Nox read it from the guest through its
+ * agent. Null until Nox has two reads that agree.
+ */
+async function guestHostKey(vm: Vm) {
+  if (!vm.sshHostKeys) return null;
+  const listed = vm.sshHostKeys.filter((k) => k.type === "ssh-ed25519");
+  requireSafe(listed.length === 1, "VM has no Ed25519 host key");
+  const line = publicKeyLine.safeParse(listed[0].publicKey);
+  requireSafe(
+    line.success && line.data.startsWith("ssh-ed25519 ") &&
+      await fingerprint(line.data) === listed[0].fingerprint,
+    "invalid SSH host key",
+  );
+  return line.data;
+}
+
+/** Nox's jump host, when the provider is set to reach machines through it. */
+async function jumpFor(c: Call): Promise<SshJump | undefined> {
+  if (!c.g.jumpIdentityFile) return undefined;
+  const found = await jumpHost(c.client());
+  const jump = sshJump.safeParse({
+    ...found,
+    hostKeyFingerprint: publicKeyLine.safeParse(found.hostKey).success
+      ? await fingerprint(found.hostKey)
+      : "",
+    identityFile: c.g.jumpIdentityFile,
+  });
+  requireSafe(jump.success, "Nox jump host unavailable");
+  return jump.data;
+}
+
+/**
+ * Where a running machine answers SSH, with the host key to pin, or null
+ * while it cannot be reached yet. Through the jump host a VM is
+ * `<name>.<network>` on port 22.
+ */
+async function reachable(c: Call, vm: Vm, jump: SshJump | undefined) {
+  if (vm.state !== "running") return null;
+  const hostKey = await guestHostKey(vm);
+  const user = vm.keys?.loginUser;
+  const ip = vm.overlay?.ip;
+  if (!hostKey || !user || !ip) return null;
+  return {
+    address: jump ? vm.name + "." + vm.overlay!.network : ip,
+    port: jump ? 22 : c.g.sshPort ?? 22,
+    user,
+    hostKey,
+  };
 }
 
 /**
  * The SSH target of an owned machine. The host record is written once, when
- * the machine first runs, from the stored private key, which is then removed
- * from its first vault key: the record's own reference is the one that stays.
+ * the machine first runs and Nox has its host key, from the stored private
+ * key, which is then removed from its first vault key: the record's own
+ * reference is the one that stays.
  */
 async function sshFor(
   c: Call,
   view: View & { status: "owned" },
   s: Session,
 ): Promise<{ ssh?: SshTarget; handles: unknown[] }> {
-  const seen = reachable(view.vm);
   const existing = await hostRecord(c);
+  const ready = view.vm.state === "running" && view.vm.sshHostKeys;
+  if (!existing && !ready) return { handles: [] };
+  const jump = await jumpFor(c);
+  const seen = await reachable(c, view.vm, jump);
   if (existing) {
     const { entry, key } = existing;
     const [hostKey] = entry.transport.hostKeys;
     requireSafe(
-      !seen || view.vm.state !== "running" ||
-        (seen.address === entry.address && seen.hostKey === hostKey &&
-          seen.user === entry.transport.user &&
-          seen.port === entry.transport.port),
+      entry.transport.proxyCommand === (jump && jumpProxyCommand(jump)) &&
+        (!seen ||
+          (seen.address === entry.address && seen.hostKey === hostKey &&
+            seen.user === entry.transport.user &&
+            seen.port === entry.transport.port)),
       "SSH target changed",
     );
     const ssh = sshTarget.parse({
@@ -175,10 +269,11 @@ async function sshFor(
       key,
       fleet: c.g.fleet,
       host: entry.name,
+      ...jump ? { jump } : {},
     });
     return { ssh, handles: [] };
   }
-  if (!seen || view.vm.state !== "running") return { handles: [] };
+  if (!seen) return { handles: [] };
   const pair = await c.keys.load();
   requireSafe(pair, "SSH private key missing");
   requireSafe(
@@ -202,7 +297,7 @@ async function sshFor(
       hostKeys: [seen.hostKey],
       identityContent: pair.privateKey,
     },
-  });
+  }, jump);
   await c.keys.discard();
   return { ssh, handles: [handle] };
 }
@@ -245,8 +340,10 @@ async function record(c: Call, view: View | Gone, s?: Session) {
       machine = { ...base, state: "absent" };
       break;
     case "intent":
-      // The create may or may not have reached Nox. Only an operator can say.
-      machine = { ...base, state: "failed" };
+      // The create may have reached Nox. The next ensure sends it again with
+      // the same request key, and Nox answers with what it made. A key Nox
+      // refused for good is for an operator.
+      machine = { ...base, state: view.refused ? "failed" : "pending" };
       break;
     case "submitted":
       machine = {
@@ -275,11 +372,11 @@ async function record(c: Call, view: View | Gone, s?: Session) {
         state: moving ? "pending" : STATES[vm.state] ?? "pending",
         providerId: view.machineId,
         ...moving ? { operation: handle(c, action.runId, action.kind) } : {},
-        addresses: vm.overlay.ip ? [vm.overlay.ip] : [],
+        addresses: vm.overlay?.ip ? [vm.overlay.ip] : [],
         resources: {
           cpus: vm.vcpus,
           memoryMb: vm.memoryMb,
-          diskGb: Math.floor(vm.rootVolume.sizeBytes / 2 ** 30),
+          diskGb: Math.floor((vm.rootVolume?.sizeBytes ?? 0) / 2 ** 30),
         },
         ...found.ssh ? { ssh: found.ssh } : {},
       };
@@ -299,7 +396,7 @@ function report(c: Call, left: string[]) {
 
 /** A machine with no state: absent, unless someone else has the name. */
 async function unknown(c: Call) {
-  await vacant(clientOf(c.live), c.name);
+  await vacant(c.client(), c.name);
   return { status: "absent" as const };
 }
 
@@ -319,7 +416,7 @@ function powerMethod(kind: "start" | "stop", description: string) {
         return await withState(
           c.dir,
           c.live,
-          async (s) => record(c, await power(clientOf(c.live), s, kind), s),
+          async (s) => record(c, await power(c.client(), s, kind), s),
         );
       }),
   };
@@ -328,6 +425,11 @@ function powerMethod(kind: "start" | "stop", description: string) {
 // These stop the method: the operation itself has not failed.
 const TRANSIENT = new Set([
   "Nox deadline exceeded",
+  "Nox credential missing",
+  "Nox credential refused",
+  "Nox permission refused",
+  "invalid Nox credential",
+  "Nox jump host unavailable",
   "provider busy",
   "checkpoint write failed",
   "invalid provider state",
@@ -340,7 +442,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.18.3",
+  version: "2026.12.18.4",
   globalArguments: globals,
   resources: { ...resources },
   methods: {
@@ -353,7 +455,11 @@ export const model = {
           const written = await context.writeResource(
             "capabilities",
             "capabilities",
-            await offer(clientOf(g), g.target, g.policy),
+            await offer(
+              clientOf(g, await credential(context, g)),
+              g.target,
+              g.policy,
+            ),
           );
           return { dataHandles: [written] };
         }),
@@ -394,7 +500,7 @@ export const model = {
               JSON.stringify(s.config.size) === JSON.stringify(args.size),
               "machine exists with another size",
             );
-            return record(c, await begin(clientOf(c.live), s, c.keys), s);
+            return record(c, await begin(c.client(), s, c.keys), s);
           });
         }),
     },
@@ -408,7 +514,7 @@ export const model = {
           return await withState(
             c.dir,
             c.live,
-            async (s) => record(c, await look(clientOf(c.live), s), s),
+            async (s) => record(c, await look(c.client(), s), s),
           );
         }),
     },
@@ -433,7 +539,7 @@ export const model = {
               return true;
             }
             const gone = await withState(c.dir, c.live, async (s) => {
-              const client = clientOf(c.live);
+              const client = c.client();
               const { state } = s;
               if (kind === "delete") {
                 return await removed(client, s, id, c.keys);
@@ -506,7 +612,7 @@ export const model = {
             ? await withState(
               c.dir,
               c.live,
-              (s) => remove(clientOf(c.live), s, c.keys),
+              (s) => remove(c.client(), s, c.keys),
             )
             : { ...await unknown(c), left: await c.keys.discard() };
           if ("left" in view) {
