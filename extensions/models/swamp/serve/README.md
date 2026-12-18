@@ -242,6 +242,20 @@ strict patterns:
 10. `ready` waits for the loopback `/ready` and records the `instanceId`.
     Anonymous `/api/v1/health` must be refused (401 or 403).
 
+**Device sign-in.** Leave out `oauth.clientId` and `secrets.oauthClientSecret`
+(they go together), and `secrets.clubApiKey` if you have none. The serve then
+registers its own OAuth client at first start, through Swamp Club's device
+sign-in. It logs `First-time OAuth setup — visit
+
+<address> and verify code: <code>` and waits. An admin approves it in a
+browser, and the serve keeps the client, and the sign-in it uses to look up
+`admins` and `allowedUsers`, in its own vault. In this mode `check` skips
+`check-config`, because nothing can look the names up before the sign-in.
+`install` ends with `signIn: "pending"` while the serve waits. Read the code
+from the journal on the machine (`journalctl -u <unit>`): it is never in a
+record. Run `install` again once the sign-in is approved; it then finds the
+serve ready.
+
 `sources` copies a tar.gz of extension sources (digest checked, at most 50 MiB)
 to `<root>/sources/<sha256>.tar.gz` and extracts it beside the archive. It makes
 that tree the repo's one entry in `.swamp-sources.yaml` and restarts the serve

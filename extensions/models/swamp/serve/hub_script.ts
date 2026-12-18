@@ -8,8 +8,8 @@
  * also with exit 0, so the step can say why. Anything else fails the step.
  *
  * Programs it needs on the machine: sh, id, stat, mkdir, chown, chmod,
- * mktemp, sha256sum, tar, install, mv, curl, runuser, useradd, systemctl and
- * apt-get (for the proxy package only).
+ * mktemp, sha256sum, tar, install, mv, curl, runuser, useradd, systemctl,
+ * journalctl (device sign-in only) and apt-get (for the proxy package only).
  */
 // `\${` stands for `${`, which a template literal would interpolate.
 export const hubScript = String.raw`set -eu
@@ -98,22 +98,27 @@ repo)
   printf '{"repo":"created"}\n'
   ;;
 check)
-  # check <owner> <root> <binary>: the serve config, before it starts
-  owner=$1 root=$2 bin=$3
+  # check <owner> <root> <binary> <full|role>: the serve config, before it
+  # starts. "role" (device sign-in: no credential to look names up with yet)
+  # reads only the configured federation role.
+  owner=$1 root=$2 bin=$3 mode=$4
   as() {
     if [ "$(id -un)" = "$owner" ]; then "$@"; else runuser -u "$owner" -- "$@"; fi
   }
-  out=$(cd "$root/repo" && as env HOME="$root" SWAMP_HOME="$root/home" \
-    SWAMP_CONFIG_DIR="$root/config" SWAMP_NO_TELEMETRY=1 \
-    SWAMP_API_KEY_FILE="$root/secrets/club-api-key" \
-    SWAMP_OAUTH_CLIENT_SECRET_FILE="$root/secrets/oauth-client-secret" \
-    "$bin" serve check-config --json) || fail check-config
-  case $out in *'"passed": true'*'"wouldStart": true'*) ;; *) fail check-config ;; esac
+  if [ "$mode" = full ]; then
+    out=$(cd "$root/repo" && as env HOME="$root" SWAMP_HOME="$root/home" \
+      SWAMP_CONFIG_DIR="$root/config" SWAMP_NO_TELEMETRY=1 \
+      SWAMP_API_KEY_FILE="$root/secrets/club-api-key" \
+      SWAMP_OAUTH_CLIENT_SECRET_FILE="$root/secrets/oauth-client-secret" \
+      "$bin" serve check-config --json) || fail check-config
+    case $out in *'"passed": true'*'"wouldStart": true'*) ;; *) fail check-config ;; esac
+  fi
   fp=$(cd "$root/repo" && as env HOME="$root" SWAMP_HOME="$root/home" \
     SWAMP_CONFIG_DIR="$root/config" SWAMP_NO_TELEMETRY=1 \
     "$bin" serve fingerprint --json) || fail fingerprint
   role=$(printf %s "$fp" | sed -n 's/^ *"federationRole": "\([a-z]*\)".*/\1/p')
-  printf '{"checkConfig":"passed","federationRole":"%s"}\n' "\${role:-none}"
+  [ "$mode" = full ] && cc=passed || cc=skipped
+  printf '{"checkConfig":"%s","federationRole":"%s"}\n' "$cc" "\${role:-none}"
   ;;
 proxy-package)
   # proxy-package: HAProxy from the distribution, its own unit left off
@@ -174,6 +179,24 @@ sources)
     systemctl restart "$unit.service" || fail restart
   fi
   printf '{"sources":"%s","changed":%s}\n' "$sha" "$changed"
+  ;;
+signin)
+  # signin <port> <unit> <seconds>: a serve with no OAuth client waits at
+  # start for Swamp Club's device sign-in. "done" once it serves /ready,
+  # "pending" once its log asks for the sign-in. The code is not printed: it
+  # stays in the journal, out of any record.
+  port=$1 unit=$2 wait=$3 i=0
+  while [ "$i" -lt "$wait" ]; do
+    if curl -fsS --max-time 5 "http://127.0.0.1:$port/ready" >/dev/null; then
+      printf '{"signIn":"done"}\n'; exit 0
+    fi
+    if journalctl -u "$unit.service" --since -15min -o cat --no-pager |
+      grep -q 'First-time OAuth setup'; then
+      printf '{"signIn":"pending"}\n'; exit 0
+    fi
+    i=$((i + 1)); sleep 1
+  done
+  fail signin-not-started
   ;;
 ready)
   # ready <port> <seconds>: the loopback serve's /ready

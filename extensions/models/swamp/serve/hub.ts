@@ -102,7 +102,13 @@ export const hubSettings = z.strictObject({
       provider: z.string().regex(/^https:\/\/[A-Za-z0-9.-]+$/).default(
         "https://swamp-club.com",
       ),
-      clientId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
+      /**
+       * A client registered ahead of time, whose secret is
+       * `secrets.oauthClientSecret`. Without it the serve registers its own
+       * at first start through Swamp Club's device sign-in, which an admin
+       * approves in a browser, and keeps the client in its own vault.
+       */
+      clientId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(),
       admins: z.array(clubUser).min(1).max(16),
       allowedUsers: z.array(clubUser).max(64).default([]),
       allowedCollectives: z.array(clubUser).max(64).default([]),
@@ -112,11 +118,17 @@ export const hubSettings = z.strictObject({
   /** Vault keys of the secret files. Read inside the method, never echoed. */
   // swamp-quality-ignore credentials-sensitive-field
   secrets: z.strictObject({
-    clubApiKey: vaultRef,
-    oauthClientSecret: vaultRef,
-  }),
+    /** A collective API key: name lookups, instance registration, heartbeat. */
+    clubApiKey: vaultRef.optional(),
+    oauthClientSecret: vaultRef.optional(),
+  }).default({}),
   proxy: hubProxy.optional(),
-});
+}).refine(
+  (s) =>
+    (s.serve.oauth.clientId === undefined) ===
+      (s.secrets.oauthClientSecret === undefined),
+  { message: "oauth.clientId and secrets.oauthClientSecret go together" },
+);
 export type HubSettings = z.infer<typeof hubSettings>;
 export type HubSettingsInput = z.input<typeof hubSettings>;
 
@@ -141,7 +153,9 @@ export function serveYaml(s: HubSettings) {
     "  allowed-users: " + yamlList(serve.oauth.allowedUsers),
     "  allowed-collectives: " + yamlList(serve.oauth.allowedCollectives),
     "  oauth-provider: " + JSON.stringify(serve.oauth.provider),
-    "  oauth-client-id: " + JSON.stringify(serve.oauth.clientId),
+    ...(serve.oauth.clientId
+      ? ["  oauth-client-id: " + JSON.stringify(serve.oauth.clientId)]
+      : []),
     "schedule: false",
     "trust-proxy: " + (s.proxy ? "true" : "false"),
     "trusted-hosts: " + yamlList(serve.trustedHosts),
@@ -152,13 +166,21 @@ export function serveYaml(s: HubSettings) {
 }
 
 /** The service account's environment: paths only. */
-function environment(l: HubLayout) {
+function environment(s: HubSettings) {
+  const l = s.layout;
   return [
     "HOME=" + l.root,
     "SWAMP_HOME=" + l.root + "/home",
     "SWAMP_CONFIG_DIR=" + l.root + "/config",
-    "SWAMP_API_KEY_FILE=" + l.root + "/secrets/club-api-key",
-    "SWAMP_OAUTH_CLIENT_SECRET_FILE=" + l.root + "/secrets/oauth-client-secret",
+    ...(s.secrets.clubApiKey
+      ? ["SWAMP_API_KEY_FILE=" + l.root + "/secrets/club-api-key"]
+      : []),
+    ...(s.secrets.oauthClientSecret
+      ? [
+        "SWAMP_OAUTH_CLIENT_SECRET_FILE=" + l.root +
+        "/secrets/oauth-client-secret",
+      ]
+      : []),
   ];
 }
 
@@ -175,7 +197,7 @@ export function serveUnit(s: HubSettings) {
     "User=" + l.owner,
     "Group=" + l.owner,
     "WorkingDirectory=" + l.root + "/repo",
-    ...environment(l).map((e) => "Environment=" + e),
+    ...environment(s).map((e) => "Environment=" + e),
     "ExecStart=" + l.binary + " serve --repo-dir " + l.root +
     "/repo --config .swamp/serve.yaml --host 127.0.0.1 --port " + s.serve.port,
     "Restart=on-failure",
@@ -268,6 +290,8 @@ export const hubRecord = z.strictObject({
   phase: z.enum(["inspect", "installed", "sources"]),
   release: z.string(),
   configDigest: hash.optional(),
+  /** Device sign-in: the serve waits for an admin to approve it. */
+  signIn: z.literal("pending").optional(),
   files: z.array(z.strictObject({ path: z.string(), sha256: hash })),
   secrets: z.array(z.strictObject({
     path: z.string(),
@@ -453,6 +477,7 @@ export async function installHub(
       ["oauth-client-secret", s.secrets.oauthClientSecret],
     ] as const
   ) {
+    if (!ref) continue;
     const path = l.root + "/secrets/" + name;
     let value: string;
     try {
@@ -470,7 +495,15 @@ export async function installHub(
     secrets.push({ path, sha256: await sha256(data), outcome: "delivered" });
   }
 
-  const checked = await run.op("check", l.owner, l.root, l.binary);
+  // With no client, nothing can look the names up before the sign-in.
+  const device = s.serve.oauth.clientId === undefined;
+  const checked = await run.op(
+    "check",
+    l.owner,
+    l.root,
+    l.binary,
+    device ? "role" : "full",
+  );
   if (checked.federationRole !== (s.serve.federation?.role ?? "none")) {
     throw new HubStepError("check", "federation-role");
   }
@@ -500,6 +533,23 @@ export async function installHub(
     secrets: secrets.map((x) => x.sha256),
   }));
   await run.op("activate", l.root, configDigest, ...units);
+  if (device) {
+    const signIn = await run.op("signin", String(s.serve.port), l.unit, "60");
+    if (signIn.signIn === "pending") {
+      // The serve waits for an admin's approval. Its log has the address and
+      // code; run install again once approved.
+      return {
+        host: s.target.host,
+        phase: "installed",
+        release: r.version,
+        configDigest,
+        signIn: "pending",
+        files,
+        secrets,
+        steps: run.steps,
+      };
+    }
+  }
   const ready = await run.op("ready", String(s.serve.port), "60");
   if (ready.anonymousHealth !== "401" && ready.anonymousHealth !== "403") {
     throw new HubStepError("ready", "anonymous-health");

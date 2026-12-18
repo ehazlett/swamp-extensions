@@ -41,6 +41,8 @@ import { hubSettings } from "./hub.ts";
 const here = (file: string) => new URL(file, import.meta.url);
 const VAULT = "default";
 const VERSION = "20261218.000000.0-sha.00000000";
+/** The fake device sign-in's code: it must stay out of every record. */
+const DEVICE_CODE = "QWRT-" + crypto.randomUUID().slice(0, 8).toUpperCase();
 
 export interface Line {
   name: string;
@@ -130,8 +132,11 @@ done
 echo "curl $url" >> ${log}
 case $url in
 https://*) cp ${archive} "$out" ;;
-*/ready) [ -f ${state}/active-swamp-hub ] || exit 7
+*:9091/ready) [ -f ${state}/active-swamp-hub ] || exit 7
   printf '{"ready":true,"instanceId":"inst-%s"}' "$(cat ${state}/active-swamp-hub)" ;;
+*:9092/ready) [ -f ${state}/active-swamp-hub-device ] && [ -f ${state}/approved ] ||
+    exit 7
+  printf '{"ready":true,"instanceId":"dev-%s"}' "$(cat ${state}/active-swamp-hub-device)" ;;
 */api/v1/health) printf 401 ;;
 *) exit 6 ;;
 esac
@@ -148,6 +153,18 @@ restart) u=\${2%.service}
   n=$(( $(cat ${state}/restarts 2>/dev/null || echo 0) + 1 ))
   echo $n > ${state}/restarts; echo $n > ${state}/active-$u ;;
 esac
+`,
+  );
+  // The device sign-in's log line, while the device serve waits for it.
+  await executable(
+    fakes + "/journalctl",
+    `#!/bin/sh
+case "$*" in
+*swamp-hub-device.service*)
+  [ -f ${state}/active-swamp-hub-device ] && [ ! -f ${state}/approved ] &&
+    echo "First-time OAuth setup — visit https://swamp-club.example/device?code=${DEVICE_CODE} and verify code: ${DEVICE_CODE}" ;;
+esac
+exit 0
 `,
   );
   for (const tool of ["useradd", "runuser", "apt-get"]) {
@@ -345,6 +362,56 @@ export const scenarios: Record<string, Scenario> = {
     assert.match(wrong.out, /hub step sources failed: archive-digest/);
   },
 
+  async "with no client the install waits for the device sign-in"(b) {
+    const device = structuredClone(b.settings) as HubSettingsInput;
+    device.layout = {
+      ...device.layout,
+      root: b.base + "/machine/swamp-hub-device",
+      unit: "swamp-hub-device",
+      proxyConfig: b.base + "/machine/etc/swamp-hub-device.cfg",
+    };
+    device.serve.port = 9092;
+    delete device.serve.oauth.clientId;
+    device.secrets = {};
+    delete device.proxy;
+    await b.define("hub-device", device);
+    const ran = await b.run("hub-device", "install");
+    assert(ran.success, ran.out.slice(-2000));
+    assert.equal(ran.record?.signIn, "pending");
+    const st = steps(ran.record);
+    assert.equal(st.check.checkConfig, "skipped");
+    assert.equal(st.check.federationRole, "hub");
+    assert.equal(st.signin.signIn, "pending");
+    assert.equal(st.ready, undefined);
+    assert.deepEqual(ran.record?.secrets, []);
+    const s = hubSettings.parse(device);
+    const yaml = await Deno.readTextFile(
+      s.layout.root + "/repo/.swamp/serve.yaml",
+    );
+    assert(!yaml.includes("oauth-client-id"));
+    const unit = await Deno.readTextFile(
+      s.layout.unitDir + "/swamp-hub-device.service",
+    );
+    assert(!/SWAMP_API_KEY_FILE|SWAMP_OAUTH_CLIENT_SECRET_FILE/.test(unit));
+    assert(!ran.out.includes(DEVICE_CODE), "the sign-in code was printed");
+    // The admin approves; the next install finds the serve ready.
+    await Deno.writeTextFile(b.m.state + "/approved", "");
+    const again = await b.run("hub-device", "install");
+    assert(again.success, again.out.slice(-2000));
+    assert.equal(again.record?.signIn, undefined);
+    assert.equal(steps(again.record).signin.signIn, "done");
+    assert.match(String(steps(again.record).ready.instanceId), /^dev-/);
+    assert.equal(steps(again.record).activate.activate, "unchanged");
+  },
+
+  async "a client ID without its secret is refused"(b) {
+    const half = structuredClone(b.settings) as HubSettingsInput;
+    half.secrets = { clubApiKey: half.secrets!.clubApiKey };
+    await b.define("hub-half", half);
+    const ran = await b.run("hub-half", "inspect");
+    assert(!ran.success);
+  },
+
   async "a target whose jump differs from the fleet's route is refused"(b) {
     const other = structuredClone(b.settings) as HubSettingsInput;
     other.target.jump = { ...other.target.jump!, port: 1 };
@@ -531,7 +598,7 @@ async function check(names: string[]) {
       jumpLog: () => jump.log(),
     };
 
-    const values = Object.values(secrets);
+    const values = [...Object.values(secrets), DEVICE_CODE];
     const leaked = (text: string) => values.some((v) => text.includes(v));
     let failed = false;
     for (const name of names) {
@@ -562,11 +629,18 @@ async function check(names: string[]) {
         continue;
       }
       if (path.startsWith(root + "/swamp-hub/secrets/")) continue;
+      // The machine's fake journal holds the device sign-in code, as the
+      // real journal does.
+      if (path === m.fakes + "/journalctl") continue;
       files++;
       const content = new TextDecoder().decode(await Deno.readFile(path));
       assert(!leaked(content), "a secret is in " + path);
     }
-    await repo.audit(base, [target.dir, jump.dir, root + "/swamp-hub/secrets"]);
+    await repo.audit(base, [
+      target.dir,
+      jump.dir,
+      root + "/swamp-hub/secrets",
+    ]);
     console.log(JSON.stringify({ scan: true, files }));
     if (failed) Deno.exitCode = 1;
   } finally {
