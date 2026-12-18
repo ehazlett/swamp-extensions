@@ -340,7 +340,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.18.2",
+  version: "2026.12.18.3",
   globalArguments: globals,
   resources: { ...resources },
   methods: {

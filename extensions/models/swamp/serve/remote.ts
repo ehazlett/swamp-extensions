@@ -14,6 +14,8 @@
 import { z } from "npm:zod@4";
 import {
   fingerprint,
+  jumpProxyCommand,
+  proxyCommandDigest,
   sshRun,
   type SshTarget,
   sshTarget,
@@ -108,6 +110,13 @@ export function sshRemote(context: SshContext): Remote {
       // resolve opens no connection. It reports what the fleet would use.
       const handle = await run(t, "resolve", {});
       check(handle.tags?.count === "1");
+      if (t.jump) {
+        check(await fingerprint(t.jump.hostKey) === t.jump.hostKeyFingerprint);
+      }
+      // Through the jump host exactly as the target says, or through none.
+      const proxy = t.jump
+        ? z.literal(await proxyCommandDigest(jumpProxyCommand(t.jump)))
+        : z.undefined();
       const selection = z.object({
         count: z.literal(1),
         hosts: z.tuple([z.object({
@@ -117,9 +126,11 @@ export function sshRemote(context: SshContext): Remote {
           user: z.literal(t.user),
           transport: z.literal("ssh"),
           hostKeyPolicy: z.literal("pinned"),
+          proxyDigest: proxy.optional(),
         })]),
       });
-      selection.parse(await record(t, "selection", handle.name));
+      const seen = selection.parse(await record(t, "selection", handle.name));
+      check((seen.hosts[0].proxyDigest === undefined) === !t.jump);
     },
     async exec(target, argv, timeoutMs) {
       const handle = await run(target, "exec", {

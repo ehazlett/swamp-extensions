@@ -72,6 +72,11 @@ export const model = {
   hostKeyFingerprint,  // SHA256:... of hostKey
   key: { vault, key }, // where the private key is. Never the key.
   fleet, host,         // the @swamp/ssh definition and host that reach it
+  jump?: {             // optional: a jump host in front of the machine
+    address, port, user,
+    hostKey, hostKeyFingerprint,
+    identityFile,      // a private key file on the runner (a path)
+  },
 }
 ```
 
@@ -82,6 +87,27 @@ target's machine through `context.runModel`.
 The target carries the host's public key as well as its fingerprint:
 `@swamp/ssh` pins a host with `hostKeys`, which takes key lines, and a
 fingerprint cannot be turned back into one.
+
+### Through a jump host
+
+Some machines are reachable only through a jump host that relays the connection
+to their sshd and nothing else (`ssh -W`). Nox's edge is one: its
+`GET /api/v1/ssh` gives the host, port, user and host key. Such a target carries
+`jump`.
+
+- `jumpProxyCommand(jump)` is the `ProxyCommand` for it. It runs `ssh` with
+  `-F /dev/null`, the jump host's key pinned inline (`KnownHostsCommand`, so no
+  file), only `identityFile` offered (`IdentityAgent=none`) and no agent
+  forwarding, port forwarding or connection sharing.
+- The fleet's host entry for the machine gets that text as `proxyCommand`.
+  `@swamp/ssh` passes it as given and reports it only as `proxyDigest`, which
+  `proxyCommandDigest(command)` computes. Serve compares the two before its
+  first command. `-J` (`proxyJump`) would not do: OpenSSH applies no
+  command-line option, so no pinned key, to the jump hop.
+- The machine's own key stays in the vault and in the per-call agent. The jump
+  host never sees it: it only relays the bytes, and the machine checks the key.
+  The jump host's key is a different one, a file on the runner, because ssh runs
+  the `ProxyCommand` without the per-call agent.
 
 ## How a run-time target reaches `@swamp/ssh`
 

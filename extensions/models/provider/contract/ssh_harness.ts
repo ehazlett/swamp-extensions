@@ -229,9 +229,17 @@ export class Sshd {
     this.user = user;
   }
 
-  static async start(base: string): Promise<Sshd> {
+  /**
+   * `name` makes a second sshd its own directory. `config` lines go first,
+   * so they win over the defaults (sshd takes a keyword's first value), as
+   * `AllowTcpForwarding yes` for a jump host or `SetEnv PATH=...`.
+   */
+  static async start(
+    base: string,
+    options: { name?: string; config?: string[] } = {},
+  ): Promise<Sshd> {
     assert(insideSandbox(), "the harness sshd only starts inside sandbox()");
-    const dir = base + "/sshd";
+    const dir = base + "/" + (options.name ?? "sshd");
     await Deno.mkdir(dir, { mode: 0o700 });
     const host = await generateKey(dir, "host_key");
     await Deno.writeTextFile(dir + "/authorized_keys", "", { mode: 0o600 });
@@ -241,6 +249,7 @@ export class Sshd {
     await Deno.writeTextFile(
       dir + "/sshd_config",
       [
+        ...(options.config ?? []),
         "Port " + port,
         "ListenAddress 127.0.0.1",
         "HostKey " + host.path,

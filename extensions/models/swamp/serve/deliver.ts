@@ -12,6 +12,8 @@
 import { z } from "npm:zod@4";
 import {
   fingerprint,
+  hostKeyAlgorithms,
+  jumpProxyCommand,
   type SshTarget,
   sshTarget,
   vaultRef,
@@ -186,7 +188,10 @@ async function session<T>(
   use: (ssh: Ssh) => Promise<T>,
 ): Promise<T> {
   const t = sshTarget.parse(target);
-  if (await fingerprint(t.hostKey) !== t.hostKeyFingerprint) {
+  if (
+    await fingerprint(t.hostKey) !== t.hostKeyFingerprint ||
+    (t.jump && await fingerprint(t.jump.hostKey) !== t.jump.hostKeyFingerprint)
+  ) {
     throw new DeliveryError("host-key");
   }
   const dir = await Deno.makeTempDir({ prefix: "swamp-deliver-" });
@@ -239,7 +244,6 @@ async function session<T>(
       if (signal.aborted) throw new DeliveryError("timeout");
       throw error instanceof DeliveryError ? error : new DeliveryError("key");
     }
-    const type = t.hostKey.split(" ")[0];
     const options = [
       "BatchMode=yes",
       "StrictHostKeyChecking=yes",
@@ -247,8 +251,9 @@ async function session<T>(
       "GlobalKnownHostsFile=/dev/null",
       "UpdateHostKeys=no",
       "CheckHostIP=no",
-      "HostKeyAlgorithms=" +
-      (type === "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : type),
+      "HostKeyAlgorithms=" + hostKeyAlgorithms(t.hostKey),
+      // The jump host's own ssh gets no agent: it offers only its file.
+      ...(t.jump ? ["ProxyCommand=" + jumpProxyCommand(t.jump)] : []),
       "IdentityAgent=" + socket,
       "IdentityFile=" + identity,
       "IdentitiesOnly=yes",

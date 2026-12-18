@@ -44,10 +44,32 @@ const port = z.int().min(1).max(65535);
 const user = z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/);
 const hostName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 
+/** An absolute path: no `.` or `..` component, no space or quote. */
+const absolutePath = z.string().regex(
+  /^(\/(?!\.\.?(\/|$))[A-Za-z0-9._-]+)+$/,
+).max(200);
+
+/**
+ * A jump host: an SSH server that only relays a connection to the machine's
+ * own sshd (`ssh -W`), such as an edge that admits listed keys. The machine
+ * still checks the target's key. The jump host authenticates the runner with
+ * `identityFile`, a private key file on the runner (a path, never the key).
+ */
+export const sshJump = z.strictObject({
+  address,
+  port,
+  user,
+  hostKey: publicKeyLine,
+  hostKeyFingerprint: keyFingerprint,
+  identityFile: absolutePath,
+});
+export type SshJump = z.infer<typeof sshJump>;
+
 /**
  * How to reach a machine over SSH. It holds no key material: `key` names the
  * private key in a vault, and `fleet` and `host` name the `@swamp/ssh`
- * definition and host that reach it with that key.
+ * definition and host that reach it with that key. With `jump`, the
+ * connection goes through that jump host (see {@link jumpProxyCommand}).
  */
 export const sshTarget = z.strictObject({
   address,
@@ -62,8 +84,70 @@ export const sshTarget = z.strictObject({
   fleet: z.string().min(1).max(128),
   /** The machine's name in that fleet. */
   host: hostName,
+  jump: sshJump.optional(),
 });
 export type SshTarget = z.infer<typeof sshTarget>;
+
+/**
+ * The `ProxyCommand` that reaches a target through its jump host: an
+ * `ssh -W %h:%p` with no ssh_config, the jump host's key pinned inline
+ * (`KnownHostsCommand`, so no file is needed), only `identityFile` offered,
+ * and no agent, forwarding or connection sharing. ssh runs it with the
+ * shell. Use the same text everywhere: in the `@swamp/ssh` host entry's
+ * `proxyCommand` and in `ssh -o ProxyCommand=` (serve's secret delivery),
+ * so the route `@swamp/ssh` reports can be compared with it.
+ */
+export function jumpProxyCommand(jump: SshJump, ssh = "ssh") {
+  const j = sshJump.parse(jump);
+  z.string().regex(/^[A-Za-z0-9/._-]{1,200}$/).parse(ssh);
+  const alias = "swamp-jump";
+  return [
+    ssh,
+    "-F /dev/null",
+    ...[
+      "BatchMode=yes",
+      "StrictHostKeyChecking=yes",
+      "HostKeyAlias=" + alias,
+      "UserKnownHostsFile=/dev/null",
+      "GlobalKnownHostsFile=/dev/null",
+      "'KnownHostsCommand=/bin/echo " + alias + " " + j.hostKey + "'",
+      "HostKeyAlgorithms=" + hostKeyAlgorithms(j.hostKey),
+      "UpdateHostKeys=no",
+      "CheckHostIP=no",
+      "IdentityAgent=none",
+      "IdentitiesOnly=yes",
+      "IdentityFile=" + j.identityFile,
+      "PreferredAuthentications=publickey",
+      "ForwardAgent=no",
+      "ClearAllForwardings=yes",
+      "ControlMaster=no",
+      "ControlPath=none",
+      "ConnectTimeout=30",
+      "LogLevel=ERROR",
+    ].map((option) => "-o " + option),
+    "-p " + j.port,
+    "-l " + j.user,
+    "-W %h:%p",
+    j.address,
+  ].join(" ");
+}
+
+/** The host key algorithms that accept exactly a key of this type. */
+export function hostKeyAlgorithms(publicKey: string) {
+  const type = publicKeyLine.parse(publicKey).split(" ")[0];
+  return type === "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : type;
+}
+
+/**
+ * The `proxyDigest` `@swamp/ssh` reports for a host whose only proxy setting
+ * is `proxyCommand`: the hex SHA-256 of `[["proxycommand", <command>]]` as
+ * JSON.
+ */
+export async function proxyCommandDigest(command: string) {
+  return (await sha256(
+    new TextEncoder().encode(JSON.stringify([["proxycommand", command]])),
+  )).toHex();
+}
 
 /** An operation the provider has started and not yet finished. */
 export const operationHandle = z.strictObject({

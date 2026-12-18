@@ -402,7 +402,7 @@ function noPower(kind: "start" | "stop") {
 
 export const model = {
   type: "@ehazlett/provider/ssh",
-  version: "2026.12.18.1",
+  version: "2026.12.18.2",
   globalArguments: globals,
   resources: {
     // No sshHost: the hosts are already in the operator's fleet.

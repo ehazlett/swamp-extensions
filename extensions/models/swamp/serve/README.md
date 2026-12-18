@@ -7,6 +7,10 @@ enrollment and a fresh Hub check-in. It knows no provider and has no machine
 lifecycle methods. Its `deliverSecret` method puts one secret on a machine over
 SSH standard input (see [deliverSecret](#deliversecret)).
 
+The package also has `@ehazlett/swamp/serve-hub`, which installs one pinned
+serve as a federation Hub, or as a plain serve, on a machine reached over SSH
+(see [serve-hub](#serve-hub)).
+
 **Offline tested only.** The tests run against an sshd in a bubblewrap sandbox
 with no network. No live member has been bootstrapped with this package, and it
 does not ship the member helper (see [Member helper](#member-helper)).
@@ -174,6 +178,88 @@ One `delivery` record per target host and path, and nothing else:
 Not tested against a real machine: the root case and a foreign owner, which the
 sandbox cannot make. `deliver_test.ts` runs the script for them with `id`,
 `stat` and `runuser` replaced.
+
+## serve-hub
+
+`@ehazlett/swamp/serve-hub` installs one pinned swamp serve on a Linux x86-64
+machine reached over SSH, and keeps it up to date. There is no member helper and
+no Hub to join, because this serve is the Hub (or a plain serve, without
+`federation`). Create one definition per machine. The settings are its global
+arguments, so they are reviewed and versioned with the definition and never
+passed as workflow inputs:
+
+```sh
+swamp behavior create @ehazlett/swamp/serve-hub aster-hub \
+  --global-arg 'target:json={...an SSH target, user root...}' \
+  --global-arg 'serve:json={"federation":{"role":"hub","name":"aster"},"oauth":{"clientId":"...","admins":["ehazlett"],"allowedUsers":["ehazlett"]},"trustedHosts":["hub.example.com"]}' \
+  --global-arg 'secrets:json={"clubApiKey":{"vault":"aster-hub","key":"club-api-key"},"oauthClientSecret":{"vault":"aster-hub","key":"oauth-client-secret"}}' \
+  --global-arg 'proxy:json={"listen":"192.0.2.17","port":9090,"allow":["192.0.2.18"]}'
+swamp behavior run aster-hub inspect     # reads, changes nothing
+swamp behavior run aster-hub install     # installs or updates
+swamp behavior run aster-hub sources --input archive=/abs/sources.tar.gz --input sha256=...
+```
+
+| Setting   | Is                                                                                                                                                                                  |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `target`  | The SSH target, with its `jump` when there is one. The user is `root` (or the service account, which can install only where it may write).                                          |
+| `release` | The archive URL and the pins of archive and binary. Default: the pinned release from `artifacts.swamp-club.com`.                                                                    |
+| `layout`  | `root` `/var/lib/swamp-hub`, `owner` `swamp-hub`, `binary` `/usr/local/bin/swamp`, `unit` `swamp-hub`, `unitDir` `/etc/systemd/system`, `proxyConfig` `/etc/haproxy/swamp-hub.cfg`. |
+| `serve`   | The loopback `port` (9091), `federation` (`role: hub`, `name`), `oauth` (provider, client ID, admins, allowed users and collectives) and `trustedHosts`.                            |
+| `secrets` | Vault keys of the Swamp Club API key and the OAuth client's secret. They are read inside the method and never echoed.                                                               |
+| `proxy`   | Optional HAProxy in front: listen address and port, and the only peers it accepts.                                                                                                  |
+
+What `install` does, in order. Each step is one fixed script operation
+(`hub_script.ts`) through `@swamp/ssh` `exec`, with arguments checked against
+strict patterns:
+
+1. `probe` checks the architecture and that the login is the expected user.
+2. `binary` downloads the release on the machine over HTTPS only. It checks the
+   archive's size and digest, then that the archive holds only `swamp`, then the
+   binary's size, digest and `--version`, and installs it atomically. With the
+   right binary already there, it does nothing.
+3. `account` creates the system account and its 0700 directories (`repo`,
+   `home`, `config`, `secrets`, `sources`).
+4. `repo` runs `swamp repo init` once, as the account.
+5. `serve.yaml`, version 2, goes through `@swamp/ssh` `copy` (0600, digest
+   checked). It sets `auth.mode: oauth` with the client ID, `schedule: false`,
+   `dispatch-env-allow: []`, `trusted-hosts`, and `trust-proxy` when there is a
+   proxy.
+6. The two secret files go through serve's secret delivery from their vault keys
+   (see [deliverSecret](#deliversecret)), into `secrets/`, owned by the account.
+7. `check` runs `swamp serve check-config` with the real settings and files (it
+   must pass and say `wouldStart`), and `swamp serve fingerprint`, whose
+   federation role must be the configured one.
+8. The systemd unit: loopback only, `User=` the account, the secret files by
+   path (`SWAMP_API_KEY_FILE`, `SWAMP_OAUTH_CLIENT_SECRET_FILE`),
+   `ProtectSystem=strict` and `NoNewPrivileges`. With `proxy`,
+   `apt-get
+   install haproxy` (its own unit left disabled) and a second unit
+   with the proxy config: one bind, `tcp-request connection reject` for any
+   other peer, WebSocket tunnels kept for up to an hour.
+9. `activate` restarts the units only when the binary, a file or a secret
+   changed (a digest of all three, kept in `<root>/.applied`). An unchanged run
+   restarts nothing.
+10. `ready` waits for the loopback `/ready` and records the `instanceId`.
+    Anonymous `/api/v1/health` must be refused (401 or 403).
+
+`sources` copies a tar.gz of extension sources (digest checked, at most 50 MiB)
+to `<root>/sources/<sha256>.tar.gz` and extracts it beside the archive. It makes
+that tree the repo's one entry in `.swamp-sources.yaml` and restarts the serve
+when that changed. `aster/stage_source.ts` builds such a tree for
+`@ehazlett/aster` from a checkout, with no registry involved.
+
+The record (`hub`, named `inspect`, `installed` or `sources`) holds each step's
+reply, the files' paths and digests, and the secret files' paths, digests and
+outcomes. It never holds a secret.
+
+Tests (`hub_test.ts`, part of `deno task test:swamp`) put a jump sshd in front
+of the machine's sshd in the sandbox and run the real behavior through the swamp
+CLI: inspect, install, a repeat that restarts nothing, a changed setting that
+restarts the serve, sources, a target whose jump is not the fleet's, a jump host
+with another key, a wrong login user, and the secret scan. The machine's
+systemctl, curl, useradd, apt-get and haproxy are fakes that log, and the
+release is a synthetic archive. Everything else is real: files, modes, digests,
+routes and host keys.
 
 ## Names on the member
 
