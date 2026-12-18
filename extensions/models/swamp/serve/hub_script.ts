@@ -123,8 +123,12 @@ check)
 proxy-package)
   # proxy-package: HAProxy from the distribution, its own unit left off
   if ! command -v haproxy >/dev/null 2>&1; then
+    # A fresh image may have no package lists yet: update once, then retry.
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      haproxy >/dev/null || fail apt
+      haproxy >/dev/null ||
+      { apt-get update >/dev/null &&
+        DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          --no-install-recommends haproxy >/dev/null; } || fail apt
   fi
   systemctl disable --now haproxy.service >/dev/null 2>&1 || true
   printf '{"proxyPackage":"%s"}\n' "$(haproxy -v | sed -n '1s/^HAProxy version \([^ ]*\).*/\1/p')"
