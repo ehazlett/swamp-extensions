@@ -8,6 +8,7 @@
     "check:swamp": "deno check extensions/models/swamp/",
     "test:swamp": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net=127.0.0.1 extensions/models/swamp/",
     "acceptance": "deno test --allow-read --allow-write --allow-env --allow-run extensions/models/swamp/cluster/acceptance_test.ts",
+    "test:aster": "cd extensions/apps/aster && bun install --frozen-lockfile && bun test && bunx tsc --noEmit && swamp app build",
     "check:nox": "deno check extensions/models/nox/",
     "test:nox": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net --allow-sys=hostname extensions/models/nox/",
     "check:overlay": "deno check extensions/models/network/overlay/",

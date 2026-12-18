@@ -1,0 +1,9 @@
+name: "@ehazlett/aster"
+title: "Aster"
+entry: dist/index.html
+bridge: 1
+# useDataChanges needs 1.2; nothing newer is used yet.
+platform: "1.2"
+# Read-only: the cluster list reads @ehazlett/swamp/cluster data. No run: and
+# no methods: until the app starts workflows or runs methods.
+capabilities: [data:read]

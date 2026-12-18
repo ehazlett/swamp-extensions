@@ -1,0 +1,24 @@
+manifestVersion: 1
+name: "@ehazlett/aster"
+version: "2026.12.18.1"
+license: AGPL-3.0-only
+description: >-
+  Turns a swamp serve into a cluster-manager Hub. This first build ships the
+  Aster app, a read-only list of the clusters @ehazlett/swamp/cluster manages
+  on this swamp. Providers are pulled separately and found by type.
+repository: https://github.com/ehazlett/swamp-extensions
+apps:
+  - aster
+dependencies:
+  - "@ehazlett/swamp/cluster"
+  - "@ehazlett/swamp/serve"
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+labels:
+  - swamp
+  - cluster
+  - app
