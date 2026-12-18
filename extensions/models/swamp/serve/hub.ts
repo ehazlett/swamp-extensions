@@ -114,6 +114,8 @@ export const hubSettings = z.strictObject({
       allowedCollectives: z.array(clubUser).max(64).default([]),
     }),
     trustedHosts: z.array(hostName).min(1).max(16),
+    /** Serve the web dashboard (and the approved apps in it) at /dashboard. */
+    dashboard: z.boolean().default(false),
   }),
   /** Vault keys of the secret files. Read inside the method, never echoed. */
   // swamp-quality-ignore credentials-sensitive-field
@@ -156,6 +158,7 @@ export function serveYaml(s: HubSettings) {
     ...(serve.oauth.clientId
       ? ["  oauth-client-id: " + JSON.stringify(serve.oauth.clientId)]
       : []),
+    "dashboard: " + (serve.dashboard ? "true" : "false"),
     "schedule: false",
     "trust-proxy: " + (s.proxy ? "true" : "false"),
     "trusted-hosts: " + yamlList(serve.trustedHosts),

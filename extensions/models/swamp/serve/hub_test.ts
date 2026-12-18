@@ -91,6 +91,14 @@ Deno.test("serve-hub: the serve config, unit and proxy say what was set", () => 
   assertMatch(yaml, /\n {2}admins: \["ehazlett"\]\n/);
   assertMatch(yaml, /\ntrust-proxy: true\n/);
   assertMatch(yaml, /\ndispatch-env-allow: \[\]\n/);
+  assertMatch(yaml, /\ndashboard: false\n/);
+  assertMatch(
+    serveYaml(hubSettings.parse({
+      ...settings,
+      serve: { ...settings.serve, dashboard: true },
+    })),
+    /\ndashboard: true\n/,
+  );
   assert(!/secret/i.test(yaml.replace("oauth-client-id", "")));
   const unit = serveUnit(s);
   assertMatch(unit, /--host 127\.0\.0\.1 --port 9091\n/);

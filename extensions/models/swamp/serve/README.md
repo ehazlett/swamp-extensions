@@ -242,6 +242,10 @@ strict patterns:
 10. `ready` waits for the loopback `/ready` and records the `instanceId`.
     Anonymous `/api/v1/health` must be refused (401 or 403).
 
+**Dashboard.** `serve.dashboard: true` serves the web dashboard, and the apps
+approved on the serve, at `/dashboard`, behind the same OAuth sign-in. It is off
+by default.
+
 **The account's own sign-in.** swamp runs no command, `serve` included, without
 a Swamp Club sign-in. Give the account one before `install`: either
 `secrets.clubApiKey`, or a `swamp auth login` run once as the account, with
