@@ -1,0 +1,76 @@
+id: 23b8c6e5-0fc6-45cd-a06b-bff32b777ab0
+name: "@ehazlett/aster/aster-setup"
+description: >-
+  Turn this swamp into an Aster cluster manager, up to the steps it leaves to
+  a person. Checks the swamp build, the app platform and the federation role;
+  creates the provider behaviors given for installed provider types, the size
+  classes, the vault references and the per-cluster SSH key policy, changing
+  none that exists; then reports what is still missing. It never edits
+  serve.yaml or restarts a serve: setting federation.role hub and restarting
+  the serve stay manual.
+inputs:
+  type: object
+  additionalProperties: false
+  properties:
+    providers:
+      type: array
+      description: >-
+        Provider behaviors to create, each {name, type, globalArguments}. The
+        type must be an installed provider type. Names and settings only, never
+        a secret: a key or credential is a vault reference.
+      default: []
+      items:
+        type: object
+    sizeClasses:
+      type: array
+      description: Size classes, each {name, cpus, memoryMb, diskGb}.
+      default:
+        - { name: small, cpus: 2, memoryMb: 4096, diskGb: 40 }
+        - { name: medium, cpus: 4, memoryMb: 8192, diskGb: 80 }
+        - { name: large, cpus: 8, memoryMb: 16384, diskGb: 160 }
+      items:
+        type: object
+    vaults:
+      type: object
+      description: >-
+        The vault for each purpose (ssh-keys, join-tokens, serve-secrets). A
+        purpose left out uses the vault named aster.
+      default: {}
+    keyPattern:
+      type: string
+      description: The vault key of each cluster's SSH key.
+      default: "ssh-{environment}-{cluster}"
+jobs:
+  - name: setup
+    steps:
+      - name: check
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/setup"
+          behaviorName: aster-setup
+          methodName: check
+          inputs: {}
+      - name: ensure
+        dependsOn:
+          - step: check
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/setup"
+          behaviorName: aster-setup
+          methodName: ensure
+          inputs:
+            providers: ${{ inputs.providers }}
+            sizeClasses: ${{ inputs.sizeClasses }}
+            vaults: ${{ inputs.vaults }}
+            keyPattern: ${{ inputs.keyPattern }}
+      - name: report
+        dependsOn:
+          - step: ensure
+            condition: { type: always }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/setup"
+          behaviorName: aster-setup
+          methodName: report
+          inputs: {}
