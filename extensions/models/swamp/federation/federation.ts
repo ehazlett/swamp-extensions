@@ -25,7 +25,7 @@ import {
   tokenView,
 } from "./hub_cli.ts";
 
-export const version = "2026.12.18.1";
+export const version = "2026.12.18.2";
 
 const vaultRef = z.strictObject({
   vault: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
@@ -295,10 +295,66 @@ export async function revokeToken(
   };
 }
 
-function observed(name: string, m: z.infer<typeof member> | null) {
+/**
+ * Delete the vault key a mint here wrote, once swamp's token is no longer
+ * unused: used by the join, revoked or expired. An unused token is refused
+ * (revoke it instead). Repeating it is a no-op.
+ */
+export async function forgetToken(
+  input: unknown,
+  context: Context,
+  runner?: Runner,
+) {
+  const a = args(memberArgs, input);
+  const prior = tokenRecord.safeParse(
+    context.readResource
+      ? await context.readResource(tokenName(a.member)).catch(() => null)
+      : null,
+  );
+  if (!prior.success || !prior.data.vault || !prior.data.sha256) {
+    throw new Error("no token minted here for " + a.member);
+  }
+  const minted = prior.data;
+  const cli = new HubCli(settings(context), context.repoDir, runner);
+  const out = await cli.call(["token", "list"], tokenList);
+  const current = out.tokens.find((t) =>
+    t.memberName === a.member && t.createdAt === minted.createdAt
+  );
+  if (current?.state === "unused") throw new HubError("token_unused");
+  let deleted = minted.vaultKeyDeleted;
+  const vault = vaults(context);
+  const ref = minted.vault!;
+  if (vault.delete && vault.supportsDelete?.(ref.vault) !== false) {
+    let held: string | null = null;
+    try {
+      held = await vault.get(ref.vault, ref.key);
+    } catch { /* already gone */ }
+    // Only the token this record minted is deleted, nothing written since.
+    if (held !== null && await digest(held) === minted.sha256) {
+      await vault.delete(ref.vault, ref.key);
+      deleted = true;
+    }
+  }
+  const record = tokenRecord.parse({
+    ...(current ?? minted),
+    vault: minted.vault,
+    sha256: minted.sha256,
+    vaultKeyDeleted: deleted,
+  });
+  return {
+    dataHandles: [await write(context, "token", tokenName(a.member), record)],
+  };
+}
+
+function observed(
+  name: string,
+  m: z.infer<typeof member> | null,
+  /** The Hub's own time of the reading, when swamp gives it. */
+  now?: string,
+) {
   return memberRecord.parse({
     name,
-    observedAt: new Date().toISOString(),
+    observedAt: now ?? new Date().toISOString(),
     member: m,
   });
 }
@@ -332,14 +388,16 @@ export async function getMember(
   const a = args(memberArgs, input);
   const cli = new HubCli(settings(context), context.repoDir, runner);
   let found = null;
+  let now: string | undefined;
   try {
     const out = await cli.call(["get", a.member], memberGet);
     if (out.member.name !== a.member) throw new HubError("unexpected-output");
     found = out.member;
+    now = out.now;
   } catch (error) {
     if (!(error instanceof HubError) || error.code !== "not_found") throw error;
   }
-  const data = observed(a.member, found);
+  const data = observed(a.member, found, now);
   return {
     dataHandles: [
       await write(context, "member", memberDataName(a.member), data),
@@ -422,6 +480,12 @@ export function federationModel(runner?: Runner) {
         revokeArgs,
         revokeToken,
       ),
+      forgetToken: method(
+        "Delete the vault key a mint wrote, once its token is used, " +
+          "revoked or expired",
+        memberArgs,
+        forgetToken,
+      ),
       removeMember: method(
         "Remove a member: its credential stops checking in " +
           "(swamp serve member remove)",
@@ -446,5 +510,5 @@ const definition = federationModel();
 export const model = {
   ...definition,
   type: "@ehazlett/swamp/federation",
-  version: "2026.12.18.1",
+  version: "2026.12.18.2",
 };

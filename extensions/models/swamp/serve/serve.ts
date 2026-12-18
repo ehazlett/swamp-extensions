@@ -18,6 +18,7 @@ import {
 import {
   Federation,
   type Hub,
+  type HubAccess,
   hubTransport,
   memberFlags,
   Reconcile,
@@ -48,6 +49,7 @@ import {
 export {
   type Binding,
   defaultLayout,
+  type HubFederation,
   initializeSimulation,
   type Layout,
   measureBehavior,
@@ -57,7 +59,9 @@ export {
   unit,
 } from "./state.ts";
 export {
+  federationHub,
   type Hub,
+  type HubAccess,
   type HubRequest,
   readHub,
   Unavailable,
@@ -97,6 +101,14 @@ export function vaultSecrets(
       new TextEncoder().encode(
         await vaultValue(context, files[name], "source-failed"),
       ),
+    /**
+     * The live setting: the join token, from the Hub vault key the Hub's
+     * federation behavior minted it into.
+     */
+    join: (ref: VaultRef) => async () =>
+      new TextEncoder().encode(
+        await vaultValue(context, ref, "source-failed"),
+      ),
   };
 }
 
@@ -123,6 +135,13 @@ export interface Runtime {
    * itself, to `config.hub`, and the join token reaches no caller's code.
    */
   hubTransport?: Hub;
+  /**
+   * Under the live setting, required: the Hub's own federation behavior,
+   * `federationHub(context, config.federation)`. It returns no token: the
+   * join token goes from the Hub's vault to the member through
+   * `sources.join`.
+   */
+  hubAccess?: HubAccess;
   now?: () => number;
   deadlineMs?: number;
 }
@@ -170,6 +189,11 @@ function validate(input: unknown, r: Runtime) {
         typeof r.sshKey === "function") &&
       r.remote,
   );
+  // Live: the Hub's federation behavior and the join token's vault source.
+  check(
+    config.simulated ||
+      (r.hubAccess !== undefined && typeof r.sources.join === "function"),
+  );
   return config;
 }
 async function channel(r: Runtime, config: Settings, scope: string) {
@@ -183,6 +207,29 @@ async function channel(r: Runtime, config: Settings, scope: string) {
   );
   await c.open();
   return c;
+}
+
+/**
+ * Under the live setting, a check-in the Hub or the member has not made yet
+ * is waited for, every 5 s, at most 8 times and within the deadline. The
+ * simulation answers at once.
+ */
+async function settle<T>(
+  simulated: boolean,
+  c: Channel,
+  fn: () => Promise<T>,
+): Promise<T> {
+  for (let attempt = 0;; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (
+        simulated || !(error instanceof Waiting) || attempt >= 7 ||
+        !c.hasTime(10000)
+      ) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+  }
 }
 
 export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
@@ -210,6 +257,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
         c,
         r.hubTransport ?? hubTransport,
         r.now ?? Date.now,
+        config.simulated ? undefined : r.hubAccess,
       );
       out.phase = "guest";
       // Live: the real helper, this package's own, before its first command.
@@ -244,13 +292,24 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       check(g.client === "installed");
       out.version = release.version;
       out.phase = "enrollment";
-      if (j.state.phase === "client") {
+      if (config.simulated && j.state.phase === "client") {
         await federation.issue(j);
+        g = await observe(c);
+      }
+      // Live: a token in the Hub's vault, streamed into the join file. With
+      // no join file on the member, `issuing` delivers again.
+      if (
+        !config.simulated &&
+        (j.state.phase === "client" ||
+          (j.state.phase === "issuing" && !g.token))
+      ) {
+        await federation.issueLive(j, r.sources.join!);
         g = await observe(c);
       }
       await federation.configure(j, g);
       out.phase = "serve";
-      const local = await federation.local();
+      // Live: the first check-in takes a moment after the serve starts.
+      const local = await settle(config.simulated, c, () => federation.local());
       if (out.memberId) check(out.memberId === local.memberId);
       if (initial.member) check(initial.member.memberId === local.memberId);
       out.serve = "verified";
@@ -258,10 +317,16 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       out.instanceId = local.instanceId;
       out.enrollment = "verified";
       out.phase = "visibility";
-      await federation.confirm(local, await federation.read());
+      await settle(
+        config.simulated,
+        c,
+        async () => federation.confirm(local, await federation.read()),
+      );
       out.visibility = "verified";
       out.phase = "cleanup";
       if (j.state.phase !== "confirmed") {
+        // Live: the used token's vault key goes before the journal says done.
+        if (!config.simulated) await federation.forget();
         await j.advance({
           ...j.state,
           phase: "confirmed",
@@ -304,6 +369,7 @@ export function boundMember(input: unknown, r: Runtime) {
           c,
           r.hubTransport ?? hubTransport,
           r.now ?? Date.now,
+          config.simulated ? undefined : r.hubAccess,
         );
         const local = await f.local();
         check(local.memberId === j.state.memberId);
@@ -411,7 +477,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.18.5",
+    version: "2026.12.18.6",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

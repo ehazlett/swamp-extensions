@@ -51,6 +51,11 @@ export interface Sources {
   behavior(): Promise<Uint8Array>;
   workflow(): Promise<Uint8Array>;
   secret(name: typeof files[number]): Promise<Uint8Array>;
+  /**
+   * The live setting: the join token, read from the Hub's vault key at
+   * delivery. The simulation's Hub hands it over itself.
+   */
+  join?(): Promise<Uint8Array>;
 }
 const snapshot = z.object({
   arch: z.literal("x86_64"),

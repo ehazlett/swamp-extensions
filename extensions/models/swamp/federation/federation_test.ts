@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   type Context,
   digest,
+  forgetToken,
   getMember,
   listMembers,
   mintToken,
@@ -377,7 +378,12 @@ Deno.test("getMember records status, and null for a member the Hub lacks", async
   let ctx = context();
   let f = fake({ get: { stdout: { member: memberOut, now: expires } } });
   await getMember({ member: "m1" }, ctx, f.runner);
-  const r = ctx.written[0].data as { member: Record<string, unknown> };
+  const r = ctx.written[0].data as {
+    member: Record<string, unknown>;
+    observedAt: string;
+  };
+  // The reading is the Hub's own time.
+  assert.equal(r.observedAt, expires);
   assert.deepEqual(r.member, {
     memberId: memberOut.memberId,
     name: "m1",
@@ -404,6 +410,18 @@ Deno.test("getMember records status, and null for a member the Hub lacks", async
   });
   await getMember({ member: "m1" }, ctx, f.runner);
   assert.equal((ctx.written[0].data as { member: null }).member, null);
+  // A serve that cannot be reached at all is unavailable.
+  f = fake({
+    get: {
+      code: 1,
+      stderr: "banner\n" +
+        JSON.stringify({ error: "Could not connect to wss://hub:1/: x" }),
+    },
+  });
+  await assert.rejects(
+    getMember({ member: "m1" }, context(), f.runner),
+    /swamp serve member: unavailable/,
+  );
   // Any other failure is a failure.
   f = fake({ get: { code: 1, stdout: { error: "x", code: "unavailable" } } });
   await assert.rejects(
@@ -440,6 +458,7 @@ Deno.test("the behavior's methods and resources", () => {
     "mintToken",
     "listTokens",
     "revokeToken",
+    "forgetToken",
     "removeMember",
     "getMember",
     "listMembers",
@@ -455,4 +474,47 @@ Deno.test("the behavior's methods and resources", () => {
     Object.values(model.resources).map((r) => r.schema.toJSONSchema()),
   );
   assert(!/joinToken/.test(shapes));
+});
+
+Deno.test("forgetToken deletes the vault key of a used token, and only then", async () => {
+  const ctx = context();
+  const mint = fake({
+    "token create": { stdout: { token: unused, joinToken: TOKEN } },
+  });
+  await mintToken(mintArgs, ctx, mint.runner);
+  // Still unused: refused, and the key stays.
+  let f = fake({ "token list": { stdout: { tokens: [unused] } } });
+  await assert.rejects(
+    forgetToken({ member: "m1" }, ctx, f.runner),
+    /token_unused/,
+  );
+  assert.equal(ctx.store.get("joins/join-m1"), TOKEN);
+  // Used by the join: the key goes, the record says so.
+  const used = { ...unused, state: "used", usedAt: expires, memberId: "x" };
+  f = fake({ "token list": { stdout: { tokens: [used] } } });
+  await forgetToken({ member: "m1" }, ctx, f.runner);
+  assert.equal(ctx.store.has("joins/join-m1"), false);
+  const record = ctx.written.at(-1)!.data as Record<string, unknown>;
+  assert.equal(record.state, "used");
+  assert.equal(record.vaultKeyDeleted, true);
+  assert.equal(record.sha256, await digest(TOKEN));
+  // Again: nothing left to delete, still recorded as deleted.
+  await forgetToken({ member: "m1" }, ctx, f.runner);
+  assert.equal(
+    (ctx.written.at(-1)!.data as { vaultKeyDeleted: boolean })
+      .vaultKeyDeleted,
+    true,
+  );
+  // A key rewritten since is not the minted token: left alone.
+  const other = context();
+  await mintToken(mintArgs, other, mint.runner);
+  other.store.set("joins/join-m1", "something else entirely");
+  await forgetToken({ member: "m1" }, other, f.runner);
+  assert.equal(other.store.get("joins/join-m1"), "something else entirely");
+  // Nothing minted here: refused.
+  await assert.rejects(
+    forgetToken({ member: "m2" }, context(), f.runner),
+    /no token minted here/,
+  );
+  clean(ctx);
 });

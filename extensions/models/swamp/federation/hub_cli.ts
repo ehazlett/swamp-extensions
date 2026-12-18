@@ -138,8 +138,13 @@ function json(bytes: Uint8Array, banner = false): unknown {
 }
 
 const failure = z.object({ error: z.string(), code: z.string().optional() });
-const code = (value: string | undefined) =>
-  value && /^[a-z0-9_]{1,64}$/.test(value) ? value : "failed";
+const code = (value: string | undefined, error: string) =>
+  value && /^[a-z0-9_]{1,64}$/.test(value)
+    ? value
+    // swamp gives no code when it cannot reach the serve at all.
+    : /^Could not connect to /.test(error)
+    ? "unavailable"
+    : "failed";
 
 export class HubCli {
   constructor(
@@ -195,7 +200,7 @@ export class HubCli {
       );
       if (!f.success) throw new HubError("failed");
       const detail = quiet ? undefined : f.data.error.slice(0, 400);
-      throw new HubError(code(f.data.code), detail);
+      throw new HubError(code(f.data.code, f.data.error), detail);
     }
     const parsed = json(result.stdout);
     if (parsed === undefined) throw new HubError("unreadable-output");

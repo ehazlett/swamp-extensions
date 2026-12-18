@@ -60,6 +60,15 @@ export const defaultUnits = "/etc/systemd/system";
 export const memberServer = "https://localhost:9443";
 export const smokeWorkflow = "@ehazlett/swamp/serve-smoke";
 export const measureBehavior = "serve-measure";
+/** Where the live Hub's federation behavior keeps a member's join token. */
+export const hubFederation = z.strictObject({
+  /** The `@ehazlett/swamp/federation` behavior on the Hub. */
+  behavior: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
+  /** The Hub vault and key `mintToken` writes the token to. */
+  vault: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
+  key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/),
+});
+export type HubFederation = z.infer<typeof hubFederation>;
 export const settings = z.strictObject({
   /**
    * `true`: the simulation, with a loopback Hub. `false` is the live setting:
@@ -77,6 +86,11 @@ export const settings = z.strictObject({
   behaviorHash: hash,
   serviceRevision: hash, // operator revision of trust roots, grants and secret references
   synthetic: pins.optional(),
+  /**
+   * The live setting only: the Hub's federation behavior and the vault key
+   * it mints the member's join token into.
+   */
+  federation: hubFederation.optional(),
   // @swamp/ssh copies as the login user and has no privilege step, so that
   // user has to own the member directory or be root.
 }).refine((c) => c.target.user === "root" || c.target.user === c.layout.owner)
@@ -85,7 +99,9 @@ export const settings = z.strictObject({
       ? origin.safeParse(c.hub).success
       // Live: an HTTPS Hub and the pinned release, never synthetic pins.
       : liveOrigin.safeParse(c.hub).success && c.synthetic === undefined
-  );
+  )
+  // The live Hub is its federation behavior; the simulation has none.
+  .refine((c) => c.simulated === (c.federation === undefined));
 export type Settings = z.infer<typeof settings>;
 
 /**

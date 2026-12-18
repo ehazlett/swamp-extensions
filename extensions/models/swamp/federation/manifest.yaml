@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/federation"
-version: "2026.12.18.1"
+version: "2026.12.18.2"
 license: AGPL-3.0-only
 description: >-
   The Hub side of swamp serve federation, run on the Hub: mint, list and

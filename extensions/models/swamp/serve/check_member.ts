@@ -50,9 +50,18 @@ import { executeSmoke } from "../cluster/smoke.ts";
 import { harnessDelivery } from "./lab.ts";
 import { Relay } from "./relay.ts";
 import {
+  type Context as FedContext,
+  forgetToken,
+  getMember,
+  listMembers,
+  listTokens,
+  mintToken,
+  revokeToken,
+} from "../federation/federation.ts";
+import {
   bootstrap,
   boundMember,
-  type Hub,
+  federationHub,
   initializeSimulation,
   type Remote,
   type Runtime,
@@ -69,6 +78,14 @@ const HUB = "https://localhost:" + HUB_PORT;
 const HUB_NAME = "test-hub";
 const MEMBER = "m1";
 const VAULT = "default";
+const fedMethods = {
+  mintToken,
+  listTokens,
+  revokeToken,
+  forgetToken,
+  getMember,
+  listMembers,
+};
 
 export interface Step {
   step: string;
@@ -450,52 +467,92 @@ async function check(archivePath: string) {
         adminFile,
         "--json",
       ], { cwd: base, keep });
-    const hub: Hub = async (origin, req) => {
-      assert.equal(origin, HUB);
-      assert.equal(req.name, MEMBER);
-      let data: unknown;
-      switch (req.op) {
-        case "federation.member.get": {
-          const r = await viaHub(["get", req.name]);
-          if (!r.success) {
-            if (/not_found/.test(r.out + r.err)) {
-              data = { member: null, now: new Date().toISOString() };
-              break;
-            }
-            throw new Unavailable();
-          }
-          data = json(r.out);
-          break;
-        }
-        case "federation.token.list": {
-          const r = await viaHub(["token", "list"]);
-          if (!r.success) throw new Unavailable();
-          const { tokens } = json(r.out);
-          data = {
-            tokens: tokens.filter((t: { state: string }) =>
-              t.state === "unused"
-            ),
-          };
-          break;
-        }
-        case "federation.token.create": {
-          // The output holds the token: it stays out of the transcript.
-          const r = await viaHub([
-            "token",
-            "create",
-            req.name,
-            "--duration",
-            req.duration,
-          ], false);
-          assert(r.success, "token create failed");
-          const created = json(r.out);
-          audit.add("join token", created.joinToken);
-          data = { token: created.token, joinToken: created.joinToken };
-          break;
-        }
-      }
-      return { hub: HUB_NAME, data };
+    // The live Hub: the federation package's own methods, run here against
+    // the Hub serve with its admin token, with a vault of the test's. The
+    // join token goes from the mint into that vault and from there into the
+    // member's join file: the test reads it only to look for it afterwards.
+    const vault = new Map<string, string>();
+    const records = new Map<string, Record<string, unknown>>();
+    const fedContext: FedContext = {
+      repoDir: base,
+      globalArgs: {
+        server: HUB,
+        tokenFile: adminFile,
+        caCert: tls + "/ca.pem",
+      },
+      vaultService: {
+        getVaultNames: () => [VAULT],
+        get: (v, k) => {
+          const value = vault.get(v + "/" + k);
+          return value === undefined
+            ? Promise.reject(new Error("missing"))
+            : Promise.resolve(value);
+        },
+        put: (v, k, value) => {
+          vault.set(v + "/" + k, value);
+          audit.add("join token " + vault.size, value);
+          return Promise.resolve();
+        },
+        delete: (v, k) => {
+          vault.delete(v + "/" + k);
+          return Promise.resolve();
+        },
+        supportsDelete: () => true,
+      },
+      writeResource: (_spec, name, data) => {
+        records.set(name, data);
+        return Promise.resolve({ name });
+      },
+      readResource: (name) => Promise.resolve(records.get(name) ?? null),
     };
+    const fedCalls: string[] = [];
+    const fed = (
+      method: keyof typeof fedMethods,
+      args: Record<string, unknown>,
+      record: string,
+    ) =>
+    async () => {
+      fedCalls.push(method);
+      try {
+        await fedMethods[method](args, fedContext);
+      } catch (error) {
+        if (/: (unavailable|timeout)\b/.test(String(error))) {
+          throw new Unavailable();
+        }
+        throw error;
+      }
+      return records.get(record)!;
+    };
+    const ref = { behavior: "hub-federation", vault: VAULT, key: "join-m1" };
+    const hubAccess = federationHub({
+      runModel: async ({ method, arguments: args }) => {
+        const name = method === "listMembers"
+          ? "members"
+          : method === "listTokens"
+          ? "tokens"
+          : method === "getMember"
+          ? "member-" + MEMBER
+          : "token-" + MEMBER;
+        try {
+          await fed(method as keyof typeof fedMethods, args ?? {}, name)();
+        } catch (error) {
+          return { ok: false, error: { message: String(error) } };
+        }
+        return { ok: true, resources: [{ name }] };
+      },
+      readModelData: (_behavior, spec) =>
+        Promise.resolve(
+          [...records.entries()]
+            .filter(([name]) =>
+              spec === "members"
+                ? name === "members"
+                : spec === "tokens"
+                ? name === "tokens"
+                : name.startsWith(spec + "-")
+            )
+            .map(([name, attributes]) => ({ name, attributes })),
+        ),
+    }, ref);
 
     // The member's secret files. Sign-in: the account's own Swamp Club key
     // and sign-in token, as a daemon has them (SWAMP_API_KEY_FILE and
@@ -529,6 +586,7 @@ async function check(archivePath: string) {
       hub: HUB,
       hubName: HUB_NAME,
       member: MEMBER,
+      federation: ref,
       workflowHash: await digest(workflow),
       behaviorHash: await digest(behavior),
       serviceRevision: "3".repeat(64),
@@ -591,8 +649,10 @@ async function check(archivePath: string) {
           workflow: () => Promise.resolve(workflow),
           behavior: () => Promise.resolve(behavior),
           secret: (name) => Promise.resolve(bytes(secrets[name])),
+          join: () =>
+            fedContext.vaultService!.get(VAULT, "join-m1").then(bytes),
         },
-        hubTransport: hub,
+        hubAccess,
         deadlineMs: 900000,
       };
       await initializeSimulation(rig.dir, rig.config);
@@ -637,6 +697,15 @@ async function check(archivePath: string) {
         );
         // The join file is gone once both sides confirmed.
         await assert.rejects(() => Deno.lstat(layout.root + "/join"));
+        // The token came from one mint into the vault, and its vault key
+        // went once the join used it.
+        assert.equal(fedCalls.filter((m) => m === "mintToken").length, 1);
+        assert.equal(fedCalls.includes("revokeToken"), false);
+        assert.equal(vault.size, 0, "the used token is still in the vault");
+        const token = records.get("token-" + MEMBER)!;
+        assert.equal(token.state, "used");
+        assert.equal(token.vaultKeyDeleted, true);
+        assert.match(String(token.sha256), /^[a-f0-9]{64}$/);
         const access = (await Deno.readTextFile(layout.root + "/access"))
           .trim();
         assert.match(access, /^serve-probe\./);

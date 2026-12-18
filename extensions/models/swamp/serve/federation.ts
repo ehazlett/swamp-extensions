@@ -4,6 +4,8 @@ import { Channel } from "./remote.ts";
 import {
   bytes,
   check,
+  type HubFederation,
+  hubFederation,
   id,
   type Journal,
   type Layout,
@@ -12,6 +14,7 @@ import {
   unit,
 } from "./state.ts";
 import { type Guest, observe } from "./install.ts";
+import { DeliveryError } from "./deliver.ts";
 
 // Pinned Swamp operations, made by serve itself (`hubTransport`). A null member
 // means authoritative absence. Only transport unavailability is retried. Never
@@ -25,6 +28,176 @@ export type Hub = (
   signal: AbortSignal,
 ) => Promise<unknown>;
 export class Unavailable extends Error {}
+
+/**
+ * The live Hub: its own `@ehazlett/swamp/federation` behavior, run on the
+ * Hub (the workflow runs there). Reads return the same data as serve's
+ * transport. `mint` puts the join token straight into the Hub's vault key:
+ * no method here returns a token, and serve's delivery reads it from there.
+ */
+export interface HubAccess {
+  /** The Hub's own name, from its member list. */
+  name(): Promise<string>;
+  /** `{ now, member }`: the member, or null when the Hub has none. */
+  memberGet(name: string): Promise<unknown>;
+  /** `{ tokens }`: the member's unused join tokens, without a token. */
+  tokenList(name: string): Promise<unknown>;
+  /** A single-use join token, into the vault key. Its expiry. */
+  mint(name: string): Promise<{ expiresAt: string }>;
+  /** Revoke the member's unused token and delete its vault key. */
+  revoke(name: string): Promise<void>;
+  /** Delete the vault key of the member's used token. */
+  forget(name: string): Promise<void>;
+}
+
+interface HubContext {
+  runModel?: (options: {
+    definition: string;
+    method: string;
+    arguments?: Record<string, unknown>;
+  }) => Promise<
+    | { ok: true; resources: { name: string }[] }
+    | { ok: false; error: { message: string } }
+  >;
+  readModelData: (
+    behavior: string,
+    spec?: string,
+  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+}
+
+const fedTime = z.iso.datetime();
+const fedMember = z.object({
+  memberId: z.string(),
+  name: z.string(),
+  role: z.enum(["hub", "member"]),
+  status: z.string(),
+  removedAt: fedTime.nullable(),
+  fingerprint: z.record(z.string(), z.unknown()).nullable(),
+  instances: z.array(z.object({
+    instanceId: z.string(),
+    lastSeenAt: fedTime,
+    startedAt: fedTime.nullable(),
+    ready: z.boolean().nullable(),
+  })),
+});
+
+/**
+ * Serve's live Hub access: the Hub's federation behavior through
+ * `context.runModel`, so it works where the method runs on the Hub's
+ * orchestrator. Each call is one `runModel` call. A Hub serve that cannot be
+ * reached (`unavailable`, `timeout`) is {@link Unavailable}.
+ */
+export function federationHub(
+  context: HubContext,
+  f: HubFederation,
+): HubAccess {
+  const ref = hubFederation.parse(f);
+  let hubName: string | undefined;
+  async function run(
+    method: string,
+    args: Record<string, unknown>,
+    spec: string,
+  ) {
+    if (!context.runModel) {
+      throw new Error("Hub calls need the orchestrator");
+    }
+    const result = await context.runModel({
+      definition: ref.behavior,
+      method,
+      arguments: args,
+    });
+    if (!result.ok) {
+      if (
+        /swamp serve member: (unavailable|timeout)\b/.test(
+          String(result.error?.message),
+        )
+      ) throw new Unavailable();
+      throw new Error("the Hub refused " + method);
+    }
+    const names = new Set(result.resources.map((r) => r.name));
+    const found = (await context.readModelData(ref.behavior, spec)).filter(
+      (r) => names.has(r.name),
+    );
+    check(found.length === 1);
+    return found[0].attributes;
+  }
+  const token = z.object({
+    memberName: z.string(),
+    state: z.enum(["unused", "used", "revoked", "expired"]),
+    expiresAt: fedTime,
+  });
+  return {
+    async name() {
+      if (hubName) return hubName;
+      const { members } = z.object({ members: z.array(fedMember) }).parse(
+        await run("listMembers", {}, "members"),
+      );
+      const hubs = members.filter((m) => m.role === "hub");
+      check(hubs.length === 1);
+      return hubName = hubs[0].name;
+    },
+    async memberGet(name) {
+      const r = z.object({
+        name: z.literal(name),
+        observedAt: fedTime,
+        member: fedMember.nullable(),
+      }).parse(await run("getMember", { member: name }, "member"));
+      const m = r.member;
+      return {
+        now: r.observedAt,
+        member: m && {
+          memberId: m.memberId,
+          name: m.name,
+          role: m.role,
+          status: m.status,
+          ...m.removedAt ? { removedAt: m.removedAt } : {},
+          fingerprint: m.fingerprint ?? {},
+          live: {
+            instances: m.instances.map((i) => ({
+              instanceId: i.instanceId,
+              lastSeenAt: i.lastSeenAt,
+              runtime: i.startedAt
+                ? { startedAt: i.startedAt, ready: i.ready ?? false }
+                : null,
+            })),
+          },
+        },
+      };
+    },
+    async tokenList(name) {
+      const { tokens } = z.object({ tokens: z.array(token) }).parse(
+        await run("listTokens", {}, "tokens"),
+      );
+      return {
+        tokens: tokens
+          .filter((t) => t.memberName === name && t.state === "unused")
+          .map(({ memberName, expiresAt }) => ({ memberName, expiresAt })),
+      };
+    },
+    async mint(name) {
+      const t = token.extend({
+        vault: z.object({
+          vault: z.literal(ref.vault),
+          key: z.literal(ref.key),
+        }),
+      }).parse(
+        await run(
+          "mintToken",
+          { member: name, vault: ref.vault, key: ref.key, duration: "10m" },
+          "token",
+        ),
+      );
+      check(t.memberName === name && t.state === "unused");
+      return { expiresAt: t.expiresAt };
+    },
+    async revoke(name) {
+      await run("revokeToken", { member: name }, "token");
+    },
+    async forget(name) {
+      await run("forgetToken", { member: name }, "token");
+    },
+  };
+}
 
 // Serve's own Hub transport: serve makes every Hub request, so the join token
 // that `federation.token.create` returns reaches no caller's code. Simulation
@@ -90,13 +263,36 @@ export async function readHub(
   op: "federation.member.get" | "federation.token.list",
   name: string,
   signal: AbortSignal,
+  /** The live Hub, in place of the loopback transport. */
+  live?: HubAccess,
 ): Promise<unknown> {
   if (op !== "federation.member.get" && op !== "federation.token.list") {
     throw new Error("not a Hub read");
   }
   return z.object({ hub: z.literal(hubName), data: z.unknown() }).parse(
-    await hubTransport(origin, { op, name }, signal),
+    live ? await liveRead(live, op, name) : await hubTransport(
+      origin,
+      { op, name },
+      signal,
+    ),
   ).data;
+}
+async function liveRead(
+  live: HubAccess,
+  op: "federation.member.get" | "federation.token.list",
+  name: string,
+) {
+  return {
+    hub: await live.name(),
+    data: op === "federation.member.get"
+      ? await live.memberGet(name)
+      : await live.tokenList(name),
+  };
+}
+/** A delivery that certainly left nothing on the member. */
+function undelivered(error: unknown) {
+  return error instanceof DeliveryError &&
+    (error.sent === 0 || !["timeout", "failed"].includes(error.code));
 }
 export class Reconcile extends Error {}
 export class Waiting extends Error {}
@@ -150,6 +346,8 @@ export class Federation {
     readonly c: Channel,
     readonly hub: Hub,
     readonly now: () => number,
+    /** Under the live setting: the Hub's own federation behavior. */
+    readonly live?: HubAccess,
   ) {}
   private async call(req: HubRequest) {
     for (let i = 0;; i++) {
@@ -162,11 +360,21 @@ export class Federation {
               timer = setTimeout(() => {
                 reject(new Unavailable());
                 controller.abort();
-              }, Math.min(3000, this.c.remaining()));
+              }, Math.min(this.live ? 60000 : 3000, this.c.remaining()));
             });
+            const live = this.live;
+            if (live && req.op === "federation.token.create") {
+              throw new Error("the live Hub mints into its vault");
+            }
             const result = await Promise.race([
               timeout,
-              this.hub(this.c.config.hub, req, controller.signal),
+              live
+                ? liveRead(
+                  live,
+                  req.op as "federation.member.get" | "federation.token.list",
+                  req.name,
+                )
+                : this.hub(this.c.config.hub, req, controller.signal),
             ]);
             return z.object({
               hub: z.literal(this.c.config.hubName),
@@ -228,6 +436,50 @@ export class Federation {
       secret.fill(0);
     }
     await j.advance({ phase: "staged", expires });
+  }
+  /**
+   * Under the live setting: the Hub's federation behavior mints the token
+   * into its vault key, and serve's delivery streams it from there into the
+   * member's join file. No step here holds it. From `issuing` with no join
+   * file on the member it delivers again: the Hub's one unused token, still
+   * in the vault, or a new one when there is none. A delivery that certainly
+   * left nothing on the member revokes the token (and its vault key).
+   */
+  async issueLive(j: Journal, join: () => Promise<Uint8Array>) {
+    const live = this.live!;
+    const name = this.c.config.member;
+    const inventory = z.object({
+      tokens: z.array(z.object({ memberName: z.string(), expiresAt: time })),
+    }).parse(await this.call({ op: "federation.token.list", name }));
+    const reserved = inventory.tokens.filter((t) => t.memberName === name);
+    check((await this.read()).member === null);
+    if (j.state.phase === "client") {
+      check(!reserved.length);
+      await j.advance({ phase: "issuing" });
+    }
+    check(j.state.phase === "issuing" && reserved.length <= 1);
+    const expires = reserved.length ? reserved[0].expiresAt : time.parse(
+      (await this.c.dispatch(() => live.mint(name))).expiresAt,
+    );
+    check(expires > this.now() && expires <= this.now() + 605000);
+    let secret: Uint8Array | undefined;
+    try {
+      secret = (await join()).slice();
+      await this.c.putSecret("join", secret);
+    } catch (error) {
+      if (error instanceof DeliveryError && undelivered(error)) {
+        await this.c.dispatch(() => live.revoke(name)).catch(() => {});
+      }
+      throw error;
+    } finally {
+      secret?.fill(0);
+    }
+    await j.advance({ phase: "staged", expires });
+  }
+  /** Under the live setting: the used token's vault key goes. */
+  async forget() {
+    const live = this.live!;
+    await this.c.dispatch(() => live.forget(this.c.config.member));
   }
   async configure(j: Journal, g: Guest) {
     const c = this.c;
