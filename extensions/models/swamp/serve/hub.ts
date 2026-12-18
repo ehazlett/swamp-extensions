@@ -223,6 +223,32 @@ export function proxyUnitName(l: HubLayout) {
 }
 
 /** HAProxy: one listener, only the allowed peers, to the loopback serve. */
+/**
+ * The page a browser gets while the dashboard is off. One line with no double
+ * quote, backslash, percent sign or hash, so it sits in an HAProxy string.
+ */
+export function dashboardOffPage(s: HubSettings) {
+  const name = s.serve.federation?.name ?? "this serve";
+  const page = "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>" +
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
+    "<title>Dashboard is off</title><style>" +
+    "body{font-family:system-ui,sans-serif;background:rgb(12,14,12);" +
+    "color:rgb(220,230,220);display:flex;min-height:100vh;margin:0;" +
+    "align-items:center;justify-content:center}" +
+    "main{max-width:34rem;padding:2rem}h1{font-size:1.4rem;margin:0 0 1rem}" +
+    "p{line-height:1.5;color:rgb(170,185,170)}" +
+    "code{background:rgb(30,36,30);padding:0.1rem 0.3rem;border-radius:3px}" +
+    "</style></head><body><main><h1>The dashboard is off</h1>" +
+    "<p>Hub <code>" + name + "</code> is managed through the swamp " +
+    "dashboard, and it is not turned on here.</p><p>An operator turns it on " +
+    "with <code>serve.dashboard: true</code> in this Hub&apos;s " +
+    "<code>@ehazlett/swamp/serve-hub</code> settings, then runs " +
+    "<code>install</code>. The swamp CLI still works with " +
+    "<code>--server</code>.</p></main></body></html>";
+  if (/["\\%#\n]/.test(page)) throw new Error("dashboard page: bad character");
+  return page;
+}
+
 export function proxyConfig(s: HubSettings) {
   const p = s.proxy!;
   return [
@@ -244,6 +270,23 @@ export function proxyConfig(s: HubSettings) {
     "  bind " + p.listen + ":" + p.port,
     "  acl allowed src " + p.allow.join(" "),
     "  tcp-request connection reject if !allowed",
+    // A browser opening the Hub's address, never the CLI's WebSocket or a
+    // JSON client, which share the path /.
+    "  acl root path /",
+    "  acl page method GET",
+    "  acl html req.hdr(accept) -m sub text/html",
+    "  acl upgrade req.hdr(upgrade) -m found",
+    ...(s.serve.dashboard
+      ? [
+        "  http-request redirect location /dashboard/ code 302 if root page html !upgrade",
+      ]
+      : [
+        "  acl dashboard path /dashboard",
+        "  acl dashboard path_beg /dashboard/",
+        "  http-request return status 503 content-type " +
+        '"text/html; charset=utf-8" string "' + dashboardOffPage(s) +
+        '" if root page html !upgrade or dashboard',
+      ]),
     "  default_backend serve",
     "",
     "backend serve",

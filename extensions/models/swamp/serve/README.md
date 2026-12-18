@@ -244,7 +244,11 @@ strict patterns:
 
 **Dashboard.** `serve.dashboard: true` serves the web dashboard, and the apps
 approved on the serve, at `/dashboard`, behind the same OAuth sign-in. It is off
-by default.
+by default. With a `proxy`, a browser opening the address (`GET /` asking for
+HTML, no WebSocket upgrade) is sent to `/dashboard/`. The CLI's WebSocket and
+JSON clients at `/` are unchanged. While the dashboard is off, the proxy answers
+such a browser, and any `/dashboard` request, with a 503 page saying how to turn
+it on.
 
 **The account's own sign-in.** swamp runs no command, `serve` included, without
 a Swamp Club sign-in. Give the account one before `install`: either

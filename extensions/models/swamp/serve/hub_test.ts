@@ -4,6 +4,7 @@
 import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1.0.19";
 import { allNames, type Line, runHubChecks } from "./check_hub_install.ts";
 import {
+  dashboardOffPage,
   defaultHubRelease,
   hubSettings,
   proxyConfig,
@@ -92,6 +93,24 @@ Deno.test("serve-hub: the serve config, unit and proxy say what was set", () => 
   assertMatch(yaml, /\ntrust-proxy: true\n/);
   assertMatch(yaml, /\ndispatch-env-allow: \[\]\n/);
   assertMatch(yaml, /\ndashboard: false\n/);
+  // Dashboard off: a browser at / and /dashboard gets the 503 page.
+  const off = proxyConfig(s);
+  assert(!off.includes("redirect"));
+  assertMatch(
+    off,
+    /http-request return status 503 .* if root page html !upgrade or dashboard\n/,
+  );
+  assertMatch(dashboardOffPage(s), /Hub <code>aster<\/code>/);
+  // Dashboard on: a browser at / goes to it; the CLI's WebSocket does not.
+  const on = proxyConfig(hubSettings.parse({
+    ...settings,
+    serve: { ...settings.serve, dashboard: true },
+  }));
+  assertMatch(
+    on,
+    /\n {2}http-request redirect location \/dashboard\/ code 302 if root page html !upgrade\n/,
+  );
+  assert(!on.includes("status 503"));
   assertMatch(
     serveYaml(hubSettings.parse({
       ...settings,
