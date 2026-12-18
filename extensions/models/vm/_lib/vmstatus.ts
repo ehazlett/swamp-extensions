@@ -10,6 +10,7 @@ import { ChClient } from "./chapi.ts";
 import { fingerprintOfLine } from "../../_lib/host/sshkey.ts";
 import { renderAuthorizedKeys } from "./authkeys.ts";
 import { DEFAULT_CH_VERSION, DEFAULT_FW_TAG } from "./artifacts.ts";
+import { INCOMING_MARKER } from "./migrate.ts";
 import {
   type ProcessStatus,
   type Supervisor,
@@ -29,6 +30,9 @@ export const VmState = z.enum([
 ]);
 
 export const VmSchema = z.object({
+  id: z.string().nullable().optional().describe(
+    "Immutable VM ID: set once, kept through rename, migration and restart, never reused",
+  ),
   name: z.string(),
   host: z.string(),
   worker: z.string().describe("swamp worker to target for this VM's methods"),
@@ -104,6 +108,67 @@ export type VmData = z.infer<typeof VmSchema>;
 export const CONSOLE_PUB = "console.pub";
 /** The VM's effective arguments, in its dir on the host it runs on. */
 export const SPEC_FILE = "spec.json";
+/** The VM's immutable ID (UUID v4), in its dir: it moves with the dir (rename, migration). */
+export const VM_ID_FILE = "vm-id";
+/** A UUID v4, lowercase and hyphenated. */
+export const VM_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const VmId = z.string().regex(VM_ID_RE, "a lowercase UUID v4");
+
+/** The ID in the VM's dir (null: none yet). */
+export async function readVmId(dir: string): Promise<string | null> {
+  return (await readText(`${dir}/${VM_ID_FILE}`)) || null;
+}
+
+/** The refusal for a create whose ID isn't the VM's (null: it is, or the VM has none yet). */
+export function vmIdMismatch(
+  name: string,
+  have: string | null,
+  want: string | null | undefined,
+): string | null {
+  return have && want && have !== want
+    ? `VM ${name} already exists with id ${have}; this create asked for id ${want}. Nothing was changed`
+    : null;
+}
+
+/**
+ * The VM's ID, made once: kept when its dir has one, else `want` (or a new
+ * UUID v4) is written. The file appears whole or not at all (written aside,
+ * then hard-linked, which fails if it exists), so of two first writes one
+ * wins and both return its ID. The dir must exist. Throws when `want`
+ * differs from the ID the dir has.
+ */
+export async function ensureVmId(
+  dir: string,
+  name: string,
+  want?: string | null,
+): Promise<string> {
+  const path = `${dir}/${VM_ID_FILE}`;
+  for (let i = 0; i < 3; i++) {
+    const have = await readVmId(dir);
+    if (have) {
+      const why = vmIdMismatch(name, have, want);
+      if (why) throw new Error(why);
+      return have;
+    }
+    const tmp = `${path}.${crypto.randomUUID()}.tmp`;
+    await Deno.writeTextFile(tmp, (want ?? crypto.randomUUID()) + "\n", {
+      mode: 0o644,
+    });
+    try {
+      await Deno.link(tmp, path);
+    } catch (e) {
+      if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
+      // An empty file (from before this was atomic, or a crash) holds no ID: replace it.
+      if (!(await readVmId(dir))) await Deno.remove(path).catch(() => {});
+    } finally {
+      await Deno.remove(tmp).catch(() => {});
+    }
+  }
+  const have = await readVmId(dir);
+  if (!have) throw new Error(`couldn't write ${path}`);
+  return have;
+}
 
 export const UserKeySchema = z.object({
   label: z.string(),
@@ -343,7 +408,19 @@ export async function observeVm(o: ObserveVm): Promise<VmData> {
     cfg = JSON.parse(await Deno.readTextFile(`${dir}/vm-config.json`));
   } catch { /* not created */ }
   const nics = cfg?.nics ?? [];
+  // A VM made before IDs gets one at its first observation here; one whose dir is gone keeps its
+  // last. One part way through arriving here waits for the source's (migrateIn writes it).
+  const dirHere = await Deno.stat(dir).then(
+    (st) => st.isDirectory,
+    () => false,
+  );
+  const arriving = dirHere &&
+    await Deno.stat(`${dir}/${INCOMING_MARKER}`).then(() => true, () => false);
+  const id = dirHere && !arriving
+    ? await ensureVmId(dir, name)
+    : (dirHere ? await readVmId(dir) : null) ?? prev?.id ?? null;
   return {
+    id,
     name,
     host: Deno.hostname(),
     worker: (await specWorker(dir)) ?? o.worker ?? prev?.worker ??

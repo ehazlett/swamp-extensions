@@ -70,6 +70,9 @@ export const ExportSchema = z.object({
     "The VM's effective arguments (its spec.json)",
   ),
   instanceId: z.string(),
+  vmId: z.string().nullable().default(null).describe(
+    "The VM's immutable ID (null from a source from before IDs)",
+  ),
   consolePub: z.string().nullable(),
   knownHosts: z.string().nullable(),
   chVersion: z.string().nullable(),

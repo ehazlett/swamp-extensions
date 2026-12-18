@@ -322,3 +322,43 @@ Deno.test("lb's workflows call nothing of nox", async () => {
     assert(!text.includes("nox/enrollment"), e.name);
   }
 });
+
+Deno.test("create-vm: with an id, the VM's record must carry it before anything is leased (nox-76)", async () => {
+  const wf = await read("./workflows/create-vm.yaml");
+  const props = Object.keys(wf.inputs.properties);
+  assertEquals(
+    props[0],
+    "id",
+    "id is the first input (noxd matches runs by it)",
+  );
+  const steps = wf.jobs[0].steps;
+  assertEquals(steps[0].name, "id-check");
+  assertEquals(
+    steps.find((s) => s.name === "nested-check")!.dependsOn?.map((d) => d.step),
+    ["id-check"],
+  );
+  const check = steps[0];
+  const e = cel();
+  class DataNs {
+    constructor(readonly vm: unknown) {}
+  }
+  e.registerType("DataNs", DataNs);
+  e.registerFunction(
+    "DataNs.latest(string, string): dyn",
+    (d: DataNs) => d.vm,
+  );
+  const A = "6f1c1a52-3a5e-4c39-9d1e-0a6f7e2b9c11";
+  const B = "0b7e8f40-91d2-4e6a-a3c4-5d2e1f0a9b88";
+  const guard = expressions(check.guard!)[0];
+  assertEquals(e.evaluate(guard, { inputs: { id: "" } }), true);
+  assertEquals(e.evaluate(guard, { inputs: { id: A } }), false);
+  const ok = (vm: unknown) =>
+    e.evaluate(check.task.expr!, {
+      inputs: { name: "web1", id: A },
+      data: new DataNs(vm),
+    });
+  assertEquals(ok(null), true, "a new VM");
+  assertEquals(ok({ attributes: { name: "web1" } }), true, "before IDs");
+  assertEquals(ok({ attributes: { id: A } }), true);
+  assertEquals(ok({ attributes: { id: B } }), false);
+});

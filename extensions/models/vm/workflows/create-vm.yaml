@@ -13,6 +13,11 @@ inputs:
   type: object
   required: [name, host]
   properties:
+    id:
+      type: string
+      default: ""
+      pattern: "^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?$"
+      description: The VM's immutable ID (a lowercase UUID v4) when it's new; empty = vm makes one. A VM that already has another ID is refused before anything is made
     name:
       type: string
       description: VM name (lowercase, digits, '-')
@@ -89,7 +94,22 @@ inputs:
 target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 jobs:
+  - name: id
+    description: With id, refuse before anything is made when the VM exists with another ID
+    steps:
+      - name: id-check
+        description: With id, the VM's record must carry that ID (a record with none, from before IDs, or no record passes; the create method checks again on the host)
+        guard: ${{ inputs.id == "" }}
+        task:
+          type: assert
+          expr: >-
+            data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == null || data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == inputs.id
+          message: >-
+            VM ${{ inputs.name }} already exists with id ${{ data.latest(inputs.name, "vm").?attributes.?id.orValue(null) }}; this run asked for id ${{ inputs.id }}. Nothing was changed
   - name: image
+    dependsOn:
+      - job: id
+        condition: { type: succeeded }
     description: Copy the image here from imageSource first, when given and this host doesn't have imageDigest
     steps:
       - name: copy
@@ -236,6 +256,8 @@ jobs:
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ inputs.name }}
           methodName: create
+          inputs:
+            id: '${{ inputs.id == "" ? null : inputs.id }}'
           globalArgs:
             worker: ${{ inputs.host }}
             loginUser: '${{ inputs.loginUser == "" ? null : inputs.loginUser }}'

@@ -9,15 +9,20 @@
  */
 import {
   CONSOLE_PUB,
+  ensureVmId,
   type KeysData,
   keysHash,
   KeysSchema,
   observeVm,
   readText,
+  readVmId,
   SPEC_FILE,
   specWorker,
   type UserKey,
+  VM_ID_FILE,
   type VmData,
+  VmId,
+  vmIdMismatch,
   VmSchema,
 } from "./_lib/vmstatus.ts";
 export { deriveState, keysHash } from "./_lib/vmstatus.ts";
@@ -961,11 +966,16 @@ async function checkNested(
   });
 }
 
-/** `quiet`: the caller brings the running VM in line itself (setPrefix), so no "restart" warning. */
+/**
+ * `quiet`: the caller brings the running VM in line itself (setPrefix), so no "restart" warning.
+ * `wantId` (create): the VM's ID when it has none yet; a VM here with another ID is refused
+ * before anything is written.
+ */
 async function applyConfig(
   ctx: Ctx,
   mintKey = false,
   quiet = false,
+  wantId: string | null = null,
 ): Promise<{ data: VmData; newKey: z.infer<typeof ConsoleKeySchema> | null }> {
   await requireHypervisorHost();
   const g = ctx.globalArgs;
@@ -986,9 +996,12 @@ async function applyConfig(
     }
   }
   const dir = layout(g.dataDir).vmDir(name);
+  const idRefused = vmIdMismatch(name, await readVmId(dir), wantId);
+  if (idRefused) throw new Error(idRefused);
   await checkNested(ctx, g, dir, runner);
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
   await Deno.remove(`${layout(g.dataDir).vms}/.moved/${name}`).catch(() => {});
+  await ensureVmId(dir, name, wantId);
   let instanceId = await readText(`${dir}/instance-id`);
   if (!instanceId) {
     instanceId = `${name}-${crypto.randomUUID().slice(0, 8)}`;
@@ -1100,6 +1113,12 @@ async function applyConfig(
   }
   return { data, newKey };
 }
+
+const CreateArgs = z.object({
+  id: VmId.nullish().describe(
+    "The VM's immutable ID (a lowercase UUID v4) when it's new; none: one is made. A VM that already has another ID is refused, nothing changed",
+  ),
+});
 
 const SetPrefixArgs = z.object({
   bridge: z.string().min(1).describe(
@@ -1928,6 +1947,7 @@ async function migrateExport(ctx: Ctx, offline = false): Promise<Migration> {
     source,
     spec,
     instanceId: (await readText(`${dir}/instance-id`)) ?? "",
+    vmId: await ensureVmId(dir, vmName(ctx)),
     consolePub: await readText(`${dir}/${CONSOLE_PUB}`),
     knownHosts: await readText(`${dir}/known_hosts`),
     chVersion: cfg.chVersion ?? null,
@@ -2121,6 +2141,12 @@ async function migrateIn(
   // The VM's identity, as on the source: same instance-id (cloud-init sees the same instance), console key, host key.
   await Deno.mkdir(`${dir}/${MIGRATE_DIR}`, { recursive: true, mode: 0o700 });
   await Deno.writeTextFile(`${dir}/${INCOMING_MARKER}`, `${exp.source}\n`);
+  // Its ID too (a source from before IDs sends none: the VM gets one here). The source's wins
+  // over one made here by an earlier, failed attempt.
+  if (exp.vmId) {
+    await Deno.writeTextFile(`${dir}/${VM_ID_FILE}.in`, exp.vmId + "\n");
+    await Deno.rename(`${dir}/${VM_ID_FILE}.in`, `${dir}/${VM_ID_FILE}`);
+  }
   await Deno.writeTextFile(
     `${dir}/${MIGRATE_DIR}/moves.json`,
     JSON.stringify(moves),
@@ -3163,7 +3189,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.12.13.1",
+  version: "2026.12.18.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -3373,6 +3399,12 @@ export const behavior = {
         "Protect one-time migration tokens in vm-keys and mark sender arguments sensitive. Existing definitions are unchanged.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.18.1",
+      description:
+        "The vm record's new id: the VM's immutable ID (UUID v4, in vm-id in its dir), set at create (its new optional id argument) or at the first record write of a VM from before IDs, kept through rename and migration (the export's vmId). Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -3428,9 +3460,14 @@ export const behavior = {
     create: {
       description:
         "Write VM config, cloud-init seed and supervisor unit (does not start). Idempotent.",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => {
-        const { data, newKey } = await applyConfig(ctx, true);
+      arguments: CreateArgs,
+      execute: async (args: z.infer<typeof CreateArgs>, ctx: Ctx) => {
+        const { data, newKey } = await applyConfig(
+          ctx,
+          true,
+          false,
+          args.id ?? null,
+        );
         const out = await write(ctx, data);
         if (newKey) {
           out.dataHandles.push(

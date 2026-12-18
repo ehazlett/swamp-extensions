@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.15.1
+version: 2026.12.18.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://git.nytra.io/ehazlett/swamp-extensions
@@ -34,6 +34,18 @@ workflows:
   - workflows/host-configure.yaml
   - workflows/host-upgrade.yaml
 releaseNotes: >-
+  A VM has an immutable ID: the cloud-hypervisor record's new id field (a
+  lowercase UUID v4), kept in the file vm-id in its dir. It is set once, at
+  create, and kept through rename, migration (online and offline: the export
+  carries it), stop and start, update, resize and host upgrade; a VM deleted
+  and created again under its name gets a new one. create takes it as an
+  argument (id), else makes one; a create with another ID than the VM's is
+  refused with nothing changed ("VM <name> already exists with id <its id>;
+  this create asked for id <id>. Nothing was changed"). A VM from before IDs
+  gets one at its first record write (sync, the host's check or any method).
+  create-vm, delete-vm and rename-vm take an optional id input (first): with
+  one, a VM whose record carries another ID is refused before anything is made
+  or changed. Earlier (2026.12.15.1):
   The e2e suites moved to @ehazlett/e2e, which now depends on vm (vm no longer
   depends on it, so pulling vm doesn't install the testhost). Renamed:
   @ehazlett/vm/e2e → @ehazlett/e2e/vm, @ehazlett/vm/e2e-preflight →

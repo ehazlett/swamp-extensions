@@ -13,6 +13,11 @@ inputs:
   type: object
   required: [name, to, host, rootDisk, rootDiskTo, rootDataDir, rootSizeGb]
   properties:
+    id:
+      type: string
+      default: ""
+      pattern: "^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?$"
+      description: The VM's ID (its record's id); when given, a VM of that name with another ID is refused. Empty = not checked
     name:
       type: string
       description: The VM's name now
@@ -71,6 +76,7 @@ jobs:
           type: workflow
           workflowIdOrName: "@ehazlett/vm/rename-vm"
           inputs:
+            id: ${{ inputs.id }}
             name: ${{ inputs.name }}
             to: ${{ inputs.to }}
             host: ${{ inputs.host }}

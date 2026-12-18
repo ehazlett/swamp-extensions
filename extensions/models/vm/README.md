@@ -179,6 +179,13 @@ swamp workflow run @ehazlett/vm/image-import \
   it (`host-local`, `lan-local`) and the steps run unplaced, on this machine.
   Use it only from a local swamp: through a serve, unplaced steps run on the
   serve itself. A worker named `local` can't be placed on.
+- **The VM's `id`** (in its `vm` record) is its immutable ID, a lowercase UUID
+  v4. It is set once, at create (from `create-vm`'s `id` input, else made then),
+  and kept through rename, migration, stop and start, update and resize. A
+  deleted VM's ID isn't reused: a VM created again under its name gets a new
+  one. It lives in the file `vm-id` in the VM's directory on its host. A VM
+  created before IDs gets one the first time its record is written (sync, the
+  host's check or any method).
 
 ### `create-vm` inputs
 
@@ -186,6 +193,7 @@ Required: `name` (lowercase, digits, `-`) and `host`.
 
 | Input               | Default                   | Meaning                                                                         |
 | ------------------- | ------------------------- | ------------------------------------------------------------------------------- |
+| `id`                | `""`                      | The VM's immutable ID (a lowercase UUID v4); default: one is made               |
 | `vcpus`, `memoryMb` | `2`, `2048`               | Size                                                                            |
 | `diskGb`            | `20`                      | Root disk size                                                                  |
 | `image`             | `ubuntu-24-04`            | Image name (stored per host)                                                    |
@@ -203,6 +211,14 @@ Required: `name` (lowercase, digits, `-`) and `host`.
 
 Other workflows' inputs are in their YAML under `workflows/`; most take `name`
 and `host`. `delete-vm` takes `keepVolume: true` to keep the root disk.
+
+`create-vm`, `delete-vm` and `rename-vm` take an optional `id`. When the VM
+already has a record with another ID, the run fails before it makes or changes
+anything:
+`VM <name> already exists with id <its id>; this run asked for id
+<id>. Nothing was changed`.
+A record without an ID, or no record, passes. `create-vm` with the VM's own ID
+again converges, as without one.
 
 ### Methods
 

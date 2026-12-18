@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.15.3
+version: 2026.12.18.1
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI). Its e2e suites ship in @ehazlett/e2e."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -41,6 +41,10 @@ dependencies:
   - "@ehazlett/lb"
   - "@zts/lego-certificate"
 releaseNotes: >-
+  create-vm, delete-vm and rename-vm take an optional id input (the VM's
+  immutable ID, a lowercase UUID v4; declared first) and pass it to
+  @ehazlett/vm's. create-vm checks it against the VM's record before the
+  overlay lease. Needs vm 2026.12.18.1. Earlier (2026.12.15.3):
   The e2e suites (@ehazlett/e2e/gateway, lb, qos, sweep, teardown, two-host,
   upgrade-setup, upgrade, vm-delete, volume-strata; names unchanged) moved to
   @ehazlett/e2e, which now depends on nox (nox no longer depends on it); pull

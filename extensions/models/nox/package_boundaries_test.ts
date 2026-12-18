@@ -107,6 +107,7 @@ export const PACKAGES: Record<string, Package> = {
       "vm/host_cpu_test.ts",
       "vm/image_test.ts",
       "vm/nested_workflow_test.ts",
+      "vm/id_workflow_test.ts",
       "vm/forget_test.ts",
     ],
   },

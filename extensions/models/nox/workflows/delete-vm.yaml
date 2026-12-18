@@ -12,6 +12,11 @@ inputs:
   type: object
   required: [name, host]
   properties:
+    id:
+      type: string
+      default: ""
+      pattern: "^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?$"
+      description: The VM's ID (its record's id); when given, a VM of that name with another ID is refused. Empty = not checked
     name:
       type: string
       description: VM name
@@ -47,6 +52,7 @@ jobs:
           type: workflow
           workflowIdOrName: "@ehazlett/vm/delete-vm"
           inputs:
+            id: ${{ inputs.id }}
             name: ${{ inputs.name }}
             host: ${{ inputs.host }}
             network: '${{ inputs.overlay == "" ? inputs.network : "" }}'

@@ -27,6 +27,16 @@ import {
   sameBridge,
 } from "./cloud-hypervisor.ts";
 import { kvmPresent } from "../_lib/host/paths.ts";
+import {
+  ensureVmId,
+  observeVm,
+  readVmId,
+  VM_ID_FILE,
+  VM_ID_RE,
+  type VmData,
+  VmSchema,
+} from "./_lib/vmstatus.ts";
+import { ExportSchema, INCOMING_MARKER } from "./_lib/migrate.ts";
 import { tapName } from "./_lib/ipam.ts";
 import type { Runner } from "../_lib/host/exec.ts";
 import type { Supervisor } from "./_lib/supervisor/types.ts";
@@ -1661,6 +1671,22 @@ async function fakeVm(o: { running: boolean; overlay?: string }) {
     vm,
     spec,
     run: (method: string, args: unknown) => m[method].execute(args, ctx),
+    /** Runs a method on another behavior (another VM name) on the same host and fakes. */
+    runAs: (
+      other: string,
+      method: string,
+      args: unknown,
+      store = new Map(),
+    ) => {
+      const o = fakeCtx(other, globalArgs);
+      for (const [k, v] of store) o.store.set(k, v);
+      return m[method].execute(args, {
+        ...ctx,
+        ...o.ctx,
+        globalArgs: ctx.globalArgs,
+      }).then(() => o.store);
+    },
+    store: f.store,
     /** Runs a method with these definition arguments changed. */
     runWith: (method: string, g: Partial<typeof globalArgs>) =>
       m[method].execute({}, {
@@ -1909,5 +1935,286 @@ Deno.test({
       "nested=N",
     );
     await assertRejects(() => Deno.stat(v.vmDir), Deno.errors.NotFound);
+  },
+});
+
+// ---- the VM's immutable ID (nox-76) -----------------------------------------
+
+const isUuidV4 = (s: unknown) => typeof s === "string" && VM_ID_RE.test(s);
+const ID_A = "6f1c1a52-3a5e-4c39-9d1e-0a6f7e2b9c11";
+const ID_B = "0b7e8f40-91d2-4e6a-a3c4-5d2e1f0a9b88";
+
+/** Every file under `dir` and its content: to show a refused method changed nothing. */
+async function snapshot(dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for await (const e of Deno.readDir(dir)) {
+    const p = `${dir}/${e.name}`;
+    if (e.isDirectory) {
+      for (const [k, v] of Object.entries(await snapshot(p))) {
+        out[`${e.name}/${k}`] = v;
+      }
+    } else out[e.name] = await Deno.readTextFile(p).catch(() => "?");
+  }
+  return out;
+}
+
+Deno.test("vm id: made once, kept, refused when another is asked for, one under concurrent first writes", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "vm-id-" });
+  try {
+    const id = await ensureVmId(dir, "web01");
+    assert(isUuidV4(id), id);
+    assertEquals(await Deno.readTextFile(`${dir}/${VM_ID_FILE}`), id + "\n");
+    assertEquals(await ensureVmId(dir, "web01"), id);
+    assertEquals(await ensureVmId(dir, "web01", id), id);
+    const err = await assertRejects(
+      () => ensureVmId(dir, "web01", ID_B),
+      Error,
+    );
+    assert(err.message.includes(id) && err.message.includes(ID_B), err.message);
+    assertEquals(await readVmId(dir), id);
+
+    // A dir with no ID: many first writes at once agree on one, and no temp file stays.
+    await Deno.remove(`${dir}/${VM_ID_FILE}`);
+    const ids = await Promise.all(
+      Array.from({ length: 16 }, () => ensureVmId(dir, "web01")),
+    );
+    assertEquals(new Set(ids).size, 1);
+    assertEquals(await readVmId(dir), ids[0]);
+    assertEquals(
+      (await Array.fromAsync(Deno.readDir(dir))).map((e) => e.name),
+      [VM_ID_FILE],
+    );
+
+    // An empty file holds no ID: it's replaced.
+    await Deno.writeTextFile(`${dir}/${VM_ID_FILE}`, "");
+    assertEquals(await ensureVmId(dir, "web01", ID_A), ID_A);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("vm id: the record's id is optional for older records; an export from before IDs has none", () => {
+  const rec = {
+    name: "web01",
+    host: "hv1",
+    worker: "hv1",
+    state: "stopped",
+    vmmState: null,
+    pid: null,
+    supervisor: { kind: "systemd", ref: "nox-vm@web01" },
+    autostart: true,
+    vcpus: 2,
+    memoryMb: 1024,
+    vmDir: "/x",
+    apiSocket: "/x/api.sock",
+    vsockSocket: null,
+    consoleLog: "/x/console.log",
+    disks: [],
+    nics: [],
+    ip: null,
+    configHash: "",
+    launchedConfigHash: null,
+    restartRequired: false,
+    chVersion: null,
+    firmwareTag: null,
+    consoleKey: null,
+    lastError: null,
+    syncedAt: "2026-01-01T00:00:00Z",
+  };
+  assert(VmSchema.safeParse(rec).success);
+  assertEquals(VmSchema.parse({ ...rec, id: ID_A }).id, ID_A);
+  const exp = ExportSchema.parse({
+    source: "hv1",
+    spec: {},
+    instanceId: "web01-abcd1234",
+    consolePub: null,
+    knownHosts: null,
+    chVersion: "v1",
+    firmwareTag: "f1",
+    disks: [],
+  });
+  assertEquals(exp.vmId, null);
+});
+
+Deno.test({
+  name:
+    "vm create: with id the dir and record carry it, the same id again converges, another is refused with nothing changed",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    await Deno.remove(v.vmDir, { recursive: true });
+    v.store.delete("vm");
+    await v.run("create", { id: ID_A });
+    assertEquals(await v.read(VM_ID_FILE), ID_A);
+    assertEquals((await v.vm() as { id?: string }).id, ID_A);
+    await v.run("create", { id: ID_A });
+    await v.run("create", {});
+    assertEquals((await v.vm() as { id?: string }).id, ID_A);
+
+    const before = await snapshot(v.dir);
+    const rec = structuredClone(v.store.get("vm"));
+    await assertRejects(
+      () => v.run("create", { id: ID_B }),
+      Error,
+      `VM web01 already exists with id ${ID_A}; this create asked for id ${ID_B}. Nothing was changed`,
+    );
+    assertEquals(await snapshot(v.dir), before);
+    assertEquals(v.store.get("vm"), rec);
+  },
+});
+
+Deno.test({
+  name:
+    "vm create: without id one is made; delete then create of the same name gets another",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    await Deno.remove(v.vmDir, { recursive: true });
+    v.store.delete("vm");
+    await v.run("create", {});
+    const first = (await v.vm() as { id?: string }).id;
+    assert(isUuidV4(first), String(first));
+    assertEquals(await v.read(VM_ID_FILE), first);
+    await v.run("delete", { force: false });
+    assertEquals(v.store.get("vm"), undefined);
+    await v.run("create", {});
+    const second = (await v.vm() as { id?: string }).id;
+    assert(isUuidV4(second) && second !== first, `${first} then ${second}`);
+    // A recreate may also take the caller's ID: the old one is gone with its dir.
+    await v.run("delete", { force: false });
+    await v.run("create", { id: ID_B });
+    assertEquals((await v.vm() as { id?: string }).id, ID_B);
+  },
+});
+
+Deno.test({
+  name:
+    "vm id: kept by update, resize, reapply, start, stop and sync; a VM from before IDs gets one at its first sync, the same after",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    const id = await v.read(VM_ID_FILE);
+    assert(isUuidV4(id), id);
+    const recId = async () => (await v.vm() as { id?: string }).id;
+    for (
+      const [method, args] of [
+        ["update", {}],
+        ["resize", { vcpus: 4 }],
+        ["reapply", {}],
+        ["start", { waitSeconds: 0 }],
+        ["stop", {}],
+        ["sync", {}],
+      ] as const
+    ) {
+      v.state.running = method === "start"; // the fake supervisor's start doesn't start it
+      await v.run(method, args);
+      assertEquals(await recId(), id, `after ${method}`);
+      assertEquals(await v.read(VM_ID_FILE), id, `after ${method}`);
+    }
+
+    // As before IDs: no file, and a record without one.
+    await Deno.remove(`${v.vmDir}/${VM_ID_FILE}`);
+    const { id: _, ...old } = v.store.get("vm")!.data;
+    v.store.set("vm", { spec: "vm", data: old });
+    await v.run("sync", {});
+    const minted = await recId();
+    assert(isUuidV4(minted) && minted !== id, String(minted));
+    assertEquals(await v.read(VM_ID_FILE), minted);
+    await v.run("sync", {});
+    await v.run("sync", {});
+    assertEquals(await recId(), minted);
+  },
+});
+
+Deno.test({
+  name:
+    "vm renameFrom: the record under the new name carries the VM's id; renameCleanup on the old name leaves it",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    const id = await v.read(VM_ID_FILE);
+    const store = await v.runAs("web02", "renameFrom", {
+      from: "web01",
+      disks: [],
+    });
+    const rec = store.get("vm")!.data as { id?: string; name: string };
+    assertEquals(rec.name, "web02");
+    assertEquals(rec.id, id);
+    assertEquals(
+      (await Deno.readTextFile(`${v.dir}/vms/web02/${VM_ID_FILE}`)).trim(),
+      id,
+    );
+    // Again (a re-run after a failure part way): the same.
+    const again = await v.runAs("web02", "renameFrom", {
+      from: "web01",
+      disks: [],
+    }, store);
+    assertEquals((again.get("vm")!.data as { id?: string }).id, id);
+    await v.run("renameCleanup", {});
+    assertEquals(
+      (await Deno.readTextFile(`${v.dir}/vms/web02/${VM_ID_FILE}`)).trim(),
+      id,
+    );
+  },
+});
+
+Deno.test({
+  name:
+    "vm migration: the export carries the id; on the target, an arriving VM isn't given one of its own",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    const id = await v.read(VM_ID_FILE);
+    // As with the host's selected builds (the fake's are overrides, which can't move).
+    const cfg = JSON.parse(await v.read("vm-config.json"));
+    await Deno.writeTextFile(
+      `${v.vmDir}/vm-config.json`,
+      JSON.stringify({ ...cfg, chVersion: "v1", firmwareTag: "f1" }),
+    );
+    await v.run("migrateExport", { offline: true });
+    const exp = ExportSchema.parse(
+      (v.store.get("migration")!.data as { export: unknown }).export,
+    );
+    assertEquals(exp.vmId, id);
+
+    // The target's dir part way through migrateIn: the marker is there before the source's ID.
+    const target = await Deno.makeTempDir({ prefix: "vm-id-in-" });
+    try {
+      await Deno.writeTextFile(`${target}/${INCOMING_MARKER}`, "hv1\n");
+      const observe = (prev: VmData | null) =>
+        observeVm({
+          name: "web01",
+          dir: target,
+          vcpus: 2,
+          memoryMb: 1024,
+          prev,
+          h: { kind: "systemd", ref: "nox-vm@web01" },
+          sup: {
+            status: () =>
+              Promise.resolve({ state: "stopped", autostart: true }),
+            logs: () => Promise.resolve(""),
+          } as unknown as Supervisor,
+        });
+      assertEquals((await observe(null)).id, null);
+      assertEquals(
+        await Array.fromAsync(Deno.readDir(target)).then((es) =>
+          es.map((e) => e.name)
+        ),
+        [INCOMING_MARKER],
+      );
+      // migrateIn writes the source's; migrateFinish removes the marker; the record has the source's.
+      await Deno.writeTextFile(`${target}/${VM_ID_FILE}`, exp.vmId + "\n");
+      assertEquals((await observe(null)).id, id);
+      await Deno.remove(`${target}/${INCOMING_MARKER}`);
+      assertEquals((await observe(null)).id, id);
+      // A dir that's gone keeps the last record's.
+      await Deno.remove(target, { recursive: true });
+      assertEquals(
+        (await observe({ id } as VmData)).id,
+        id,
+      );
+    } finally {
+      await Deno.remove(target, { recursive: true }).catch(() => {});
+    }
   },
 });

@@ -11,6 +11,11 @@ inputs:
   type: object
   required: [name, host]
   properties:
+    id:
+      type: string
+      default: ""
+      pattern: "^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?$"
+      description: The VM's ID (its record's id); when given, a VM of that name with another ID is refused. Empty = not checked
     name:
       type: string
       description: VM name
@@ -35,7 +40,22 @@ jobs:
     target: '${{ inputs.host == "local" ? "" : inputs.host }}'
     affinity: true
     steps:
+      - name: id-check
+        description: With id, the VM's record must carry that ID (a record with none, from before IDs, or no record passes; refuses deleting another VM of that name)
+        guard: ${{ inputs.id == "" }}
+        task:
+          type: assert
+          expr: >-
+            data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == null || data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == inputs.id
+          message: >-
+            VM ${{ inputs.name }} already exists with id ${{ data.latest(inputs.name, "vm").?attributes.?id.orValue(null) }}; this run asked for id ${{ inputs.id }}. Nothing was changed
       - name: vm-delete
+        dependsOn:
+          - step: id-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         description: ACPI shutdown (then hard stop) and remove the unit and runtime dir
         task:
           type: behavior
