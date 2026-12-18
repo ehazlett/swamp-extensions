@@ -65,6 +65,11 @@ export const settings = z.strictObject({
 }).refine((c) => c.target.user === "root" || c.target.user === c.layout.owner);
 export type Settings = z.infer<typeof settings>;
 
+/**
+ * The machine already holds a serve installation that is not this one's. It
+ * is someone else's: nothing may be written there.
+ */
+export class Foreign extends Error {}
 export function check(condition: unknown): asserts condition {
   if (!condition) throw new Error("bootstrap precondition failed");
 }

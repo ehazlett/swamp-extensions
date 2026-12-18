@@ -1,0 +1,387 @@
+/**
+ * The eight first-milestone acceptance scenarios (the table in Aster's
+ * `docs/first-milestone.md`). `check_acceptance.ts` runs each of them in the
+ * harness sandbox, through the swamp CLI and the shipped `cluster-apply`
+ * workflow, once for every provider rig.
+ *
+ * One body per row. A body sees a {@link Bed}: the cluster behavior of one
+ * provider behavior, what the Hub, the member and the sshd saw, and the
+ * provider's backend behind the rig's interface (rigs.ts). It never reads
+ * which provider that is.
+ */
+import assert from "node:assert/strict";
+import type { Fixture } from "./fixture.ts";
+import { load, type Observation, releaseReconciled } from "./state.ts";
+
+const equal: typeof assert.equal = assert.equal;
+
+/** The member operations that change nothing on the machine. */
+const READS = ["inspect", "stat", "access", "probe", "version", "measure"];
+/** The member's own CLI: validating, running and reading the smoke run. */
+const CLI = "member";
+
+export interface Proposal {
+  action: "create" | "resume" | "reuse";
+  vmName: string;
+  fingerprint: string;
+  serve: { execution: string; cpus: number; memoryMb: number; diskGb: number };
+}
+
+export interface AuditReport {
+  /** Files read under the sandbox, the committed fixtures and both together. */
+  files: number;
+  fixtures: number;
+  /** The names of the secrets looked for. Never a value. */
+  secrets: string[];
+  /** Characters of CLI output read. */
+  printed: number;
+}
+
+export interface Bed {
+  readonly f: Fixture;
+  /** `swamp behavior run <cluster> plan`. */
+  plan(): Promise<Proposal>;
+  /** Every proposal the cluster behavior has on record. */
+  proposals(): Promise<Proposal[]>;
+  /** One `swamp workflow run` of `cluster-apply`, to its end. */
+  apply(fingerprint?: string): Promise<Observation>;
+  /** Start an apply and kill its swamp process when the member reaches `op`. */
+  interrupt(op: string): Promise<void>;
+  /** The logins the sshd has accepted so far. */
+  logins(): Promise<number>;
+  /** A run's history, read on the member with its own CLI. */
+  memberRun(id: string): Promise<{
+    status: string;
+    jobs: { steps: Record<string, unknown>[] }[];
+  }>;
+  /** The secret scan of everything the runs left and printed. */
+  audit(): Promise<AuditReport>;
+  /** Put each secret where the scan reads and expect the scan to find it. */
+  planted(): Promise<number>;
+}
+
+export interface Acceptance {
+  /** The row of the acceptance table. */
+  row: string;
+  run(bed: Bed): Promise<void>;
+}
+
+const verified = (o: Observation, what: string) =>
+  equal(o.status, "verified", what + ": " + o.phase + " " + o.reason);
+const ops = async (f: Fixture, op: string) =>
+  (await f.memberOps()).filter((x) => x === op).length;
+/** What was installed, configured, joined or started on the member. */
+const writes = async (f: Fixture) =>
+  (await f.memberOps()).filter((op) => !READS.includes(op) && op !== CLI);
+
+export const acceptance: Record<string, Acceptance> = {
+  "plan on an empty environment": {
+    row: "Exactly one machine proposed and zero writes",
+    async run({ f, plan, proposals, logins }) {
+      const journal = await load(f.root);
+      const member = await f.memberState();
+      const seen = await logins();
+      const first = await plan();
+      const again = await plan();
+      // One machine, the cluster's, and it would be made.
+      equal(first.action, "create");
+      equal(first.vmName, f.vmName);
+      assert.deepEqual(first.serve, { execution: "local", ...f.rig.serve });
+      assert.deepEqual(await proposals(), [again]);
+      equal(again.fingerprint, first.fingerprint);
+      // Zero writes: at the provider's backend, at the sshd, at the Hub, on
+      // the member and in the controller's journal.
+      assert.deepEqual(await f.rig.creates(), []);
+      equal(await f.rig.made(), 0);
+      equal(await f.rig.owned(), null);
+      equal(await logins(), seen);
+      assert.deepEqual(await f.memberOps(), []);
+      equal(f.count("federation.token.create"), 0);
+      assert.deepEqual(await f.memberState(), member);
+      assert.deepEqual(await load(f.root), journal);
+    },
+  },
+
+  "first apply": {
+    row: "One owned machine, one new online member, zero remote workers, " +
+      "a successful local smoke run",
+    async run({ f, plan, apply, memberRun }) {
+      assert(!(await f.memberState()).accepted, "the Hub knew the member");
+      const o = await apply((await plan()).fingerprint);
+      verified(o, "first apply");
+      assert(o.simulated && o.synthetic);
+      // One machine, and it is the provider's own for this cluster.
+      equal(await f.rig.made(), 1);
+      assert(o.providerId && o.machineId);
+      equal(await f.rig.owned(), o.providerId);
+      // One new member, online at the Hub, enrolled once.
+      equal(o.memberId, f.memberId);
+      equal(o.enrollment, "verified");
+      equal(o.visibility, "verified");
+      equal(f.count("federation.token.create"), 1);
+      equal(await ops(f, "join"), 1);
+      equal(await ops(f, "start"), 1);
+      const member = await f.memberState();
+      assert(member.accepted && member.guest.running);
+      equal(member.guest.link, "joined");
+      // Zero remote workers: none was asked for, the serve does not run
+      // remote-only, and no step of the smoke run names a worker.
+      const desired = JSON.parse(
+        await Deno.readTextFile(f.root + "/desired.json"),
+      );
+      assert.deepEqual(desired.clusters[0].workerPools, []);
+      const unit = await Deno.readTextFile(f.memberRoot + "/unit");
+      assert(!unit.includes("remote-only") && !unit.includes("worker"));
+      // A local smoke run that succeeded, read back on the member by its ID,
+      // and measured again there to be the same machine.
+      equal(o.smoke, "verified");
+      equal(o.placement, "verified");
+      assert(o.smokeRunId && o.marker && o.digest);
+      const history = await memberRun(o.smokeRunId);
+      equal(history.status, "succeeded");
+      const steps = history.jobs.flatMap((job) => job.steps);
+      equal(steps.length, 1);
+      for (const key of ["worker", "workerId", "workerName", "placement"]) {
+        assert(!(key in steps[0]), "the smoke step has a " + key);
+      }
+      assert.deepEqual(steps[0].outputs, {
+        marker: o.marker,
+        digest: o.digest,
+      });
+    },
+  },
+
+  "repeat apply": {
+    row: "Same machine and member identity, no create or claim, " +
+      "no duplicate enrollment",
+    async run({ f, apply }) {
+      const first = await apply();
+      verified(first, "first apply");
+      const creates = await f.rig.creates();
+      const joined = (await f.memberState()).nativeJoin;
+      const changes = await writes(f);
+      const again = await apply();
+      verified(again, "repeat apply");
+      for (
+        const key of [
+          "machineId",
+          "providerId",
+          "providerBinding",
+          "memberId",
+          "operationId",
+          "vmName",
+        ] as const
+      ) equal(again[key], first[key], key);
+      // No create and no claim: the backend saw no new one.
+      assert.deepEqual(await f.rig.creates(), creates);
+      equal(await f.rig.made(), 1);
+      equal(await f.rig.owned(), first.providerId);
+      // No second enrollment, and nothing installed or started again.
+      equal(f.count("federation.token.create"), 1);
+      equal((await f.memberState()).nativeJoin, joined);
+      assert.deepEqual(await writes(f), changes);
+      // It did run again: a new smoke run on the same member.
+      assert.notEqual(again.smokeRunId, first.smokeRunId);
+      assert.notEqual(again.applyRunId, first.applyRunId);
+    },
+  },
+
+  "lost create response": {
+    row: "Recover the existing machine or stop with an explicit ambiguity " +
+      "error",
+    async run({ f, apply }) {
+      const { faults, ends, reason } = f.rig.lostCreate;
+      const stopped: Observation[] = [];
+      for (const fault of faults) {
+        await fault.arrange();
+        let o: Observation;
+        try {
+          o = await apply();
+        } finally {
+          await fault.clear();
+        }
+        equal(o.status, "blocked", fault.name + ": " + o.reason);
+        assert.match(o.reason, reason, fault.name);
+        equal(o.placement, "unchecked");
+        stopped.push(o);
+        equal(await f.rig.made(), fault.held, fault.name);
+        // Nothing ran on a machine the cluster was never told it has.
+        assert.deepEqual(await f.memberOps(), [], fault.name);
+      }
+      const creates = await f.rig.creates();
+      const next = await apply();
+      if (ends === "recovered") {
+        // The machine of the lost answer is the one the cluster gets.
+        verified(next, "apply after the lost answer");
+        assert.deepEqual(await f.rig.creates(), creates);
+        equal(await f.rig.owned(), next.providerId);
+      } else {
+        // The provider said it cannot know. From then on the machine is for
+        // an operator, whatever shows up under its name.
+        assert.match(stopped[0].reason, /ambiguous/);
+        for (const o of [next, await apply()]) {
+          equal(o.status, "blocked", o.reason);
+          assert.match(o.reason, reason);
+          equal(o.placement, "unchecked");
+        }
+        assert.deepEqual(await f.rig.creates(), creates);
+        equal(await f.rig.owned(), null);
+        assert.deepEqual(await f.memberOps(), []);
+        equal(f.count("federation.token.create"), 0);
+      }
+      equal(await f.rig.made(), 1);
+    },
+  },
+
+  "interrupted bootstrap": {
+    row: "Resume on the same machine without creating or claiming a second",
+    async run({ f, apply, interrupt }) {
+      // The swamp process of the apply dies while the member joins the Hub.
+      await interrupt("join");
+      const left = await load(f.root);
+      assert(left.owner && left.binding && left.providerId);
+      equal(left.attempt?.phase, "bootstrap");
+      equal(await f.rig.made(), 1);
+      const creates = await f.rig.creates();
+      // Its claim stands: a new apply does not take it over.
+      const busy = await apply();
+      equal(busy.status, "blocked");
+      equal(busy.reason, "controller busy");
+      assert.deepEqual(await load(f.root), left);
+      // The operator saw the executor gone, and releases exactly that claim.
+      await releaseReconciled(f.root, left.owner.run, left.owner.generation);
+      const resumed = await apply();
+      verified(resumed, "apply after the interruption");
+      equal(resumed.machineId, left.binding.machineId);
+      equal(resumed.providerId, left.providerId);
+      assert.deepEqual(await f.rig.creates(), creates);
+      equal(await f.rig.made(), 1);
+      equal(await f.rig.owned(), left.providerId);
+      // One enrollment: one token, and what was installed stayed.
+      equal(f.count("federation.token.create"), 1);
+      equal(resumed.memberId, f.memberId);
+      for (const op of ["prepare", "repo", "mint", "start"]) {
+        equal(await ops(f, op), 1, op);
+      }
+    },
+  },
+
+  "unowned machine with the same name": {
+    row: "Stop before modification and report the collision",
+    async run({ f, apply }) {
+      for (const collision of f.rig.collisions) {
+        await collision.arrange();
+        try {
+          const member = await f.memberState();
+          let creates: string[] | undefined;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const o = await apply();
+            equal(o.status, "blocked", collision.name + ": " + o.reason);
+            assert.match(o.reason, collision.reason, collision.name);
+            equal(o.smokeRunId, null);
+            equal(o.memberId, null);
+            // Nothing was changed on the machine or at the Hub.
+            assert.deepEqual(await writes(f), [], collision.name);
+            assert.deepEqual(await f.memberState(), member, collision.name);
+            equal(f.count("federation.token.create"), 0);
+            equal(await f.rig.made(), collision.held, collision.name);
+            // The first stop wrote whatever record there is. The second
+            // finds it and writes nothing more.
+            if (creates) assert.deepEqual(await f.rig.creates(), creates);
+            creates = await f.rig.creates();
+          }
+          await assert.rejects(() => Deno.stat(f.memberRoot));
+        } finally {
+          await collision.clear();
+        }
+      }
+      // With the other one gone the same cluster applies cleanly.
+      verified(await apply(), "apply after the collisions");
+      equal(await f.rig.made(), 1);
+    },
+  },
+
+  "Hub unavailable": {
+    row: "Machine preserved, enrollment or visibility pending",
+    async run({ f, apply, logins }) {
+      // The Hub goes away once the machine is there and reached.
+      f.downAfterLogin = await logins();
+      const first = await apply();
+      equal(first.status, "pending", first.phase + ": " + first.reason);
+      equal(first.enrollment, "pending");
+      equal(first.reason, "enrollment hub-unavailable");
+      assert(first.machineId && first.providerId);
+      equal(first.memberId, null);
+      const creates = await f.rig.creates();
+      equal(await f.rig.made(), 1);
+      equal(await f.rig.owned(), first.providerId);
+      // Still away: nothing is made again and nothing is taken down.
+      const waiting = await apply();
+      equal(waiting.status, "pending");
+      equal(waiting.enrollment, "pending");
+      equal(waiting.reason, "Hub unavailable");
+      assert.deepEqual(await f.rig.creates(), creates);
+      equal(await f.rig.owned(), first.providerId);
+      equal(f.count("federation.token.create"), 0);
+      f.down = false;
+      const enrolled = await apply();
+      verified(enrolled, "apply with the Hub back");
+      equal(enrolled.machineId, first.machineId);
+      // Away again, with the member enrolled: its visibility is pending.
+      f.down = true;
+      const hidden = await apply();
+      equal(hidden.status, "pending");
+      equal(hidden.visibility, "pending");
+      equal(hidden.memberId, enrolled.memberId);
+      equal(hidden.machineId, first.machineId);
+      equal(hidden.smokeRunId, null);
+      assert.deepEqual(await f.rig.creates(), creates);
+      equal(await f.rig.owned(), first.providerId);
+      assert((await f.memberState()).guest.running);
+      equal((await load(f.root)).owner, null);
+      f.down = false;
+      verified(await apply(), "apply with the Hub back again");
+      equal(await f.rig.made(), 1);
+      equal(f.count("federation.token.create"), 1);
+    },
+  },
+
+  "credential handling": {
+    row: "No secret in data, logs, outputs, plans or fixtures",
+    async run({ f, plan, apply, audit, planted }) {
+      await plan();
+      verified(await apply(), "first apply");
+      verified(await apply(), "repeat apply");
+      // The secrets did arrive: each is in its private file on the member.
+      const { secrets } = f.bench;
+      const expected: Record<string, string> = {
+        club: secrets.club,
+        signin: "SWAMP_SIGNIN_TOKEN=" + secrets.signin + "\n",
+        key: secrets.key,
+        cert: secrets.cert,
+        ca: secrets.ca,
+        access: secrets.access,
+      };
+      for (const [name, value] of Object.entries(expected)) {
+        const path = f.memberRoot + "/" + name;
+        equal(await Deno.readTextFile(path), value, name);
+        equal((await Deno.stat(path)).mode! & 0o777, 0o600, name);
+      }
+      // The join token was used once and removed.
+      equal(f.count("federation.token.create"), 1);
+      await assert.rejects(() => Deno.stat(f.memberRoot + "/join"));
+      // And they are nowhere else.
+      const report = await audit();
+      for (
+        const name of ["join", "club", "signin", "access", "key", "fleet key"]
+      ) assert(report.secrets.includes(name), name + " was not looked for");
+      assert(
+        report.secrets.some((name) => name.startsWith("vault ")),
+        "the vault's secrets were not looked for",
+      );
+      assert(report.files > 200 && report.fixtures > 50 && report.printed > 0);
+      // The scan does find a secret that is there.
+      assert(await planted() > 20);
+    },
+  },
+};

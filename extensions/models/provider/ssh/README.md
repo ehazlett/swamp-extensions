@@ -132,6 +132,11 @@ touches the host:
 - A claim lasts until `deleteMachine`. A host that is unreachable, or that left
   the fleet, stays claimed.
 - A request with `image` other than `existing`, or with a `network`, is refused.
+- A claim has no reply that can be lost on the wire: it is a record. When
+  `ensureMachine` fails before the record is written, there is no claim and the
+  next call claims. When it fails after (the first probe is refused), the claim
+  is on record and the next call returns to that host. Either way one logical
+  machine never holds two hosts.
 
 ### The probe
 
@@ -198,6 +203,15 @@ stays, so the next `ensureMachine` returns to the same host:
   last host, release and claim again, both refusals, the probe against classes
   under, at and over the host, and deletes that the sshd sees no connection for.
   It ends with the harness's audit: no private key in any file.
+
+`deno task acceptance` runs the eight first-milestone acceptance scenarios with
+this provider behind the real `cluster-apply` workflow: see the README of
+`@ehazlett/swamp/cluster`. What stands for two of its rows here:
+
+| Row                                | With this provider                                                                                                                                         |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lost create response               | A claim refused before its record is written, then a claim on record whose method fails. The next apply recovers the host of the recorded claim            |
+| Unowned machine with the same name | The only host is claimed by another logical machine (`no-free-host`), and a claimed host that already carries another serve installation (nothing written) |
 
 It needs what the contract's harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 `deno`, `swamp`, and `@swamp/ssh` pulled once).

@@ -208,3 +208,17 @@ deno run --cached-only --allow-read --allow-write --allow-env --allow-run "$pkg/
 swamp extension fmt "$pkg/manifest.yaml" --check --json
 swamp extension push "$pkg/manifest.yaml" --dry-run
 ```
+
+`deno task acceptance` runs the eight first-milestone acceptance scenarios with
+this provider behind the real `cluster-apply` workflow: see the README of
+`@ehazlett/swamp/cluster`. The fake's VM answers SSH at the sandbox's sshd, with
+the key this provider made for it. What that suite shows of this provider:
+
+- A plan sends GETs only, and a repeated apply sends no write at all.
+- A create whose reply is lost stops the apply with `ambiguous create`. Later
+  applies stop with `machine failed`, and there is one `POST /vms`, ever.
+- A VM of the machine's name that this provider did not make stops the apply
+  with `VM name collision` before any write.
+- The machine's private key is in the vault and nowhere else: not in swamp's
+  data, the run history, the reports, the checkpoint, the CLI output or any
+  request the fake API received.

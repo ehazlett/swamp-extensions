@@ -4,6 +4,7 @@ import {
   bytes,
   check,
   digest,
+  Foreign,
   hash,
   type Journal,
   type Layout,
@@ -59,7 +60,8 @@ export type Guest = z.infer<typeof snapshot>;
 export async function observe(c: Channel) {
   const g = snapshot.parse(await c.exec("inspect"));
   const cfg = c.config;
-  check(g.scope === null || g.scope === c.scope);
+  // Before anything else is believed or written: whose installation is it.
+  if (g.scope !== null && g.scope !== c.scope) throw new Foreign();
   check(g.link !== "refused" && g.link !== "mismatched");
   check(g.configuredHub === null || g.configuredHub === cfg.hub);
   check(

@@ -35,6 +35,7 @@ import {
 import {
   binding,
   check,
+  Foreign,
   id,
   locked,
   release,
@@ -134,6 +135,7 @@ export interface Outcome {
   reason:
     | "unverified"
     | "reconcile"
+    | "foreign-installation"
     | "hub-unavailable"
     | "check-in-pending"
     | "verified";
@@ -265,6 +267,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       out.phase = out.enrollment === "verified" ? "visibility" : "enrollment";
       out[out.phase] = "pending";
     } else if (error instanceof Reconcile) out.reason = "reconcile";
+    else if (error instanceof Foreign) out.reason = "foreign-installation";
   }
   return out;
 }
@@ -344,6 +347,7 @@ const output = z.strictObject({
   reason: z.enum([
     "unverified",
     "reconcile",
+    "foreign-installation",
     "hub-unavailable",
     "check-in-pending",
     "verified",
@@ -384,7 +388,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.18.1",
+    version: "2026.12.18.2",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

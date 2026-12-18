@@ -94,7 +94,11 @@ export const shipped: Record<string, string[]> = {
   ],
 };
 
-export async function openBench(base: string): Promise<Bench> {
+export async function openBench(
+  base: string,
+  /** Secrets to use in place of the made-up ones, by name. */
+  given: Record<string, string> = {},
+): Promise<Bench> {
   const sshd = await Sshd.start(base);
   try {
     const repo = await Repo.init(base);
@@ -116,7 +120,7 @@ export async function openBench(base: string): Promise<Bench> {
     // The sentinels reach the member double in a file and the vault over
     // stdin, never as an argument: swamp keeps the arguments of a run.
     const secrets = Object.fromEntries(
-      sentinels.map((name) => [name, crypto.randomUUID()]),
+      sentinels.map((name) => [name, given[name] ?? crypto.randomUUID()]),
     );
     const secretsFile = base + "/sentinels.json";
     await Deno.writeTextFile(secretsFile, JSON.stringify(secrets), {
@@ -194,10 +198,14 @@ export class Fixture {
   down = false;
   /** The Hub goes down once the smoke run is submitted. */
   downAfterSubmit = false;
+  /** The Hub goes down once the sshd has let someone in after this many. */
+  downAfterLogin: number | null = null;
   hubStatus = "online";
   /** Lose the acknowledgement of this member operation, once. */
   dropAfter = "";
   #spent = 0;
+  /** When the one join token the Hub issued expires. */
+  #expires = "";
   #server?: Deno.HttpServer<Deno.NetAddr>;
 
   private constructor(readonly bench: Bench, readonly n: number) {
@@ -286,6 +294,14 @@ export class Fixture {
       this.helper,
       [
         "#!/bin/sh",
+        // Every operation the member is asked for, in order.
+        'echo "$2" >> \'' + this.memberDir + "/ops.log'",
+        // A test can have one operation hang before it does anything.
+        "if [ \"$(cat '" + this.memberDir + "/stall' 2>/dev/null)\" = " +
+        '"$2" ]; then',
+        "  mv '" + this.memberDir + "/stall' '" + this.memberDir + "/stalled'",
+        "  exec sleep 300",
+        "fi",
         'case "$2" in',
         "  member|measure) script='" + here("member_double.ts").pathname +
         "' ;;",
@@ -375,6 +391,7 @@ export class Fixture {
       n: this.n,
       dir: this.dir,
       vmName: this.vmName,
+      memberDir: this.memberDir,
     });
     const workflow = await Deno.readFile(
       here("../serve/workflows/serve-smoke.yaml"),
@@ -414,6 +431,29 @@ export class Fixture {
   async memberState(): Promise<MemberState> {
     return JSON.parse(await Deno.readTextFile(this.memberDir + "/state.json"));
   }
+  /** The operations the member was asked for, in order. */
+  async memberOps(): Promise<string[]> {
+    const log = await Deno.readTextFile(this.memberDir + "/ops.log").catch(
+      () => "",
+    );
+    return log.split("\n").filter(Boolean);
+  }
+  /** Have the member hang at its next `op`. Resolves once it does. */
+  async stallAt(op: string) {
+    await Deno.writeTextFile(this.memberDir + "/stall", op);
+    return async () => {
+      for (let i = 0; i < 3000; i++) {
+        try {
+          await Deno.stat(this.memberDir + "/stalled");
+          await Deno.remove(this.memberDir + "/stalled");
+          return;
+        } catch {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+      throw new Error("the member never reached " + op);
+    };
+  }
   async smoke(): Promise<SmokeControl> {
     return JSON.parse(await Deno.readTextFile(this.memberDir + "/smoke.json"));
   }
@@ -446,11 +486,22 @@ export class Fixture {
     assert.equal(name, member);
     this.calls.push(op);
     const submitted = Object.keys((await this.smoke()).runs).length > 0;
+    if (
+      this.downAfterLogin !== null &&
+      (await this.bench.sshd.accepted()).length > this.downAfterLogin
+    ) {
+      this.downAfterLogin = null;
+      this.down = true;
+    }
     if (this.down || (this.downAfterSubmit && submitted)) {
       return new Response(null, { status: 503 });
     }
     const s = await this.memberState();
-    const expiresAt = iso(Date.now() + 600000);
+    // A Hub says the same expiry for a token every time it is asked.
+    if (op === "federation.token.create") {
+      this.#expires = iso(Date.now() + 600000);
+    }
+    const expiresAt = this.#expires;
     // One reading of the clock: the member is never seen after "now".
     const now = iso();
     let data;

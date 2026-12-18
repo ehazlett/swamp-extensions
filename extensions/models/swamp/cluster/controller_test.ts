@@ -39,8 +39,9 @@ for (const kind of kinds) {
   for (const [scenario, { needs }] of Object.entries(scenarios)) {
     const name = caseName(kind, scenario);
     if (needs && !hasOperation[kind]) {
-      // No form of this scenario exists for this provider. swamp-extens-41
-      // states what stands in its place.
+      // No form of this scenario exists for this provider. A claim that is
+      // refused, or whose answer is lost, stands in its place: acceptance.ts
+      // runs it ("lost create response").
       Deno.test({
         name: name + " [does not exist: " + noOperation + "]",
         ignore: true,

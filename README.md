@@ -5,24 +5,28 @@ Extensions for [Swamp](https://github.com/swamp-club/swamp), published under
 
 ## Extensions
 
-| Extension                                                                  | Description                                                  |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| [`@ehazlett/probe/system`](extensions/models/probe/system/README.md)       | CPU, memory and disk usage for a host                        |
-| [`@ehazlett/alert/rules`](extensions/models/alert/rules/README.md)         | Alert rules over probe samples                               |
-| [`@ehazlett/notify/webhook`](extensions/models/notify/webhook/README.md)   | Alert notifications to Slack, Discord, ntfy or any webhook   |
-| [`@ehazlett/notify/pushover`](extensions/models/notify/pushover/README.md) | Alert notifications via Pushover                             |
-| [`@ehazlett/node/inventory`](extensions/models/node/inventory/README.md)   | OS, kernel and hardware details for a node                   |
-| [`@ehazlett/node/services`](extensions/models/node/services/README.md)     | Manage services (systemd, launchd, …)                        |
-| [`@ehazlett/node/packages`](extensions/models/node/packages/README.md)     | Package updates (apt, dnf, brew)                             |
-| [`@ehazlett/vm`](extensions/models/vm/README.md)                           | VMs on Linux KVM hosts                                       |
-| [`@ehazlett/tart`](extensions/models/tart/README.md)                       | macOS and Linux VMs on Apple silicon with Tart               |
-| [`@ehazlett/network/overlay`](extensions/models/network/overlay/README.md) | WireGuard overlay network between hosts                      |
-| [`@ehazlett/volume/strata`](extensions/models/volume/strata/README.md)     | Block volumes for VMs                                        |
-| [`@ehazlett/pki`](extensions/models/pki/README.md)                         | Private CA and Let's Encrypt certificates                    |
-| [`@ehazlett/gateway`](extensions/models/gateway/README.md)                 | Public ingress through edge hosts                            |
-| [`@ehazlett/lb`](extensions/models/lb/README.md)                           | Load balancing across a pool of backends                     |
-| [`@ehazlett/nox`](extensions/models/nox/README.md)                         | A VM fleet built on vm, overlay, strata, pki, gateway and lb |
-| [`@ehazlett/e2e`](extensions/models/e2e/README.md)                         | End-to-end tests for the VM packages (not for real hosts)    |
+| Extension                                                                  | Description                                                                   |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| [`@ehazlett/probe/system`](extensions/models/probe/system/README.md)       | CPU, memory and disk usage for a host                                         |
+| [`@ehazlett/alert/rules`](extensions/models/alert/rules/README.md)         | Alert rules over probe samples                                                |
+| [`@ehazlett/notify/webhook`](extensions/models/notify/webhook/README.md)   | Alert notifications to Slack, Discord, ntfy or any webhook                    |
+| [`@ehazlett/notify/pushover`](extensions/models/notify/pushover/README.md) | Alert notifications via Pushover                                              |
+| [`@ehazlett/node/inventory`](extensions/models/node/inventory/README.md)   | OS, kernel and hardware details for a node                                    |
+| [`@ehazlett/node/services`](extensions/models/node/services/README.md)     | Manage services (systemd, launchd, …)                                         |
+| [`@ehazlett/node/packages`](extensions/models/node/packages/README.md)     | Package updates (apt, dnf, brew)                                              |
+| [`@ehazlett/vm`](extensions/models/vm/README.md)                           | VMs on Linux KVM hosts                                                        |
+| [`@ehazlett/tart`](extensions/models/tart/README.md)                       | macOS and Linux VMs on Apple silicon with Tart                                |
+| [`@ehazlett/network/overlay`](extensions/models/network/overlay/README.md) | WireGuard overlay network between hosts                                       |
+| [`@ehazlett/volume/strata`](extensions/models/volume/strata/README.md)     | Block volumes for VMs                                                         |
+| [`@ehazlett/pki`](extensions/models/pki/README.md)                         | Private CA and Let's Encrypt certificates                                     |
+| [`@ehazlett/gateway`](extensions/models/gateway/README.md)                 | Public ingress through edge hosts                                             |
+| [`@ehazlett/lb`](extensions/models/lb/README.md)                           | Load balancing across a pool of backends                                      |
+| [`@ehazlett/nox`](extensions/models/nox/README.md)                         | A VM fleet built on vm, overlay, strata, pki, gateway and lb                  |
+| [`@ehazlett/e2e`](extensions/models/e2e/README.md)                         | End-to-end tests for the VM packages (not for real hosts)                     |
+| [`@ehazlett/provider/nox`](extensions/models/provider/nox/README.md)       | Machine provider on a simulated Nox API (offline tested only)                 |
+| [`@ehazlett/provider/ssh`](extensions/models/provider/ssh/README.md)       | Machine provider over hosts you already have, in a `@swamp/ssh` fleet         |
+| [`@ehazlett/swamp/serve`](extensions/models/swamp/serve/README.md)         | Install and enroll a swamp serve over SSH (offline tested only)               |
+| [`@ehazlett/swamp/cluster`](extensions/models/swamp/cluster/README.md)     | Plan and apply one serve on a machine from any provider (offline tested only) |
 
 ## Usage
 
@@ -39,6 +43,7 @@ as a local type without installing anything. Shared code lives in
 deno task check:all   # type-check everything
 deno task test:all    # run all tests
 deno task verify      # fmt, lint, check and test
+deno task acceptance  # the cluster acceptance scenarios, both providers, offline
 swamp extension quality extensions/models/probe/system/manifest.yaml --isolated
 ```
 

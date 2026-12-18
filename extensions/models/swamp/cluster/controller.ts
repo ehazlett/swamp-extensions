@@ -427,7 +427,10 @@ async function enroll(
   o.instanceId = result.instanceId;
   if (result.status !== "ready") {
     o.status = result.status;
-    o.reason = result.phase + " " + result.reason;
+    // A serve installation of another scope is someone else's member.
+    o.reason = result.reason === "foreign-installation"
+      ? "collision: the machine carries a serve installation that is not this cluster's"
+      : result.phase + " " + result.reason;
     return;
   }
   requireApply(

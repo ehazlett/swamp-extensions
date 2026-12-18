@@ -38,6 +38,34 @@ export interface ProviderRig {
    * The provider's create operation, for a provider that has one. A provider
    * that hands over hosts that already exist starts none.
    */
+  /**
+   * Every act of making or claiming a machine the provider's backend has on
+   * record, in order: the writes of the fake API for one, the claims for the
+   * other. A plan and a repeated apply leave it as it was.
+   */
+  creates(): Promise<string[]>;
+  /** The provider's own id of the machine it holds for the cluster, or null. */
+  owned(): Promise<string | null>;
+  /**
+   * The ways the answer to the one create or claim gets lost, each for one
+   * apply, in this order, and how the cluster ends up after them.
+   */
+  readonly lostCreate: {
+    /** `held`: the machines the backend has for the cluster afterwards. */
+    faults: (Fault & { held: 0 | 1 })[];
+    /** `recovered`: the next apply has the machine. `ambiguous`: it stops. */
+    ends: "recovered" | "ambiguous";
+    /** What every stopped apply says. */
+    reason: RegExp;
+  };
+  /** The ways the machine's name or host is someone else's already. */
+  readonly collisions: (Fault & {
+    reason: RegExp;
+    /** Machines the provider holds for the cluster when the apply stops. */
+    held: 0 | 1;
+  })[];
+  /** Write the backend's own log where the secret scan reads it. */
+  flush(): Promise<void>;
   readonly operation?: {
     readonly id: string;
     /** How the create run ends. */
@@ -50,10 +78,18 @@ export interface ProviderRig {
   close(): Promise<void>;
 }
 export type RigKind = "nox" | "ssh";
+/** Something that goes wrong around the provider, set up and taken away. */
+export interface Fault {
+  name: string;
+  arrange(): Promise<void>;
+  clear(): Promise<void>;
+}
 interface Case {
   n: number;
   dir: string;
   vmName: string;
+  /** The member double's directory: its `state.json` is what it answers. */
+  memberDir: string;
 }
 
 async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
@@ -108,6 +144,48 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     serve: { cpus: 2, memoryMb: 4096, diskGb: 40 },
     cost: 1,
     made: () => Promise.resolve(fake.posts.length),
+    creates: () =>
+      Promise.resolve(fake.requests.filter((r) => !r.startsWith("GET "))),
+    owned: () =>
+      Promise.resolve(
+        fake.visible && fake.completed ? fake.vm.simMachineId : null,
+      ),
+    lostCreate: {
+      faults: [{
+        held: 1,
+        name: "the create is accepted and its reply is lost",
+        arrange() {
+          fake.createResponse = "drop";
+          return Promise.resolve();
+        },
+        clear() {
+          // From here on the API answers again. Nothing may ask it to create.
+          fake.createResponse = "ok";
+          return Promise.resolve();
+        },
+      }],
+      ends: "ambiguous",
+      reason: /ambiguous create|machine failed/,
+    },
+    collisions: [{
+      name: "a VM of the machine's name that this provider did not make",
+      arrange() {
+        fake.visible = true;
+        return Promise.resolve();
+      },
+      clear() {
+        fake.visible = false;
+        return Promise.resolve();
+      },
+      reason: /VM name collision/,
+      held: 0,
+    }],
+    async flush() {
+      await Deno.writeTextFile(
+        c.dir + "/fake-nox-api.log",
+        JSON.stringify({ requests: fake.requests, sent: fake.sent }),
+      );
+    },
     occupy(taken) {
       // A VM of the machine's name that this provider did not make.
       fake.visible = taken;
@@ -193,6 +271,38 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
       ]),
     ]);
   };
+  const occupy = async (taken: boolean) => {
+    // Another logical machine holds the fleet's only host.
+    if (taken) {
+      await run("ensureMachine", {
+        machine: stranger,
+        size: serve,
+        image: "existing",
+      });
+    } else await run("deleteMachine", { machine: stranger });
+  };
+  // A file the fleet needs, taken away for one apply.
+  const hidden = (name: string, path: string): Fault => ({
+    name,
+    arrange: () => Deno.rename(path, path + ".hidden"),
+    clear: () => Deno.rename(path + ".hidden", path),
+  });
+  const claimed = async () => {
+    const found = await repo.swamp([
+      "data",
+      "query",
+      'model("' + behavior + '") && name.startsWith("claim-")',
+      "--select",
+      "content",
+    ]);
+    return (found.results as {
+      machine: string;
+      host: string;
+      claimedAt: string;
+    }[]).toSorted((a, b) => a.claimedAt < b.claimedAt ? -1 : 1);
+  };
+  const memberState = c.memberDir + "/state.json";
+  let guest: unknown;
   return {
     kind: "ssh",
     key: "byo-01",
@@ -205,16 +315,70 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
       const claim = await bench.record(behavior, "claim", "claim-" + c.vmName);
       return claim ? 1 : 0;
     },
-    async occupy(taken) {
-      // Another logical machine holds the fleet's only host.
-      if (taken) {
-        await run("ensureMachine", {
-          machine: stranger,
-          size: serve,
-          image: "existing",
-        });
-      } else await run("deleteMachine", { machine: stranger });
+    async creates() {
+      return (await claimed()).map((claim) =>
+        claim.machine + " on " + claim.host + " at " + claim.claimedAt
+      );
     },
+    async owned() {
+      const mine = (await claimed()).find((claim) =>
+        claim.machine === c.vmName
+      );
+      return mine ? fleet + "/" + mine.host : null;
+    },
+    lostCreate: {
+      faults: [
+        // The fleet cannot be asked: the claim is refused before its record.
+        {
+          ...hidden("the claim is lost before its record is written", file),
+          held: 0,
+        },
+        // The claim is on record. The host key it reads next is not there, so
+        // the method fails and the caller never learns what it claimed.
+        {
+          ...hidden(
+            "the claim is on record and its reply is lost",
+            sshd.dir + "/host_key.pub",
+          ),
+          held: 1,
+        },
+      ],
+      ends: "recovered",
+      reason: /^provider: /,
+    },
+    collisions: [{
+      name: "another logical machine holds the fleet's only host",
+      arrange: () => occupy(true),
+      clear: () => occupy(false),
+      reason: /no-free-host/,
+      held: 0,
+    }, {
+      name: "the host carries a serve installation that is not this cluster's",
+      async arrange() {
+        const state = JSON.parse(await Deno.readTextFile(memberState));
+        guest = structuredClone(state.guest);
+        // What another cluster's serve left there, under its own scope.
+        Object.assign(state.guest, {
+          scope: "e".repeat(64),
+          repo: true,
+          running: true,
+          link: "joined",
+        });
+        await Deno.writeTextFile(memberState, JSON.stringify(state));
+      },
+      async clear() {
+        const state = JSON.parse(await Deno.readTextFile(memberState));
+        await Deno.writeTextFile(
+          memberState,
+          JSON.stringify({ ...state, guest }),
+        );
+      },
+      reason: /^collision: the machine carries a serve installation/,
+      // Claiming writes a record in swamp. Nothing is written on the host.
+      held: 1,
+    }],
+    flush: () => Promise.resolve(),
+    occupy,
     occupied: /no-free-host/,
     async replace() {
       // The host at the address no longer presents the key the fleet pins.
@@ -232,7 +396,10 @@ export const rigs: Record<
   (bench: Bench, c: Case) => Promise<ProviderRig>
 > = { nox, ssh };
 
-/** Why a scenario that needs a create operation has no bring-your-own form. */
+/**
+ * Why a scenario that needs a create operation has no bring-your-own form.
+ * `lostCreate` above is what stands in its place.
+ */
 export const noOperation =
   "the provider claims a host that already exists: it starts no create " +
   "operation, so there is no run to fail and no reply to lose";

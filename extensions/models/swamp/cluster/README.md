@@ -215,12 +215,19 @@ simulated and synthetic fields remain true even with real CLI execution.
 - **A failed machine the provider cannot identify is for an operator.** The
   apply stops with `machine failed` and calls no method that writes. This is a
   create whose reply was lost, and a host that does not answer.
-- **SSH readiness** replaces the guest agent's readiness. The machine is ready
-  when the provider says it runs and hands over its SSH target, the resources it
-  observed cover the request, the target's fleet reaches it with a pinned host
-  key, and a command runs there. `ensure` tries 4 times and otherwise leaves the
-  apply pending with `SSH readiness pending`. The target is saved then, and
-  serve gets that target and no other.
+- **SSH readiness.** The machine is ready when the provider says it runs and
+  hands over its SSH target, the resources it observed cover the request, the
+  target's fleet reaches it with a pinned host key, and a command runs there.
+  `ensure` tries 4 times and otherwise leaves the apply pending with
+  `SSH readiness pending`. The target is saved then, and serve gets that target
+  and no other.
+- **A machine that carries someone else's serve.** When the machine already
+  holds a serve installation of another scope, `bootstrap` stops at its first
+  read with
+  `collision: the machine carries a serve installation that is not
+  this cluster's`.
+  Nothing is written on the machine and no token is issued. The provider's
+  record of the machine stays.
 - **Secrets.** Serve reads the target's private key and the five secret files
   from the vault inside its own code (`vaultSecrets`), when it delivers each one
   over SSH standard input, the way its `deliverSecret` method does. The cluster
@@ -300,6 +307,7 @@ Both need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 | `relay.ts`, `relay_behavior.ts` | Make each call of the controller's swamp context inside swamp                 |
 | `member_double.ts`              | The member's swamp CLI and measurement, made up or real                       |
 | `check_cli.ts`, `check_cli.sh`  | The real workflow through the swamp CLI, against each provider                |
+| `acceptance*.ts`, `audit.ts`    | The acceptance suite: see below                                               |
 
 - **Both providers are real behaviors behind `runModel`.** One is the provider
   over the fake Nox API, whose VM answers SSH at the harness sshd with the key
@@ -314,8 +322,11 @@ Both need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 - **Four scenarios have no bring-your-own form**: a create run that fails, goes
   missing or is cancelled, and a create whose reply is lost. That provider
   claims a host that already exists. It starts no operation, so there is no run
-  to fail and no reply to lose. `controller_test.ts` lists them as ignored tests
-  with that reason, and swamp-extens-41 states what stands in their place.
+  to fail, go missing or be cancelled. `controller_test.ts` lists them as
+  ignored tests with that reason. What stands in their place is a claim that is
+  refused or whose answer is lost, and the acceptance suite below tests it
+  through the CLI (`lost create response`): a claim is either on record or it is
+  not, and the next apply finds out which.
 - **`check_cli.sh`** runs `swamp workflow run` for each provider: every phase is
   its own execution of the registered cluster behavior, with swamp's real call
   limit, vault and data. The member runs the real swamp CLI in a member repo:
@@ -330,6 +341,100 @@ Both need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
   sshd's key files are the only exceptions.
 - `CLUSTER_SCENARIOS='<name>,<name>' deno task test:swamp` runs only those
   scenarios, for both providers, or one with its `nox:` or `ssh:` prefix.
+
+## Acceptance suite
+
+The eight first-milestone acceptance scenarios, each against both providers, in
+one command from the repository root:
+
+```sh
+deno task acceptance
+```
+
+It needs what the two checks above need, and takes about six minutes. It is also
+part of `deno task test:swamp`, and so of `deno task test:all`.
+`ACCEPTANCE_SCENARIOS='<name>,<name>' deno task acceptance` runs only those
+rows, for both providers, or one with its `nox:` or `ssh:` prefix.
+
+| File                    | Holds                                                                   |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `acceptance_test.ts`    | One test per row and provider, and the audit. It runs the check once    |
+| `check_acceptance.ts`   | Inside the sandbox: the rows against one provider, the audit after each |
+| `acceptance.ts`         | The eight rows. One body each, with no provider in it                   |
+| `audit.ts`              | The secret scan                                                         |
+| `fixture.ts`, `rigs.ts` | The same sshd, repo, Hub, member and providers as the checks above      |
+
+Every apply is one `swamp workflow run @ehazlett/swamp/cluster-apply` of the
+real swamp CLI, in a bubblewrap sandbox per provider: no network but the
+sandbox's own loopback, an isolated `HOME`, and no inherited serve settings. A
+row gets a cluster behavior whose operator entry names one provider behavior,
+and that name is all that differs between the two runs of a row. What the row
+does to the provider's backend (lose an answer, put someone else in the way) it
+does through the rig's interface in `rigs.ts`, which says for each provider what
+that is.
+
+| Row                                | What runs                                                                                                              | Evidence                                                                                                                                                               |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan on an empty environment       | `plan`, twice                                                                                                          | One proposal, `create`, for the cluster's machine. No write at the provider's backend, no login at the sshd, no member command, no Hub token, the journal unchanged    |
+| First apply                        | `plan`, then an apply with its fingerprint                                                                             | One machine, and it is the one the backend holds for the cluster. One member, online, one token, one join. No worker pool, no worker in the run. Smoke verified        |
+| Repeat apply                       | Two applies                                                                                                            | The same machine, provider, binding and member IDs. The backend saw no new create or claim. No second token or join, nothing installed again. A new smoke run          |
+| Lost create response               | An apply for each way the answer gets lost, then two more                                                              | See below                                                                                                                                                              |
+| Interrupted bootstrap              | An apply whose swamp process is killed while the member joins, an apply, the operator's release, an apply              | The claim stands and the second apply says `controller busy`. After the release the apply verifies on the same machine. No new create or claim, one token, one install |
+| Unowned machine with the same name | Two applies for each collision, then one with it gone                                                                  | See below                                                                                                                                                              |
+| Hub unavailable                    | The Hub goes away once the machine is reached. Two applies, one with it back, one with it away again, one with it back | Enrollment `pending`, then visibility `pending` for the enrolled member. The same machine throughout, nothing made again or deleted, one token                         |
+| Credential handling                | `plan` and two applies, then the audit and the planted values                                                          | Each secret is in its 0600 file on the member, the join token is gone, and the audit below finds none of them anywhere else                                            |
+
+The two rows that differ by provider:
+
+| Row                  | A provider that makes machines (the fake Nox API)                                                                                                                                                                                 | A provider over hosts that exist (`@swamp/ssh` fleet)                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Lost create response | The create is accepted and its reply is dropped. The apply stops with `provider: ambiguous create`. Every later apply stops with `machine failed`, though the API answers again and a VM of the name shows: one `POST /vms`, ever | A claim has no reply to lose on the wire. Its two equivalents: the fleet cannot be asked, so the claim is refused before its record is written, and the claim is on record but the method fails after it (the host key cannot be read), so the caller never learns what it claimed. Both applies stop with the provider's refusal. The next apply recovers the host of the recorded claim and verifies |
+| Unowned machine      | A VM of the machine's name that the provider did not make: `VM name collision`, no write to the API                                                                                                                               | The fleet's only host is claimed by another logical machine: `no-free-host`, and no claim. Then the host carries a serve installation of another scope: the cluster claims the host (a record in swamp), reads the installation and stops with `collision: ...`, with no write on the host                                                                                                             |
+
+In both collision cases nothing is installed, no token is issued, and the member
+double's state is what it was. With the other one gone the same cluster applies
+cleanly.
+
+### The secret audit
+
+Every secret of a run is made in the run: the join token, the club and sign-in
+credentials, the member's access token, the TLS key (a real P-256 key) and
+certificates, the fleet's SSH key, the sshd's host key, and the key the provider
+makes for each machine. The audit also reads every key of every vault of the
+management repo and looks for each value it holds.
+
+It looks for each secret as it is, line by line, with its line breaks taken out,
+and as base64 and base64url at every byte offset, in:
+
+- every file under the sandbox: the swamp data directory of the management repo
+  and of every member repo (data, method outputs, workflow run history, reports,
+  logs, the stored plans, the vault's own store), the controller, provider and
+  serve journals, the sshd's log, the fake API's log of every request and body,
+  the member doubles' state and command log, and `HOME`;
+- everything every swamp process printed, to standard output and standard error,
+  with the run histories and the workflow and method summary reports read back
+  through the CLI;
+- the committed fixtures: every file of `extensions/models/provider` and
+  `extensions/models/swamp`.
+
+It fails on any hit, and on any whole private key whoever made it. The only
+files it leaves out are the test's own list of secrets, the sshd's private key
+files and the files a secret is delivered to on the member (`club`, `signin`,
+`key`, `cert`, `ca`, `access`, `join`). It runs after every row, pass or fail.
+The last row then plants each secret in each form, in turn in swamp's data, a
+journal, a provider log, the sshd's directory, a member's state, `HOME` and the
+CLI output, and expects the audit to fail and name it.
+
+The join token passes from the Hub simulation through the cluster's Hub callback
+into serve, unread. The audit finds it in none of the places above.
+
+### No live infrastructure
+
+Each sandbox asserts at start that its network namespace has no interface but
+`lo` and no route, that a connection to another address fails as unreachable,
+that no `SWAMP_SERVE_*` or `SWAMP_SERVER_*` setting is inherited and that `HOME`
+is inside the sandbox. The fake API, the Hub simulation and the sshd listen on
+`127.0.0.1` there.
 
 This proves orchestration and evidence checks in simulation. Physical machine
 isolation, live TLS and federation, and a live provider need separate tests.

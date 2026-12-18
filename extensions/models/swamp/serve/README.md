@@ -297,6 +297,11 @@ value, nothing on standard error, and exits 0. Anything else blocks the run.
   version, local execution, token auth, TLS and zero workers. Remove the staged
   join file only after both sides confirm success.
 
+A machine whose helper reports an installation of another scope is someone
+else's member. `bootstrap` reads that with its first command (`inspect`) and
+ends `blocked` at phase `guest` with reason `foreign-installation`, before it
+writes anything there or asks the Hub for a token.
+
 After an interruption, invoke bootstrap again under the current claim. Uncertain
 issuance without a recoverable file requires operator reconciliation. Do not
 delete the machine, overwrite a link, reset state or mint a replacement. The Hub
@@ -367,11 +372,14 @@ The tests need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 - `SERVE_SCENARIOS='<name>,<name>' deno task test:swamp` runs only those
   scenarios.
 
-Live deployment remains blocked on a member helper, a provider that yields SSH
-targets, an approved Hub and disposable target, real CA and grants, service
-isolation, a verified smoke package and authorized cleanup. Verify native
-replay, real payload execution and end-to-end secret handling independently
-before use.
+The acceptance suite of `@ehazlett/swamp/cluster` (`deno task acceptance`, see
+its README) runs this package through the real `cluster-apply` workflow against
+two providers, with a secret audit of everything the runs leave.
+
+Live deployment remains blocked on a member helper, a live provider, an approved
+Hub and disposable target, real CA and grants, service isolation, a verified
+smoke package and authorized cleanup. Verify native replay, real payload
+execution and end-to-end secret handling independently before use.
 
 ## Smoke payload
 
