@@ -79,6 +79,7 @@ export const shipped: Record<string, string[]> = {
     "deliver.ts",
     "install.ts",
     "federation.ts",
+    "member_helper.ts",
     "serve.ts",
     "measure.ts",
   ],

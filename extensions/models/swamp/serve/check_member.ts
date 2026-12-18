@@ -1,0 +1,904 @@
+/**
+ * The offline check of the real member helper, under the live setting.
+ *
+ *     deno run --cached-only --allow-read --allow-write --allow-env \
+ *       --allow-net=127.0.0.1 --allow-run check_member.ts <release archive>
+ *
+ * Inside the harness sandbox (bubblewrap: no network but its own loopback)
+ * it bootstraps one real member through `bootstrap()`:
+ *
+ * - the member is the harness sshd's login user, reached through the pinned
+ *   `@swamp/ssh` inside a scratch swamp repo (relay.ts), with the helper of
+ *   member_helper.ts, which bootstrap installs itself;
+ * - the release is the real pinned archive (100 MB, two pieces), checked by
+ *   its digests, and the member runs the real swamp from it;
+ * - a real Hub serve over HTTPS (its own CA) mints the join token through
+ *   the swamp CLI; the member serve runs with TLS and token auth, local
+ *   execution, and joins it;
+ * - the smoke workflow runs on the member through `swamp … --server
+ *   https://localhost:9443`, and the cluster's own verifier (cluster/smoke.ts)
+ *   reads it back by run ID and compares an independent measurement.
+ *
+ * What the sandbox cannot be, and stands in for:
+ *
+ * - systemd: `systemctl` is a fake on the login user's PATH that starts the
+ *   unit's ExecStart with the unit's environment and environment file;
+ * - root: the login user is the service account, so no `runuser`/`useradd`;
+ * - the member's one download of esbuild from npm, which swamp needs the
+ *   first time it bundles the smoke behavior: the test copies it from the
+ *   local deno cache into the member's `SWAMP_HOME` before that step.
+ *
+ * Then a second bootstrap changes nothing, a helper that is not ours is
+ * refused before anything is written, and the secret audit reads every file
+ * the run left outside the member's private directory and every line
+ * printed, for each secret: the join token, the access token, the Swamp Club
+ * key and sign-in token, the member's TLS key and the Hub's admin token.
+ *
+ * It prints one JSON line per step and one evidence line. member_test.ts runs
+ * it.
+ */
+import assert from "node:assert/strict";
+import { sshTarget } from "../../provider/contract/contract.ts";
+import {
+  insideSandbox,
+  Repo,
+  sandbox,
+  Sshd,
+} from "../../provider/contract/ssh_harness.ts";
+import { Audit, walk } from "../cluster/audit.ts";
+import { executeSmoke } from "../cluster/smoke.ts";
+import { harnessDelivery } from "./lab.ts";
+import { Relay } from "./relay.ts";
+import {
+  bootstrap,
+  boundMember,
+  type Hub,
+  initializeSimulation,
+  type Remote,
+  type Runtime,
+  type Settings,
+  Unavailable,
+} from "./serve.ts";
+import { helperPayload } from "./member_helper.ts";
+import { bytes, digest, release } from "./state.ts";
+
+const here = (file: string) => new URL(file, import.meta.url);
+const text = (b: Uint8Array) => new TextDecoder().decode(b);
+const HUB_PORT = 18471;
+const HUB = "https://localhost:" + HUB_PORT;
+const HUB_NAME = "test-hub";
+const MEMBER = "m1";
+const VAULT = "default";
+
+export interface Step {
+  step: string;
+  ok: boolean;
+  ms: number;
+  error?: string;
+}
+export interface Evidence {
+  evidence: true;
+  simulated: boolean;
+  version: string | null;
+  memberId: string | null;
+  instanceId: string | null;
+  runId: string;
+  smoke: "verified";
+  measurement: "matches";
+  hubFingerprint: { tls: boolean; authMode: string; remoteOnly: boolean };
+  sshCalls: { first: number; repeat: number };
+  secrets: string[];
+  files: number;
+}
+
+/** Every line any command here printed, for the audit. */
+const transcript: string[] = [];
+/** What the helper answered, in order: for a failure's message. */
+const trace: string[] = [];
+
+async function run(
+  command: string,
+  args: string[],
+  options: { cwd?: string; stdin?: string; keep?: boolean } = {},
+) {
+  const child = new Deno.Command(command, {
+    cwd: options.cwd,
+    args,
+    signal: AbortSignal.timeout(300000),
+    stdin: options.stdin === undefined ? "null" : "piped",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  if (options.stdin !== undefined) {
+    const writer = child.stdin.getWriter();
+    await writer.write(bytes(options.stdin));
+    await writer.close();
+  }
+  const result = await child.output();
+  const out = text(result.stdout);
+  const err = text(result.stderr);
+  if (options.keep !== false) transcript.push(out, err);
+  return { success: result.success, out, err };
+}
+
+/** The first JSON value swamp printed, after any banner line. */
+function json(out: string) {
+  const start = out.search(/^[[{]/m);
+  assert(start >= 0, "no JSON in: " + out.slice(0, 500));
+  const lines = out.slice(start).split("\n");
+  const end = lines.findIndex((l, i) => i > 0 && /^[\]}]$/.test(l));
+  return JSON.parse(
+    lines.slice(0, end < 0 ? 1 : end + 1).join("\n"),
+  );
+}
+
+async function openssl(args: string[]) {
+  const r = await run("openssl", args);
+  assert(r.success, "openssl " + args[0] + " failed: " + r.err.slice(-500));
+}
+
+/** A CA and two leaf certificates for localhost. */
+async function certificates(dir: string) {
+  await Deno.mkdir(dir, { mode: 0o700 });
+  const key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"];
+  await openssl([
+    "req",
+    "-x509",
+    ...key,
+    "-nodes",
+    "-days",
+    "2",
+    "-subj",
+    "/CN=serve-test-ca",
+    "-keyout",
+    dir + "/ca.key",
+    "-out",
+    dir + "/ca.pem",
+  ]);
+  await Deno.writeTextFile(
+    dir + "/ext",
+    "subjectAltName=DNS:localhost,IP:127.0.0.1\n",
+  );
+  for (const name of ["hub", "member"]) {
+    await openssl([
+      "req",
+      ...key,
+      "-nodes",
+      "-subj",
+      "/CN=localhost",
+      "-keyout",
+      dir + "/" + name + ".key",
+      "-out",
+      dir + "/" + name + ".csr",
+    ]);
+    await openssl([
+      "x509",
+      "-req",
+      "-in",
+      dir + "/" + name + ".csr",
+      "-CA",
+      dir + "/ca.pem",
+      "-CAkey",
+      dir + "/ca.key",
+      "-CAcreateserial",
+      "-days",
+      "2",
+      "-extfile",
+      dir + "/ext",
+      "-out",
+      dir + "/" + name + ".pem",
+    ]);
+  }
+}
+
+/**
+ * systemd's part, for the sandbox: `daemon-reload`, `is-active [--quiet]`,
+ * and `enable --now`, which starts the unit's ExecStart in its working
+ * directory with only the unit's Environment= and EnvironmentFile=.
+ */
+function fakeSystemctl(units: string, state: string) {
+  return `#!/bin/sh
+units='${units}' state='${state}'
+alive() { p=$(cat "$state/$1.pid" 2>/dev/null) && kill -0 "$p" 2>/dev/null; }
+case $1 in
+daemon-reload) echo daemon-reload >> "$state/calls"; exit 0 ;;
+is-active)
+  shift; q=; [ "$1" = --quiet ] && { q=1; shift; }
+  if alive "$1"; then [ -n "$q" ] || echo active; exit 0; fi
+  [ -n "$q" ] || echo inactive; exit 3 ;;
+enable)
+  [ "$2" = --now ] || exit 1
+  u=$3 f=$units/$3
+  echo "enable --now $u" >> "$state/calls"
+  alive "$u" && exit 0
+  wd=$(sed -n 's/^WorkingDirectory=//p' "$f")
+  ef=$(sed -n 's/^EnvironmentFile=//p' "$f")
+  cmd=$(sed -n 's/^ExecStart=//p' "$f")
+  set --
+  for e in $(sed -n 's/^Environment=//p' "$f"); do set -- "$@" "$e"; done
+  setsid env -i PATH=/usr/bin:/bin "$@" /bin/sh -c '
+    echo $$ > "$1"; set -a; . "$2"; set +a; cd "$3"; shift 3; exec "$@"' \\
+    sh "$state/$u.pid" "$ef" "$wd" $cmd \\
+    < /dev/null > "$state/$u.log" 2>&1 &
+  for i in 1 2 3 4 5 6 7 8 9 10; do alive "$u" && exit 0; sleep 0.2; done
+  exit 1 ;;
+*) exit 1 ;;
+esac
+`;
+}
+
+class Serve {
+  constructor(readonly child: Deno.ChildProcess) {}
+  async stop() {
+    try {
+      this.child.kill("SIGTERM");
+    } catch { /* gone */ }
+    await this.child.status;
+  }
+}
+
+async function waitReady(url: string, ca: string) {
+  const deadline = Date.now() + 90000;
+  while (Date.now() < deadline) {
+    const r = await run("curl", ["-fsS", "--cacert", ca, url + "/ready"], {
+      keep: false,
+    });
+    if (r.success) return;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(url + " never became ready");
+}
+
+async function check(archivePath: string) {
+  const base = Deno.env.get("TMPDIR")!;
+  const steps: Step[] = [];
+  const audit = new Audit();
+  const step = async (name: string, fn: () => Promise<void>) => {
+    const started = performance.now();
+    const s: Step = { step: name, ok: true, ms: 0 };
+    try {
+      await fn();
+    } catch (error) {
+      s.ok = false;
+      s.error = String((error as Error)?.stack ?? error).slice(0, 100000);
+      const hit = audit.find(s.error);
+      if (hit) s.error = "a secret (" + hit.secret + ") is in the failure";
+    }
+    s.ms = Math.round(performance.now() - started);
+    steps.push(s);
+    console.log(JSON.stringify(s));
+    if (!s.ok) throw new Error("step failed: " + name);
+  };
+
+  const tls = base + "/tls";
+  const hubDir = base + "/hub";
+  const adminFile = base + "/hub-admin-token";
+  const member = base + "/member";
+  const fake = base + "/fakebin";
+  const units = member + "/units";
+  const layout = {
+    root: member + "/root",
+    owner: "",
+    helper: member + "/libexec/swamp-serve-helper",
+    units,
+  };
+  let hubServe: Serve | undefined;
+  let sshd: Sshd | undefined;
+  let relay: Relay | undefined;
+  let evidence: Evidence | undefined;
+  const printed: string[] = [];
+
+  try {
+    let repo!: Repo;
+    let target!: ReturnType<typeof sshTarget.parse>;
+    let keyFile = "";
+    await step("sandbox: sshd, scratch repo, pinned @swamp/ssh", async () => {
+      await Deno.mkdir(fake);
+      await Deno.mkdir(member);
+      await Deno.mkdir(units);
+      await Deno.mkdir(member + "/systemd");
+      await Deno.writeTextFile(
+        fake + "/systemctl",
+        fakeSystemctl(units, member + "/systemd"),
+        { mode: 0o755 },
+      );
+      sshd = await Sshd.start(base, {
+        config: ["SetEnv PATH=" + fake + ":" + Deno.env.get("PATH")],
+      });
+      layout.owner = sshd.user;
+      repo = await Repo.init(base);
+      await repo.installSsh();
+      await repo.addFiles("provider/contract", [
+        here("../../provider/contract/contract.ts"),
+      ]);
+      await repo.addFiles(
+        "swamp/serve",
+        [
+          "state.ts",
+          "remote.ts",
+          "deliver.ts",
+          "install.ts",
+          "federation.ts",
+          "member_helper.ts",
+          "serve.ts",
+          "measure.ts",
+          "lab.ts",
+          "lab_behavior.ts",
+          "relay.ts",
+        ].map(here),
+      );
+      const key = await sshd.authorize();
+      await repo.putSecret(VAULT, "member-key", key.privateKey);
+      keyFile = sshd.dir + "/user_key_0";
+      await repo.define("@swamp/ssh", "members", {
+        name: "members",
+        identityContentMode: "agent",
+        transport: {
+          kind: "ssh",
+          user: sshd.user,
+          port: sshd.port,
+          identitiesOnly: true,
+          identityContent: "${{ vault.get('" + VAULT + "', 'member-key') }}",
+          hostKeys: [sshd.hostKey],
+        },
+        hosts: [{ name: "member", address: sshd.address }],
+      });
+      target = sshTarget.parse({
+        address: sshd.address,
+        port: sshd.port,
+        user: sshd.user,
+        hostKey: sshd.hostKey,
+        hostKeyFingerprint: sshd.hostKeyFingerprint,
+        key: { vault: VAULT, key: "member-key" },
+        fleet: "members",
+        host: "member",
+      });
+      await repo.swamp(["behavior", "create", "@test/serve-lab", "lab"]);
+      relay = new Relay(base, async (url) => {
+        const r = await run("swamp", [
+          "behavior",
+          "run",
+          "lab",
+          "relay",
+          "--input",
+          "url=" + url,
+          "--json",
+        ], { cwd: repo.dir });
+        printed.push(r.out, r.err);
+        return r.out;
+      });
+    });
+
+    await step("a real Hub serve over HTTPS, its own CA", async () => {
+      await certificates(tls);
+      const r = await run("swamp", ["repo", "init", "hub", "--tool", "none"], {
+        cwd: base,
+      });
+      assert(r.success, r.err.slice(-1000));
+      await Deno.writeTextFile(
+        hubDir + "/.swamp/serve.yaml",
+        "version: 2\nfederation:\n  role: hub\n  name: " + HUB_NAME + "\n",
+      );
+      const mint = await run("swamp", [
+        "access",
+        "token",
+        "mint",
+        "admin",
+        "--principal",
+        "user:admin",
+        "--duration",
+        "1d",
+        "--json",
+      ], { cwd: hubDir });
+      assert(mint.success, mint.err.slice(-1000));
+      const revealed = await run("swamp", [
+        "access",
+        "token",
+        "reveal",
+        "admin",
+        "--yes",
+        "--json",
+      ], { cwd: hubDir, keep: false });
+      const token = json(revealed.out).token;
+      assert(typeof token === "string" && token.length > 20);
+      audit.add("hub admin token", token);
+      await Deno.writeTextFile(adminFile, token, { mode: 0o600 });
+      const log = await Deno.open(base + "/hub.log", {
+        write: true,
+        create: true,
+      });
+      const child = new Deno.Command("swamp", {
+        cwd: hubDir,
+        args: [
+          "serve",
+          "--port",
+          String(HUB_PORT),
+          "--host",
+          "127.0.0.1",
+          "--no-schedule",
+          "--auth-mode",
+          "token",
+          "--admins",
+          "user:admin",
+          "--cert-file",
+          tls + "/hub.pem",
+          "--key-file",
+          tls + "/hub.key",
+        ],
+        stdin: "null",
+        stdout: "piped",
+        stderr: "piped",
+      }).spawn();
+      child.stdout.pipeTo(log.writable, { preventClose: true }).catch(() => {});
+      child.stderr.pipeTo(log.writable).catch(() => {});
+      hubServe = new Serve(child);
+      await waitReady(HUB, tls + "/ca.pem");
+    });
+
+    // The Hub, as the cluster's Hub side reaches it: swamp's own
+    // `serve member` commands through the Hub serve, with its admin token.
+    const viaHub = (args: string[], keep = true) =>
+      run("swamp", [
+        "serve",
+        "member",
+        ...args,
+        "--server",
+        HUB,
+        "--ca-cert",
+        tls + "/ca.pem",
+        "--token-file",
+        adminFile,
+        "--json",
+      ], { cwd: base, keep });
+    const hub: Hub = async (origin, req) => {
+      assert.equal(origin, HUB);
+      assert.equal(req.name, MEMBER);
+      let data: unknown;
+      switch (req.op) {
+        case "federation.member.get": {
+          const r = await viaHub(["get", req.name]);
+          if (!r.success) {
+            if (/not_found/.test(r.out + r.err)) {
+              data = { member: null, now: new Date().toISOString() };
+              break;
+            }
+            throw new Unavailable();
+          }
+          data = json(r.out);
+          break;
+        }
+        case "federation.token.list": {
+          const r = await viaHub(["token", "list"]);
+          if (!r.success) throw new Unavailable();
+          const { tokens } = json(r.out);
+          data = {
+            tokens: tokens.filter((t: { state: string }) =>
+              t.state === "unused"
+            ),
+          };
+          break;
+        }
+        case "federation.token.create": {
+          // The output holds the token: it stays out of the transcript.
+          const r = await viaHub([
+            "token",
+            "create",
+            req.name,
+            "--duration",
+            req.duration,
+          ], false);
+          assert(r.success, "token create failed");
+          const created = json(r.out);
+          audit.add("join token", created.joinToken);
+          data = { token: created.token, joinToken: created.joinToken };
+          break;
+        }
+      }
+      return { hub: HUB_NAME, data };
+    };
+
+    // The member's secret files. Sign-in: the account's own Swamp Club key
+    // and sign-in token, as a daemon has them (SWAMP_API_KEY_FILE and
+    // SWAMP_SIGNIN_TOKEN), here made from this sandbox's cached sign-in.
+    const config = Deno.env.get("SWAMP_CONFIG_DIR")!;
+    const auth = JSON.parse(await Deno.readTextFile(config + "/auth.json"));
+    const proof = JSON.parse(
+      await Deno.readTextFile(config + "/auth_verified.json"),
+    );
+    const b64url = (s: string) =>
+      btoa(String.fromCharCode(...bytes(s))).replaceAll("+", "-")
+        .replaceAll("/", "_").replace(/=+$/, "");
+    const secrets: Record<string, string> = {
+      club: auth.apiKey,
+      signin: b64url(proof.proof) + "." + proof.signature,
+    };
+    audit.add("Swamp Club key", secrets.club);
+    audit.add("sign-in token", secrets.signin);
+
+    const workflow = await Deno.readFile(here("workflows/serve-smoke.yaml"));
+    const behavior = await Deno.readFile(here("measure.ts"));
+    const settings = {
+      simulated: false,
+      expected: {
+        planDigest: "1".repeat(64),
+        providerBinding: "2".repeat(64),
+        machineId: crypto.randomUUID(),
+      },
+      target: undefined as unknown,
+      layout,
+      hub: HUB,
+      hubName: HUB_NAME,
+      member: MEMBER,
+      workflowHash: await digest(workflow),
+      behaviorHash: await digest(behavior),
+      serviceRevision: "3".repeat(64),
+    };
+    let rig!: Runtime;
+    let copies = 0;
+    let execs = 0;
+    const seeded = { done: false };
+    await step("the controller's runtime, under the live setting", async () => {
+      settings.target = target;
+      secrets.key = await Deno.readTextFile(tls + "/member.key");
+      secrets.cert = await Deno.readTextFile(tls + "/member.pem");
+      secrets.ca = await Deno.readTextFile(tls + "/ca.pem");
+      audit.add("member TLS key", secrets.key);
+      const real = relay!.remote;
+      const remote: Remote = {
+        verify: (t) => real.verify(t),
+        exec: async (t, argv, ms) => {
+          execs++;
+          // Stands in for the member's one download of esbuild from npm.
+          if (argv[2] === "install" && argv[3] === "behavior" && !seeded.done) {
+            const cache = Deno.env.get("SWAMP_HOME") + "/deno-cache";
+            const to = layout.root + "/home/deno-cache";
+            await Deno.mkdir(to, { recursive: true, mode: 0o700 });
+            for (const dir of ["dl", "npm"]) {
+              const r = await run("cp", ["-r", cache + "/" + dir, to + "/"]);
+              assert(r.success, "cannot seed the deno cache");
+            }
+            seeded.done = true;
+          }
+          const op = argv[0] === "/bin/sh" ? "helper-probe" : argv[2];
+          try {
+            const out = await real.exec(t, argv, ms);
+            trace.push(
+              op + " -> " + out.slice(0, op === "access" ? 6000 : 1200),
+            );
+            return out;
+          } catch (error) {
+            trace.push(
+              op + " !! " + String((error as Error).message).slice(0, 400),
+            );
+            throw error;
+          }
+        },
+        copy: (t, file, data, ms) => {
+          copies++;
+          trace.push("copy " + file.path.slice(file.path.lastIndexOf("/") + 1));
+          return real.copy(t, file, data, ms);
+        },
+      };
+      const archive = await Deno.readFile(archivePath);
+      rig = {
+        dir: member + "/journal",
+        config: settings as unknown as Settings,
+        remote,
+        deliverSecret: harnessDelivery(keyFile),
+        withVerifiedTarget: (_expected, dispatch) => dispatch(),
+        sources: {
+          archive: () => Promise.resolve(archive),
+          workflow: () => Promise.resolve(workflow),
+          behavior: () => Promise.resolve(behavior),
+          secret: (name) => Promise.resolve(bytes(secrets[name])),
+        },
+        hub,
+        deadlineMs: 900000,
+      };
+      await initializeSimulation(rig.dir, rig.config);
+    });
+    const request = () => ({ ...settings.expected, target });
+
+    let first: Awaited<ReturnType<typeof bootstrap>> | undefined;
+    let firstCalls = 0;
+    await step(
+      "bootstrap: helper, pinned release, TLS, token auth, Hub join",
+      async () => {
+        const before = relay!.calls;
+        for (let attempt = 0; attempt < 6; attempt++) {
+          first = await bootstrap(request(), rig);
+          if (first.status !== "pending") break;
+          // A first check-in the Hub has not seen yet: invoke again.
+          await new Promise((r) => setTimeout(r, 5000));
+        }
+        firstCalls = relay!.calls - before;
+        assert.deepEqual(
+          { status: first!.status, reason: first!.reason },
+          { status: "ready", reason: "verified" },
+          "bootstrap: " + JSON.stringify(first) + "\n" +
+            trace.map((t) => t.slice(0, t.startsWith("inspect") ? 1200 : 160))
+              .join("\n") +
+            "\nmember: " +
+            await Deno.readTextFile(member + "/systemd/swamp-serve.service.log")
+              .catch(() => "(no serve log)"),
+        );
+        assert.equal(first!.simulated, false);
+        assert.equal(first!.synthetic, false);
+        assert.equal(first!.version, release.version);
+        // The helper is ours, byte for byte, and the release is the pin.
+        const helper = await helperPayload(layout);
+        assert.equal(
+          await digest(await Deno.readFile(layout.helper)),
+          helper.sha256,
+        );
+        assert.equal(
+          await digest(await Deno.readFile(layout.root + "/swamp")),
+          release.binary,
+        );
+        // The join file is gone once both sides confirmed.
+        await assert.rejects(() => Deno.lstat(layout.root + "/join"));
+        const access = (await Deno.readTextFile(layout.root + "/access"))
+          .trim();
+        assert.match(access, /^serve-probe\./);
+        audit.add("access token", access);
+      },
+    );
+
+    let hubFingerprint!: Evidence["hubFingerprint"];
+    await step(
+      "the Hub sees the member online: TLS, token, local",
+      async () => {
+        const r = await viaHub(["get", MEMBER]);
+        assert(r.success, r.err.slice(-1000));
+        const m = json(r.out).member;
+        assert.equal(m.memberId, first!.memberId);
+        assert.equal(m.status, "online");
+        assert.equal(m.fingerprint.swampVersion, release.version);
+        assert.equal(m.fingerprint.federationRole, "member");
+        assert.equal(m.fingerprint.workers.total, 0);
+        hubFingerprint = {
+          tls: m.fingerprint.tls,
+          authMode: m.fingerprint.authMode,
+          remoteOnly: m.fingerprint.remoteOnly,
+        };
+        assert.deepEqual(hubFingerprint, {
+          tls: true,
+          authMode: "token",
+          remoteOnly: false,
+        });
+        assert(
+          m.live.instances.some((i: { instanceId: string }) =>
+            i.instanceId === first!.instanceId
+          ),
+        );
+      },
+    );
+
+    let runId = "";
+    await step(
+      "smoke: a local run on the member, read back by run ID",
+      async () => {
+        const challenge = await digest(bytes(crypto.randomUUID()));
+        const proof = await executeSmoke(
+          boundMember(request(), rig),
+          challenge,
+          (id) => {
+            runId = id;
+            return Promise.resolve();
+          },
+        );
+        assert.equal(proof.marker, challenge);
+        // The independent measurement is the sandbox's own machine and boot.
+        const machine = (await Deno.readTextFile("/etc/machine-id")).trim();
+        const boot = text(
+          (await new Deno.Command("cat", {
+            args: ["/proc/sys/kernel/random/boot_id"],
+          }).output()).stdout,
+        ).trim();
+        assert.equal(proof.digest, await digest(bytes(machine + "\n" + boot)));
+      },
+    );
+
+    let repeatCalls = 0;
+    await step("a second bootstrap changes nothing", async () => {
+      const copiesBefore = copies;
+      const before = relay!.calls;
+      const calls = await Deno.readTextFile(member + "/systemd/calls");
+      const again = await bootstrap(request(), rig);
+      repeatCalls = relay!.calls - before;
+      assert.equal(again.status, "ready", JSON.stringify(again));
+      assert.equal(again.memberId, first!.memberId);
+      assert.equal(again.instanceId, first!.instanceId);
+      assert.equal(copies, copiesBefore, "something was copied again");
+      assert.equal(
+        await Deno.readTextFile(member + "/systemd/calls"),
+        calls,
+        "systemd was asked again",
+      );
+    });
+
+    await step(
+      "a helper that is not ours is refused before anything is written",
+      async () => {
+        const other = base + "/other";
+        await Deno.mkdir(other + "/libexec", { recursive: true });
+        await Deno.writeTextFile(
+          other + "/libexec/swamp-serve-helper",
+          "#!/bin/sh\necho '{}'\n",
+          { mode: 0o700 },
+        );
+        const otherSettings = {
+          ...settings,
+          expected: { ...settings.expected, machineId: crypto.randomUUID() },
+          layout: {
+            ...layout,
+            root: other + "/root",
+            helper: other + "/libexec/swamp-serve-helper",
+          },
+        };
+        const otherRig: Runtime = {
+          ...rig,
+          dir: other + "/journal",
+          config: otherSettings as unknown as Settings,
+        };
+        await initializeSimulation(otherRig.dir, otherRig.config);
+        const copiesBefore = copies;
+        const out = await bootstrap(
+          { ...otherSettings.expected, target },
+          otherRig,
+        );
+        assert.deepEqual(
+          { status: out.status, phase: out.phase, reason: out.reason },
+          { status: "blocked", phase: "guest", reason: "foreign-installation" },
+        );
+        assert.equal(copies, copiesBefore);
+        await assert.rejects(() => Deno.lstat(other + "/root"));
+      },
+    );
+
+    await relay!.stop();
+    relay = undefined;
+    await hubServe?.stop();
+    hubServe = undefined;
+    // The member serve was started by the fake systemctl.
+    const pid = await Deno.readTextFile(
+      member + "/systemd/swamp-serve.service.pid",
+    ).catch(() => "");
+    if (pid.trim()) {
+      try {
+        Deno.kill(Number(pid.trim()), "SIGTERM");
+      } catch { /* gone */ }
+    }
+
+    let files = 0;
+    await step(
+      "secret audit: no secret in anything stored or printed",
+      async () => {
+        const hits: string[] = [];
+        // In the member's private directory, only the secret files
+        // themselves, the binary and swamp's runtime cache are left out:
+        // its repo (the serve's datastore, the smoke run's records), its
+        // config and everything else are read.
+        const own = ["club", "signin", "key", "cert", "ca", "access", "join"]
+          .map((f) => layout.root + "/" + f);
+        const skip = (p: string) =>
+          own.includes(p) || p === layout.root + "/swamp" ||
+          p.startsWith(layout.root + "/home/") ||
+          p.startsWith(sshd!.dir + "/") ||
+          p.startsWith(tls + "/") || p === adminFile ||
+          // The sandbox's cached sign-in: where the test took it from.
+          p.startsWith(config + "/");
+        for await (const path of walk(base)) {
+          if (skip(path)) continue;
+          files++;
+          try {
+            await audit.checkFile(path);
+          } catch (error) {
+            hits.push((error as Error).message);
+          }
+        }
+        for (const chunk of [...transcript, ...printed]) {
+          const hit = audit.find(chunk);
+          if (hit) hits.push("printed: " + hit.secret + " (" + hit.form + ")");
+        }
+        assert.deepEqual(hits, [], "secret audit hits");
+        assert(files > 100, "the audit read too little: " + files);
+        // It does find a planted copy.
+        const planted = repo.dir + "/.swamp/planted";
+        await Deno.writeTextFile(planted, "x" + secrets.signin + "x");
+        await assert.rejects(() => audit.checkFile(planted));
+        await Deno.remove(planted);
+        // No private key at all (the harness's SSH keys included) in the
+        // controller's repo, with every command @swamp/ssh recorded, or in
+        // the member's repo.
+        await repo.audit(repo.dir);
+        await repo.audit(layout.root + "/repo");
+      },
+    );
+
+    evidence = {
+      evidence: true,
+      simulated: first!.simulated,
+      version: first!.version,
+      memberId: first!.memberId,
+      instanceId: first!.instanceId,
+      runId,
+      smoke: "verified",
+      measurement: "matches",
+      hubFingerprint,
+      sshCalls: { first: firstCalls, repeat: repeatCalls },
+      secrets: audit.names,
+      files,
+    };
+    console.log(JSON.stringify(evidence));
+    assert(execs > 0);
+  } finally {
+    await relay?.stop().catch(() => {});
+    await hubServe?.stop().catch(() => {});
+    await sshd?.stop().catch(() => {});
+  }
+}
+
+/** Run the check in one sandbox. One line per step. */
+export async function runMemberCheck(archive: string) {
+  const result = await sandbox(here(import.meta.url), [archive]);
+  const lines: (Step | Evidence)[] = [];
+  for (const line of result.stdout.split("\n")) {
+    try {
+      lines.push(JSON.parse(line));
+    } catch { /* not a result line */ }
+  }
+  return { ...result, lines };
+}
+
+/** Where the real release archive is kept between runs. */
+export function releaseCache() {
+  const home = Deno.env.get("XDG_CACHE_HOME") ??
+    Deno.env.get("HOME") + "/.cache";
+  return home + "/swamp-serve/swamp-" + release.version +
+    "-binary-linux-x86_64.tar.gz";
+}
+
+/**
+ * The pinned release, from the cache or downloaded once from swamp's own
+ * artifact store, and checked by size and digest either way.
+ */
+export async function pinnedArchive() {
+  const path = releaseCache();
+  const ok = async () => {
+    try {
+      const data = await Deno.readFile(path);
+      return data.length === release.archiveSize &&
+        await digest(data) === release.archive;
+    } catch {
+      return false;
+    }
+  };
+  if (await ok()) return path;
+  await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+  const url = "https://artifacts.swamp-club.com/swamp/" + release.version +
+    "/binary/linux/x86_64/swamp-" + release.version +
+    "-binary-linux-x86_64.tar.gz";
+  const r = await new Deno.Command("curl", {
+    args: ["-fsSL", "--proto", "=https", "-o", path + ".part", url],
+  }).output();
+  if (!r.success) throw new Error("cannot download the pinned release");
+  await Deno.rename(path + ".part", path);
+  if (!(await ok())) {
+    await Deno.remove(path);
+    throw new Error("the downloaded release is not the pinned one");
+  }
+  return path;
+}
+
+if (import.meta.main) {
+  if (insideSandbox()) await check(Deno.args[0]);
+  else {
+    const result = await runMemberCheck(await pinnedArchive());
+    console.log(result.stdout.trim());
+    if (result.code !== 0) {
+      console.error(result.stderr.slice(-6000));
+      Deno.exit(1);
+    }
+  }
+}

@@ -18,7 +18,10 @@ const step = z.object({
   ...local,
   name: z.literal("measure"),
   status: z.literal("succeeded"),
-  outputs: proof,
+  // A local `workflow history get` has the step's outputs. Through a serve
+  // it has none: the proof is then the data resource's attributes, which
+  // the serve adds for a reader of that data.
+  outputs: proof.optional(),
   dataArtifacts: z.array(artifact).optional(),
 });
 const job = z.object({
@@ -52,8 +55,13 @@ export function verifyHistory(
   requireApply(r.status === "succeeded", "smoke did not succeed");
   const measurement =
     run.extend({ jobs: z.tuple([job]) }).parse(value).jobs[0].steps[0];
-  const output = measurement.outputs;
-  requireApply(output.marker === challenge, "marker mismatch");
+  requireApply(
+    measurement.outputs !== undefined ||
+      measurement.dataArtifacts !== undefined,
+    "missing proof",
+  );
+  let output = measurement.outputs;
+  if (output) requireApply(output.marker === challenge, "marker mismatch");
   if (measurement.dataArtifacts !== undefined) {
     const resources = measurement.dataArtifacts.filter((a) =>
       a.tags.type !== "report"
@@ -74,13 +82,14 @@ export function verifyHistory(
         specName: z.literal("proof"),
       }),
     }).parse(resources[0]);
+    requireApply(result.attributes.marker === challenge, "marker mismatch");
     requireApply(
-      result.attributes.marker === challenge &&
-        result.attributes.digest === output.digest,
+      !output || result.attributes.digest === output.digest,
       "conflicting proof",
     );
+    output = result.attributes;
   }
-  return output;
+  return output!;
 }
 export const MAX_HISTORY_POLLS = 12;
 export async function executeSmoke(

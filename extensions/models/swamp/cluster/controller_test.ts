@@ -323,6 +323,18 @@ Deno.test("reject remote, replayed, partial, wrong or contradictory smoke eviden
       challenge,
     );
   assert.deepEqual(verify(), outputs);
+  // Through a serve the history has no step outputs, only the resource.
+  assert.deepEqual(verify({ outputs: undefined }), outputs);
+  assert.throws(() => verify({ outputs: undefined, dataArtifacts: undefined }));
+  assert.throws(() =>
+    verify({
+      outputs: undefined,
+      dataArtifacts: [{
+        ...artifact,
+        attributes: { ...outputs, marker: "0".repeat(64) },
+      }],
+    })
+  );
   for (
     const patch of [
       { worker: "remote" },

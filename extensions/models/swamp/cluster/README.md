@@ -253,7 +253,11 @@ orchestrator.
   `bootstrap` and of `smoke`, and again when that answer is 30 seconds old. The
   claim, the configuration and the payload hashes are read again before every
   command, as before.
-- The smoke run's history is read at most 12 times.
+- The smoke run's history is read at most 12 times. The proof is the step's
+  outputs when the history has them (a local read) and the `measurement`
+  resource's attributes otherwise: read through the member's serve, the history
+  has no step outputs, and carries the attributes for a reader with
+  `read data:serve-measure`. When it has both, they must agree.
 - The scenarios fail when one method causes more than 90 calls.
 
 The controller rechecks Hub visibility before each member command. A Hub outage

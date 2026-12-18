@@ -18,8 +18,16 @@ export const binding = z.strictObject({
 export type Binding = z.infer<typeof binding>;
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
+/** A loopback Hub origin: the simulation and the cluster's tests. */
 const origin = z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
   .refine((v) => new URL(v).origin === v);
+/**
+ * A real Hub: an HTTPS origin, no path, no user info. Only with
+ * `simulated: false`, the explicit live setting.
+ */
+export const liveOrigin = z.string().max(260).regex(
+  /^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[1-9]\d{0,4})?$/,
+).refine((v) => new URL(v).origin === v);
 const pins = z.strictObject({
   version: z.literal(release.version),
   archiveSize: z.int().positive().max(release.archiveSize),
@@ -41,19 +49,28 @@ export const layout = z.strictObject({
   root: path,
   owner: z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/),
   helper: path,
+  /** Where the systemd unit goes. `/etc/systemd/system` when not set. */
+  units: path.optional(),
 });
 export type Layout = z.infer<typeof layout>;
 /** Names on the member that do not depend on the layout. */
 export const unit = "swamp-serve.service";
+export const defaultUnits = "/etc/systemd/system";
+/** The member serve's TLS address, as local commands reach it. */
+export const memberServer = "https://localhost:9443";
 export const smokeWorkflow = "@ehazlett/swamp/serve-smoke";
 export const measureBehavior = "serve-measure";
 export const settings = z.strictObject({
-  simulated: z.literal(true),
+  /**
+   * `true`: the simulation, with a loopback Hub. `false` is the live setting:
+   * a real member joins a real Hub over HTTPS, from the pinned release only.
+   */
+  simulated: z.boolean(),
   expected: binding,
   /** The member's machine, as its provider handed it over. Never a key. */
   target: sshTarget,
   layout,
-  hub: origin,
+  hub: z.union([origin, liveOrigin]),
   hubName: name,
   member: name,
   workflowHash: hash,
@@ -62,7 +79,13 @@ export const settings = z.strictObject({
   synthetic: pins.optional(),
   // @swamp/ssh copies as the login user and has no privilege step, so that
   // user has to own the member directory or be root.
-}).refine((c) => c.target.user === "root" || c.target.user === c.layout.owner);
+}).refine((c) => c.target.user === "root" || c.target.user === c.layout.owner)
+  .refine((c) =>
+    c.simulated
+      ? origin.safeParse(c.hub).success
+      // Live: an HTTPS Hub and the pinned release, never synthetic pins.
+      : liveOrigin.safeParse(c.hub).success && c.synthetic === undefined
+  );
 export type Settings = z.infer<typeof settings>;
 
 /**

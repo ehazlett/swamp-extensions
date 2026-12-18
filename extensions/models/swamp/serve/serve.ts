@@ -25,6 +25,7 @@ import {
   Waiting,
 } from "./federation.ts";
 import { install, installed, observe, type Sources } from "./install.ts";
+import { helperPayload } from "./member_helper.ts";
 import {
   deliverArguments,
   type DeliverContext,
@@ -63,6 +64,7 @@ export {
   Waiting,
 } from "./federation.ts";
 export type { Sources } from "./install.ts";
+export { helperPayload, memberHelper } from "./member_helper.ts";
 export {
   deliver,
   DeliveryError,
@@ -127,7 +129,8 @@ export interface Runtime {
 
 type Verdict = "unchecked" | "pending" | "verified";
 export interface Outcome {
-  simulated: true;
+  /** False under the live setting: a real member and a real Hub. */
+  simulated: boolean;
   synthetic: boolean;
   status: "ready" | "blocked" | "pending";
   phase:
@@ -199,6 +202,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
   };
   try {
     const config = validate(input, r);
+    out.simulated = config.simulated;
     out.synthetic = !!config.synthetic;
     await locked(r.dir, config, async (j) => {
       const c = await channel(r, config, j.scope);
@@ -208,6 +212,10 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
         r.now ?? Date.now,
       );
       out.phase = "guest";
+      // Live: the real helper, this package's own, before its first command.
+      if (!config.simulated) {
+        await c.ensureHelper(await helperPayload(config.layout));
+      }
       let g = await observe(c);
       out.guest = "verified";
       if (j.state.phase === "confirmed") {
@@ -346,7 +354,7 @@ export function boundMember(input: unknown, r: Runtime) {
 
 const verdict = z.enum(["unchecked", "pending", "verified"]);
 const output = z.strictObject({
-  simulated: z.literal(true),
+  simulated: z.boolean(),
   synthetic: z.boolean(),
   status: z.enum(["ready", "blocked", "pending"]),
   phase: z.enum([
@@ -403,11 +411,11 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.18.4",
+    version: "2026.12.18.5",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {
-        description: "Simulated member bootstrap observation",
+        description: "Member bootstrap observation (simulated or live)",
         schema: output,
         lifetime: "infinite",
         garbageCollection: 25,
@@ -431,7 +439,7 @@ export function serveModel(
       },
       bootstrap: {
         description:
-          "Bootstrap one bound member over SSH inside the exclusive simulated apply",
+          "Bootstrap one bound member over SSH inside the exclusive apply",
         arguments: request,
         execute: async (input: unknown, context: Context) => {
           if (!runtime) {

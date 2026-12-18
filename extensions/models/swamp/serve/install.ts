@@ -15,18 +15,30 @@ import {
   unit,
 } from "./state.ts";
 
+/**
+ * The member's systemd unit. Token auth and TLS on loopback, local
+ * execution. `user:serve-admin` is the serve's admin principal: no token is
+ * ever minted for it, so nothing reaches admin rights through the API. The
+ * grants and the probe's token are made with local commands, before start.
+ */
 export const service = ({ root, owner }: Layout) =>
   `[Unit]
 Description=Swamp serve
 After=network-online.target
+Wants=network-online.target
 [Service]
 User=${owner}
 Group=${owner}
 UMask=0077
 WorkingDirectory=${root}/repo
+Environment=HOME=${root}
+Environment=SWAMP_HOME=${root}/home
+Environment=SWAMP_CONFIG_DIR=${root}/config
+Environment=TMPDIR=${root}/tmp
+Environment=SWAMP_NO_TELEMETRY=1
 Environment=SWAMP_API_KEY_FILE=${root}/club
 EnvironmentFile=${root}/signin
-ExecStart=${root}/swamp serve --repo-dir ${root}/repo --host 127.0.0.1 --port 9443 --auth-mode token --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
+ExecStart=${root}/swamp serve --repo-dir ${root}/repo --host 127.0.0.1 --port 9443 --auth-mode token --admins user:serve-admin --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
 NoNewPrivileges=yes
 StandardOutput=null
 StandardError=null
@@ -144,16 +156,60 @@ export const grants = [
   "read access:swamp/federation",
   "run,read workflow:" + smokeWorkflow,
   "run behavior:" + measureBehavior,
+  // A run's history carries the proof's attributes only for a reader of them.
+  "read data:" + measureBehavior,
 ];
+/**
+ * What the helper's `access` reports: swamp's own grant and token listings
+ * (no token is in either) and whether the client file is there.
+ */
+const listing = z.object({
+  scope: hash.nullable(),
+  installed: z.boolean(),
+  grants: z.array(z.object({
+    subject: z.object({ kind: z.string(), name: z.string() }),
+    effect: z.string(),
+    actions: z.array(z.string()),
+    resource: z.object({ kind: z.string(), pattern: z.string() }),
+    state: z.string(),
+  })),
+  tokens: z.array(z.object({
+    name: z.string(),
+    principalId: z.string(),
+    effectiveState: z.string(),
+  })),
+});
+export function inventory(value: unknown) {
+  const l = listing.parse(value);
+  const token = l.tokens.filter((t) => t.name === client);
+  check(token.length <= 1);
+  return {
+    grants: l.grants.filter((g) =>
+      g.subject.kind + ":" + g.subject.name === principal &&
+      g.effect === "allow" && g.state === "active"
+    ).map((g) => {
+      // swamp keeps a behavior grant under its older name, `model`, and the
+      // actions in its own order.
+      const kind = g.resource.kind === "model" ? "behavior" : g.resource.kind;
+      const on = kind + ":" + g.resource.pattern;
+      const actions = [...g.actions].sort().join(",");
+      return grants.find((x) => {
+        const [a, o] = x.split(" ");
+        return o === on && a.split(",").sort().join(",") === actions;
+      }) ?? g.actions.join(",") + " " + on;
+    }),
+    client: l.installed
+      ? "installed" as const
+      : token.length
+      ? "minted" as const
+      : "absent" as const,
+    principal: token[0]?.principalId ?? null,
+    valid: token[0]?.effectiveState === "active",
+    scope: l.scope,
+  };
+}
 async function access(c: Channel, j: Journal) {
-  const inventory = z.object({
-    grants: z.array(z.string()),
-    client: z.enum(["absent", "minted", "installed"]),
-    principal: z.string().nullable(),
-    valid: z.boolean(),
-    scope: hash.nullable(),
-  });
-  const read = async () => inventory.parse(await c.exec("access", client));
+  const read = async () => inventory(await c.exec("access", client));
   const current = await read();
   check(current.grants.every((g) => grants.includes(g)));
   if (j.state.phase === "installing") {

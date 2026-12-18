@@ -1,12 +1,13 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/serve"
-version: "2026.12.18.4"
+version: "2026.12.18.5"
 license: AGPL-3.0-only
 description: >-
   Install and enroll one pinned swamp serve on a machine reached over SSH,
   through @swamp/ssh. Takes an SSH target and knows no provider. Its
-  deliverSecret method puts one secret on a machine over SSH stdin. Offline
-  tested only. Bootstrap requires a private application runtime.
+  deliverSecret method puts one secret on a machine over SSH stdin. Ships
+  the member helper. Offline tested only, against a real swamp member and
+  Hub. Bootstrap requires a private application runtime.
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest

@@ -7,6 +7,7 @@ import {
   id,
   type Journal,
   type Layout,
+  memberServer,
   release,
   unit,
 } from "./state.ts";
@@ -129,7 +130,8 @@ const link = z.object({
   configuredHubUrl: z.string(),
   hubName: z.string().nullable(),
   memberName: z.string().nullable(),
-  memberId: id.optional(),
+  // swamp says null until the member has joined.
+  memberId: id.nullish(),
   instances: z.array(
     z.object({
       instanceId: id,
@@ -336,8 +338,12 @@ export class Federation {
     check(
       active.length === 1 && i.instanceId === local.instanceId &&
         i.lastSeenAt <= v.now &&
-        i.runtime?.ready === true && i.runtime.startedAt === local.startedAt &&
-        i.lastSeenAt >= local.startedAt,
+        i.runtime?.ready === true &&
+        // The Hub has the start time the serve reported in its check-in,
+        // the member its own record of it: swamp takes the two a moment
+        // apart (1 ms in practice). The instance ID is the identity.
+        Math.abs(i.runtime.startedAt - local.startedAt) <= 1000 &&
+        i.lastSeenAt >= local.startedAt - 1000,
     );
     const after = await this.local();
     check(
@@ -350,7 +356,7 @@ export class Federation {
 export const memberFlags = ({ root }: Layout) =>
   [
     "--server",
-    "https://127.0.0.1:9443",
+    memberServer,
     "--ca-cert",
     root + "/ca",
     "--token-file",

@@ -20,7 +20,26 @@ import {
   type SshTarget,
   sshTarget,
 } from "../../provider/contract/contract.ts";
-import { type Binding, check, type Settings } from "./state.ts";
+import { type Binding, check, Foreign, type Settings } from "./state.ts";
+
+/**
+ * Run through `@swamp/ssh` before the helper is known to be there: the
+ * helper's SHA-256, or `none`. It makes the helper's directory when it is
+ * missing (root:root 0755, as a system directory is), and writes nothing else.
+ */
+export const helperProbe = String.raw`set -eu
+exec 2>/dev/null
+h=$1
+d=$(dirname -- "$h")
+[ -d "$d" ] || mkdir -p -m 0755 -- "$d"
+if [ -L "$h" ] || { [ -e "$h" ] && [ ! -f "$h" ]; }; then
+  printf '{"helper":"other"}\n'
+elif [ -f "$h" ]; then
+  s=$(sha256sum < "$h"); printf '{"helper":"%s"}\n' "\${s%% *}"
+else
+  printf '{"helper":"none"}\n'
+fi
+`.replaceAll("\\${", "${");
 
 export type Guard = <T>(
   expected: Readonly<Binding>,
@@ -28,10 +47,13 @@ export type Guard = <T>(
 ) => Promise<T>;
 export const maxPiece = 50 * 1024 * 1024;
 
-/** A private file on the member: 0600, owned by the service account. */
+/**
+ * A private file on the member: 0600, owned by the service account. The
+ * helper is the one exception: 0700, owned by the login user.
+ */
 export interface RemoteFile {
   path: string;
-  mode: "0600";
+  mode: "0600" | "0700";
   owner: string;
 }
 
@@ -228,6 +250,37 @@ export class Channel {
   /** Before anything else: the fleet reaches this target with a pinned key. */
   async open() {
     await this.dispatch(() => this.remote.verify(this.config.target));
+  }
+  /**
+   * The live setting: the helper at `layout.helper` is exactly `helper`. A
+   * missing one is put there (0700, the login user's). Another program at
+   * that path is someone else's: nothing is written over it.
+   */
+  async ensureHelper(helper: { data: Uint8Array; sha256: string }) {
+    const path = this.config.layout.helper;
+    const read = async () => {
+      const stdout = await this.dispatch(() =>
+        this.remote.exec(
+          this.config.target,
+          ["/bin/sh", "-c", helperProbe, "swamp-serve-helper", path],
+          this.remaining(),
+        )
+      );
+      return z.object({ helper: z.string() }).parse(JSON.parse(stdout))
+        .helper;
+    };
+    const found = await read();
+    if (found === helper.sha256) return;
+    if (found !== "none") throw new Foreign();
+    const file: RemoteFile = {
+      path,
+      mode: "0700",
+      owner: this.config.target.user,
+    };
+    await this.dispatch(() =>
+      this.remote.copy(this.config.target, file, helper.data, this.remaining())
+    );
+    check(await read() === helper.sha256);
   }
   async exec(...args: string[]): Promise<unknown> {
     const argv = [this.config.layout.helper, this.scope, ...args];

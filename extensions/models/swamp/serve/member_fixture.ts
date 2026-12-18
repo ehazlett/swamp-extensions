@@ -1,5 +1,8 @@
 /**
- * Test double of the member helper. The harness sshd runs it for every
+ * Test double of the member helper (member_helper.ts is the real one, and
+ * check_member.ts runs it against a real swamp). The simulation scenarios
+ * use this double to make faults the real member cannot: lost replies,
+ * patched probes, foreign owners. The harness sshd runs it for every
  * command serve sends: `member_fixture.ts <member dir> <scope> <op> [args]`.
  *
  * Files are real: serve's copies and deliveries land under `<member
@@ -184,12 +187,27 @@ async function run(): Promise<unknown> {
       break;
     }
     case "access":
+      // As the real helper reports it: swamp's own listings.
       return {
-        grants: s.grants,
-        client: g.client,
-        principal: g.client === "absent" ? null : s.principal,
-        valid: g.client !== "absent",
         scope,
+        installed: g.client === "installed",
+        grants: s.grants.map((grant) => {
+          const [actions, on] = grant.split(" ");
+          const [kind, ...pattern] = on.split(":");
+          const [subjectKind, name] = s.principal.split(":");
+          return {
+            subject: { kind: subjectKind, name },
+            effect: "allow",
+            actions: actions.split(","),
+            resource: { kind, pattern: pattern.join(":") },
+            state: "active",
+          };
+        }),
+        tokens: g.client === "absent" ? [] : [{
+          name: "serve-probe",
+          principalId: s.principal,
+          effectiveState: "active",
+        }],
       };
     case "grant":
       check(a[5] === s.principal);
@@ -240,7 +258,7 @@ async function run(): Promise<unknown> {
       );
       check(
         a.includes("--token-file") && a.includes(file("access")) &&
-          a.includes("--ca-cert") && a.includes("https://127.0.0.1:9443"),
+          a.includes("--ca-cert") && a.includes("https://localhost:9443"),
       );
       s.probes++;
       const probe = {

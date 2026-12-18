@@ -12,8 +12,11 @@ serve as a federation Hub, or as a plain serve, on a machine reached over SSH
 (see [serve-hub](#serve-hub)).
 
 **Offline tested only.** The tests run against an sshd in a bubblewrap sandbox
-with no network. No live member has been bootstrapped with this package, and it
-does not ship the member helper (see [Member helper](#member-helper)).
+with no network. One of them bootstraps a real member there: the package's own
+member helper, the pinned swamp release, a real member serve with TLS and token
+auth, joined to a real Hub serve over HTTPS (see
+[The real member check](#the-real-member-check)). No live member has been
+bootstrapped with this package yet.
 
 ## The SSH transport
 
@@ -343,9 +346,9 @@ if (outcome.status === "ready") {
   the directory, 0600 lock inode and checkpoint through retries. A missing,
   corrupt or conflicting journal requires reconciliation. The checksum detects
   corruption. The operator must prevent tampering and rollback.
-- Use `Settings` from `state.ts`. Set `simulated: true`, the expected binding,
-  the SSH `target`, the `layout`, member, hubName and the Hub's canonical
-  loopback origin `http://127.0.0.1:<port>`. Pin the trusted workflow and
+- Use `Settings` from `state.ts`. Set `simulated`, the expected binding, the SSH
+  `target`, the `layout`, member, hubName and the Hub's origin (see
+  [Simulated and live](#simulated-and-live)). Pin the trusted workflow and
   behavior SHA-256 values. Bind serviceRevision to the approved nonsecret
   configuration revision including trust, grants and credential references. No
   secret values or hashes of secrets belong in it. The journal's scope is the
@@ -375,6 +378,22 @@ if (outcome.status === "ready") {
   successfully. A confirmed member can have pending visibility during a Hub
   outage.
 
+## Simulated and live
+
+`simulated` in the settings chooses one of two modes. The scope digest covers
+it, so a journal is one or the other.
+
+|               | `simulated: true`                                                                 | `simulated: false` (the live setting)                          |
+| ------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Hub origin    | Loopback only: `http://127.0.0.1:<port>`                                          | `https://<host>[:<port>]`, no path                             |
+| Release       | The pinned release, or synthetic pins for small test payloads                     | The pinned release only: synthetic pins are refused            |
+| Member helper | Whatever the test put at `layout.helper` (`member_fixture.ts`, the cluster's one) | The package's own (`member_helper.ts`), installed by bootstrap |
+| Outcome       | `simulated: true`                                                                 | `simulated: false`                                             |
+
+Under the live setting the member joins the Hub at `hub` with
+`swamp serve hub join`, and its serve reaches it over HTTPS: the system's CA
+store, plus the member's `ca` file (the serve's `--ca-cert`).
+
 ## Hub boundary
 
 Serve makes every Hub request itself, through its own transport (`hubTransport`
@@ -401,26 +420,67 @@ inject faults (`lab.ts`). An application leaves it out.
 
 Every command is the helper at `layout.helper`, called as
 `<helper> <scope digest> <operation> [fixed arguments]`. It prints one JSON
-value, nothing on standard error, and exits 0. Anything else blocks the run.
-`member_fixture.ts` is the executable contract, as a test double.
+value on standard output, nothing on standard error, and exits 0. A refusal
+prints `{"error": "<word>"}` and exits 1. Anything else blocks the run.
 
-- Inspect the bound installation and native link without disclosing secrets.
-  Create only a fresh private root. `stat` returns metadata for a regular,
-  singly linked, 0600 file under the owned 0700 directory. Check parents and
-  refuse symlinks or foreign state.
-- Assemble ordered pieces, extract only swamp from the verified archive, return
-  measurements, activate atomically and preserve the initialized repo. Install
-  the two verified payloads for `@ehazlett/swamp/serve-smoke` and
-  `serve-measure`. Configure v2 and install the supplied service unit.
-- Run local commands privately with the daemon's protected settings. Suppress
-  raw diagnostics, keep token mint and reveal on the member, and deliver the
-  client file atomically. Preserve the native control-plane vault, pending link
-  and join ID. Never print access or daemon credentials: every reply is recorded
-  by `@swamp/ssh`. Start only after native join configuration.
-- Probe authenticated TLS and return the current process identity and native
-  link. A fresh online check-in must match the current instance, start time,
-  version, local execution, token auth, TLS and zero workers. Remove the staged
-  join file only after both sides confirm success.
+`member_helper.ts` is the helper: one POSIX sh script, made for the layout
+(`memberHelper(layout)`), with the private directory, the service account and
+the unit directory written into it. Under the live setting bootstrap puts it in
+place before its first command: a small probe through `@swamp/ssh` reads the
+SHA-256 of whatever is at `layout.helper` (and makes its directory, 0755, when
+there is none). A missing helper is copied there, 0700, owned by the login user,
+and read again. A helper with any other content is someone else's: the run ends
+`foreign-installation` and nothing is written over it.
+
+`member_fixture.ts` is a test double of the same contract. The simulation
+scenarios use it for faults a real member cannot make on demand (lost replies,
+patched probes, foreign owners).
+
+| Operation                                              | Does                                                                                                                                                                                 |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `inspect`                                              | The installation, without a secret and without writing: scope, binary and version, repo, smoke payloads, unit, client, join file, configured Hub, running, link state                |
+| `prepare <owner> 0700`                                 | Only where nothing is: the account (as root, `useradd --system`), the private directory, `home`, `config`, `tmp`, the scope                                                          |
+| `stat <file>`                                          | Owner, mode, links of one file directly in the private directory, and of the directory                                                                                               |
+| `assemble`, `extract`, `version`, `activate`           | The archive from its pieces in order; only `swamp` out of it (the archive must hold nothing else); `--version`; the checked binary into place                                        |
+| `repo`                                                 | `swamp repo init` as the account. Without a Swamp Club sign-in: `not-signed-in`                                                                                                      |
+| `install workflow\|behavior <sha>`                     | The smoke workflow as `workflows/workflow-<id>.yaml`, `measure.ts` as a local extension and the `serve-measure` definition                                                           |
+| `configure "version: 2" swamp-serve.service <sha>`     | `serve.yaml` version 2 (`schedule: false`, `dispatch-env-allow: []`), then the unit: read as the account, checked against the digest, put into the unit directory, `daemon-reload`   |
+| `access serve-probe`                                   | swamp's grant and token listings (no token is in either) and whether the client file is there                                                                                        |
+| `grant`, `mint`                                        | The four grants of `user:serve-probe`, then its server token, with local commands before the serve starts                                                                            |
+| `deliver`                                              | `swamp access token reveal` on the member: the token goes from its output into the 0600 `access` file. It is never printed                                                           |
+| `join`                                                 | `swamp serve hub join <hub> --token-file <root>/join`: the federation block in `serve.yaml`. swamp reads the token only when the serve starts                                        |
+| `start`                                                | `systemctl enable --now`, then waits up to 90 s for `/ready` over TLS with the member's CA                                                                                           |
+| `probe <flags> serve hub`                              | TLS (`/ready` with the member's CA), anonymous `/api/v1/health` refused, `swamp serve hub` with the access token through `https://localhost:9443`: the instance, its start, the link |
+| `remove-join`                                          | The join file, once both sides confirmed the join                                                                                                                                    |
+| `member <flags> workflow validate\|run\|history get …` | The smoke workflow through the member's own serve, with the access token. Only these words, the smoke workflow and a URL-safe challenge or a run UUID                                |
+| `measure`                                              | SHA-256 of `<machine-id>\n<boot_id>`, measured by the helper, as the smoke behavior does                                                                                             |
+
+How it runs:
+
+- **As root** it does what needs root itself (the account, the unit,
+  `systemctl`) and everything in the private directory as the service account
+  (`runuser`): every file there is opened with the account's rights, digests
+  included. Logged in as the account (the sandbox), it can do only what the
+  account may, so the unit directory must be writable for it.
+- **swamp runs as the account with the daemon's settings only**: `env -i`,
+  `HOME`, `SWAMP_HOME`, `SWAMP_CONFIG_DIR` and `TMPDIR` under the private
+  directory, `SWAMP_API_KEY_FILE` (`club`) and `SWAMP_SIGNIN_TOKEN` read from
+  `signin` by the account's own shell. The unit sets the same.
+- **The member serve**: loopback `127.0.0.1:9443`, `--auth-mode token`,
+  `--admins user:serve-admin` (a principal no token is minted for), TLS with the
+  delivered `cert` and `key`, `--ca-cert ca`, `--no-schedule`, local execution.
+- **The probe principal** `user:serve-probe` gets
+  `read access:swamp/federation`,
+  `run,read workflow:@ehazlett/swamp/serve-smoke`, `run behavior:serve-measure`
+  and `read data:serve-measure`. The last one makes the run's history carry the
+  proof's attributes: through a serve, `workflow history get` has no step
+  outputs.
+- **Needs on the member**: sh, coreutils, tar, awk, sed, curl, systemd; as root
+  `runuser` and `useradd`. swamp bundles the smoke behavior the first time it
+  loads it, and `deno bundle` downloads esbuild from npm once for that: the
+  member needs outbound HTTPS to `registry.npmjs.org` at install.
+- Replies never hold a secret: `@swamp/ssh` records every argument and every
+  reply.
 
 A machine whose helper reports an installation of another scope is someone
 else's member. `bootstrap` reads that with its first command (`inspect`) and
@@ -466,6 +526,8 @@ The tests need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 | `lab.ts`                      | One member, its Hub and the runtime, with the real delivery                         |
 | `relay.ts`, `lab_behavior.ts` | Make each SSH call inside swamp with `sshRemote(context)`                           |
 | `member_fixture.ts`           | The member helper's test double                                                     |
+| `member_test.ts`              | Runs `check_member.ts`: the real helper against a real swamp                        |
+| `check_member.ts`             | Inside the sandbox: a real member, a real Hub over HTTPS, the smoke readback, audit |
 
 - Every command reaches the sshd through the real `@swamp/ssh` and
   `context.runModel`. The scenarios run in the sandbox process and a `relay`
@@ -501,10 +563,51 @@ The acceptance suite of `@ehazlett/swamp/cluster` (`deno task acceptance`, see
 its README) runs this package through the real `cluster-apply` workflow against
 two providers, with a secret audit of everything the runs leave.
 
-Live deployment remains blocked on a member helper, a live provider, an approved
-Hub and disposable target, real CA and grants, service isolation, a verified
-smoke package and authorized cleanup. Verify native replay, real payload
-execution and end-to-end secret handling independently before use.
+### The real member check
+
+`member_test.ts` runs `check_member.ts` in the same sandbox, under the live
+setting, with nothing simulated on the member but systemd and root:
+
+- The release is the real pinned archive. The test downloads it once from
+  swamp's artifact store into `~/.cache/swamp-serve/` and checks its size and
+  digest; everything after that runs with no network. `SERVE_MEMBER=0` skips the
+  test.
+- A real Hub serve (`federation.role: hub`, token auth) listens on
+  `https://localhost:18471` with a CA of the test's own. The Hub side of the
+  bootstrap is swamp's `serve member get|token list|token create` through that
+  serve, with its admin token.
+- The member is the sshd's login user. Bootstrap installs the helper, copies the
+  release in two pieces, and the member runs the real swamp from it: repo, smoke
+  payloads (the behavior bundled by swamp), grants, the access token, the join,
+  its serve with TLS and token auth, and the probe.
+- `systemctl` is a fake on the login user's `PATH`: it starts the unit's
+  `ExecStart` with only the unit's `Environment=` and `EnvironmentFile=`. The
+  member's one esbuild download is copied from the local deno cache into its
+  `SWAMP_HOME` before the behavior is installed.
+- The Hub then shows the member online with `tls: true`, `authMode: token`,
+  `remoteOnly: false` and no workers. The cluster's own smoke verifier
+  (`cluster/smoke.ts`) runs the smoke workflow on the member, reads it back by
+  run ID through `swamp … --server https://localhost:9443`, and compares an
+  independent measurement. A second bootstrap copies nothing and asks systemd
+  for nothing. A helper that is not this package's is refused before anything is
+  written.
+- The secret audit looks for the join token, the access token, the Swamp Club
+  key, the sign-in token, the member's TLS key and the Hub's admin token, in
+  every form `../cluster/audit.ts` knows. It reads every file the run left (both
+  repos, the member's repo and config, the journal, logs) but the secret files
+  themselves, and every line printed. It must find nothing, and it must find a
+  copy planted on purpose.
+- The last line is the evidence: the resolved version, member and instance IDs,
+  the smoke run ID, the Hub's view of TLS and auth, the number of SSH calls (58
+  for a first bootstrap, 16 for a repeat) and what the audit looked for.
+
+It needs the harness's tools, `openssl`, `curl`, `setsid`, the pinned swamp
+build and a cached swamp sign-in, whose key and sign-in token become the
+member's `club` and `signin` files.
+
+Live deployment remains blocked on a live provider, a real Hub transport for the
+live setting (the cluster's live mode), an approved Hub and disposable target,
+real CA and grants, and authorized cleanup.
 
 ## Smoke payload
 
