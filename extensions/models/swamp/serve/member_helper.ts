@@ -48,6 +48,10 @@ PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 exec 2>/dev/null
 umask 077
+# The login directory is the login user's (0700 for root and for a sudo
+# login): the service account's swamp cannot read it, and swamp reads its
+# working directory at start.
+cd / || exit 1
 fail() { printf '{"error":"%s"}\n' "$1"; exit 1; }
 [ $# -ge 2 ] || fail usage
 SCOPE=$1 op=$2; shift 2
