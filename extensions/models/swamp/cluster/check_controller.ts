@@ -124,7 +124,7 @@ async function check(names: string[]) {
       const line: Line = { name, ok: true, ms: 0 };
       let f: Fixture | undefined;
       try {
-        f = await Fixture.open(bench, kind, scenario.entry);
+        f = await Fixture.open(bench, kind, scenario.entry, scenario.owner);
         cost = f.rig.cost;
         await scenario.run(f);
         line.budget = f.budget;

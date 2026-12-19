@@ -262,10 +262,12 @@ export class Fixture {
     /** A change to the operator's provider entry. */
     entry: (entry: Record<string, unknown>) => Record<string, unknown> = (e) =>
       e,
+    /** The serve layout's owner, when not the member's login user. */
+    owner?: string,
   ) {
     const f = new Fixture(bench, ++bench.cases);
     try {
-      await f.#setup(kind, entry);
+      await f.#setup(kind, entry, owner);
       return f;
     } catch (error) {
       await f.close();
@@ -276,6 +278,7 @@ export class Fixture {
   async #setup(
     kind: RigKind,
     entry: (entry: Record<string, unknown>) => Record<string, unknown>,
+    layoutOwner?: string,
   ) {
     const { bench } = this;
     await Deno.mkdir(this.dir, { mode: 0o700 });
@@ -416,7 +419,11 @@ export class Fixture {
       hub: this.hub,
       hubName: "test-hub",
       member,
-      layout: { root: this.memberRoot, owner, helper: this.helper },
+      layout: {
+        root: this.memberRoot,
+        owner: layoutOwner ?? owner,
+        helper: this.helper,
+      },
       sources: Object.fromEntries(
         files.map((name) => [name, { vault: VAULT, key: "serve-" + name }]),
       ) as Record<typeof files[number], { vault: string; key: string }>,

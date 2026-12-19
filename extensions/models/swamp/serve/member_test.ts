@@ -34,6 +34,25 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name:
+    "a real member through sudo: helper install, files and commands as root",
+  ignore: Deno.env.get("SERVE_MEMBER") === "0",
+  async fn() {
+    const run = await runMemberCheck(await pinnedArchive(), true);
+    const steps = run.lines.filter((l): l is Step => "step" in l);
+    for (const s of steps) assert(s.ok, s.step + ": " + s.error);
+    const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
+    assert(
+      evidence,
+      "the check did not finish:\n" + run.stdout.slice(-3000) +
+        run.stderr.slice(-3000),
+    );
+    assert(evidence.memberId && evidence.instanceId && evidence.runId);
+    assert(steps.length >= 8);
+  },
+});
+
 Deno.test("the helper is valid sh, with the layout written in, quoted", async () => {
   const { memberHelper } = await import("./member_helper.ts");
   const script = memberHelper({

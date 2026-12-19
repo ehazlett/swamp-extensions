@@ -14,6 +14,7 @@ import { plan } from "./controller.ts";
 import { load, locked, read, releaseReconciled } from "./state.ts";
 
 const equal: typeof assert.equal = assert.equal;
+const exists = (path: string) => Deno.lstat(path).then(() => true, () => false);
 type Entry = Record<string, unknown>;
 
 export interface Scenario {
@@ -21,6 +22,8 @@ export interface Scenario {
   needs?: "operation";
   /** A change to the operator's provider entry before setup. */
   entry?: (entry: Entry) => Entry;
+  /** The serve layout's owner, when not the member's login user. */
+  owner?: string;
   run(f: Fixture): Promise<void>;
 }
 
@@ -324,6 +327,27 @@ export const scenarios: Record<string, Scenario> = {
       const ready = await apply(f);
       equal(ready.status, "verified", ready.phase + ": " + ready.reason);
       equal(await f.rig.made(), 1);
+    },
+  },
+
+  "a login user that cannot own the serve refuses before initialization": {
+    // The provider hands over a login user that is neither root nor the
+    // layout's owner, as Nox's debian images do with an owner of "swamp".
+    owner: "swamp-elsewhere",
+    async run(f) {
+      for (let i = 0; i < 2; i++) {
+        const o = await apply(f);
+        equal(o.status, "blocked");
+        equal(o.phase, "bootstrap");
+        assert.match(o.reason, /^serve login user /);
+        // Initialization never started: no serve directory, still "new".
+        equal(await exists(f.root + "/serve"), false);
+        equal((await load(f.root)).initialization, "new");
+      }
+      equal(f.count("member"), 0);
+      equal(await f.rig.made(), 1);
+      // Plan is still answered: nothing is stuck.
+      await plan(f.root, f.context);
     },
   },
 

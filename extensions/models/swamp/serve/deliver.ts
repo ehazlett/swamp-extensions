@@ -18,7 +18,7 @@ import {
   sshTarget,
   vaultRef,
 } from "../../provider/contract/contract.ts";
-import type { DeliverSecret, RemoteFile } from "./remote.ts";
+import { type DeliverSecret, maxPiece, type RemoteFile } from "./remote.ts";
 import { digest, hash } from "./state.ts";
 
 /** The largest secret, in bytes. */
@@ -130,10 +130,14 @@ trap - EXIT
 say done
 `;
 
-/** The command line of {@link remoteScript} for one destination. */
-export function remoteCommand(file: string, owner: string) {
+/**
+ * The command line of {@link remoteScript} for one destination. With `sudo`
+ * it starts as root (`sudo -n`) and runs itself again as `owner`.
+ */
+export function remoteCommand(file: string, owner: string, sudo = false) {
   const cut = file.lastIndexOf("/");
-  return "/bin/sh -c " + quote('eval "$0"') + " " +
+  return (sudo ? "sudo -n -- " : "") + "/bin/sh -c " + quote('eval "$0"') +
+    " " +
     [remoteScript, file.slice(0, cut), file.slice(cut + 1), owner].map(quote)
       .join(" ");
 }
@@ -329,6 +333,13 @@ export interface Delivery {
   data: Uint8Array;
   timeoutMs: number;
   tools?: Partial<Tools>;
+  /** Start as root through `sudo -n`; the file is still written as its owner. */
+  sudo?: boolean;
+  /**
+   * The size cap: {@link maxSecret} when left out. A file that holds no
+   * secret may be up to {@link maxPiece}.
+   */
+  limit?: number;
 }
 
 function deadline(ms: number) {
@@ -349,21 +360,24 @@ export async function deliver(
 ): Promise<{ path: string; sha256: string }> {
   const { target, key, file, data } = request;
   const tools = { ...defaultTools, ...request.tools };
+  const sudo = request.sudo === true;
+  const limit = request.limit ?? maxSecret;
   if (
     !sshTarget.safeParse(target).success ||
     !path.safeParse(file.path).success ||
     !account.safeParse(file.owner).success || file.mode !== "0600" ||
+    !Number.isSafeInteger(limit) || limit < 1 || limit > maxPiece ||
     !(data instanceof Uint8Array) || data.length === 0 ||
-    data.length > maxSecret
+    data.length > limit
   ) throw new DeliveryError("invalid");
-  if (target.user !== "root" && target.user !== file.owner) {
+  if (!sudo && target.user !== "root" && target.user !== file.owner) {
     throw new DeliveryError("refused-user");
   }
   const sha256 = await digest(data);
   let sent = 0;
   try {
     return await session(target, key, signal, tools, async (ssh) => {
-      const child = ssh(remoteCommand(file.path, file.owner), "piped");
+      const child = ssh(remoteCommand(file.path, file.owner, sudo), "piped");
       const stderr = collect(child.stderr, 8192);
       const writer = child.stdin.getWriter();
       const reader = child.stdout.getReader();
@@ -512,7 +526,7 @@ export function sshDeliverSecret(
   key: (target: SshTarget) => Promise<string>,
   tools?: Partial<Tools>,
 ): DeliverSecret {
-  return async (target, file, data, timeoutMs) => {
+  return async (target, file, data, timeoutMs, options = {}) => {
     const signal = deadline(timeoutMs);
     let secret: string;
     try {
@@ -521,7 +535,7 @@ export function sshDeliverSecret(
       throw new DeliveryError("key");
     }
     await deliver(
-      { target, key: secret, file, data, timeoutMs, tools },
+      { target, key: secret, file, data, timeoutMs, tools, ...options },
       signal,
     );
   };

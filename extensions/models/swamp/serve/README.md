@@ -46,9 +46,14 @@ Everything on the member goes through one of three calls (`remote.ts`):
   (`writeSshHost`). A fleet that pins another key fails at the first command.
   `resolve` does not report the pinned keys, so serve cannot compare them with
   the target itself.
-- **Login user.** `@swamp/ssh` copies as the login user and has no privilege
-  step, so the target's user must be `root` or the service account. Settings
-  with any other user are refused.
+- **Login user.** `@swamp/ssh` copies as the login user, so the target's user
+  must be `root` or the service account, or the layout sets `sudo: true`.
+  Settings with any other user are refused. With `sudo`, for a cloud image's
+  default user with passwordless sudo (Nox's `debian`), every helper command
+  runs under `sudo -n`, the helper goes in place through a root shell with its
+  bytes on standard input (it is code, never a secret), and every file, secret
+  or not, goes through the delivery below started with `sudo -n`. The service
+  account stays the owner: the serve never runs as the login user.
 - **Call budget.** swamp allows 100 `runModel` calls in one method execution. A
   first bootstrap makes 52 `@swamp/ssh` calls with a one-piece test release (two
   more for the second piece of the real one), and a repeat about 20. The tests
@@ -307,7 +312,8 @@ routes and host keys.
 
 The first three are the default `layout` (`defaultLayout` in `state.ts`) and can
 be set per member: `root` and `helper` are absolute paths, `owner` an account
-name. The layout is part of the settings, so it is bound into the journal's
+name. `sudo: true` is the fourth setting (see **Login user**); it is left out
+otherwise. The layout is part of the settings, so it is bound into the journal's
 scope like the target. They were `/var/lib/aster-member`, `aster`,
 `/usr/local/libexec/aster-guest`, `aster-member.service`, `aster-probe`,
 `aster-smoke` and `aster-measure`.
@@ -460,9 +466,10 @@ prints `{"error": "<word>"}` and exits 1. Anything else blocks the run.
 the unit directory written into it. Under the live setting bootstrap puts it in
 place before its first command: a small probe through `@swamp/ssh` reads the
 SHA-256 of whatever is at `layout.helper` (and makes its directory, 0755, when
-there is none). A missing helper is copied there, 0700, owned by the login user,
-and read again. A helper with any other content is someone else's: the run ends
-`foreign-installation` and nothing is written over it.
+there is none). A missing helper is copied there, 0700, owned by the login user
+(with `sudo`, root's, through a root shell that checks its SHA-256 before the
+rename), and read again. A helper with any other content is someone else's: the
+run ends `foreign-installation` and nothing is written over it.
 
 `member_fixture.ts` is a test double of the same contract. The simulation
 scenarios use it for faults a real member cannot make on demand (lost replies,
@@ -493,7 +500,8 @@ How it runs:
   `systemctl`) and everything in the private directory as the service account
   (`runuser`): every file there is opened with the account's rights, digests
   included. Logged in as the account (the sandbox), it can do only what the
-  account may, so the unit directory must be writable for it.
+  account may, so the unit directory must be writable for it. With the layout's
+  `sudo` it is started by `sudo -n` and runs as root.
 - **swamp runs as the account with the daemon's settings only**: `env -i`,
   `HOME`, `SWAMP_HOME`, `SWAMP_CONFIG_DIR` and `TMPDIR` under the private
   directory, `SWAMP_API_KEY_FILE` (`club`) and `SWAMP_SIGNIN_TOKEN` read from

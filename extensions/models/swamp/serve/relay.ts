@@ -6,11 +6,18 @@
  * call starts a new one.
  */
 import type { SshTarget } from "../../provider/contract/contract.ts";
+import type { ExecOptions } from "./remote.ts";
 import type { Remote, RemoteFile } from "./serve.ts";
 
 export type Call =
   | { op: "verify"; target: SshTarget }
-  | { op: "exec"; target: SshTarget; argv: string[]; timeoutMs: number }
+  | {
+    op: "exec";
+    target: SshTarget;
+    argv: string[];
+    timeoutMs: number;
+    options?: ExecOptions;
+  }
   | {
     op: "copy";
     target: SshTarget;
@@ -131,8 +138,14 @@ export class Relay {
       const reply = await this.#call({ op: "verify", target });
       if (!reply.ok) throw new Error("verify failed: " + reply.message);
     },
-    exec: async (target, argv, timeoutMs) => {
-      const reply = await this.#call({ op: "exec", target, argv, timeoutMs });
+    exec: async (target, argv, timeoutMs, options) => {
+      const reply = await this.#call({
+        op: "exec",
+        target,
+        argv,
+        timeoutMs,
+        options,
+      });
       if (!reply.ok || reply.stdout === undefined) {
         throw new Error("exec failed: " + reply.message);
       }

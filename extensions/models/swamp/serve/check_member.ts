@@ -69,7 +69,7 @@ import {
   Unavailable,
 } from "./serve.ts";
 import { helperPayload } from "./member_helper.ts";
-import { bytes, digest, release } from "./state.ts";
+import { bytes, digest, type Layout, release } from "./state.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -279,7 +279,21 @@ export async function waitReady(url: string, ca: string) {
   throw new Error(url + " never became ready");
 }
 
-async function check(archivePath: string) {
+/**
+ * `sudo` for the sandbox, which has no root: it takes `-n --` the way
+ * `@swamp/ssh` and delivery call it, logs the program, and runs it as the
+ * same user.
+ */
+function fakeSudo(log: string) {
+  return `#!/bin/sh
+[ "$1" = -n ] || exit 1; shift
+[ "$1" = -- ] || exit 1; shift
+printf '%s\\n' "$1" >> '${log}'
+exec "$@"
+`;
+}
+
+async function check(archivePath: string, sudo: boolean) {
   const base = Deno.env.get("TMPDIR")!;
   const steps: Step[] = [];
   const audit = new Audit();
@@ -306,11 +320,13 @@ async function check(archivePath: string) {
   const member = base + "/member";
   const fake = base + "/fakebin";
   const units = member + "/units";
-  const layout = {
+  const sudoLog = member + "/sudo.log";
+  const layout: Layout = {
     root: member + "/root",
     owner: "",
     helper: member + "/libexec/swamp-serve-helper",
     units,
+    ...sudo ? { sudo: true as const } : {},
   };
   let hubServe: Serve | undefined;
   let sshd: Sshd | undefined;
@@ -332,6 +348,11 @@ async function check(archivePath: string) {
         fakeSystemctl(units, member + "/systemd"),
         { mode: 0o755 },
       );
+      if (sudo) {
+        await Deno.writeTextFile(fake + "/sudo", fakeSudo(sudoLog), {
+          mode: 0o755,
+        });
+      }
       sshd = await Sshd.start(base, {
         config: ["SetEnv PATH=" + fake + ":" + Deno.env.get("PATH")],
       });
@@ -602,6 +623,7 @@ async function check(archivePath: string) {
     let rig!: Runtime;
     let copies = 0;
     let execs = 0;
+    let delivers = 0;
     const seeded = { done: false };
     await step("the controller's runtime, under the live setting", async () => {
       settings.target = target;
@@ -612,7 +634,7 @@ async function check(archivePath: string) {
       const real = relay!.remote;
       const remote: Remote = {
         verify: (t) => real.verify(t),
-        exec: async (t, argv, ms) => {
+        exec: async (t, argv, ms, options) => {
           execs++;
           // Stands in for the member's one download of esbuild from npm.
           if (argv[2] === "install" && argv[3] === "behavior" && !seeded.done) {
@@ -627,7 +649,7 @@ async function check(archivePath: string) {
           }
           const op = argv[0] === "/bin/sh" ? "helper-probe" : argv[2];
           try {
-            const out = await real.exec(t, argv, ms);
+            const out = await real.exec(t, argv, ms, options);
             trace.push(
               op + " -> " + out.slice(0, op === "access" ? 6000 : 1200),
             );
@@ -650,7 +672,11 @@ async function check(archivePath: string) {
         dir: member + "/journal",
         config: settings as unknown as Settings,
         remote,
-        deliverSecret: harnessDelivery(keyFile),
+        deliverSecret: (t, file, data, ms, options) => {
+          delivers++;
+          assert.equal(options?.sudo === true, sudo);
+          return harnessDelivery(keyFile)(t, file, data, ms, options);
+        },
         withVerifiedTarget: (_expected, dispatch) => dispatch(),
         sources: {
           archive: () => Promise.resolve(archive),
@@ -703,6 +729,19 @@ async function check(archivePath: string) {
           await digest(await Deno.readFile(layout.root + "/swamp")),
           release.binary,
         );
+        if (sudo) {
+          // Nothing went through @swamp/ssh copy: every file and the helper
+          // went under sudo, and every helper command too.
+          assert.equal(copies, 0);
+          const ran = (await Deno.readTextFile(sudoLog)).split("\n");
+          assert(
+            ran.includes(layout.helper),
+            "the helper never ran under sudo",
+          );
+          assert(ran.includes("/bin/sh"), "no install or delivery under sudo");
+        } else {
+          await assert.rejects(() => Deno.lstat(sudoLog));
+        }
         // The join file is gone once both sides confirmed.
         await assert.rejects(() => Deno.lstat(layout.root + "/join"));
         // The token came from one mint into the vault, and its vault key
@@ -779,6 +818,7 @@ async function check(archivePath: string) {
     let repeatCalls = 0;
     await step("a second bootstrap changes nothing", async () => {
       const copiesBefore = copies;
+      const deliversBefore = delivers;
       const before = relay!.calls;
       const calls = await Deno.readTextFile(member + "/systemd/calls");
       const again = await bootstrap(request(), rig);
@@ -787,6 +827,7 @@ async function check(archivePath: string) {
       assert.equal(again.memberId, first!.memberId);
       assert.equal(again.instanceId, first!.instanceId);
       assert.equal(copies, copiesBefore, "something was copied again");
+      assert.equal(delivers, deliversBefore, "something was delivered again");
       assert.equal(
         await Deno.readTextFile(member + "/systemd/calls"),
         calls,
@@ -917,8 +958,11 @@ async function check(archivePath: string) {
 }
 
 /** Run the check in one sandbox. One line per step. */
-export async function runMemberCheck(archive: string) {
-  const result = await sandbox(here(import.meta.url), [archive]);
+export async function runMemberCheck(archive: string, sudo = false) {
+  const result = await sandbox(
+    here(import.meta.url),
+    sudo ? [archive, "sudo"] : [archive],
+  );
   const lines: (Step | Evidence)[] = [];
   for (const line of result.stdout.split("\n")) {
     try {
@@ -969,7 +1013,7 @@ export async function pinnedArchive() {
 }
 
 if (import.meta.main) {
-  if (insideSandbox()) await check(Deno.args[0]);
+  if (insideSandbox()) await check(Deno.args[0], Deno.args[1] === "sudo");
   else {
     const result = await runMemberCheck(await pinnedArchive());
     console.log(result.stdout.trim());

@@ -55,8 +55,18 @@ export const layout = z.strictObject({
   helper: path,
   /** Where the systemd unit goes. `/etc/systemd/system` when not set. */
   units: path.optional(),
+  /**
+   * `true`: the login user is neither root nor `owner` and has passwordless
+   * sudo, as a cloud image's default user does. The helper, its install and
+   * every file delivery run under `sudo -n`, as root, and the helper does
+   * the private directory's work as `owner`. Left out, nothing uses sudo.
+   */
+  sudo: z.literal(true).optional(),
 });
 export type Layout = z.infer<typeof layout>;
+/** The login user can install this layout: root, its owner, or with sudo. */
+export const loginUserFits = (user: string, l: Layout) =>
+  user === "root" || user === l.owner || l.sudo === true;
 /** Names on the member that do not depend on the layout. */
 export const unit = "swamp-serve.service";
 export const defaultUnits = "/etc/systemd/system";
@@ -95,9 +105,9 @@ export const settings = z.strictObject({
    * it mints the member's join token into.
    */
   federation: hubFederation.optional(),
-  // @swamp/ssh copies as the login user and has no privilege step, so that
-  // user has to own the member directory or be root.
-}).refine((c) => c.target.user === "root" || c.target.user === c.layout.owner)
+  // Without sudo every file is written as the login user, so that user has
+  // to own the member directory or be root.
+}).refine((c) => loginUserFits(c.target.user, c.layout))
   .refine((c) =>
     c.simulated
       ? origin.safeParse(c.hub).success
