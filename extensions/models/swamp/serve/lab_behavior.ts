@@ -32,7 +32,12 @@ async function perform(context: Context, call: Call): Promise<Reply> {
       case "exec":
         return {
           ok: true,
-          stdout: await remote.exec(call.target, call.argv, call.timeoutMs),
+          stdout: await remote.exec(
+            call.target,
+            call.argv,
+            call.timeoutMs,
+            call.options,
+          ),
         };
       case "copy":
         await remote.copy(

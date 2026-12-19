@@ -48,6 +48,10 @@ PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 exec 2>/dev/null
 umask 077
+# The login directory is the login user's (0700 for root and for a sudo
+# login): the service account's swamp cannot read it, and swamp reads its
+# working directory at start.
+cd / || exit 1
 fail() { printf '{"error":"%s"}\n' "$1"; exit 1; }
 [ $# -ge 2 ] || fail usage
 SCOPE=$1 op=$2; shift 2
@@ -370,6 +374,13 @@ start)
   until curl -fsS --max-time 5 --cacert "$ROOT/ca" "$SERVER/ready" >/dev/null; do
     i=$((i + 1)); [ "$i" -lt 90 ] || fail not-ready; sleep 1
   done
+  ok
+  ;;
+stop)
+  # stop systemctl stop swamp-serve.service: before a new join token, which
+  # swamp reads only when the serve starts.
+  [ "$*" = "systemctl stop $UNIT" ] || fail arguments
+  systemctl stop "$UNIT" >/dev/null || fail stop
   ok
   ;;
 probe)

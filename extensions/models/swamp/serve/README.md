@@ -46,9 +46,14 @@ Everything on the member goes through one of three calls (`remote.ts`):
   (`writeSshHost`). A fleet that pins another key fails at the first command.
   `resolve` does not report the pinned keys, so serve cannot compare them with
   the target itself.
-- **Login user.** `@swamp/ssh` copies as the login user and has no privilege
-  step, so the target's user must be `root` or the service account. Settings
-  with any other user are refused.
+- **Login user.** `@swamp/ssh` copies as the login user, so the target's user
+  must be `root` or the service account, or the layout sets `sudo: true`.
+  Settings with any other user are refused. With `sudo`, for a cloud image's
+  default user with passwordless sudo (Nox's `debian`), every helper command
+  runs under `sudo -n`, the helper goes in place through a root shell with its
+  bytes on standard input (it is code, never a secret), and every file, secret
+  or not, goes through the delivery below started with `sudo -n`. The service
+  account stays the owner: the serve never runs as the login user.
 - **Call budget.** swamp allows 100 `runModel` calls in one method execution. A
   first bootstrap makes 52 `@swamp/ssh` calls with a one-piece test release (two
   more for the second piece of the real one), and a repeat about 20. The tests
@@ -307,7 +312,8 @@ routes and host keys.
 
 The first three are the default `layout` (`defaultLayout` in `state.ts`) and can
 be set per member: `root` and `helper` are absolute paths, `owner` an account
-name. The layout is part of the settings, so it is bound into the journal's
+name. `sudo: true` is the fourth setting (see **Login user**); it is left out
+otherwise. The layout is part of the settings, so it is bound into the journal's
 scope like the target. They were `/var/lib/aster-member`, `aster`,
 `/usr/local/libexec/aster-guest`, `aster-member.service`, `aster-probe`,
 `aster-smoke` and `aster-measure`.
@@ -435,7 +441,14 @@ time) and `listTokens` (the member's unused tokens). It never asks for a token:
 4. In `issuing` with no join file on the member, bootstrap delivers again: the
    Hub's one unused token, still in the vault, or a new mint when there is none
    (and no member).
-5. After the Hub confirms the member, `forgetToken` deletes the key of the used
+5. A token that expired before the member joined (the Hub out of the member's
+   reach for longer than the token's 10 minutes) is replaced, never once the Hub
+   knows the member: bootstrap stops the member's serve (`stop`), mints again (a
+   mint replaces the member's token at the Hub, expired or not, and rewrites the
+   vault key), delivers the new token over the join file, and keeps the
+   journal's phase with the new expiry. `configure` then starts the serve, which
+   reads the token at start.
+6. After the Hub confirms the member, `forgetToken` deletes the key of the used
    token, before the journal says `confirmed`.
 
 A federation command that cannot reach the Hub serve (`unavailable`, `timeout`)
@@ -460,9 +473,10 @@ prints `{"error": "<word>"}` and exits 1. Anything else blocks the run.
 the unit directory written into it. Under the live setting bootstrap puts it in
 place before its first command: a small probe through `@swamp/ssh` reads the
 SHA-256 of whatever is at `layout.helper` (and makes its directory, 0755, when
-there is none). A missing helper is copied there, 0700, owned by the login user,
-and read again. A helper with any other content is someone else's: the run ends
-`foreign-installation` and nothing is written over it.
+there is none). A missing helper is copied there, 0700, owned by the login user
+(with `sudo`, root's, through a root shell that checks its SHA-256 before the
+rename), and read again. A helper with any other content is someone else's: the
+run ends `foreign-installation` and nothing is written over it.
 
 `member_fixture.ts` is a test double of the same contract. The simulation
 scenarios use it for faults a real member cannot make on demand (lost replies,
@@ -482,6 +496,7 @@ patched probes, foreign owners).
 | `deliver`                                              | `swamp access token reveal` on the member: the token goes from its output into the 0600 `access` file. It is never printed                                                           |
 | `join`                                                 | `swamp serve hub join <hub> --token-file <root>/join`: the federation block in `serve.yaml`. swamp reads the token only when the serve starts                                        |
 | `start`                                                | `systemctl enable --now`, then waits up to 90 s for `/ready` over TLS with the member's CA                                                                                           |
+| `stop`                                                 | `systemctl stop`: before a replacement join token, which swamp reads only at start                                                                                                   |
 | `probe <flags> serve hub`                              | TLS (`/ready` with the member's CA), anonymous `/api/v1/health` refused, `swamp serve hub` with the access token through `https://localhost:9443`: the instance, its start, the link |
 | `remove-join`                                          | The join file, once both sides confirmed the join                                                                                                                                    |
 | `member <flags> workflow validate\|run\|history get …` | The smoke workflow through the member's own serve, with the access token. Only these words, the smoke workflow and a URL-safe challenge or a run UUID                                |
@@ -493,7 +508,8 @@ How it runs:
   `systemctl`) and everything in the private directory as the service account
   (`runuser`): every file there is opened with the account's rights, digests
   included. Logged in as the account (the sandbox), it can do only what the
-  account may, so the unit directory must be writable for it.
+  account may, so the unit directory must be writable for it. With the layout's
+  `sudo` it is started by `sudo -n` and runs as root.
 - **swamp runs as the account with the daemon's settings only**: `env -i`,
   `HOME`, `SWAMP_HOME`, `SWAMP_CONFIG_DIR` and `TMPDIR` under the private
   directory, `SWAMP_API_KEY_FILE` (`club`) and `SWAMP_SIGNIN_TOKEN` read from
@@ -610,7 +626,9 @@ setting, with nothing simulated on the member but systemd and root:
   (`mintToken`, `getMember`, `listTokens`, `forgetToken`, …) run against that
   serve with its admin token, a vault of the test's holds the token between the
   mint and the delivery, and the check asks that one token was minted and its
-  key was deleted after the join.
+  key was deleted after the join. The sudo run also stops the Hub right after
+  the first mint (a 1-minute token), waits until it has expired, starts the Hub
+  again, and asks that bootstrap replaced the token (two mints) and joined.
 - The member is the sshd's login user. Bootstrap installs the helper, copies the
   release in two pieces, and the member runs the real swamp from it: repo, smoke
   payloads (the behavior bundled by swamp), grants, the access token, the join,

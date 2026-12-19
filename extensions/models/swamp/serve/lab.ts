@@ -170,11 +170,11 @@ export class Lab {
       });
     const remote: Remote = {
       verify: (target) => ssh("verify", () => real.verify(target)),
-      exec: (target, argv, ms) => {
+      exec: (target, argv, ms, options) => {
         check(argv[0] === this.dir + "/helper");
         this.logs.push(JSON.stringify(argv));
         return ssh(argv[2], async () => {
-          const stdout = await real.exec(target, argv, ms);
+          const stdout = await real.exec(target, argv, ms, options);
           this.logs.push(stdout);
           return stdout;
         });
@@ -187,11 +187,11 @@ export class Lab {
         );
       },
     };
-    const deliver: DeliverSecret = (target, file, data, ms) => {
+    const deliver: DeliverSecret = (target, file, data, ms, options) => {
       check(file.path.startsWith(this.root + "/"));
       return around(
         "put:" + name(file.path),
-        () => delivery(target, file, data, ms),
+        () => delivery(target, file, data, ms, options),
       );
     };
     return { remote, deliver };

@@ -69,7 +69,7 @@ import {
   Unavailable,
 } from "./serve.ts";
 import { helperPayload } from "./member_helper.ts";
-import { bytes, digest, release } from "./state.ts";
+import { bytes, digest, type Layout, release } from "./state.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -219,6 +219,12 @@ units='${units}' state='${state}'
 alive() { p=$(cat "$state/$1.pid" 2>/dev/null) && kill -0 "$p" 2>/dev/null; }
 case $1 in
 daemon-reload) echo daemon-reload >> "$state/calls"; exit 0 ;;
+stop)
+  echo "stop $2" >> "$state/calls"
+  p=$(cat "$state/$2.pid" 2>/dev/null) || exit 0
+  kill "$p" 2>/dev/null
+  for i in 1 2 3 4 5 6 7 8 9 10; do alive "$2" || exit 0; sleep 0.3; done
+  kill -9 "$p" 2>/dev/null; exit 0 ;;
 is-active)
   shift; q=; [ "$1" = --quiet ] && { q=1; shift; }
   if alive "$1"; then [ -n "$q" ] || echo active; exit 0; fi
@@ -279,7 +285,21 @@ export async function waitReady(url: string, ca: string) {
   throw new Error(url + " never became ready");
 }
 
-async function check(archivePath: string) {
+/**
+ * `sudo` for the sandbox, which has no root: it takes `-n --` the way
+ * `@swamp/ssh` and delivery call it, logs the program, and runs it as the
+ * same user.
+ */
+function fakeSudo(log: string) {
+  return `#!/bin/sh
+[ "$1" = -n ] || exit 1; shift
+[ "$1" = -- ] || exit 1; shift
+printf '%s\\n' "$1" >> '${log}'
+exec "$@"
+`;
+}
+
+async function check(archivePath: string, sudo: boolean, renew: boolean) {
   const base = Deno.env.get("TMPDIR")!;
   const steps: Step[] = [];
   const audit = new Audit();
@@ -306,13 +326,43 @@ async function check(archivePath: string) {
   const member = base + "/member";
   const fake = base + "/fakebin";
   const units = member + "/units";
-  const layout = {
+  const sudoLog = member + "/sudo.log";
+  const layout: Layout = {
     root: member + "/root",
     owner: "",
     helper: member + "/libexec/swamp-serve-helper",
     units,
+    ...sudo ? { sudo: true as const } : {},
   };
   let hubServe: Serve | undefined;
+  // The Hub serve. Started again after a test stopped it.
+  const startHub = async () => {
+    const child = new Deno.Command("swamp", {
+      cwd: hubDir,
+      args: [
+        "serve",
+        "--port",
+        String(HUB_PORT),
+        "--host",
+        "127.0.0.1",
+        "--no-schedule",
+        "--auth-mode",
+        "token",
+        "--admins",
+        "user:admin",
+        "--cert-file",
+        tls + "/hub.pem",
+        "--key-file",
+        tls + "/hub.key",
+      ],
+      stdin: "null",
+      stdout: "piped",
+      stderr: "piped",
+    }).spawn();
+    await logTo(child, base + "/hub.log");
+    hubServe = new Serve(child);
+    await waitReady(HUB, tls + "/ca.pem");
+  };
   let sshd: Sshd | undefined;
   let relay: Relay | undefined;
   let evidence: Evidence | undefined;
@@ -332,6 +382,11 @@ async function check(archivePath: string) {
         fakeSystemctl(units, member + "/systemd"),
         { mode: 0o755 },
       );
+      if (sudo) {
+        await Deno.writeTextFile(fake + "/sudo", fakeSudo(sudoLog), {
+          mode: 0o755,
+        });
+      }
       sshd = await Sshd.start(base, {
         config: ["SetEnv PATH=" + fake + ":" + Deno.env.get("PATH")],
       });
@@ -433,31 +488,7 @@ async function check(archivePath: string) {
       assert(typeof token === "string" && token.length > 20);
       audit.add("hub admin token", token);
       await Deno.writeTextFile(adminFile, token, { mode: 0o600 });
-      const child = new Deno.Command("swamp", {
-        cwd: hubDir,
-        args: [
-          "serve",
-          "--port",
-          String(HUB_PORT),
-          "--host",
-          "127.0.0.1",
-          "--no-schedule",
-          "--auth-mode",
-          "token",
-          "--admins",
-          "user:admin",
-          "--cert-file",
-          tls + "/hub.pem",
-          "--key-file",
-          tls + "/hub.key",
-        ],
-        stdin: "null",
-        stdout: "piped",
-        stderr: "piped",
-      }).spawn();
-      await logTo(child, base + "/hub.log");
-      hubServe = new Serve(child);
-      await waitReady(HUB, tls + "/ca.pem");
+      await startHub();
     });
 
     // The Hub, as the cluster's Hub side reaches it: swamp's own
@@ -480,6 +511,7 @@ async function check(archivePath: string) {
     // join token goes from the mint into that vault and from there into the
     // member's join file: the test reads it only to look for it afterwards.
     const vault = new Map<string, string>();
+    let joinTokens = 0;
     const records = new Map<string, Record<string, unknown>>();
     const fedContext: FedContext = {
       repoDir: base,
@@ -498,7 +530,7 @@ async function check(archivePath: string) {
         },
         put: (v, k, value) => {
           vault.set(v + "/" + k, value);
-          audit.add("join token " + vault.size, value);
+          audit.add("join token " + ++joinTokens, value);
           return Promise.resolve();
         },
         delete: (v, k) => {
@@ -532,35 +564,39 @@ async function check(archivePath: string) {
       return records.get(record)!;
     };
     const ref = { behavior: "hub-federation", vault: VAULT, key: "join-m1" };
-    const hubAccess = federationHub({
-      runModel: async ({ method, arguments: args }) => {
-        const name = method === "listMembers"
-          ? "members"
-          : method === "listTokens"
-          ? "tokens"
-          : method === "getMember"
-          ? "member-" + MEMBER
-          : "token-" + MEMBER;
-        try {
-          await fed(method as keyof typeof fedMethods, args ?? {}, name)();
-        } catch (error) {
-          return { ok: false, error: { message: String(error) } };
-        }
-        return { ok: true, resources: [{ name }] };
+    const hubAccess = federationHub(
+      {
+        runModel: async ({ method, arguments: args }) => {
+          const name = method === "listMembers"
+            ? "members"
+            : method === "listTokens"
+            ? "tokens"
+            : method === "getMember"
+            ? "member-" + MEMBER
+            : "token-" + MEMBER;
+          try {
+            await fed(method as keyof typeof fedMethods, args ?? {}, name)();
+          } catch (error) {
+            return { ok: false, error: { message: String(error) } };
+          }
+          return { ok: true, resources: [{ name }] };
+        },
+        readModelData: (_behavior, spec) =>
+          Promise.resolve(
+            [...records.entries()]
+              .filter(([name]) =>
+                spec === "members"
+                  ? name === "members"
+                  : spec === "tokens"
+                  ? name === "tokens"
+                  : name.startsWith(spec + "-")
+              )
+              .map(([name, attributes]) => ({ name, attributes })),
+          ),
       },
-      readModelData: (_behavior, spec) =>
-        Promise.resolve(
-          [...records.entries()]
-            .filter(([name]) =>
-              spec === "members"
-                ? name === "members"
-                : spec === "tokens"
-                ? name === "tokens"
-                : name.startsWith(spec + "-")
-            )
-            .map(([name, attributes]) => ({ name, attributes })),
-        ),
-    }, ref);
+      ref,
+      renew ? "1m" : "10m",
+    );
 
     // The member's secret files. Sign-in: the account's own Swamp Club key
     // and sign-in token, as a daemon has them (SWAMP_API_KEY_FILE and
@@ -602,6 +638,8 @@ async function check(archivePath: string) {
     let rig!: Runtime;
     let copies = 0;
     let execs = 0;
+    let delivers = 0;
+    let mintedAt = 0;
     const seeded = { done: false };
     await step("the controller's runtime, under the live setting", async () => {
       settings.target = target;
@@ -612,7 +650,7 @@ async function check(archivePath: string) {
       const real = relay!.remote;
       const remote: Remote = {
         verify: (t) => real.verify(t),
-        exec: async (t, argv, ms) => {
+        exec: async (t, argv, ms, options) => {
           execs++;
           // Stands in for the member's one download of esbuild from npm.
           if (argv[2] === "install" && argv[3] === "behavior" && !seeded.done) {
@@ -627,7 +665,7 @@ async function check(archivePath: string) {
           }
           const op = argv[0] === "/bin/sh" ? "helper-probe" : argv[2];
           try {
-            const out = await real.exec(t, argv, ms);
+            const out = await real.exec(t, argv, ms, options);
             trace.push(
               op + " -> " + out.slice(0, op === "access" ? 6000 : 1200),
             );
@@ -645,12 +683,32 @@ async function check(archivePath: string) {
           return real.copy(t, file, data, ms);
         },
       };
+      // With `renew`: the Hub goes away right after the first mint, before the
+      // member can join, and comes back once that token has expired.
+      const access: typeof hubAccess = renew
+        ? {
+          ...hubAccess,
+          mint: async (name) => {
+            const t = await hubAccess.mint(name);
+            if (!mintedAt) {
+              mintedAt = Date.now();
+              await hubServe!.stop();
+              hubServe = undefined;
+            }
+            return t;
+          },
+        }
+        : hubAccess;
       const archive = await Deno.readFile(archivePath);
       rig = {
         dir: member + "/journal",
         config: settings as unknown as Settings,
         remote,
-        deliverSecret: harnessDelivery(keyFile),
+        deliverSecret: (t, file, data, ms, options) => {
+          delivers++;
+          assert.equal(options?.sudo === true, sudo);
+          return harnessDelivery(keyFile)(t, file, data, ms, options);
+        },
         withVerifiedTarget: (_expected, dispatch) => dispatch(),
         sources: {
           archive: () => Promise.resolve(archive),
@@ -660,7 +718,7 @@ async function check(archivePath: string) {
           join: () =>
             fedContext.vaultService!.get(VAULT, "join-m1").then(bytes),
         },
-        hubAccess,
+        hubAccess: access,
         deadlineMs: 900000,
       };
       await initializeSimulation(rig.dir, rig.config);
@@ -673,6 +731,21 @@ async function check(archivePath: string) {
       "bootstrap: helper, pinned release, TLS, token auth, Hub join",
       async () => {
         const before = relay!.calls;
+        if (renew) {
+          const out = await bootstrap(request(), rig);
+          assert.deepEqual(
+            [out.status, out.enrollment, out.reason],
+            ["pending", "pending", "check-in-pending"],
+            JSON.stringify(out),
+          );
+          // The token outlives nothing: wait it out, then the Hub returns
+          // and the member tries the expired token first.
+          await new Promise((r) =>
+            setTimeout(r, Math.max(0, mintedAt + 65000 - Date.now()))
+          );
+          await startHub();
+          await new Promise((r) => setTimeout(r, 10000));
+        }
         for (let attempt = 0; attempt < 6; attempt++) {
           first = await bootstrap(request(), rig);
           if (first.status !== "pending") break;
@@ -703,11 +776,27 @@ async function check(archivePath: string) {
           await digest(await Deno.readFile(layout.root + "/swamp")),
           release.binary,
         );
+        if (sudo) {
+          // Nothing went through @swamp/ssh copy: every file and the helper
+          // went under sudo, and every helper command too.
+          assert.equal(copies, 0);
+          const ran = (await Deno.readTextFile(sudoLog)).split("\n");
+          assert(
+            ran.includes(layout.helper),
+            "the helper never ran under sudo",
+          );
+          assert(ran.includes("/bin/sh"), "no install or delivery under sudo");
+        } else {
+          await assert.rejects(() => Deno.lstat(sudoLog));
+        }
         // The join file is gone once both sides confirmed.
         await assert.rejects(() => Deno.lstat(layout.root + "/join"));
         // The token came from one mint into the vault, and its vault key
         // went once the join used it.
-        assert.equal(fedCalls.filter((m) => m === "mintToken").length, 1);
+        assert.equal(
+          fedCalls.filter((m) => m === "mintToken").length,
+          renew ? 2 : 1,
+        );
         assert.equal(fedCalls.includes("revokeToken"), false);
         assert.equal(vault.size, 0, "the used token is still in the vault");
         const token = records.get("token-" + MEMBER)!;
@@ -779,6 +868,7 @@ async function check(archivePath: string) {
     let repeatCalls = 0;
     await step("a second bootstrap changes nothing", async () => {
       const copiesBefore = copies;
+      const deliversBefore = delivers;
       const before = relay!.calls;
       const calls = await Deno.readTextFile(member + "/systemd/calls");
       const again = await bootstrap(request(), rig);
@@ -787,6 +877,7 @@ async function check(archivePath: string) {
       assert.equal(again.memberId, first!.memberId);
       assert.equal(again.instanceId, first!.instanceId);
       assert.equal(copies, copiesBefore, "something was copied again");
+      assert.equal(delivers, deliversBefore, "something was delivered again");
       assert.equal(
         await Deno.readTextFile(member + "/systemd/calls"),
         calls,
@@ -917,8 +1008,15 @@ async function check(archivePath: string) {
 }
 
 /** Run the check in one sandbox. One line per step. */
-export async function runMemberCheck(archive: string) {
-  const result = await sandbox(here(import.meta.url), [archive]);
+export async function runMemberCheck(
+  archive: string,
+  options: { sudo?: boolean; renew?: boolean } = {},
+) {
+  const result = await sandbox(here(import.meta.url), [
+    archive,
+    options.sudo ? "sudo" : "",
+    options.renew ? "renew" : "",
+  ]);
   const lines: (Step | Evidence)[] = [];
   for (const line of result.stdout.split("\n")) {
     try {
@@ -969,8 +1067,13 @@ export async function pinnedArchive() {
 }
 
 if (import.meta.main) {
-  if (insideSandbox()) await check(Deno.args[0]);
-  else {
+  if (insideSandbox()) {
+    await check(
+      Deno.args[0],
+      Deno.args[1] === "sudo",
+      Deno.args[2] === "renew",
+    );
+  } else {
     const result = await runMemberCheck(await pinnedArchive());
     console.log(result.stdout.trim());
     if (result.code !== 0) {

@@ -16,6 +16,7 @@ import {
   type DeliveryRecord,
   type Failure,
 } from "./deliver.ts";
+import { maxPiece } from "./remote.ts";
 import { bytes, digest } from "./state.ts";
 
 export interface DeliveryBench {
@@ -227,6 +228,21 @@ export const deliveries: Record<string, (b: DeliveryBench) => Promise<void>> = {
       () => direct(b, { file, data: new Uint8Array(65537) }),
     );
     await refused("invalid", () => direct(b, { file, data: bytes("") }));
+    // A file that holds no secret may be larger, up to its own cap.
+    const piece = new Uint8Array(200000).fill(7);
+    equal(
+      (await direct(b, { file, data: piece, limit: piece.length })).sha256,
+      await digest(piece),
+    );
+    deepEqual(await Deno.readFile(file.path), piece);
+    await refused(
+      "invalid",
+      () => direct(b, { file, data: piece, limit: piece.length - 1 }),
+    );
+    await refused(
+      "invalid",
+      () => direct(b, { file, data: big, limit: maxPiece + 1 }),
+    );
   },
 
   "refuse a symlink, a wide mode and a foreign owner": async (b) => {

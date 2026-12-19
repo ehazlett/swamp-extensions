@@ -16,7 +16,14 @@ import {
   vaultSecrets,
   Waiting,
 } from "../serve/serve.ts";
-import { binding, hash, id, release } from "../serve/state.ts";
+import {
+  binding,
+  hash,
+  id,
+  loginUserFits,
+  release,
+  settings,
+} from "../serve/state.ts";
 import { inventory } from "./hub.ts";
 import { type Context, provider } from "./provider.ts";
 import {
@@ -378,6 +385,15 @@ async function runtime(
       ? { federation: { behavior: c.federation!.behavior, ...join } }
       : { synthetic: await pins() },
   };
+  // Checked before anything is written for this member, so a setting serve
+  // would refuse stops the apply here and leaves initialization "new".
+  requireApply(
+    loginUserFits(target.user, layout),
+    "serve login user " + JSON.stringify(target.user) +
+      " is neither root nor the layout owner " +
+      JSON.stringify(layout.owner) + ", and the layout has no sudo",
+  );
+  requireApply(settings.safeParse(config).success, "invalid serve settings");
   const checkOwner = async () => {
     const actual = await load(root);
     return owns(actual, o.applyRunId, o.generation) &&

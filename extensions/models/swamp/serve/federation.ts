@@ -90,6 +90,8 @@ const fedMember = z.object({
 export function federationHub(
   context: HubContext,
   f: HubFederation,
+  /** The join token's life. Tests shorten it to see one expire. */
+  tokenDuration: "10m" | "1m" = "10m",
 ): HubAccess {
   const ref = hubFederation.parse(f);
   let hubName: string | undefined;
@@ -183,7 +185,12 @@ export function federationHub(
       }).parse(
         await run(
           "mintToken",
-          { member: name, vault: ref.vault, key: ref.key, duration: "10m" },
+          {
+            member: name,
+            vault: ref.vault,
+            key: ref.key,
+            duration: tokenDuration,
+          },
           "token",
         ),
       );
@@ -475,6 +482,45 @@ export class Federation {
       secret?.fill(0);
     }
     await j.advance({ phase: "staged", expires });
+  }
+  /**
+   * Under the live setting: the member's join token expired before the member
+   * joined (the Hub out of its reach for longer than the token's life). The
+   * serve is stopped, since swamp reads the token only when it starts; a new
+   * token replaces the old one at the Hub (a mint replaces a member's token,
+   * expired or not) and in the vault key, and is delivered over the join file.
+   * The journal keeps its phase with the new expiry, and `configure` starts
+   * the serve again. Never once the Hub knows the member.
+   */
+  async renewLive(j: Journal, g: Guest, join: () => Promise<Uint8Array>) {
+    const live = this.live!;
+    const name = this.c.config.member;
+    check(
+      ["staged", "configured", "started"].includes(j.state.phase) &&
+        j.state.expires! <= this.now() && g.link !== "joined",
+    );
+    check((await this.read()).member === null);
+    if (g.running) {
+      await this.c.apply("stop", "systemctl", "stop", unit);
+      check(!(await observe(this.c)).running);
+    }
+    const expires = time.parse(
+      (await this.c.dispatch(() => live.mint(name))).expiresAt,
+    );
+    check(expires > this.now() && expires <= this.now() + 605000);
+    let secret: Uint8Array | undefined;
+    try {
+      secret = (await join()).slice();
+      await this.c.putSecret("join", secret);
+    } catch (error) {
+      if (error instanceof DeliveryError && undelivered(error)) {
+        await this.c.dispatch(() => live.revoke(name)).catch(() => {});
+      }
+      throw error;
+    } finally {
+      secret?.fill(0);
+    }
+    await j.renew(expires);
   }
   /** Under the live setting: the used token's vault key goes. */
   async forget() {

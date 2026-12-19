@@ -41,6 +41,27 @@ else
 fi
 `.replaceAll("\\${", "${");
 
+/**
+ * Run through `@swamp/ssh` under sudo, the helper's bytes on standard input:
+ * puts a missing helper in place (root's, 0700) only when its SHA-256 is the
+ * expected one. Anything already at the path is left alone.
+ */
+export const helperInstall = String.raw`set -eu
+exec 2>/dev/null
+h=$1 want=$2
+d=$(dirname -- "$h")
+[ -d "$d" ] || mkdir -p -m 0755 -- "$d"
+if [ -e "$h" ] || [ -L "$h" ]; then exit 3; fi
+t=$(mktemp -- "$d/.swamp-serve-helper.XXXXXXXXXX")
+trap 'rm -f -- "$t"' EXIT
+cat > "$t"
+chmod 0700 -- "$t"
+s=$(sha256sum < "$t")
+[ "\${s%% *}" = "$want" ] || exit 4
+mv -nT -- "$t" "$h"
+trap - EXIT
+`.replaceAll("\\${", "${");
+
 export type Guard = <T>(
   expected: Readonly<Binding>,
   dispatch: () => Promise<T>,
@@ -57,12 +78,24 @@ export interface RemoteFile {
   owner: string;
 }
 
+/** How one command runs: under `sudo -n`, and with what on standard input. */
+export interface ExecOptions {
+  sudo?: boolean;
+  /** Never a secret: `@swamp/ssh` records its arguments. */
+  stdin?: string;
+}
+
 /** The SSH work that holds no secret. {@link sshRemote} is the real one. */
 export interface Remote {
   /** Refuse a target its fleet does not reach as given, with a pinned key. */
   verify(target: SshTarget): Promise<void>;
   /** Run one command. Its standard output, only when it exited 0 cleanly. */
-  exec(target: SshTarget, argv: string[], timeoutMs: number): Promise<string>;
+  exec(
+    target: SshTarget,
+    argv: string[],
+    timeoutMs: number,
+    options?: ExecOptions,
+  ): Promise<string>;
   /** Put a file in place atomically, with its mode, owner and digest checked. */
   copy(
     target: SshTarget,
@@ -76,14 +109,22 @@ export interface Remote {
  * How secret bytes reach the member: club, sign-in, key, cert, ca and join
  * files. `@swamp/ssh` must never carry them. `sshDeliverSecret` in deliver.ts
  * is the implementation: it streams `data` to the member and leaves `file` in
- * place atomically. It records and returns nothing of the content.
+ * place atomically. It records and returns nothing of the content. With
+ * `sudo` it runs as root and writes as the file's owner; `limit` raises the
+ * size cap for a file that holds no secret.
  */
 export type DeliverSecret = (
   target: SshTarget,
   file: RemoteFile,
   data: Uint8Array,
   timeoutMs: number,
+  options?: DeliverOptions,
 ) => Promise<void>;
+export interface DeliverOptions {
+  sudo?: boolean;
+  /** At most {@link maxPiece}. The secret cap when left out. */
+  limit?: number;
+}
 
 interface SshContext {
   runModel?: Parameters<typeof sshRun>[0]["runModel"];
@@ -104,7 +145,7 @@ const ran = z.object({
   outputTruncated: z.literal(false).optional(),
   stdout: z.string().max(131072),
   stderr: z.literal(""),
-  args: z.object({ argv: z.array(z.string()), sudo: z.literal(false) }),
+  args: z.object({ argv: z.array(z.string()), sudo: z.boolean() }),
 });
 
 /** `@swamp/ssh`, on the target's fleet and host, through `context.runModel`. */
@@ -154,17 +195,21 @@ export function sshRemote(context: SshContext): Remote {
       const seen = selection.parse(await record(t, "selection", handle.name));
       check((seen.hosts[0].proxyDigest === undefined) === !t.jump);
     },
-    async exec(target, argv, timeoutMs) {
+    async exec(target, argv, timeoutMs, options = {}) {
+      const sudo = options.sudo === true;
       const handle = await run(target, "exec", {
         argv,
         timeoutSec: seconds(timeoutMs),
         captureOutput: true,
+        sudo,
+        ...options.stdin === undefined ? {} : { stdin: options.stdin },
       });
       check(handle.tags?.exitCode === "0");
       const result = ran.parse(
         await record(target, "runResult", handle.name),
       );
       check(JSON.stringify(result.args.argv) === JSON.stringify(argv));
+      check(result.args.sudo === sudo);
       return result.stdout;
     },
     async copy(target, file, data, timeoutMs) {
@@ -239,6 +284,10 @@ export class Channel {
   path(name: string) {
     return this.config.layout.root + "/" + name;
   }
+  /** Every command and file goes through `sudo -n`. */
+  get sudo() {
+    return this.config.layout.sudo === true;
+  }
   private file(name: string): RemoteFile {
     check(/^[a-z0-9.-]+$/.test(name) && !name.startsWith("."));
     return {
@@ -253,8 +302,9 @@ export class Channel {
   }
   /**
    * The live setting: the helper at `layout.helper` is exactly `helper`. A
-   * missing one is put there (0700, the login user's). Another program at
-   * that path is someone else's: nothing is written over it.
+   * missing one is put there (0700, the login user's, or root's with sudo).
+   * Another program at that path is someone else's: nothing is written over
+   * it.
    */
   async ensureHelper(helper: { data: Uint8Array; sha256: string }) {
     const path = this.config.layout.helper;
@@ -264,6 +314,7 @@ export class Channel {
           this.config.target,
           ["/bin/sh", "-c", helperProbe, "swamp-serve-helper", path],
           this.remaining(),
+          { sudo: this.sudo },
         )
       );
       return z.object({ helper: z.string() }).parse(JSON.parse(stdout))
@@ -272,6 +323,27 @@ export class Channel {
     const found = await read();
     if (found === helper.sha256) return;
     if (found !== "none") throw new Foreign();
+    if (this.sudo) {
+      // @swamp/ssh copies only as the login user: the bytes go on standard
+      // input to a root shell. The helper is code, never a secret.
+      await this.dispatch(() =>
+        this.remote.exec(
+          this.config.target,
+          [
+            "/bin/sh",
+            "-c",
+            helperInstall,
+            "swamp-serve-helper",
+            path,
+            helper.sha256,
+          ],
+          this.remaining(),
+          { sudo: true, stdin: new TextDecoder().decode(helper.data) },
+        )
+      );
+      check(await read() === helper.sha256);
+      return;
+    }
     const file: RemoteFile = {
       path,
       mode: "0700",
@@ -285,7 +357,9 @@ export class Channel {
   async exec(...args: string[]): Promise<unknown> {
     const argv = [this.config.layout.helper, this.scope, ...args];
     const stdout = await this.dispatch(() =>
-      this.remote.exec(this.config.target, argv, this.remaining())
+      this.remote.exec(this.config.target, argv, this.remaining(), {
+        sudo: this.sudo,
+      })
     );
     try {
       return JSON.parse(stdout);
@@ -308,8 +382,15 @@ export class Channel {
   async put(name: string, data: Uint8Array) {
     check(data.length > 0 && data.length <= maxPiece);
     const file = this.file(name);
+    // With sudo, @swamp/ssh cannot write as the owner: the bytes go the
+    // way secrets do, under sudo, with the larger cap.
     await this.dispatch(() =>
-      this.remote.copy(this.config.target, file, data, this.remaining())
+      this.sudo
+        ? this.deliver(this.config.target, file, data, this.remaining(), {
+          sudo: true,
+          limit: maxPiece,
+        })
+        : this.remote.copy(this.config.target, file, data, this.remaining())
     );
     // A finished copy cannot prove the directory's owner and mode.
     await this.inspectFile(name);
@@ -319,7 +400,13 @@ export class Channel {
     check(data.length > 0 && data.length <= 65536);
     const file = this.file(name);
     await this.dispatch(() =>
-      this.deliver(this.config.target, file, data, this.remaining())
+      this.deliver(
+        this.config.target,
+        file,
+        data,
+        this.remaining(),
+        this.sudo ? { sudo: true } : undefined,
+      )
     );
     await this.inspectFile(name);
   }

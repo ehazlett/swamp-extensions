@@ -7,9 +7,10 @@
  * The aster acceptance stages its fresh swamp with it, and a Hub gets
  * `@ehazlett/aster` from local sources the same way, no registry involved:
  *
- *     deno run --allow-read --allow-write stage_source.ts <empty dir>
+ *     deno run --allow-read --allow-write stage_source.ts <empty dir> [<package> ...]
  *
- * stages {@link hubPackages}. Build the app first (`deno task test:aster`).
+ * stages {@link hubPackages}, and the packages named after the directory
+ * (`provider/nox` for a Hub that runs live clusters on Nox). Build the app first (`deno task test:aster`).
  */
 import assert from "node:assert/strict";
 import { repoRoot, SSH_EXTENSION } from "../provider/contract/ssh_harness.ts";
@@ -151,11 +152,11 @@ export async function stageSource(
 }
 
 if (import.meta.main) {
-  const [stage] = Deno.args;
-  assert(stage, "usage: stage_source.ts <empty dir>");
+  const [stage, ...extra] = Deno.args;
+  assert(stage, "usage: stage_source.ts <empty dir> [<package> ...]");
   for await (const _ of Deno.readDir(stage)) {
     throw new Error(stage + " is not empty");
   }
-  await stageSource(stage);
+  await stageSource(stage, [...hubPackages, ...extra]);
   console.log(stage);
 }

@@ -306,6 +306,16 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
         await federation.issueLive(j, r.sources.join!);
         g = await observe(c);
       }
+      // Live: a token that expired before the member joined is replaced.
+      if (
+        !config.simulated && !initial.member &&
+        (j.state.phase === "staged" || j.state.phase === "configured" ||
+          j.state.phase === "started") &&
+        j.state.expires! <= (r.now ?? Date.now)() && g.link !== "joined"
+      ) {
+        await federation.renewLive(j, g, r.sources.join!);
+        g = await observe(c);
+      }
       await federation.configure(j, g);
       out.phase = "serve";
       // Live: the first check-in takes a moment after the serve starts.

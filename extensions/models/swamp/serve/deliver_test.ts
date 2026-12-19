@@ -166,4 +166,9 @@ Deno.test("the remote command holds the script and the destination, quoted", () 
     "/bin/sh -c 'eval \"$0\"' '" + remoteScript +
       "' '/var/lib/swamp-serve' 'join' 'swamp'",
   );
+  // With sudo it starts as root, and the script itself runs as the owner.
+  assertEquals(
+    remoteCommand("/var/lib/swamp-serve/join", "swamp", true),
+    "sudo -n -- " + remoteCommand("/var/lib/swamp-serve/join", "swamp"),
+  );
 });

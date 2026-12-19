@@ -34,6 +34,30 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name:
+    "a real member through sudo, and a join token renewed after a Hub outage",
+  ignore: Deno.env.get("SERVE_MEMBER") === "0",
+  async fn() {
+    const run = await runMemberCheck(await pinnedArchive(), {
+      sudo: true,
+      renew: true,
+    });
+    const steps = run.lines.filter((l): l is Step => "step" in l);
+    for (const s of steps) assert(s.ok, s.step + ": " + s.error);
+    const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
+    assert(
+      evidence,
+      "the check did not finish:\n" + run.stdout.slice(-3000) +
+        run.stderr.slice(-3000),
+    );
+    assert(evidence.memberId && evidence.instanceId && evidence.runId);
+    assert(steps.length >= 8);
+    // The renewed token was audited too.
+    assert(evidence.secrets.includes("join token 2"), evidence.secrets.join());
+  },
+});
+
 Deno.test("the helper is valid sh, with the layout written in, quoted", async () => {
   const { memberHelper } = await import("./member_helper.ts");
   const script = memberHelper({
@@ -55,4 +79,48 @@ Deno.test("the helper is valid sh, with the layout written in, quoted", async ()
     refused = true;
   }
   assert(refused, "a layout with quotes is refused");
+});
+
+Deno.test("the helper leaves the login directory before it runs anything", async () => {
+  // Under sudo (or a root login) the working directory is the login user's,
+  // 0700: the service account's swamp cannot read it.
+  const { memberHelper } = await import("./member_helper.ts");
+  const dir = await Deno.makeTempDir();
+  try {
+    const me = new TextDecoder().decode(
+      (await new Deno.Command("id", { args: ["-un"] }).output()).stdout,
+    ).trim();
+    const root = dir + "/root";
+    const scope = "a".repeat(64);
+    await Deno.mkdir(root, { mode: 0o700 });
+    await Deno.chmod(root, 0o700);
+    await Deno.writeTextFile(root + "/.scope", scope, { mode: 0o600 });
+    // A swamp that answers only when started in /.
+    await Deno.writeTextFile(
+      root + "/swamp.new",
+      '#!/bin/sh\n[ "$(pwd)" = / ] && echo "swamp 1.2.3"\n',
+      { mode: 0o755 },
+    );
+    const helper = dir + "/helper";
+    await Deno.writeTextFile(
+      helper,
+      memberHelper({ root, owner: me, helper }),
+      { mode: 0o700 },
+    );
+    await Deno.mkdir(dir + "/login");
+    const out = await new Deno.Command("sh", {
+      args: [
+        helper,
+        scope,
+        "version",
+        root + "/swamp.new",
+        "--version",
+      ],
+      cwd: dir + "/login",
+    }).output();
+    assert(out.success, new TextDecoder().decode(out.stdout));
+    assert(new TextDecoder().decode(out.stdout).trim() === '"swamp 1.2.3"');
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
