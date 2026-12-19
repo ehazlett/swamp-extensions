@@ -376,6 +376,13 @@ start)
   done
   ok
   ;;
+stop)
+  # stop systemctl stop swamp-serve.service: before a new join token, which
+  # swamp reads only when the serve starts.
+  [ "$*" = "systemctl stop $UNIT" ] || fail arguments
+  systemctl stop "$UNIT" >/dev/null || fail stop
+  ok
+  ;;
 probe)
   # probe <flags> serve hub: TLS with the member's CA, the token the client
   # file holds, the running instance and its link to the Hub.

@@ -36,10 +36,13 @@ Deno.test({
 
 Deno.test({
   name:
-    "a real member through sudo: helper install, files and commands as root",
+    "a real member through sudo, and a join token renewed after a Hub outage",
   ignore: Deno.env.get("SERVE_MEMBER") === "0",
   async fn() {
-    const run = await runMemberCheck(await pinnedArchive(), true);
+    const run = await runMemberCheck(await pinnedArchive(), {
+      sudo: true,
+      renew: true,
+    });
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
@@ -50,6 +53,8 @@ Deno.test({
     );
     assert(evidence.memberId && evidence.instanceId && evidence.runId);
     assert(steps.length >= 8);
+    // The renewed token was audited too.
+    assert(evidence.secrets.includes("join token 2"), evidence.secrets.join());
   },
 });
 

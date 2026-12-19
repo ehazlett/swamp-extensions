@@ -198,6 +198,11 @@ export interface Journal {
   scope: string;
   readonly state: State;
   advance(next: State): Promise<void>;
+  /**
+   * A new join token for a stage that is not joined yet: the same phase,
+   * a later expiry. Only from `staged`, `configured` or `started`.
+   */
+  renew(expires: number): Promise<void>;
 }
 export async function locked<T>(
   dir: string,
@@ -230,6 +235,15 @@ export async function locked<T>(
     },
     async advance(next) {
       check(phases.indexOf(next.phase) === phases.indexOf(r.state.phase) + 1);
+      await save(dir, scope, next);
+      r.state = next;
+    },
+    async renew(expires) {
+      check(
+        ["staged", "configured", "started"].includes(r.state.phase) &&
+          r.state.expires !== undefined && expires > r.state.expires,
+      );
+      const next = { ...r.state, expires };
       await save(dir, scope, next);
       r.state = next;
     },

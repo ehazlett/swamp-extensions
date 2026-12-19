@@ -441,7 +441,14 @@ time) and `listTokens` (the member's unused tokens). It never asks for a token:
 4. In `issuing` with no join file on the member, bootstrap delivers again: the
    Hub's one unused token, still in the vault, or a new mint when there is none
    (and no member).
-5. After the Hub confirms the member, `forgetToken` deletes the key of the used
+5. A token that expired before the member joined (the Hub out of the member's
+   reach for longer than the token's 10 minutes) is replaced, never once the Hub
+   knows the member: bootstrap stops the member's serve (`stop`), mints again (a
+   mint replaces the member's token at the Hub, expired or not, and rewrites the
+   vault key), delivers the new token over the join file, and keeps the
+   journal's phase with the new expiry. `configure` then starts the serve, which
+   reads the token at start.
+6. After the Hub confirms the member, `forgetToken` deletes the key of the used
    token, before the journal says `confirmed`.
 
 A federation command that cannot reach the Hub serve (`unavailable`, `timeout`)
@@ -489,6 +496,7 @@ patched probes, foreign owners).
 | `deliver`                                              | `swamp access token reveal` on the member: the token goes from its output into the 0600 `access` file. It is never printed                                                           |
 | `join`                                                 | `swamp serve hub join <hub> --token-file <root>/join`: the federation block in `serve.yaml`. swamp reads the token only when the serve starts                                        |
 | `start`                                                | `systemctl enable --now`, then waits up to 90 s for `/ready` over TLS with the member's CA                                                                                           |
+| `stop`                                                 | `systemctl stop`: before a replacement join token, which swamp reads only at start                                                                                                   |
 | `probe <flags> serve hub`                              | TLS (`/ready` with the member's CA), anonymous `/api/v1/health` refused, `swamp serve hub` with the access token through `https://localhost:9443`: the instance, its start, the link |
 | `remove-join`                                          | The join file, once both sides confirmed the join                                                                                                                                    |
 | `member <flags> workflow validate\|run\|history get …` | The smoke workflow through the member's own serve, with the access token. Only these words, the smoke workflow and a URL-safe challenge or a run UUID                                |
@@ -618,7 +626,9 @@ setting, with nothing simulated on the member but systemd and root:
   (`mintToken`, `getMember`, `listTokens`, `forgetToken`, …) run against that
   serve with its admin token, a vault of the test's holds the token between the
   mint and the delivery, and the check asks that one token was minted and its
-  key was deleted after the join.
+  key was deleted after the join. The sudo run also stops the Hub right after
+  the first mint (a 1-minute token), waits until it has expired, starts the Hub
+  again, and asks that bootstrap replaced the token (two mints) and joined.
 - The member is the sshd's login user. Bootstrap installs the helper, copies the
   release in two pieces, and the member runs the real swamp from it: repo, smoke
   payloads (the behavior bundled by swamp), grants, the access token, the join,
