@@ -216,6 +216,21 @@ export async function initializeSimulation(
     },
   );
 }
+/**
+ * Whether a state directory is in live mode, for a record made before (or
+ * without) its settings could be checked: false when its settings say so,
+ * true otherwise. A directory with no readable settings cannot run live.
+ */
+export async function simulatedAt(root: string): Promise<boolean> {
+  try {
+    const stored = await read(root + "/config.json");
+    return !(stored && typeof stored === "object" &&
+      (stored as { live?: unknown }).live === true);
+  } catch {
+    return true;
+  }
+}
+
 export async function current(
   root: string,
   scope: string,

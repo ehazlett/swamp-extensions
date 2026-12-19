@@ -18,8 +18,8 @@ Serve federation is a preview feature of swamp. This package is tested against
 swamp `20261213.225510.0-sha.9320de7f`.
 
 **Offline tested only.** The tests run a real Hub serve and a real member serve
-on the loopback of a bubblewrap sandbox with no network. No live Hub has run it
-yet.
+on the loopback of a bubblewrap sandbox with no network, and the cluster's live
+acceptance rows run it inside a real Hub serve. No live Hub has run it yet.
 
 ## The join token never leaves the vault
 
@@ -90,7 +90,8 @@ worker cannot write the Hub's vault.
 | `listTokens`   | none                                                               | `tokens`: every join token's state and times, with no plaintext            |
 | `revokeToken`  | `member`, `keepVaultKey` (default `false`)                         | `token-<member>`: the revoked state, and whether the vault key was deleted |
 | `removeMember` | `member`                                                           | `member-<member>`: the member, now `removed`                               |
-| `getMember`    | `member`                                                           | `member-<member>`: its status, or `member: null` when the Hub has none     |
+| `forgetToken`  | `member`                                                           | `token-<member>`: the token's state, and that its vault key was deleted    |
+| `getMember`    | `member`                                                           | `member-<member>`: its status at the Hub's time, or `member: null`         |
 | `listMembers`  | none                                                               | `members`: every member, the Hub's own included                            |
 
 Each record is named for its spec (`token-<member>`, `member-<member>`,
@@ -140,24 +141,36 @@ reads it:
 4. `getMember` reads the first check-in. `revokeToken` cleans up a token that
    was never used.
 
-### The join token path in the cluster (swamp-extens-42)
+### The join token path in the cluster
 
-In `@ehazlett/swamp/cluster`, serve's bootstrap asks the cluster's Hub callback
-for `federation.token.create`. The plaintext comes back into the bootstrap
-method's memory and is passed to the member from there. The audit finds it in
-nothing stored or printed, but it does go through that callback.
+swamp-extens-42 made serve ask the Hub itself, so no cluster code receives a
+token. In the simulation serve's loopback transport still returns the token to
+serve, which hands it to the member.
 
-This package makes the fix for swamp-extens-42 simpler:
+The cluster's live mode (swamp-extens-49) takes the route above, with this
+package as the Hub:
 
-- the Hub's token operations become one behavior with typed records;
-- the token stays in the vault until serve's `deliverSecret` (`kind: vault`)
-  reads it;
-- the bootstrap no longer needs a Hub callback that returns a secret. It needs
-  only the records `listTokens` and `getMember` write, which hold no secret.
+- serve calls this behavior through `context.runModel`, where the bootstrap
+  runs: on the Hub, which runs `cluster-apply` with no placement;
+- `mintToken` puts the token into `<vault>/join-<member>`, and serve's delivery
+  reads it from there, inside the bootstrap method;
+- serve reads the member with `getMember` (at the Hub's own time) and the
+  member's unused tokens with `listTokens`, and the Hub's name with
+  `listMembers`;
+- a delivery that certainly left nothing on the member calls `revokeToken`;
+- once the Hub has confirmed the member, `forgetToken` deletes the key of the
+  used token.
 
-It is not done here. The bootstrap's journal (the `issuing` and `staged`
-phases), the cluster's loopback Hub simulation and the acceptance suite all
-change with it. That is swamp-extens-42's work.
+See the cluster README, "Live mode".
+
+`forgetToken` (`member`) deletes the vault key a mint here wrote once swamp's
+token for that mint is no longer unused (used, revoked or expired), and only
+while the key still holds that token (same SHA-256). An unused token is refused
+(`token_unused`): revoke it instead. Repeating it is a no-op. It writes the
+`token-<member>` record with `vaultKeyDeleted`.
+
+A command that cannot reach the Hub serve at all fails with the code
+`unavailable` (swamp prints no code for it).
 
 ## Tests
 

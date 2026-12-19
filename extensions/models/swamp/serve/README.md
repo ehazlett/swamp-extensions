@@ -383,16 +383,25 @@ if (outcome.status === "ready") {
 `simulated` in the settings chooses one of two modes. The scope digest covers
 it, so a journal is one or the other.
 
-|               | `simulated: true`                                                                 | `simulated: false` (the live setting)                          |
-| ------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Hub origin    | Loopback only: `http://127.0.0.1:<port>`                                          | `https://<host>[:<port>]`, no path                             |
-| Release       | The pinned release, or synthetic pins for small test payloads                     | The pinned release only: synthetic pins are refused            |
-| Member helper | Whatever the test put at `layout.helper` (`member_fixture.ts`, the cluster's one) | The package's own (`member_helper.ts`), installed by bootstrap |
-| Outcome       | `simulated: true`                                                                 | `simulated: false`                                             |
+|               | `simulated: true`                                                                 | `simulated: false` (the live setting)                               |
+| ------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Hub origin    | Loopback only: `http://127.0.0.1:<port>`                                          | `https://<host>[:<port>]`, no path                                  |
+| Release       | The pinned release, or synthetic pins for small test payloads                     | The pinned release only: synthetic pins are refused                 |
+| Member helper | Whatever the test put at `layout.helper` (`member_fixture.ts`, the cluster's one) | The package's own (`member_helper.ts`), installed by bootstrap      |
+| Hub requests  | Serve's loopback transport (`hubTransport`)                                       | The Hub's federation behavior (`federation`, `hubAccess`)           |
+| Join token    | The simulated Hub returns it; serve hands it to the member                        | Minted into a Hub vault key, delivered from there (`sources.join`)  |
+| Waiting       | None: the simulation answers at once                                              | The first check-in, every 5 s, at most 8 times, within the deadline |
+| Outcome       | `simulated: true`                                                                 | `simulated: false`                                                  |
 
 Under the live setting the member joins the Hub at `hub` with
 `swamp serve hub join`, and its serve reaches it over HTTPS: the system's CA
 store, plus the member's `ca` file (the serve's `--ca-cert`).
+
+The live setting needs `federation` in the settings: `{ behavior, vault, key }`,
+the Hub's `@ehazlett/swamp/federation` behavior and the vault key it mints the
+member's join token into. The runtime then needs `hubAccess`
+(`federationHub(context, config.federation)`) and `sources.join` (for example
+`vaultSecrets(context, files).join(ref)`). The simulation has neither.
 
 ## Hub boundary
 
@@ -406,8 +415,31 @@ token list and token create operations) to `<origin>/federation` and expects
 member, Hub now and per-instance live detail for a member, and unused token
 metadata for the target. A 503 or a broken connection is `Unavailable`. Reads
 retry within the deadline. Issuance never retries automatically. This phase's
-transport is the loopback simulation only: it refuses any origin but
-`http://127.0.0.1:<port>`.
+transport (`hubTransport`) is the loopback simulation's: it refuses any origin
+but `http://127.0.0.1:<port>`.
+
+Under the live setting serve asks the Hub through `hubAccess`, the Hub's own
+`@ehazlett/swamp/federation` behavior run through `context.runModel` where the
+bootstrap runs, on the Hub (`federationHub`, federation.ts). It reads with
+`listMembers` (the Hub's name, once), `getMember` (the member, at the Hub's
+time) and `listTokens` (the member's unused tokens). It never asks for a token:
+
+1. `mintToken` puts a single-use, 10-minute token into the vault key of
+   `federation`. Its record holds the vault reference and the SHA-256.
+2. `sources.join` reads that key at delivery, and the token goes over SSH
+   standard input into the member's 0600 `join` file, as every secret file does.
+3. A delivery that certainly left nothing on the member (`DeliveryError` with
+   nothing sent, or any outcome but `timeout` and `failed`) revokes the token
+   (`revokeToken`, which deletes its key). A delivery whose end is unknown
+   revokes nothing.
+4. In `issuing` with no join file on the member, bootstrap delivers again: the
+   Hub's one unused token, still in the vault, or a new mint when there is none
+   (and no member).
+5. After the Hub confirms the member, `forgetToken` deletes the key of the used
+   token, before the journal says `confirmed`.
+
+A federation command that cannot reach the Hub serve (`unavailable`, `timeout`)
+is `Unavailable`, as a 503 is in the simulation.
 
 An application that needs to look at the Hub itself calls
 `readHub(origin, hubName, op, name, signal)`, which allows only the member get
@@ -574,8 +606,11 @@ setting, with nothing simulated on the member but systemd and root:
   test.
 - A real Hub serve (`federation.role: hub`, token auth) listens on
   `https://localhost:18471` with a CA of the test's own. The Hub side of the
-  bootstrap is swamp's `serve member get|token list|token create` through that
-  serve, with its admin token.
+  bootstrap is the live route: the federation package's own methods
+  (`mintToken`, `getMember`, `listTokens`, `forgetToken`, …) run against that
+  serve with its admin token, a vault of the test's holds the token between the
+  mint and the delivery, and the check asks that one token was minted and its
+  key was deleted after the join.
 - The member is the sshd's login user. Bootstrap installs the helper, copies the
   release in two pieces, and the member runs the real swamp from it: repo, smoke
   payloads (the behavior bundled by swamp), grants, the access token, the join,
@@ -605,9 +640,10 @@ It needs the harness's tools, `openssl`, `curl`, `setsid`, the pinned swamp
 build and a cached swamp sign-in, whose key and sign-in token become the
 member's `club` and `signin` files.
 
-Live deployment remains blocked on a live provider, a real Hub transport for the
-live setting (the cluster's live mode), an approved Hub and disposable target,
-real CA and grants, and authorized cleanup.
+`@ehazlett/swamp/cluster`'s live mode runs the same route with the federation
+behavior through `runModel`, from a real Hub serve (its acceptance suite's live
+rows). A live member still needs an approved Hub and disposable target, and
+authorized cleanup: the live run is the next step.
 
 ## Smoke payload
 

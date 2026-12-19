@@ -366,3 +366,62 @@ Deno.test("reject remote, replayed, partial, wrong or contradictory smoke eviden
     })
   );
 });
+
+Deno.test("every record of a live directory says live, a refusal included", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const root = dir + "/controller";
+    const workflow = bytes("workflow");
+    const behavior = bytes("behavior");
+    const ref = { vault: "default", key: "x" };
+    await initializeSimulation(root, {
+      live: true,
+      desired: {
+        name: "sandbox",
+        provider: "hosts",
+        swampProfile: "stable",
+        clusters: [{
+          name: "dev",
+          serve: { execution: "local", cpus: 1, memoryMb: 256, diskGb: 1 },
+        }],
+      },
+      operator: {
+        profiles: { stable: release.version },
+        providers: {
+          hosts: {
+            hosts: "tag:small",
+            sizeClass: "small",
+            limits: { cpus: 1, memoryMb: 256, diskGb: 1 },
+          },
+        },
+      },
+      hub: "https://hub.example.com",
+      hubName: "test-hub",
+      member: "demo",
+      federation: { behavior: "hub-federation", vault: "joins" },
+      sources: { club: ref, signin: ref, key: ref, cert: ref, ca: ref },
+      serviceRevision: "3".repeat(64),
+      workflowHash: await digest(workflow),
+      behaviorHash: await digest(behavior),
+    }, { workflow, behavior });
+    const context = { readModelData: () => Promise.resolve([]) };
+    const records = [
+      // Refused inside the claim, after the settings were read.
+      await transition(root, "validate", { run: crypto.randomUUID() }, context),
+      // A finalize without a claim.
+      await transition(root, "finalize", { run: crypto.randomUUID() }, context),
+      // A stale claim, refused before the settings were read.
+      await transition(root, "bootstrap", {
+        run: crypto.randomUUID(),
+        generation: crypto.randomUUID(),
+      }, context),
+    ];
+    for (const o of records) {
+      assert.equal(o.status, "blocked");
+      assert.equal(o.simulated, false, o.reason);
+      assert.equal(o.synthetic, false, o.reason);
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

@@ -7,6 +7,10 @@
  *     deno run --cached-only --allow-read --allow-write --allow-env \
  *       --allow-net=127.0.0.1 --allow-run check_live.ts <release archive> [<row> ...]
  *
+ * (From outside the sandbox: `deno run ... check_live.ts [<row> ...]`.) With
+ * `--debug` the Hub serve logs at debug level, and a failed run prints the
+ * end of its log unless the log holds a secret.
+ *
  * After every row, pass or fail, the secret audit reads everything the run
  * left and printed: every file under the sandbox (the Hub's repo with its
  * data, run history, reports, logs and vault store; the controller, serve and
@@ -34,7 +38,14 @@ import { release } from "../serve/state.ts";
 import type { AuditReport } from "./acceptance.ts";
 import { Audit, walk, WHOLE_KEY } from "./audit.ts";
 import { offline } from "./check_acceptance.ts";
-import { json, LiveBench, LiveCase, printed, run } from "./live_fixture.ts";
+import {
+  debug,
+  json,
+  LiveBench,
+  LiveCase,
+  printed,
+  run,
+} from "./live_fixture.ts";
 import {
   liveAcceptance,
   type LiveBed,
@@ -184,6 +195,7 @@ async function check(archive: string, names: string[]) {
       const forms: Record<string, (v: string) => string> = {
         "as it is": (v) => v,
         "base64": (v) => btoa(v),
+        "base64 inside a larger block": (v) => btoa("x" + v + "yz"),
         "base64 at the third offset": (v) => btoa("xy" + v),
         "base64url": (v) =>
           btoa("xy" + v).replaceAll("+", "-").replaceAll("/", "_"),
@@ -200,6 +212,7 @@ async function check(archive: string, names: string[]) {
         "join token 1": (await c.joinTokens())[0],
         club: bench.secrets.club,
         signin: bench.secrets.signin,
+        key: bench.secrets.key,
         "hub admin token": bench.secrets["hub admin token"],
       };
       let found = 0;
@@ -397,7 +410,18 @@ async function check(archive: string, names: string[]) {
       };
       console.log(JSON.stringify(summary));
     }
-    if (failed) Deno.exit(1);
+    if (failed) {
+      if (debug.hub) {
+        // The Hub's log, for a run with --debug.
+        const log = await Deno.readTextFile(base + "/hub.log").catch(() => "");
+        console.error(
+          audit.find(log)
+            ? "(the Hub's log holds a secret)"
+            : log.slice(-200000),
+        );
+      }
+      Deno.exit(1);
+    }
   } finally {
     await bench.close();
   }
@@ -462,7 +486,9 @@ export async function runLive(names: string[]) {
 
 if (import.meta.main) {
   if (insideSandbox()) {
-    const [archive, ...rest] = Deno.args;
+    const [archive, ...given] = Deno.args;
+    debug.hub = given.includes("--debug");
+    const rest = given.filter((a) => a !== "--debug");
     const names = rest.length ? rest : liveNames;
     for (const n of names) assert(liveNames.includes(n), "unknown: " + n);
     assert.equal(release.version.length > 0, true);

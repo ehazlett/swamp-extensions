@@ -6,8 +6,19 @@ methods (`../../provider/contract`) of the provider behavior its operator
 configuration names, through `context.runModel`. Serve is installed over SSH by
 `@ehazlett/swamp/serve`.
 
-**Offline tested only.** The Hub is a loopback simulation, the release is a
-synthetic pair of pins, and every result says `simulated` and `synthetic`.
+It runs in one of two modes, chosen by the `live` setting (see
+[Live mode](#live-mode)):
+
+- **The simulation** (the default): a loopback Hub simulation, a synthetic pair
+  of release pins, loopback providers only. Every result says `simulated` and
+  `synthetic`.
+- **Live mode**: the Hub is the swamp that runs `cluster-apply`, reached through
+  its own `@ehazlett/swamp/federation` behavior; the release is the pinned
+  build; the provider can be at any HTTPS origin. Results say `simulated: false`
+  and `synthetic: false`.
+
+**Offline tested only.** Live mode is tested in a sandbox against a real Hub
+serve, a real member and the fake Nox API. No live run has been made yet.
 
 ## Selecting a provider
 
@@ -76,8 +87,9 @@ An entry has one of two shapes, told apart by its fields:
   smallest disk. A host that exists is whatever size it is, up to `limits`. The
   cluster compares the resources the provider observed with the request and
   refuses a smaller machine.
-- An entry with a `baseUrl` must name an HTTP origin on `127.0.0.1` to be
-  applied: this package has no live mode.
+- In the simulation an entry with a `baseUrl` must name an HTTP origin on
+  `127.0.0.1` to be applied. In live mode any origin validation admits does:
+  HTTPS, or plain HTTP on `127.0.0.1` for an offline fake.
 
 ## Standalone cluster validation
 
@@ -135,12 +147,191 @@ tests covering standalone, distributed and multi-cluster YAML with the operator
 example. Missing files fail that run. Both use a counting callback and need no
 infrastructure access.
 
+## Live mode
+
+Set `live: true` in the settings `initialize(root, settings, payloads)` writes
+(setup.ts; `initializeSimulation` is the same function). The settings are bound
+into the controller's scope, so a state directory is one mode or the other for
+good.
+
+| Setting      | Live mode                                                                                                       |
+| ------------ | --------------------------------------------------------------------------------------------------------------- |
+| `live`       | `true`                                                                                                          |
+| `hub`        | The Hub's HTTPS origin as members reach it (`https://<host>[:<port>]`, no path). Members join it                |
+| `hubName`    | The Hub's federation name. Checked against the Hub's own member list                                            |
+| `member`     | The member's name at the Hub                                                                                    |
+| `federation` | `{ behavior, vault }`: the Hub's `@ehazlett/swamp/federation` behavior, and the Hub vault join tokens go into   |
+| `sources`    | The vault and key of each of the member's five secret files (`club`, `signin`, `key`, `cert`, `ca`), in the Hub |
+| `layout`     | Where the serve lives on the member (serve's default when absent)                                               |
+
+The simulation's settings have no `federation`, and their `hub` is a loopback
+origin. A live `hub` must be HTTPS.
+
+### Where it runs
+
+The Hub runs `cluster-apply` itself, with no placement, so every step has
+`runModel` and the Hub's vaults. Start it through the Hub's serve:
+
+```sh
+swamp workflow run @ehazlett/swamp/cluster-apply --input cluster=<name> \
+  --server <the Hub serve> --json
+```
+
+A serve holds its repository's writer lease, so create the definitions (or
+change them) while it is stopped, or through the serve.
+
+### The join token
+
+Nothing in the cluster or serve holds a join token:
+
+1. The Hub's federation behavior (`mintToken`) mints a single-use token for the
+   member, valid 10 minutes, straight into the Hub vault key
+   `<federation.vault>/join-<member>`. Its record holds the vault reference and
+   the token's SHA-256, never the token.
+2. Serve's secret delivery (the code of `deliverSecret` with a `vault` source)
+   reads that key inside the bootstrap method and streams it over SSH standard
+   input into the member's 0600 join file.
+3. The member joins with it (`swamp serve hub join`) and starts its serve.
+4. Serve reads the first check-in with `getMember`, waiting for it (every 5 s,
+   at most 8 times) within the bootstrap's deadline.
+5. Once the Hub has confirmed the member, `forgetToken` deletes the vault key of
+   the now used token, and the member's join file is removed.
+
+Revoking:
+
+- A delivery that certainly left nothing on the member (refused before a byte
+  was sent, a refused directory or file, a wrong host key, a digest mismatch)
+  revokes the token at once (`revokeToken`, which deletes its vault key too).
+  The next apply mints a new one.
+- A delivery whose end is unknown (a timeout, a lost connection after the bytes
+  went) revokes nothing. The next apply finds the member without a join file and
+  the Hub's one unused token still in the vault, and delivers that token again.
+  A join file that did arrive is reconciled as before.
+- A token is never revoked once the member could have used it. One that expired
+  unused is left to expire.
+
+The cluster reads the Hub only through serve (`readHub` with the live access):
+the member record (`getMember`) and the token reservations (`listTokens`), never
+a token.
+
+### The release
+
+The `stable` profile resolves to the pinned build at plan time: the proposal
+records `release` with the version, both sizes and both SHA-256 digests. In live
+mode bootstrap installs exactly that build. The archive is
+`<stateDir>/release.tar.gz` (0600), checked by size and digest before each use.
+When there is none, the first bootstrap downloads it once from swamp's artifact
+store (`https://artifacts.swamp-club.com/swamp/<version>/…`) and keeps it. A
+different file there stops the apply (`release archive changed`).
+
+### Records
+
+Every phase writes an `apply` record (and `finalize` the last), with no secret:
+
+- `memberId`, `instanceId`, and the Hub name check;
+- the provider reference: `providerId` (for Nox, the VM's immutable `id`),
+  `providerBinding`, `machineId`, `operationId` (the provider's create run);
+- `resolvedVersion`, and the plan's `release` digests;
+- `smokeRunId`, `marker` and `digest` of the smoke run;
+- the checks `guest`, `serve`, `enrollment`, `visibility`, `smoke`, `placement`;
+- `simulated` and `synthetic`, both `false` in live mode, on every record of a
+  live state directory, a refusal included (`controller busy`, `stale
+  claim`).
+
+The Hub's federation behavior records the token (`token-<member>`: state,
+expiry, vault reference, SHA-256, whether its key was deleted) and the member
+(`member-<member>`).
+
+### The member's secret files
+
+| File                | Comes from                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `club`, `signin`    | **One shared member token** (the person's decision, 2026-12-18): a collective token made once with `swamp auth token create`, whose `key` is `club` and whose `signinToken` is `signin`. Every member gets it |
+| `key`, `cert`, `ca` | Per cluster, made with openssl as below. The member serve listens on loopback only, `https://localhost:9443`, for local commands. `ca` is also the member serve's `--ca-cert` towards the Hub                 |
+| `join`              | The Hub's federation behavior, per apply (above)                                                                                                                                                              |
+| `access`            | Made on the member by its own swamp, never leaves it                                                                                                                                                          |
+
+The pinned swamp runs no command, serve included, without a Swamp Club
+credential, so a member without `club` and `signin` stops at `repo` with
+`not-signed-in`. Revoking the shared member token signs every member out at
+once; a per-member token can replace it later without a change on the member.
+
+A Hub with a certificate from a public CA (hub.example.com) needs nothing in
+`ca` for the Hub: the member's system store has it. Put the member CA there
+anyway, since the member serve's own certificate chains to it:
+
+```sh
+d=$(mktemp -d) && cd "$d"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -days 825 -subj /CN=<cluster>-member-ca -keyout ca.key -out ca.pem
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -subj /CN=localhost -keyout member.key -out member.csr
+printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\n' > ext
+openssl x509 -req -in member.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+  -days 825 -extfile ext -out member.pem
+swamp vault put aster <cluster>-key  < member.key
+swamp vault put aster <cluster>-cert < member.pem
+swamp vault put aster <cluster>-ca   < ca.pem
+shred -u ca.key member.key && cd / && rm -rf "$d"
+```
+
+### Hub-side setup for a live run
+
+On the Hub (hub-01: `/var/lib/swamp-hub/repo`, as the `swamp-hub` account,
+through its serve), before the first live apply:
+
+1. **Packages**: `@ehazlett/swamp/cluster` (with serve and federation),
+   `@ehazlett/provider/nox` and `@swamp/ssh`, from a local source
+   (`aster/stage_source.ts` and `serve-hub sources`), never the registry.
+2. **Vaults** (names are the operator's; these are the ones used here):
+   - `aster`: the Nox API token (`nox-token`), the shared member token
+     (`member-club`, `member-signin`), and each cluster's `<cluster>-key`,
+     `<cluster>-cert`, `<cluster>-ca`;
+   - `joins`: empty; the federation behavior writes and deletes `join-<member>`;
+   - the provider's `keyVault` (for example `aster`): each machine's key waits
+     there until its host record holds it.
+3. **The Nox token** (`aster/nox-token`): a token of a Nox user with the admin
+   role (create and delete VMs) and console access (the jump host).
+4. **The jump identity file**: a private key file on the Hub, readable by the
+   serve's account only (for example `/var/lib/swamp-hub/secrets/nox-jump`,
+   0600), whose public half is in that Nox user's key library. The provider's
+   `jumpIdentityFile` names it. ssh reads it itself for the jump hop.
+5. **The provider behavior and fleet**: `@ehazlett/provider/nox` as its README
+   shows (`stateDir` under the account's directory,
+   `credentialRef:
+   vault:aster/nox-token`, `keyVault`, `jumpIdentityFile`,
+   `policy.worker`), and its `@swamp/ssh` fleet with
+   `hosts: fleetHosts("<behavior>")`.
+6. **The federation behavior**: `@ehazlett/swamp/federation`, named in
+   `federation.behavior`, with `server` the Hub serve's own address. In the
+   tests the serve runs token auth, and the behavior has `tokenFile` (an admin
+   server token) and `caCert`. hub-01's serve runs OAuth: without
+   `tokenFile`, the commands use the account's own sign-in to that serve (its
+   loopback `swamp auth server-login` to `http://127.0.0.1:9091`). The live run
+   confirms that one before its first apply.
+7. **The shared member token**: the person runs
+   `swamp auth token create --collective <collective> --scopes <scopes> --name aster-members --json`
+   once and puts `key` into `aster/member-club` and `signinToken` into
+   `aster/member-signin` (through glyph, never in a file or a shell history).
+8. **The cluster**: `initialize` with `live: true`,
+   `hub:
+   https://hub.example.com`, `hubName: aster`, the member name,
+   `federation:
+   {behavior, vault: joins}` and `sources` naming the vault keys
+   above, then
+   `swamp behavior create @ehazlett/swamp/cluster <name> --global-arg
+   stateDir=<root>`.
+9. **Members' outbound access**: HTTPS to the Hub's origin, and to
+   `registry.npmjs.org` once (swamp bundles the smoke behavior).
+
 ## Apply one member
+
+This section is the simulation's. For live mode, see [Live mode](#live-mode).
 
 Use a trusted Linux controller with one isolated management repo. Keep the
 controller state, installed code and both repos private, with one writer and no
 untrusted behavior grants. The Hub must be a loopback simulation with dedicated
-name authority for the entire operation. Do not point this package at a shared
+name authority for the entire operation. Do not point the simulation at a shared
 Hub.
 
 1. Verify Aster's `config/extensions.lock.json` against the extension checkout.
@@ -433,8 +624,44 @@ The last row then plants each secret in each form, in turn in swamp's data, a
 journal, a provider log, the sshd's directory, a member's state, `HOME` and the
 CLI output, and expects the audit to fail and name it.
 
-The join token passes from the Hub simulation through the cluster's Hub callback
-into serve, unread. The audit finds it in none of the places above.
+In the simulation serve asks the Hub simulation for the join token itself and
+hands it to the member: no cluster code receives it. The audit finds it in none
+of the places above.
+
+### The live rows
+
+`deno task acceptance` also runs the eight rows over live mode
+(`live_acceptance.ts`, `check_live.ts`, `live_fixture.ts`), one sandbox for all
+eight, about ten minutes. `ACCEPTANCE_LIVE=0` leaves them out;
+`ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
+
+- **The Hub** is a real swamp serve of the pinned build
+  (`federation.role:
+  hub`, token auth, HTTPS with the test's CA). Its
+  repository is the management repository, and it runs every `cluster-apply` and
+  `plan` through its serve, with no placement. Members and its federation
+  behavior reach it through a relay the test can cut; the operator's CLI reaches
+  it directly.
+- **The join token** goes the live route: the federation behavior mints it into
+  the Hub's `joins` vault, serve delivers it from there, and the key is deleted
+  after the join. Every row checks that the Hub has one token for the member,
+  `used`, and no key left.
+- **The member** is the sshd's login user, with serve's own helper, the real
+  pinned release (downloaded once into `~/.cache/swamp-serve/`) and the real
+  swamp. systemd and the member's one esbuild download are stood in for, as in
+  serve's real member check.
+- **The provider** is `@ehazlett/provider/nox` over the fake Nox API.
+
+| Row                                | What differs from the simulation                                                                                                                                                                               |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan on an empty environment       | The proposal says `simulated: false` and carries the pinned release's digests                                                                                                                                  |
+| First apply                        | The Hub's own view: the member online, TLS, token auth, local, no workers, the instance. The smoke run read back with the member's own CLI                                                                     |
+| Repeat apply                       | Nothing restarted (the member's systemd log) or reinstalled (the binary's mtime)                                                                                                                               |
+| Lost create response               | As the simulation's Nox form: the keyed create recovers the VM                                                                                                                                                 |
+| Interrupted bootstrap              | The Hub serve itself is killed, with the run in it, as the member's serve is being started. The token is delivered and unused. After the release the same token joins: no second mint                          |
+| Unowned machine with the same name | A VM of the name that Nox did not make, then a member whose helper is another program: `collision`, nothing written                                                                                            |
+| Hub unavailable                    | The Hub's address goes away for members and the federation behavior once the machine is reached: enrollment pending, then visibility pending, nothing minted while away                                        |
+| Credential handling                | The audit reads every key of every vault of the Hub, the join token the member received, the shared member token, the TLS key, the access token, the Hub's admin token; and it finds them planted in each form |
 
 ### No live infrastructure
 

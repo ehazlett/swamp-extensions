@@ -5,7 +5,8 @@ license: AGPL-3.0-only
 description: >-
   Plan and reconcile one standalone serve on a machine from any provider
   behavior, selected by name and reached through runModel, then verify its
-  execution. Offline tested only.
+  execution. Simulated or live (a real Hub through its federation behavior).
+  Offline tested only.
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
@@ -15,6 +16,7 @@ workflows:
   - workflows/cluster-apply.yaml
 dependencies:
   - "@ehazlett/swamp/serve"
+  - "@ehazlett/swamp/federation"
   - "@swamp/ssh"
 additionalFiles:
   - README.md

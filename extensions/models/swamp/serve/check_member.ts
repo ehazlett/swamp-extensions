@@ -244,6 +244,19 @@ esac
 `;
 }
 
+/**
+ * Drain a child's standard output and error into one log file, each through
+ * its own handle: a stream takes one writer only, and an undrained pipe stops
+ * the child once it is full.
+ */
+export async function logTo(child: Deno.ChildProcess, path: string) {
+  const open = () =>
+    Deno.open(path, { write: true, create: true, append: true });
+  const [out, err] = [await open(), await open()];
+  child.stdout.pipeTo(out.writable).catch(() => {});
+  child.stderr.pipeTo(err.writable).catch(() => {});
+}
+
 export class Serve {
   constructor(readonly child: Deno.ChildProcess) {}
   async stop() {
@@ -420,10 +433,6 @@ async function check(archivePath: string) {
       assert(typeof token === "string" && token.length > 20);
       audit.add("hub admin token", token);
       await Deno.writeTextFile(adminFile, token, { mode: 0o600 });
-      const log = await Deno.open(base + "/hub.log", {
-        write: true,
-        create: true,
-      });
       const child = new Deno.Command("swamp", {
         cwd: hubDir,
         args: [
@@ -446,8 +455,7 @@ async function check(archivePath: string) {
         stdout: "piped",
         stderr: "piped",
       }).spawn();
-      child.stdout.pipeTo(log.writable, { preventClose: true }).catch(() => {});
-      child.stderr.pipeTo(log.writable).catch(() => {});
+      await logTo(child, base + "/hub.log");
       hubServe = new Serve(child);
       await waitReady(HUB, tls + "/ca.pem");
     });

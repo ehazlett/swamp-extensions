@@ -27,6 +27,7 @@ import {
   pins,
   releaseArchive,
   resolvedRelease,
+  simulatedAt,
 } from "./setup.ts";
 import { executeSmoke } from "./smoke.ts";
 import { serveIdentity } from "./validation.ts";
@@ -561,10 +562,13 @@ export async function transition(
 ): Promise<Observation> {
   const { run, generation, fingerprint } = args;
   id.parse(run);
+  // Every record says the directory's mode, a refusal included.
+  const simulated = await simulatedAt(root);
+  const mode = { simulated, synthetic: simulated };
   try {
     return await locked(root, async (s) => {
       if (op === "validate" || op === "claim") {
-        const o = attempt(s, run, op);
+        const o = { ...attempt(s, run, op), ...mode };
         try {
           requireApply(!s.owner, "controller busy");
           const c = await current(root, s.scope);
@@ -589,7 +593,7 @@ export async function transition(
       // A guarded claim has no generation. Report the preflight failure,
       // but never infer authority to release a claim from the run ID alone.
       if (op === "finalize" && !generation) {
-        const o = attempt(s, run, "validate");
+        const o = { ...attempt(s, run, "validate"), ...mode };
         try {
           requireApply(!s.owner, "controller busy");
           Object.assign(o, publicPlan(await current(root, s.scope)));
@@ -654,6 +658,6 @@ export async function transition(
       return o;
     });
   } catch (error) {
-    return fail({ ...empty(run), phase: op }, error);
+    return fail({ ...empty(run), ...mode, phase: op }, error);
   }
 }

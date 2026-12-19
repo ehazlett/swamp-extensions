@@ -23,7 +23,12 @@
 import assert from "node:assert/strict";
 import { machineName } from "../../provider/contract/contract.ts";
 import { Repo, Sshd } from "../../provider/contract/ssh_harness.ts";
-import { certificates, Serve, waitReady } from "../serve/check_member.ts";
+import {
+  certificates,
+  logTo,
+  Serve,
+  waitReady,
+} from "../serve/check_member.ts";
 import { bytes, digest, release } from "../serve/state.ts";
 import { shipped } from "./fixture.ts";
 import { type ProviderRig, rigs } from "./rigs.ts";
@@ -45,6 +50,8 @@ export const HUB_DIRECT = "https://localhost:" + HUB_PORT;
 export const HUB = "https://localhost:" + RELAY_PORT;
 const files = ["club", "signin", "key", "cert", "ca"] as const;
 
+/** Set by check_live.ts for a run with the Hub serve's debug log. */
+export const debug = { hub: false };
 /** Every line any command here printed, for the audit. */
 export const printed: string[] = [];
 
@@ -386,11 +393,6 @@ export class LiveBench {
 
   /** Start the Hub serve (again), and the relay in front of it. */
   async startHub() {
-    const log = await Deno.open(this.base + "/hub.log", {
-      write: true,
-      create: true,
-      append: true,
-    });
     const child = new Deno.Command("swamp", {
       cwd: this.repo.dir,
       args: [
@@ -400,6 +402,7 @@ export class LiveBench {
         "--host",
         "127.0.0.1",
         "--no-schedule",
+        ...debug.hub ? ["--log-level", "debug"] : [],
         "--auth-mode",
         "token",
         "--admins",
@@ -413,8 +416,7 @@ export class LiveBench {
       stdout: "piped",
       stderr: "piped",
     }).spawn();
-    child.stdout.pipeTo(log.writable, { preventClose: true }).catch(() => {});
-    child.stderr.pipeTo(log.writable).catch(() => {});
+    await logTo(child, this.base + "/hub.log");
     this.hubServe = new Serve(child);
     await waitReady(HUB_DIRECT, this.tls + "/ca.pem");
     await this.relay.up();
