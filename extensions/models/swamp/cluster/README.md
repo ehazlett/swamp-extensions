@@ -258,8 +258,8 @@ once; a per-member token can replace it later without a change on the member.
 
 A member that gets workers later needs a certificate that names its address:
 make one as below with `IP:<address>` and put it in the vault keys before the
-apply that sets `listen`: serve delivers `key`, `cert` and `ca` again with that
-change, before the serve restarts.
+apply that sets `listen`: serve delivers `key`, `cert` and `ca` again with the
+new unit, before the serve restarts.
 
 A Hub with a certificate from a public CA (hub.example.com) needs nothing in
 `ca` for the Hub: the member's system store has it. Put the member CA there

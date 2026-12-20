@@ -130,7 +130,12 @@ Deno.test({
     "a 2026.12.19.1 member switched in place to remote-only: listener, worker, placed smoke",
   ignore: Deno.env.get("SERVE_MEMBER") === "0",
   async fn() {
-    const run = await runMemberCheck(await pinnedArchive(), { remote: true });
+    // Through sudo, as demo-lab-01 is reached: the old helper is replaced
+    // by the root shell, after it checked the old one's digest.
+    const run = await runMemberCheck(await pinnedArchive(), {
+      remote: true,
+      sudo: true,
+    });
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);

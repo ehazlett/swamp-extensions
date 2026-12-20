@@ -127,9 +127,11 @@ export const settings = z.strictObject({
   listen: z.ipv4().refine((a) => a !== "0.0.0.0" && a !== "127.0.0.1")
     .optional(),
   /**
-   * The smoke now: `workflowHash`, the smoke workflow installed in place of
-   * the one the member was set up with (serve-smoke-placed.yaml for a placed
-   * smoke); `pool`, the worker label `pool` its step is placed by.
+   * The placed smoke: `workflowHash`, serve-smoke-placed.yaml's digest;
+   * `pool`, the worker label `pool` its step is placed by. With `pool` the
+   * placed smoke is installed in place of the local one (`workflowHash`
+   * above); without, the local one, and a member that has the placed one
+   * switches back.
    */
   smoke: z.strictObject({
     workflowHash: hash.optional(),
@@ -227,9 +229,9 @@ export async function scopeOf(config: Settings) {
   for (const key of reconfigurable) delete parsed[key];
   return await digest(bytes(JSON.stringify(parsed)));
 }
-/** The smoke workflow the member has now. */
+/** The smoke workflow the member has to have: placed, or local. */
 export const smokeHash = (c: Settings) =>
-  c.smoke?.workflowHash ?? c.workflowHash;
+  c.smoke?.pool && c.smoke.workflowHash ? c.smoke.workflowHash : c.workflowHash;
 /** Explicit setup once per binding. Never invoked on retry. */
 export async function initializeSimulation(dir: string, config: Settings) {
   try {

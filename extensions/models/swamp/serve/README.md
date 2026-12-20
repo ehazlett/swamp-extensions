@@ -416,11 +416,11 @@ journal's scope (`reconfigurable` in `state.ts`), so a member keeps its identity
 when they are added, changed or taken away, and a member set up without them has
 the scope it always had:
 
-| Setting      | Does                                                                                                                                                                                                                                                                 |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `listen`     | The member's IPv4 address on the provider network, where workers reach its serve. The unit binds every address (`--host 0.0.0.0`) and trusts this one as a Host (`--trusted-hosts <listen>`). Loopback works as before                                               |
-| `remoteOnly` | `true`: the unit adds `--remote-only`. Every step needs a placement and runs on a worker; swamp refuses an unplaced step. Needs `listen` and `smoke.pool`                                                                                                            |
-| `smoke`      | `workflowHash`: the smoke workflow installed in place of the one the member was set up with (`workflowHash` at the top, part of the identity). `pool`: the worker label `pool` the placed smoke's step goes to; needs `listen` and the placed smoke's `workflowHash` |
+| Setting      | Does                                                                                                                                                                                                                                                                                                        |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `listen`     | The member's IPv4 address on the provider network, where workers reach its serve. The unit binds every address (`--host 0.0.0.0`) and trusts this one as a Host (`--trusted-hosts <listen>`). Loopback works as before                                                                                      |
+| `remoteOnly` | `true`: the unit adds `--remote-only`. Every step needs a placement and runs on a worker; swamp refuses an unplaced step. Needs `listen` and `smoke.pool`                                                                                                                                                   |
+| `smoke`      | The placed smoke: `workflowHash`, serve-smoke-placed.yaml's digest; `pool`, the worker label `pool` its step goes to. With `pool` it is installed in place of the local smoke (`workflowHash` at the top, part of the identity); without, the local one goes back. `pool` needs `listen` and `workflowHash` |
 
 swamp's `--host` takes one address, so a serve that has to answer both
 `https://localhost:9443` (the Hub-side commands over SSH) and the network
@@ -441,15 +441,16 @@ enrollment tokens are made through the serve by an admin only
 install step: the smoke workflow (same workflow ID, new bytes), the unit (by
 digest, among the loopback, configured and installed listener variants, local or
 remote-only) and the admin file. When something differs it puts the new smoke
-and unit in place (`reconfigure`) and delivers `key`, `cert` and `ca` again from
-their sources (a certificate that names the new address goes with the change),
-and a running serve restarts with them; when the admin token is missing it stops
-the serve for the mint first, and `start` brings it up. `serve.yaml`, with the
-Hub link in it, is left alone. The Hub then sees a new instance of the same
-member: `confirm` waits for its check-in with the new fingerprint (`remoteOnly`
-as set) and ignores an instance the Hub last saw before this one started. Run
-again, nothing differs and nothing is touched. A member whose installed listener
-names another address than `listen` is not recognized: `reconcile`.
+and unit in place (`reconfigure`); with a new unit it also delivers `key`,
+`cert` and `ca` again from their sources (a certificate that names the new
+address goes with it). A running serve restarts with them; when the admin token
+is missing it stops the serve for the mint first, and `start` brings it up.
+`serve.yaml`, with the Hub link in it, is left alone. The Hub then sees a new
+instance of the same member: `confirm` waits for its check-in with the new
+fingerprint (`remoteOnly` as set) and ignores an instance the Hub last saw
+before this one started. Run again, nothing differs and nothing is touched. A
+member whose installed listener names another address than `listen` is not
+recognized and ends `blocked`.
 
 Two smoke workflows ship, with the same ID and name: `serve-smoke.yaml`, whose
 step has no placement (the member runs it; under remote-only swamp refuses it),
@@ -457,10 +458,12 @@ unchanged since 2026.12.19.1; and `serve-smoke-placed.yaml`, whose step is
 placed by `labels: { pool: <input pool> }`. The pinned swamp takes a literal
 record for `labels` (an expression for the whole record fails its schema), so
 the label key is fixed: a pool's workers carry `pool=<name>`. A remote-only
-member has the placed one installed (`smoke.workflowHash`); switching back puts
-the local one back. `boundMember(...).submit` passes
-`--input pool=<smoke.pool>`, and `placement()` returns `{ pool }`, so the
-verifier knows the step ran on a worker of that pool.
+member has the placed one installed (`smoke.workflowHash` with `smoke.pool`);
+dropping `pool` (keeping `workflowHash`, so the installed placed smoke is
+recognized) puts the local one back. Any other installed smoke is not ours:
+`blocked`. `boundMember(...).submit` passes `--input pool=<smoke.pool>`, and
+`placement()` returns `{ pool }`, so the verifier knows the step ran on a worker
+of that pool.
 
 ## Hub boundary
 

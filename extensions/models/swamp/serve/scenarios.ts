@@ -185,7 +185,7 @@ export const scenarios: Record<string, Scenario> = {
       // The local smoke goes back in place of the placed one.
       l.rig = {
         ...l.rig,
-        config: { ...base },
+        config: { ...base, smoke: { workflowHash: hashed } },
         sources: {
           ...l.rig.sources,
           workflow: () => Promise.resolve(workflow),
@@ -397,7 +397,8 @@ export const scenarios: Record<string, Scenario> = {
             remoteOnly: true,
             authMode: "none",
             swampVersion: "other",
-            workers: { total: 1 },
+            // Workers are allowed now; a count that is not one is not.
+            workers: { total: -1 },
           }],
           [row, {
             instanceId: unique(),

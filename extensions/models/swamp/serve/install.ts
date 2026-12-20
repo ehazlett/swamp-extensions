@@ -111,8 +111,11 @@ export async function observe(c: Channel) {
       : g.binary === (cfg.synthetic ?? release).binary &&
         g.version === release.version,
   );
-  // Any smoke: one that is not the pin is replaced (`reconfigure`) before
-  // anything runs it. The local and the placed smoke switch in place.
+  // The local smoke or the placed one: they switch in place.
+  check(
+    g.workflow === null || g.workflow === cfg.workflowHash ||
+      g.workflow === cfg.smoke?.workflowHash,
+  );
   check(g.behavior === null || g.behavior === cfg.behaviorHash);
   // One of the units this package writes for the layout: loopback or the
   // configured listener, local or remote-only. Which one is checked later.
@@ -424,9 +427,11 @@ export async function reconfigure(
   // stopped (a local mint needs the datastore); the start comes after.
   const admin = !!c.config.listen && !g.admin;
   if (g.workflow === pin && g.service === unitHash && !admin) return g;
-  // The serve starts again with this change: with the TLS files as they are
-  // now, so a certificate that names the new listener goes with it.
-  for (const name of ["key", "cert", "ca"] as const) {
+  // A new unit (a listener added or changed) starts with the TLS files as
+  // they are now, so a certificate that names the address goes with it.
+  for (
+    const name of g.service === unitHash ? [] : ["key", "cert", "ca"] as const
+  ) {
     const secret = (await sources.secret(name)).slice();
     try {
       check(secret.length > 0 && secret.length <= 65536);

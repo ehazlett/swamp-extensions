@@ -1055,8 +1055,9 @@ async function check(
             0o600,
           );
           assert.equal(vault.size, 0, "a join token was minted");
-          // key, cert and ca went again with the change, nothing else.
-          assert.equal(delivers - deliveredBefore, 3);
+          // key, cert and ca went again with the new unit, nothing else
+          // secret; with sudo the unit and the smoke go the same way.
+          assert.equal(delivers - deliveredBefore, sudo ? 5 : 3);
         },
       );
 
