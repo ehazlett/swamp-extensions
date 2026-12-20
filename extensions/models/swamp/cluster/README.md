@@ -1,10 +1,11 @@
 # @ehazlett/swamp/cluster
 
-Plan and apply one standalone swamp serve on a machine that a provider hands
-over as an SSH target. The cluster knows no provider: it calls the contract
-methods (`../../provider/contract`) of the provider behavior its operator
-configuration names, through `context.runModel`. Serve is installed over SSH by
-`@ehazlett/swamp/serve`.
+Plan and apply one swamp serve on a machine that a provider hands over as an SSH
+target, and its worker pools, each replica a worker on a machine of its own (see
+[Worker pools](#worker-pools)). The cluster knows no provider: it calls the
+contract methods (`../../provider/contract`) of the provider behavior its
+operator configuration names, through `context.runModel`. Serve is installed
+over SSH by `@ehazlett/swamp/serve`.
 
 It runs in one of two modes, chosen by the `live` setting (see
 [Live mode](#live-mode)):
@@ -93,7 +94,7 @@ An entry has one of two shapes, told apart by its fields:
 
 ## Standalone cluster validation
 
-Use `planCluster(desired, operator)` to propose one local serve with no workers.
+Use `planCluster(desired, operator)` to propose one serve and its worker pools.
 Pass plain decoded data, rejecting duplicate keys during decoding and retaining
 unknown fields for validation. Supply trusted operator configuration separately.
 The request can select a configured provider by name and the stable profile.
@@ -331,6 +332,78 @@ through its serve), before the first live apply:
 9. **Members' outbound access**: HTTPS to the Hub's origin, and to
    `registry.npmjs.org` once (swamp bundles the smoke behavior).
 
+## Worker pools
+
+A cluster may have up to 8 pools and 8 replicas in all. Its serve's `execution`
+is `local` (steps run on the member, and on workers when placed) or
+`remote-only` (steps run only on workers; a step with no placement is refused).
+Remote-only needs a pool. `examples/distributed.yaml` is the distributed
+example: a remote-only serve with general x1, build x2 and deploy x1, sized by
+the operator's `small` class (`examples/operator.example.json`).
+
+```yaml
+workerPools:
+  - name: build # 1 to 30 characters, unique in the cluster
+    replicas: 2
+    sizeClass: small # an operator `sizeClasses` entry, or cpus/memoryMb/diskGb
+    labels: { role: build } # at most 15; `pool` is the cluster's own
+```
+
+Each replica is a stable logical machine,
+`{environment, cluster, role: worker,
+pool, ordinal}`, made through the
+provider's `ensureMachine` as the serve's is, and named `<pool>-<ordinal>` as a
+worker (its principal and token on the member). Every worker carries its pool's
+labels and `pool=<name>`. The worker package (`@ehazlett/swamp/worker`) is
+installed on it through `runModel`, in its order: `install`, `deliverToken` (an
+enrollment token and a server token, both minted on the member and delivered
+straight to the worker's 0600 files), `connect`, `health`. The worker connects
+to `wss://<listen>:9443`.
+
+Pools need three settings, given to `initializeSimulation` or `initializeLive`,
+or changed on an existing cluster with `reconfigure`:
+
+| Setting              | Holds                                                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `workers`            | `{behavior, layout?, tokenDuration?}`: the worker package's behavior (a definition holding no settings) and its layout |
+| `placedWorkflowHash` | The SHA-256 of serve's `workflows/serve-smoke-placed.yaml`, given as the `placedWorkflow` payload                      |
+| `listen`             | The member's address for its workers. Without it, the first non-loopback IPv4 the provider reports for the member      |
+
+`reconfigure(root, settings, payloads)` changes only these settings (and needs
+the same serve identity): the serve's plan digest covers what a cluster without
+pools has always covered, so an existing member gains pools, and switches to
+remote-only, in place. Serve then reconfigures it: its listener, its admin
+token, the placed smoke, the remote-only unit.
+
+### Phases with pools
+
+`cluster-apply` runs, after `bootstrap`, one `worker-<slot>` step per replica
+(slots 0 to 7; a slot past the last replica does nothing), `workers` (every
+replica healthy, none left over), one `place-<slot>` step per pool, then
+`smoke`. Each is one method execution, so every replica and every pool has the
+full call budget of its own.
+
+- **Placement proof.** `place` runs serve's placed smoke on the member with
+  `--input pool=<name>`: its one step is placed by `pool=<name>`. The run is
+  read back by its run ID, and the digest its step measured (SHA-256 of the
+  machine id and boot id where it ran) has to be the digest the cluster measures
+  over SSH, on its own, on one worker of that pool. A step that ran on a worker
+  of another pool fails with
+  `placement mismatch: the step ran on a worker of
+  another pool`, one on no
+  worker of the cluster with `... on no worker of its
+  pool`, and two workers
+  that measure the same with `placement ambiguous`.
+- **Repeat apply.** A worker whose machine, binding, binary, unit and tokens are
+  in place is reused: no create, no install, no token mint and no restart. Its
+  check says `reuse`, `kept` and `unchanged`.
+- **Unplaced steps.** On a remote-only member, a step with no placement is
+  refused by swamp itself. The live rows check it with the member's own CLI.
+
+`swamp behavior run <cluster> inspect` reads, with no write, the serve and every
+replica's machine at the provider, their bindings, each worker's health, and
+workers on the member that are no replica.
+
 ## Apply one member
 
 This section is the simulation's. For live mode, see [Live mode](#live-mode).
@@ -398,6 +471,8 @@ simulated and synthetic fields remain true even with real CLI execution.
 | `propose`   | `capabilities` and `inspectMachine`: `absent` is a create, a pending create a resume, anything else reuse |
 | `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness         |
 | `bootstrap` | `inspectMachine` before the first command and again when that answer is 30 seconds old                    |
+| `worker`    | For its replica: the reads of `ensure`, `ensureMachine`, `inspectOperation`, SSH readiness                |
+| `place`     | `inspectMachine` of the serve, before its first command                                                   |
 | `smoke`     | The same                                                                                                  |
 
 - **The operation handle is saved before its first poll.** A provider that
@@ -458,6 +533,9 @@ orchestrator.
   resource's attributes otherwise: read through the member's serve, the history
   has no step outputs, and carries the attributes for a reader with
   `read data:serve-measure`. When it has both, they must agree.
+- Each worker replica is a method of its own (`worker-<slot>`): its machine and
+  its four worker package calls, each of which makes its own SSH calls. Each
+  pool's placement is one too (`place-<slot>`).
 - The scenarios fail when one method causes more than 90 calls.
 
 The controller rechecks Hub visibility before each member command. A Hub outage
@@ -550,15 +628,16 @@ Both need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 
 ## Acceptance suite
 
-The eight first-milestone acceptance scenarios, each against both providers, in
-one command from the repository root:
+The eight first-milestone acceptance scenarios and the five worker pool rows,
+each against both providers, in one command from the repository root:
 
 ```sh
 deno task acceptance
 ```
 
-It needs what the two checks above need, and takes about six minutes. It is also
-part of `deno task test:swamp`, and so of `deno task test:all`.
+It needs what the two checks above need, and takes about 40 minutes with the
+live rows (about 12 without). It is also part of `deno task test:swamp`, and so
+of `deno task test:all`.
 `ACCEPTANCE_SCENARIOS='<name>,<name>' deno task acceptance` runs only those
 rows, for both providers, or one with its `nox:` or `ssh:` prefix.
 
@@ -566,7 +645,7 @@ rows, for both providers, or one with its `nox:` or `ssh:` prefix.
 | ----------------------- | ----------------------------------------------------------------------- |
 | `acceptance_test.ts`    | One test per row and provider, and the audit. It runs the check once    |
 | `check_acceptance.ts`   | Inside the sandbox: the rows against one provider, the audit after each |
-| `acceptance.ts`         | The eight rows. One body each, with no provider in it                   |
+| `acceptance.ts`         | The thirteen rows. One body each, with no provider in it                |
 | `audit.ts`              | The secret scan                                                         |
 | `fixture.ts`, `rigs.ts` | The same sshd, repo, Hub, member and providers as the checks above      |
 
@@ -589,6 +668,24 @@ that is.
 | Unowned machine with the same name | Two applies for each collision, then one with it gone                                                                  | See below                                                                                                                                                              |
 | Hub unavailable                    | The Hub goes away once the machine is reached. Two applies, one with it back, one with it away again, one with it back | Enrollment `pending`, then visibility `pending` for the enrolled member. The same machine throughout, nothing made again or deleted, one token                         |
 | Credential handling                | `plan` and two applies, then the audit and the planted values                                                          | Each secret is in its 0600 file on the member, the join token is gone, and the audit below finds none of them anywhere else                                            |
+
+The worker pool rows run the distributed example's pools (general x1, build x2,
+deploy x1, remote-only) on machines of their own: an sshd each at a loopback
+address of its own, with its own `/etc/machine-id` (a nested bubblewrap), so
+each measures as another machine. The worker package is a double
+(`worker_double.ts`) with its methods and records, which delivers made-up tokens
+to 0600 files. There is no worker swamp in the simulation: where the member's
+placed step landed is made up from the controller's own journal (the first
+worker of the pool, or of another pool when the row says so), and measured as
+that machine. The live rows run real workers.
+
+| Row                                    | What runs                                          | Evidence                                                                                                                                                                         |
+| -------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan with worker pools                 | `plan`, twice                                      | The serve and four replicas proposed, `create`, with their machine names. No write anywhere                                                                                      |
+| First apply with worker pools          | `plan`, then an apply                              | Five machines. Every worker installed, two tokens minted, started, healthy, of a distinct machine. Each pool's placed step matched a worker of that pool. Remote-only, listening |
+| Repeat apply reuses every worker       | Two applies                                        | Every replica `reuse`. No create at the backend, the same delivered tokens, binary, unit and tokens `kept`, start `unchanged`, one start each                                    |
+| Step placed on the wrong pool          | An apply whose build step lands on a deploy worker | The apply blocks, placement `failed`, `placement mismatch: ... another pool` for build, general verified                                                                         |
+| Credential handling with worker tokens | Two applies, then the audit                        | Each worker's enrollment and server token in its 0600 file, and the audit, which looks for every one of them, finds none anywhere else                                           |
 
 The two rows that differ by provider:
 
@@ -637,9 +734,9 @@ of the places above.
 
 ### The live rows
 
-`deno task acceptance` also runs the eight rows over live mode
-(`live_acceptance.ts`, `check_live.ts`, `live_fixture.ts`), one sandbox for all
-eight, about ten minutes. `ACCEPTANCE_LIVE=0` leaves them out;
+`deno task acceptance` also runs the eight rows and two worker pool rows over
+live mode (`live_acceptance.ts`, `check_live.ts`, `live_fixture.ts`), one
+sandbox for all of them. `ACCEPTANCE_LIVE=0` leaves them out;
 `ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
 
 - **The Hub** is a real swamp serve of the pinned build
@@ -658,6 +755,14 @@ eight, about ten minutes. `ACCEPTANCE_LIVE=0` leaves them out;
   swamp. systemd and the member's one esbuild download are stood in for, as in
   serve's real member check.
 - **The provider** is `@ehazlett/provider/nox` over the fake Nox API.
+- **The workers** (the pool rows) are real: each replica's VM is an sshd at a
+  loopback address of its own (127.0.0.10 and up) with its own `/etc/machine-id`
+  and its own directory mounted at the worker layout's one path, and the real
+  `@ehazlett/swamp/worker` installs the pinned release there (through a fake
+  `curl`), mints both tokens on the member and starts the real
+  `swamp worker connect` (a fake `systemctl`) against `wss://127.0.0.2:9443`.
+  Each worker gets the sandbox's cached sign-in and esbuild in its directory
+  beforehand (an online member vouches for its workers; this one is offline).
 
 | Row                                | What differs from the simulation                                                                                                                                                                               |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -669,6 +774,11 @@ eight, about ten minutes. `ACCEPTANCE_LIVE=0` leaves them out;
 | Unowned machine with the same name | A VM of the name that Nox did not make, then a member whose helper is another program: `collision`, nothing written                                                                                            |
 | Hub unavailable                    | The Hub's address goes away for members and the federation behavior once the machine is reached: enrollment pending, then visibility pending, nothing minted while away                                        |
 | Credential handling                | The audit reads every key of every vault of the Hub, the join token the member received, the shared member token, the TLS key, the access token, the Hub's admin token; and it finds them planted in each form |
+| First apply with worker pools      | Four real workers, the Hub sees the member remote-only with 4 workers, each pool's placed run read back by run ID with the member's own CLI, and an unplaced `serve-measure` run refused by the member's swamp |
+| Repeat apply reuses every worker   | Every worker unit started once (the fake systemd), each worker's token files byte for byte the same, binary, unit and tokens `kept`                                                                            |
+
+After every row the audit also looks for the member serve's admin token and each
+worker's enrollment and server token, read from their files.
 
 ### No live infrastructure
 
@@ -676,7 +786,9 @@ Each sandbox asserts at start that its network namespace has no interface but
 `lo` and no route, that a connection to another address fails as unreachable,
 that no `SWAMP_SERVE_*` or `SWAMP_SERVER_*` setting is inherited and that `HOME`
 is inside the sandbox. The fake API, the Hub simulation and the sshd listen on
-`127.0.0.1` there.
+`127.0.0.1` there, worker machines on `127.0.0.10` and up, and a member's
+listener for its workers on `127.0.0.2`: the sandboxed script may reach
+`127.0.0.1` to `127.0.0.63` and nothing else.
 
 This proves orchestration and evidence checks in simulation. Physical machine
 isolation, live TLS and federation, and a live provider need separate tests.

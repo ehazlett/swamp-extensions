@@ -9,8 +9,9 @@
  * the reason.
  */
 import assert from "node:assert/strict";
+import { distributed } from "./acceptance.ts";
 import { apply, type Fixture } from "./fixture.ts";
-import { plan } from "./controller.ts";
+import { inspect, plan } from "./controller.ts";
 import { load, locked, read, releaseReconciled } from "./state.ts";
 
 const equal: typeof assert.equal = assert.equal;
@@ -24,7 +25,17 @@ export interface Scenario {
   entry?: (entry: Entry) => Entry;
   /** The serve layout's owner, when not the member's login user. */
   owner?: string;
+  /** Worker pools (Fixture.open). */
+  workers?: Parameters<typeof Fixture.open>[4];
   run(f: Fixture): Promise<void>;
+}
+
+/** Make the worker double fail `method` for `worker`, or clear it. */
+async function failWorker(f: Fixture, fail: Record<string, string>) {
+  await Deno.writeTextFile(
+    f.workersDir + "/control.json",
+    JSON.stringify({ fail }),
+  );
 }
 
 /** Start an apply by hand and stop after `last`. */
@@ -380,6 +391,88 @@ export const scenarios: Record<string, Scenario> = {
       equal(await f.rig.made(), 0);
       equal(f.count("federation.member.get"), 0);
       await assert.rejects(() => plan(f.root, f.context), /^Error: provider: /);
+    },
+  },
+
+  "worker pools: a failed worker method blocks the apply and the next resumes it without minting again":
+    {
+      workers: distributed,
+      async run(f) {
+        await failWorker(f, { "build-1:connect": "unit-failed" });
+        const first = await apply(
+          f,
+          (await plan(f.root, f.context)).fingerprint,
+        );
+        equal(first.status, "blocked", first.phase + ": " + first.reason);
+        equal(first.phase, "worker");
+        assert.match(first.reason ?? "", /connect/);
+        const failed = first.workers.find((w) => w.name === "build-1")!;
+        equal(failed.status, "failed");
+        // Nothing placed while a worker is not there.
+        assert(first.placements.every((p) => p.status === "unchecked"));
+        await failWorker(f, {});
+        const before = await f.workerState("build-1");
+        assert(before.token && before.serverToken && !before.started);
+        const again = await apply(f);
+        equal(again.status, "verified", again.phase + ": " + again.reason);
+        const resumed = again.workers.find((w) => w.name === "build-1")!;
+        equal(resumed.token, "kept");
+        equal(resumed.serverToken, "kept");
+        equal(resumed.start, "started");
+        // One machine per replica and the serve's, made once.
+        equal((await f.rig.creates()).length, 5);
+        for (const w of again.workers) {
+          equal((await f.workerState(w.name)).starts, 1, w.name);
+        }
+      },
+    },
+
+  "worker pools: a standalone member gains pools and remote-only in place": {
+    workers: { ...distributed, later: true },
+    async run(f) {
+      const first = await apply(f);
+      equal(first.status, "verified", first.phase + ": " + first.reason);
+      equal(first.workers.length, 0);
+      await f.addPools();
+      // The same reconfigure again changes nothing.
+      const journal0 = await read(f.root + "/controller.json");
+      await f.addPools();
+      assert.deepEqual(await read(f.root + "/controller.json"), journal0);
+      const proposal = await plan(f.root, f.context);
+      equal(proposal.action, "reuse");
+      equal(proposal.serve.execution, "remote-only");
+      equal(proposal.workers.length, 4);
+      const again = await apply(f, proposal.fingerprint);
+      equal(again.status, "verified", again.phase + ": " + again.reason);
+      // The same machine, binding and member: the serve's identity held.
+      for (
+        const key of ["machineId", "providerId", "providerBinding", "memberId"]
+      ) {
+        equal(
+          again[key as keyof typeof again],
+          first[key as keyof typeof first],
+          key,
+        );
+      }
+      equal(f.count("join"), 1);
+      equal(again.workers.length, 4);
+      for (const p of again.placements) equal(p.status, "verified", p.pool);
+      const unit = await Deno.readTextFile(f.memberRoot + "/unit");
+      assert(unit.includes(" --remote-only"), "not remote-only");
+      // What inspect reads, and that it writes nothing.
+      const journal = await read(f.root + "/controller.json");
+      const seen = await inspect(f.root, f.context);
+      assert.deepEqual(await read(f.root + "/controller.json"), journal);
+      equal(seen.execution, "remote-only");
+      equal(seen.listen, "127.0.0.2");
+      assert(seen.serve.bound);
+      assert.deepEqual(seen.workers.map((w) => [w.name, w.bound, w.healthy]), [
+        ["general-0", true, true],
+        ["build-0", true, true],
+        ["build-1", true, true],
+        ["deploy-0", true, true],
+      ]);
+      assert.deepEqual(seen.extra, []);
     },
   },
 };

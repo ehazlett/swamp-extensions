@@ -60,8 +60,9 @@ HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
   member when its serve listens for workers. It never leaves the member.
 - swamp runs there as `account` with only its daemon environment: `env -i`,
   `HOME`, `SWAMP_HOME`, `SWAMP_CONFIG_DIR`, the Swamp Club key file and the
-  sign-in token read from `signinFile`. As root (or with `member.sudo`) it runs
-  as `account` through `runuser`.
+  sign-in token read from `signinFile` (the bare token, or the
+  `SWAMP_SIGNIN_TOKEN=<token>` line serve writes for its unit). As root (or with
+  `member.sudo`) it runs as `account` through `runuser`.
 - **A serve that is online on its own Swamp Club key.** A worker has no sign-in
   of its own: the serve vouches for the workers it enrolls. A serve that passed
   its gate offline, or on a sign-in token alone, cannot, and the worker stops

@@ -112,7 +112,8 @@ async function check(names: string[]) {
         const content = new TextDecoder().decode(await Deno.readFile(path));
         assert(!leaked(content), "a secret is in " + path);
       }
-      await repo.audit(base, [sshd.dir]);
+      // The sshd's and every worker machine's own key files.
+      await repo.audit(base, [sshd.dir, ...bench.machineDirs]);
       return { files, inRepo };
     };
 
@@ -124,7 +125,13 @@ async function check(names: string[]) {
       const line: Line = { name, ok: true, ms: 0 };
       let f: Fixture | undefined;
       try {
-        f = await Fixture.open(bench, kind, scenario.entry, scenario.owner);
+        f = await Fixture.open(
+          bench,
+          kind,
+          scenario.entry,
+          scenario.owner,
+          scenario.workers,
+        );
         cost = f.rig.cost;
         await scenario.run(f);
         line.budget = f.budget;

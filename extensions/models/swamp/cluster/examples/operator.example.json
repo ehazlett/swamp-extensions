@@ -1,0 +1,17 @@
+{
+  "profiles": { "stable": "20261213.225510.0-sha.9320de7f" },
+  "providers": {
+    "nox-01": {
+      "behavior": "nox-01",
+      "baseUrl": "https://nox.example.internal",
+      "project": "aster",
+      "network": "demo-lab",
+      "image": "debian-13",
+      "credentialRef": "vault:aster/nox-token",
+      "limits": { "cpus": 4, "memoryMb": 8192, "diskGb": 64 }
+    }
+  },
+  "sizeClasses": {
+    "small": { "cpus": 2, "memoryMb": 4096, "diskGb": 40 }
+  }
+}

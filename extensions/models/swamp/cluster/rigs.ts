@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { fleetHosts } from "../../provider/contract/contract.ts";
 import { Fake, TOKEN } from "../../provider/nox/nox_fixture.ts";
+import type { Sshd } from "../../provider/contract/ssh_harness.ts";
 import type { Bench } from "./fixture.ts";
 
 const VAULT = "default";
@@ -24,6 +25,13 @@ export interface ProviderRig {
   readonly behavior: string;
   /** The serve size this provider can hand over. */
   readonly serve: { cpus: number; memoryMb: number; diskGb: number };
+  /** The size class worker pools ask for: what this provider can make. */
+  readonly poolClass: {
+    name: string;
+    cpus: number;
+    memoryMb: number;
+    diskGb: number;
+  };
   /** `runModel` calls one provider method may cause, its own included. */
   readonly cost: number;
   /** How many machines the provider made or claimed for the cluster. */
@@ -88,6 +96,8 @@ interface Case {
   vmName: string;
   /** The member double's directory: its `state.json` is what it answers. */
   memberDir: string;
+  /** Worker machines by machine name: an sshd each. */
+  workers?: Map<string, Sshd>;
 }
 
 async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
@@ -104,6 +114,15 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
   fake.guestKey = sshd.hostKey;
   // A VM gets the key the provider registered for it.
   fake.keyHook = (publicKey) => bench.authorize(publicKey);
+  // A worker's VM is its machine's sshd: its address, user and host key.
+  fake.multi = (c.workers?.size ?? 0) > 0;
+  fake.onPeer = (peer) => {
+    const m = c.workers?.get(peer.name);
+    if (!m) return;
+    peer.vm.overlay.ip = m.address;
+    peer.vm.keys.loginUser = m.user;
+    peer.guestKey = m.hostKey;
+  };
   const baseUrl = await fake.open();
   await repo.putSecret(VAULT, "nox-token", TOKEN);
   const target = {
@@ -136,12 +155,15 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     entry: { behavior, ...target },
     behavior,
     serve: { cpus: 2, memoryMb: 4096, diskGb: 40 },
+    poolClass: { name: "small", cpus: 2, memoryMb: 4096, diskGb: 40 },
     cost: 1,
     // One VM per create request Nox kept; a request sent again is not one.
     made: () => Promise.resolve(fake.kept.size),
     creates: () =>
       Promise.resolve(
-        [...fake.kept.values()].map((k) => "create " + k.id),
+        [fake, ...fake.peers.values()].flatMap((f) =>
+          [...f.kept.values()].map((k) => "create " + k.id)
+        ),
       ),
     owned: () =>
       Promise.resolve(fake.visible && fake.completed ? fake.vm.id : null),
@@ -217,6 +239,8 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
   const behavior = "byo-" + c.n;
   const fleet = behavior + "-hosts";
   const serve = { cpus: 1, memoryMb: 256, diskGb: 1 };
+  // Worker hosts are a class of their own, so the serve never takes one.
+  const pool = { cpus: 1, memoryMb: 512, diskGb: 1 };
   const key = { vault: VAULT, key: "fleet-key" };
   const definition = (hostKey: string) => ({
     name: fleet,
@@ -230,20 +254,29 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
         "') }}",
       controlMaster: { enabled: false },
     },
-    hosts: [{
-      name: "box",
-      address: sshd.address,
-      tags: ["small"],
-      attrs: { hostKeyPath: sshd.dir + "/host_key.pub" },
-      transport: { hostKeys: [hostKey] },
-    }],
+    hosts: [
+      {
+        name: "box",
+        address: sshd.address,
+        tags: ["small"],
+        attrs: { hostKeyPath: sshd.dir + "/host_key.pub" },
+        transport: { hostKeys: [hostKey] },
+      },
+      ...[...c.workers?.values() ?? []].map((m, i) => ({
+        name: "worker-" + i,
+        address: m.address,
+        tags: ["worker"],
+        attrs: { hostKeyPath: m.dir + "/host_key.pub" },
+        transport: { hostKeys: [m.hostKey] },
+      })),
+    ],
   });
   await repo.define("@swamp/ssh", fleet, definition(sshd.hostKey));
   const file = repo.dir + "/models/@swamp/ssh/" + fleet + ".yaml";
   await repo.define("@ehazlett/provider/ssh", behavior, {
     fleet,
     key,
-    sizeClasses: [{ name: "small", ...serve }],
+    sizeClasses: [{ name: "small", ...serve }, { name: "worker", ...pool }],
   });
   const stranger = {
     environment: "elsewhere",
@@ -300,9 +333,15 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
   return {
     kind: "ssh",
     key: "byo-01",
-    entry: { behavior, hosts: "tag:small", sizeClass: "small", limits: serve },
+    entry: {
+      behavior,
+      hosts: "tag:small",
+      sizeClass: "small",
+      limits: c.workers?.size ? { ...serve, memoryMb: pool.memoryMb } : serve,
+    },
     behavior,
     serve,
+    poolClass: { name: "worker", ...pool },
     // The provider's own call, two resolves, the probe and the host key read.
     cost: 5,
     async made() {

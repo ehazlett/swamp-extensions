@@ -17,6 +17,7 @@ import {
 } from "./validation.ts";
 import {
   checksum,
+  locked,
   privateBytes,
   read,
   Refusal,
@@ -30,6 +31,19 @@ const origin = z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/).refine(
 );
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
 const behaviorName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/);
+const path = z.string().regex(/^(\/(?!\.\.?(\/|$))[A-Za-z0-9._-]+)+$/).max(200);
+/**
+ * Where workers live on their machines, as `@ehazlett/swamp/worker` takes it
+ * (`layout`). Fields left out take the worker package's defaults.
+ */
+const workerLayoutInput = z.strictObject({
+  root: path.optional(),
+  owner: z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/).optional(),
+  binary: path.optional(),
+  unit: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/).optional(),
+  unitDir: path.optional(),
+  sudo: z.boolean().optional(),
+});
 const config = z.strictObject({
   /**
    * The live setting: a real Hub (this swamp, running the workflow), a
@@ -65,6 +79,28 @@ const config = z.strictObject({
   serviceRevision: hash,
   workflowHash: hash,
   behaviorHash: hash,
+  /**
+   * Worker pools only: the `@ehazlett/swamp/worker` definition the cluster
+   * runs each worker's methods on, with that worker's settings as its global
+   * arguments; where workers live on their machines (the worker package's
+   * defaults, with serve's `sudo`, when not set); the lifetime of their
+   * tokens (the worker package's default when not set).
+   */
+  workers: z.strictObject({
+    behavior: behaviorName,
+    layout: workerLayoutInput.optional(),
+    // swamp-quality-ignore credentials-sensitive-field: a lifetime such as 30d, not a token
+    tokenDuration: z.string().regex(/^[1-9][0-9]{0,3}[mhd]$/).optional(),
+  }).optional(),
+  /** Worker pools only: serve-smoke-placed.yaml's digest (`placed-workflow`). */
+  placedWorkflowHash: hash.optional(),
+  /**
+   * The member's address on the provider network, where workers reach its
+   * serve. Without it, the first IPv4 address (not loopback) the provider
+   * reports for the serve's machine. The member's certificate names it.
+   */
+  listen: z.ipv4().refine((a) => a !== "0.0.0.0" && a !== "127.0.0.1")
+    .optional(),
 }).refine(
   (c) =>
     c.live
@@ -72,6 +108,11 @@ const config = z.strictObject({
       : origin.safeParse(c.hub).success && c.federation === undefined,
   "live needs an HTTPS Hub and its federation behavior; the simulation a loopback Hub",
 );
+/**
+ * The settings that do not make the cluster's identity: `reconfigure` may
+ * add, change or take them away on a cluster that exists.
+ */
+const reconfigurable = ["workers", "placedWorkflowHash", "listen"] as const;
 /** The Hub vault key of one member's join token. */
 export const joinKey = (member: string) => "join-" + member;
 export type Controller = z.infer<typeof config> & {
@@ -82,6 +123,13 @@ export type Controller = z.infer<typeof config> & {
   root: string;
 };
 type Setup = z.input<typeof config> & { desired: unknown; operator: unknown };
+/** The payloads a cluster keeps: the smokes and the measuring behavior. */
+type Payloads = {
+  workflow: Uint8Array;
+  behavior: Uint8Array;
+  /** serve-smoke-placed.yaml, for a cluster with worker pools. */
+  placedWorkflow?: Uint8Array;
+};
 export const archive = () => bytes("compressed test payload");
 /** Where the live setting keeps the pinned release archive. */
 export const releaseFile = (root: string) => root + "/release.tar.gz";
@@ -171,19 +219,34 @@ async function validated<T>(
 /** Set up one cluster's state directory, simulated or live. Once. */
 export const initialize = (...args: Parameters<typeof initializeSimulation>) =>
   initializeSimulation(...args);
+/** Pools need the workers setting and the placed smoke. */
+function poolsReady(plan: ClusterPlan, c: z.infer<typeof config>) {
+  requireApply(
+    plan.workerPools.length === 0 ||
+      (c.workers !== undefined && c.placedWorkflowHash !== undefined),
+    "worker pools need the workers setting and the placed smoke",
+  );
+}
+async function checkPayloads(c: z.infer<typeof config>, payloads: Payloads) {
+  requireApply(
+    await digest(payloads.workflow) === c.workflowHash &&
+      await digest(payloads.behavior) === c.behaviorHash &&
+      (c.placedWorkflowHash === undefined ||
+        (payloads.placedWorkflow !== undefined &&
+          await digest(payloads.placedWorkflow) === c.placedWorkflowHash)),
+    "invalid simulation setup",
+  );
+}
 export async function initializeSimulation(
   root: string,
   input: Setup,
-  payloads: { workflow: Uint8Array; behavior: Uint8Array },
+  payloads: Payloads,
 ) {
   const { desired, operator, ...options } = structuredClone(input);
   const c = config.parse(options);
-  const { workflow, behavior } = structuredClone(payloads);
-  requireApply(
-    root.startsWith("/") && await digest(workflow) === c.workflowHash &&
-      await digest(behavior) === c.behaviorHash,
-    "invalid simulation setup",
-  );
+  const { workflow, behavior, placedWorkflow } = structuredClone(payloads);
+  requireApply(root.startsWith("/"), "invalid simulation setup");
+  await checkPayloads(c, { workflow, behavior, placedWorkflow });
   await validated(
     desired,
     operator,
@@ -191,6 +254,7 @@ export async function initializeSimulation(
     c.live,
     async (plan, target) => {
       requireApply(c.hub !== target.baseUrl, "conflicting endpoints");
+      poolsReady(plan, c);
       await Deno.mkdir(root, { mode: 0o700 });
       await write(root + "/lock", bytes(""));
       for (
@@ -200,6 +264,9 @@ export async function initializeSimulation(
       }
       await write(root + "/workflow", workflow);
       await write(root + "/behavior", behavior);
+      if (c.placedWorkflowHash !== undefined) {
+        await write(root + "/placed-workflow", placedWorkflow!);
+      }
       await save(root, {
         version: 2,
         scope: await checksum([plan.digest, c]),
@@ -215,6 +282,89 @@ export async function initializeSimulation(
       });
     },
   );
+}
+/** Replace one of the state directory's files, atomically. */
+async function replace(root: string, name: string, data: Uint8Array) {
+  const tmp = root + "/" + crypto.randomUUID() + ".tmp";
+  await write(tmp, data);
+  await Deno.rename(tmp, root + "/" + name);
+}
+/**
+ * The operator's change of a cluster that exists: new desired and operator
+ * documents and new settings, such as worker pools, remote-only execution,
+ * the workers setting, the placed smoke and `listen`. Run with no apply in
+ * flight. Refused unless the serve's identity (the plan's `digest`, which the
+ * member's binding holds) and every setting but the reconfigurable ones are
+ * what they were: the member keeps its identity, and serve switches it in
+ * place on the next apply. The journal's scope follows.
+ */
+export async function reconfigure(
+  root: string,
+  input: Setup,
+  payloads: Payloads,
+) {
+  const { desired, operator, ...options } = structuredClone(input);
+  const next = config.parse(options);
+  const copies = structuredClone(payloads);
+  await checkPayloads(next, copies);
+  await locked(root, async (s) => {
+    requireApply(!s.owner, "controller busy");
+    // A reconfigure that stopped part way left its files half written:
+    // only the same one, sent again, finishes it (its scope is in the
+    // journal). Otherwise the cluster's files are what its scope says.
+    const before = s.reconfiguring ? null : await current(root, s.scope);
+    if (before) {
+      const { root: _r, scope: _s, plan: _p, target: _t, ...was } = before;
+      const fixed = (c: z.infer<typeof config>) => {
+        const kept: Record<string, unknown> = { ...c };
+        for (const key of reconfigurable) delete kept[key];
+        return JSON.stringify(kept);
+      };
+      requireApply(
+        fixed(next) === fixed(config.parse(was)),
+        "only workers, placedWorkflowHash and listen may change",
+      );
+    }
+    await validated(
+      desired,
+      operator,
+      undefined,
+      next.live,
+      async (plan, target) => {
+        requireApply(next.hub !== target.baseUrl, "conflicting endpoints");
+        const scope = await checksum([plan.digest, next]);
+        if (before) {
+          requireApply(
+            plan.digest === before.plan.digest,
+            "the serve's identity changed",
+          );
+        } else {
+          requireApply(
+            s.reconfiguring === scope,
+            "an unfinished reconfigure: send the same one again",
+          );
+        }
+        poolsReady(plan, next);
+        s.reconfiguring = scope;
+        await save(root, s);
+        if (next.placedWorkflowHash !== undefined) {
+          await replace(root, "placed-workflow", copies.placedWorkflow!);
+        }
+        for (
+          const [key, value] of Object.entries({
+            desired,
+            operator,
+            config: next,
+          })
+        ) {
+          await replace(root, key + ".json", bytes(JSON.stringify(value)));
+        }
+        s.scope = scope;
+        delete s.reconfiguring;
+        await save(root, s);
+      },
+    );
+  });
 }
 /**
  * Whether a state directory is in live mode, for a record made before (or
@@ -260,6 +410,14 @@ export async function current(
           "payload changed",
         );
       }
+      if (c.placedWorkflowHash !== undefined) {
+        requireApply(
+          await digest(await privateBytes(root + "/placed-workflow")) ===
+            c.placedWorkflowHash,
+          "payload changed",
+        );
+      }
+      poolsReady(plan, c);
       return { ...c, root, scope, plan, target };
     },
   );

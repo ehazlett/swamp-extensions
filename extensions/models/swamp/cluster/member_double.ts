@@ -23,12 +23,27 @@ export interface SmokeControl {
   measure?: string;
   /** Submitted runs: run ID to challenge. */
   runs: Record<string, string>;
+  /** Placed runs: run ID to the pool its input names. */
+  pools?: Record<string, string>;
+  /**
+   * Where a placed run's step lands, in `fixed` mode: on the first worker
+   * (by name) of its pool, or of `misplace[pool]`, as the controller's
+   * journal has them, measured as that worker's machine: the machine id
+   * of its target's address (`machines`) and this machine's boot id.
+   */
+  placed?: {
+    journal: string;
+    machines: Record<string, string>;
+    misplace?: Record<string, string>;
+  };
   /** `cli` mode: the member repo, the swamp binary and its environment. */
   repo?: string;
   swamp?: string;
   env?: Record<string, string>;
   installed?: boolean;
   validated?: boolean;
+  /** `cli` mode: the ID of the workflow the member's CLI validated. */
+  cliWorkflowId?: string;
 }
 
 function check(condition: unknown): asserts condition {
@@ -84,6 +99,30 @@ async function cli(args: string[]) {
   return JSON.parse(await output(control.swamp!, [...args, "--json"], repo));
 }
 
+async function bootId() {
+  return (await output("/usr/bin/cat", ["/proc/sys/kernel/random/boot_id"]))
+    .trim();
+}
+/** The measurement a placed step reports: the worker it landed on. */
+async function landed(pool: string) {
+  const placed = control.placed;
+  if (!placed) return control.digest;
+  const on = placed.misplace?.[pool] ?? pool;
+  const journal = JSON.parse(await Deno.readTextFile(placed.journal)).data;
+  const workers = Object.entries(
+    (journal.workers ?? {}) as Record<
+      string,
+      { pool: string; target: { address: string } | null }
+    >,
+  ).filter(([, w]) => w.pool === on && w.target).sort(([a], [b]) =>
+    a < b ? -1 : 1
+  );
+  check(workers.length > 0);
+  const machine = placed.machines[workers[0][1].target!.address];
+  check(machine);
+  return await sha256(machine + "\n" + await bootId());
+}
+
 async function run(): Promise<unknown> {
   check(member.guest.scope === scope && member.accepted);
   if (op === "measure") {
@@ -91,10 +130,7 @@ async function run(): Promise<unknown> {
       return { digest: control.measure ?? control.digest };
     }
     const machine = (await Deno.readTextFile("/etc/machine-id")).trim();
-    const boot = (await output("/usr/bin/cat", [
-      "/proc/sys/kernel/random/boot_id",
-    ])).trim();
-    return { digest: await sha256(machine + "\n" + boot) };
+    return { digest: await sha256(machine + "\n" + await bootId()) };
   }
   check(op === "member");
   // The seven words of the member's connection flags come first.
@@ -110,6 +146,8 @@ async function run(): Promise<unknown> {
       if (control.mode === "cli") {
         const result = await cli(words);
         control.validated = result.passed === true;
+        // A placed run made up here is of the workflow the CLI validated.
+        control.cliWorkflowId = result.workflowId;
         await save();
         return result;
       }
@@ -117,11 +155,32 @@ async function run(): Promise<unknown> {
         { ...info, passed: true, validations: [{ passed: true }] };
     }
     case "run": {
+      // The placed smoke: --input pool=<pool> before --detach.
+      const pool = words.length === 8 && words[5] === "--input" &&
+          words[6].startsWith("pool=")
+        ? words[6].slice("pool=".length)
+        : undefined;
+      if (pool !== undefined) words.splice(5, 2);
       check(
         words[2] === workflowName && words[3] === "--input" &&
-          words[4].startsWith("challenge=") && words[5] === "--detach",
+          words[4].startsWith("challenge=") && words[5] === "--detach" &&
+          words.length === 6,
       );
       const challenge = words[4].slice("challenge=".length);
+      if (pool !== undefined) {
+        // No worker runs here, in either mode: the step's landing is made
+        // up from the controller's own journal (`landed`). The live rows
+        // run real workers.
+        if (control.mode === "cli") {
+          check(control.validated);
+          control.validated = false;
+        }
+        const runId = crypto.randomUUID();
+        control.runs[runId] = challenge;
+        (control.pools ??= {})[runId] = pool;
+        await save();
+        return { workflowName, runId, detached: true };
+      }
       if (control.mode === "cli") {
         // The local CLI runs to the end. Only the detached receipt is made
         // up; the history is read by run ID through a new process.
@@ -143,12 +202,16 @@ async function run(): Promise<unknown> {
     }
     case "history": {
       check(words[2] === "get" && words[3] in control.runs);
-      if (control.mode === "cli") return await cli(words);
+      const pool = control.pools?.[words[3]];
+      if (control.mode === "cli" && pool === undefined) {
+        return await cli(words);
+      }
       const challenge = control.runs[words[3]];
       return {
         ...info,
+        ...control.mode === "cli" ? { workflowId: control.cliWorkflowId } : {},
         id: words[3],
-        inputs: { challenge },
+        inputs: pool === undefined ? { challenge } : { challenge, pool },
         status: "succeeded",
         jobs: [{
           name: "main",
@@ -156,7 +219,10 @@ async function run(): Promise<unknown> {
           steps: [{
             name: "measure",
             status: "succeeded",
-            outputs: { marker: challenge, digest: control.digest },
+            outputs: {
+              marker: challenge,
+              digest: pool === undefined ? control.digest : await landed(pool),
+            },
           }],
         }],
       };

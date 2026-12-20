@@ -463,7 +463,10 @@ dropping `pool` (keeping `workflowHash`, so the installed placed smoke is
 recognized) puts the local one back. Any other installed smoke is not ours:
 `blocked`. `boundMember(...).submit` passes `--input pool=<smoke.pool>`, and
 `placement()` returns `{ pool }`, so the verifier knows the step ran on a worker
-of that pool.
+of that pool. `boundMember(request, runtime, pool)` runs the same placed smoke
+for another pool of the member's (a name like `smoke.pool`, on a member with a
+placed smoke): `@ehazlett/swamp/cluster` runs it once per worker pool, and holds
+the digest each step measured to its own SSH measurement of that pool's workers.
 
 ## Hub boundary
 

@@ -80,8 +80,9 @@ Deno.test({
 
 Deno.test("every scenario runs against both providers, but the create operation ones", () => {
   // The 17 scenarios of the guest-agent suite, 16 here and the evidence one
-  // below, the unknown provider behavior and the login user serve refuses.
-  assert.equal(Object.keys(scenarios).length, 18);
+  // below, the unknown provider behavior, the login user serve refuses and
+  // the two worker pool scenarios.
+  assert.equal(Object.keys(scenarios).length, 20);
   const missing = kinds.flatMap((kind) =>
     Object.keys(scenarios).filter((s) => !allNames.includes(caseName(kind, s)))
       .map((s) => caseName(kind, s))
@@ -95,7 +96,7 @@ Deno.test("every scenario runs against both providers, but the create operation 
     "ssh: create cancelled stops the member and never creates twice",
     "ssh: create with a lost reply recovers the machine and never creates twice",
   ]);
-  assert.equal(allNames.length, 32);
+  assert.equal(allNames.length, 36);
 });
 
 Deno.test("no shipped file of the package names a provider package", async () => {

@@ -42,8 +42,10 @@ sw() {
     SWAMP_CONFIG_DIR="$cdir" SWAMP_NO_TELEMETRY=1 SWAMP_NO_INBOX_NOTICE=1 \
     /bin/sh -c '
       [ "$1" = - ] || { SWAMP_API_KEY_FILE=$1; export SWAMP_API_KEY_FILE; }
-      [ "$2" = - ] || { SWAMP_SIGNIN_TOKEN=$(cat -- "$2") || exit 1
-        export SWAMP_SIGNIN_TOKEN; }
+      # The file as serve writes it (an EnvironmentFile line), or the bare
+      # token.
+      [ "$2" = - ] || { v=$(cat -- "$2") || exit 1
+        SWAMP_SIGNIN_TOKEN=\${v#SWAMP_SIGNIN_TOKEN=}; export SWAMP_SIGNIN_TOKEN; }
       shift 2; exec "$@"' sh "$club" "$signin" \
     "$bin" "$@" --server "$server" --token-file "$tokfile" --ca-cert "$ca" \
     --json

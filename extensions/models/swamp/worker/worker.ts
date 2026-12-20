@@ -1071,7 +1071,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.20.1",
+    version: "2026.12.20.2",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1124,5 +1124,5 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.20.1",
+  version: "2026.12.20.2",
 };

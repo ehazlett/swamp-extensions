@@ -33,7 +33,12 @@ import { bytes, digest, release } from "../serve/state.ts";
 import { shipped } from "./fixture.ts";
 import { type ProviderRig, rigs } from "./rigs.ts";
 import { initialize, joinKey, releaseFile } from "./setup.ts";
-import { serveIdentity } from "./validation.ts";
+import {
+  fakeCurl,
+  fakeSystemctl as workerSystemctl,
+} from "../worker/check_worker.ts";
+import type { Acceptance } from "./acceptance.ts";
+import { serveIdentity, workerIdentity } from "./validation.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -49,6 +54,10 @@ export const HUB_DIRECT = "https://localhost:" + HUB_PORT;
 /** The Hub as members and its federation behavior reach it: the relay. */
 export const HUB = "https://localhost:" + RELAY_PORT;
 const files = ["club", "signin", "key", "cert", "ca"] as const;
+/** The member's address for its workers: loopback, not 127.0.0.1. */
+export const LISTEN = "127.0.0.2";
+/** The worker package's definition on the Hub: it holds no settings. */
+export const WORKERS = "hub-workers";
 
 /** Set by check_live.ts for a run with the Hub serve's debug log. */
 export const debug = { hub: false };
@@ -253,6 +262,16 @@ export class LiveBench {
   readonly pointer: string;
   readonly fake: string;
   readonly signinConfig = Deno.env.get("SWAMP_CONFIG_DIR")!;
+  /**
+   * Where every worker machine has its own directory: the same path on each
+   * machine (the worker layout's), mounted from `<base>/machines/<address>`.
+   */
+  readonly machinePath: string;
+  /** The worker machines' PATH additions: systemd, curl, no useradd. */
+  readonly workerFake: string;
+  /** Every worker machine, of every row. */
+  machines: Sshd[] = [];
+  nextAddress = 10;
   secrets: Secrets = {};
   cases = 0;
   #keys: string[] = [];
@@ -262,6 +281,8 @@ export class LiveBench {
     this.adminFile = base + "/hub-admin-token";
     this.pointer = base + "/current-member";
     this.fake = base + "/fakebin";
+    this.machinePath = base + "/worker-machine";
+    this.workerFake = base + "/worker-fakebin";
   }
 
   /** The rigs' view of the bench (rigs.ts reads these). */
@@ -277,10 +298,56 @@ export class LiveBench {
 
   async authorize(publicKey: string) {
     this.#keys.push(publicKey);
+    for (const s of [this.sshd, ...this.machines]) {
+      await Deno.writeTextFile(
+        s.authorizedKeysFile,
+        this.#keys.map((k) => k + "\n").join(""),
+      );
+    }
+  }
+
+  /**
+   * A worker machine: an sshd at a loopback address of its own, on the
+   * member's port, with a machine id of its own and its own directory at
+   * {@link machinePath}: `root` (the worker's, seeded with the sandbox's
+   * cached sign-in and esbuild, which a real worker would not need),
+   * `bin`, `units` and `systemd` (the fake systemctl's state).
+   */
+  async machine() {
+    const address = "127.0.0." + this.nextAddress++;
+    const dir = this.base + "/machines/" + address;
+    for (const d of ["", "/root", "/root/home", "/bin", "/units", "/systemd"]) {
+      await Deno.mkdir(dir + d, { recursive: true, mode: 0o700 });
+    }
+    await Deno.mkdir(dir + "/root/home/config", { mode: 0o700 });
+    for (const f of ["auth.json", "auth_verified.json"]) {
+      await Deno.copyFile(
+        this.signinConfig + "/" + f,
+        dir + "/root/home/config/" + f,
+      );
+    }
+    const cache = Deno.env.get("SWAMP_HOME") + "/deno-cache";
+    await Deno.mkdir(dir + "/root/home/deno-cache", { mode: 0o700 });
+    for (const d of ["dl", "npm"]) {
+      await run("cp", ["-r", cache + "/" + d, dir + "/root/home/deno-cache/"]);
+    }
+    const machineId = crypto.randomUUID().replaceAll("-", "");
+    const m = await Sshd.start(this.base, {
+      name: "machine-" + address,
+      address,
+      port: this.sshd.port,
+      machineId,
+      binds: [[dir, this.machinePath]],
+      config: [
+        "SetEnv PATH=" + this.workerFake + ":" + Deno.env.get("PATH"),
+      ],
+    });
+    this.machines.push(m);
     await Deno.writeTextFile(
-      this.sshd.authorizedKeysFile,
+      m.authorizedKeysFile,
       this.#keys.map((k) => k + "\n").join(""),
     );
+    return { sshd: m, dir, machineId };
   }
 
   static async open(base: string, archivePath: string) {
@@ -295,6 +362,25 @@ export class LiveBench {
       { mode: 0o755 },
     );
     await Deno.writeTextFile(b.pointer, base + "/nobody");
+    await Deno.mkdir(b.machinePath, { mode: 0o700 });
+    await Deno.mkdir(b.workerFake);
+    await Deno.writeTextFile(
+      b.workerFake + "/systemctl",
+      workerSystemctl(b.machinePath + "/units", b.machinePath + "/systemd"),
+      { mode: 0o755 },
+    );
+    await Deno.writeTextFile(
+      b.workerFake + "/curl",
+      fakeCurl(archivePath, b.machinePath + "/systemd/curl.log"),
+      { mode: 0o755 },
+    );
+    for (const tool of ["useradd", "runuser"]) {
+      await Deno.writeTextFile(
+        b.workerFake + "/" + tool,
+        "#!/bin/sh\nexit 1\n",
+        { mode: 0o755 },
+      );
+    }
     b.sshd = await Sshd.start(base, {
       config: ["SetEnv PATH=" + b.fake + ":" + Deno.env.get("PATH")],
     });
@@ -311,6 +397,18 @@ export class LiveBench {
       "swamp/federation",
       ["federation.ts", "hub_cli.ts"].map((n) => here("../federation/" + n)),
     );
+    // The worker package, a dependency of the cluster's.
+    await repo.addFiles(
+      "swamp/worker",
+      ["worker.ts", "worker_script.ts", "member_script.ts"].map((n) =>
+        here("../worker/" + n)
+      ),
+    );
+    await repo.addFiles("swamp/serve", [
+      here("../serve/hub.ts"),
+      here("../serve/hub_script.ts"),
+    ]);
+    await repo.define("@ehazlett/swamp/worker", WORKERS, {});
     await Deno.copyFile(
       here("./workflows/cluster-apply.yaml"),
       repo.dir + "/workflows/workflow-cluster-apply.yaml",
@@ -461,6 +559,7 @@ export class LiveBench {
     this.relay.stop();
     await this.stopHub().catch(() => {});
     await this.sshd?.stop().catch(() => {});
+    for (const m of this.machines) await m.stop().catch(() => {});
   }
 }
 
@@ -475,6 +574,10 @@ export class LiveCase {
   readonly cluster: string;
   vmName = "";
   rig!: ProviderRig;
+  /** Worker machines by machine name; their directories and ids by address. */
+  readonly workerMachines = new Map<string, Sshd>();
+  readonly machineDirs: Record<string, string> = {};
+  readonly machineIds: Record<string, string> = {};
 
   private constructor(readonly bench: LiveBench, readonly n: number) {
     this.dir = bench.base + "/case-" + n;
@@ -487,7 +590,7 @@ export class LiveCase {
   }
 
   /** Set up before the Hub serve starts: it loads definitions at start. */
-  static async open(bench: LiveBench) {
+  static async open(bench: LiveBench, workers?: Acceptance["workers"]) {
     const c = new LiveCase(bench, ++bench.cases);
     await Deno.mkdir(c.dir, { mode: 0o700 });
     for (const d of ["", "/units", "/systemd", "/libexec"]) {
@@ -495,16 +598,32 @@ export class LiveCase {
     }
     const environment = { environment: "sandbox", cluster: "live-" + c.n };
     c.vmName = await machineName(serveIdentity(environment));
+    for (const pool of workers?.pools ?? []) {
+      for (let ordinal = 0; ordinal < pool.replicas; ordinal++) {
+        const vmName = await machineName(
+          workerIdentity(environment, pool.name, ordinal),
+        );
+        const m = await bench.machine();
+        c.workerMachines.set(vmName, m.sshd);
+        c.machineDirs[m.sshd.address] = m.dir;
+        c.machineIds[m.sshd.address] = m.machineId;
+      }
+    }
     c.rig = await rigs.nox(bench.benchView, {
       n: c.n,
       dir: c.dir,
       vmName: c.vmName,
       memberDir: c.memberDir,
+      workers: c.workerMachines,
     });
     const workflow = await Deno.readFile(
       here("../serve/workflows/serve-smoke.yaml"),
     );
     const behavior = await Deno.readFile(here("../serve/measure.ts"));
+    const placedWorkflow = await Deno.readFile(
+      here("../serve/workflows/serve-smoke-placed.yaml"),
+    );
+    const { name: poolClass, ...poolSize } = c.rig.poolClass;
     await initialize(c.root, {
       live: true,
       desired: {
@@ -513,14 +632,35 @@ export class LiveCase {
         swampProfile: "stable",
         clusters: [{
           name: environment.cluster,
-          serve: { execution: "local", ...c.rig.serve },
-          workerPools: [],
+          serve: { execution: workers?.execution ?? "local", ...c.rig.serve },
+          workerPools: (workers?.pools ?? []).map((p) => ({
+            ...p,
+            sizeClass: poolClass,
+          })),
         }],
       },
       operator: {
         profiles: { stable: release.version },
         providers: { [c.rig.key]: c.rig.entry },
+        ...workers ? { sizeClasses: { [poolClass]: poolSize } } : {},
       },
+      ...workers
+        ? {
+          workers: {
+            behavior: WORKERS,
+            // The same paths on every machine: each its own directory.
+            layout: {
+              root: bench.machinePath + "/root",
+              owner: bench.sshd.user,
+              binary: bench.machinePath + "/bin/swamp",
+              unit: "swamp-worker",
+              unitDir: bench.machinePath + "/units",
+            },
+          },
+          placedWorkflowHash: await digest(placedWorkflow),
+          listen: LISTEN,
+        }
+        : {},
       hub: HUB,
       hubName: HUB_NAME,
       member: c.member,
@@ -537,7 +677,7 @@ export class LiveCase {
       serviceRevision: await digest(bytes("live fixture")),
       workflowHash: await digest(workflow),
       behaviorHash: await digest(behavior),
-    }, { workflow, behavior });
+    }, { workflow, behavior, ...workers ? { placedWorkflow } : {} });
     await bench.repo.define("@ehazlett/swamp/cluster", c.cluster, {
       stateDir: c.root,
     });
@@ -573,7 +713,72 @@ export class LiveCase {
         this.memberRoot + "/release.1",
       ]
     ) await Deno.remove(path).catch(() => {});
+    // Its workers stopped, their binaries gone.
+    for (const dir of Object.values(this.machineDirs)) {
+      const pid = await Deno.readTextFile(
+        dir + "/systemd/swamp-worker.pid",
+      ).catch(() => "");
+      if (pid.trim()) {
+        try {
+          Deno.kill(Number(pid.trim()), "SIGTERM");
+        } catch { /* gone */ }
+      }
+      await Deno.remove(dir + "/bin/swamp").catch(() => {});
+    }
     await this.rig.close().catch(() => {});
+  }
+
+  /** A worker's machine directory, by worker name, from the journal. */
+  async workerDir(name: string) {
+    const journal = JSON.parse(
+      await Deno.readTextFile(this.root + "/controller.json"),
+    ).data;
+    const address = journal.workers?.[name]?.target?.address;
+    assert(address && this.machineDirs[address], "no machine for " + name);
+    return this.machineDirs[address];
+  }
+  /** How often each worker's unit was started, by worker name. */
+  async workerStarts(name: string) {
+    const dir = await this.workerDir(name);
+    return Number(
+      (await Deno.readTextFile(dir + "/systemd/swamp-worker.starts").catch(
+        () => "0",
+      )).trim(),
+    );
+  }
+  /**
+   * For a failed row: each worker's log and each placed run as the member
+   * has it. The caller's audit holds the result to every secret.
+   */
+  async diagnose() {
+    const out: string[] = [];
+    for (const [address, dir] of Object.entries(this.machineDirs)) {
+      const log = await Deno.readTextFile(dir + "/systemd/swamp-worker.log")
+        .catch(() => "(no log)");
+      out.push("--- worker " + address + "\n" + log.slice(-1500));
+    }
+    const journal = JSON.parse(
+      await Deno.readTextFile(this.root + "/controller.json").catch(() => "{}"),
+    ).data ?? {};
+    const runs = [
+      ...(journal.attempt?.placements ?? []).map((p: {
+        runId: string | null;
+      }) => p.runId),
+    ].filter(Boolean);
+    for (const id of runs) {
+      const r = await this.memberCli(["workflow", "history", "get", id]);
+      out.push("--- run " + id + "\n" + (r.out + r.err).slice(-2500));
+    }
+    return out.join("\n");
+  }
+
+  /** A worker's two token files, as delivered. */
+  async workerTokens(name: string) {
+    const dir = await this.workerDir(name);
+    return {
+      token: await Deno.readTextFile(dir + "/root/secrets/token"),
+      server: await Deno.readTextFile(dir + "/root/secrets/server-token"),
+    };
   }
 
   /** What the member's systemd was asked for, in order. */
@@ -634,6 +839,12 @@ export class LiveCase {
   }
   /** The member's own swamp, as its account, against its own serve. */
   async memberSwamp(args: string[]) {
+    const r = await this.memberCli(args);
+    assert(r.success, r.out.slice(-2000) + r.err.slice(-2000));
+    return json(r.out);
+  }
+  /** The same, whatever it answers. */
+  async memberCli(args: string[]) {
     const root = this.memberRoot;
     const env = {
       PATH: "/usr/bin:/bin",
@@ -661,7 +872,6 @@ export class LiveCase {
       env: { ...env, [name]: value.join("=") },
       clearEnv: true,
     });
-    assert(r.success, r.out.slice(-2000) + r.err.slice(-2000));
-    return json(r.out);
+    return r;
   }
 }

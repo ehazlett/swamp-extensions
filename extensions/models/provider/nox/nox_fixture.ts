@@ -206,6 +206,16 @@ export class Fake {
   stall = false;
   marker = crypto.randomUUID();
   error = false;
+  /**
+   * The other VMs of the same API, by name: a Fake each, answered through
+   * this one's server, with this one's host, images and key library. A VM
+   * a create names that is not this one's becomes a peer.
+   */
+  readonly peers = new Map<string, Fake>();
+  /** Set up each new peer (its address, login user, guest key, keys). */
+  onPeer: (peer: Fake) => void = () => {};
+  /** Answer for VMs of other names (peers). Off: one VM, as before. */
+  multi = false;
   readonly server = createServer((req, res) => {
     const route = req.method + " " + req.url!.slice("/api/v1".length);
     this.requests.push(route);
@@ -215,12 +225,62 @@ export class Fake {
     req.on("data", (chunk) => body += chunk);
     req.on("end", () => {
       this.sent.push(body);
-      this.reply(req, res, route, body, confirm).catch(() => {
-        this.error = true;
-        res.destroy();
-      });
+      this.routed(route, body).reply(req, res, route, body, confirm).catch(
+        () => {
+          this.error = true;
+          res.destroy();
+        },
+      );
     });
   });
+  /** The peer of that name, made on first use. */
+  peer(name: string): Fake {
+    let peer = this.peers.get(name);
+    if (!peer) {
+      peer = new Fake(
+        this.dir.slice(0, this.dir.lastIndexOf("/") + 1) + name,
+        name,
+      );
+      peer.library = this.library;
+      peer.host = this.host;
+      peer.network = this.network;
+      peer.images = this.images;
+      peer.ssh = this.ssh;
+      peer.keyHook = (publicKey) => this.keyHook(publicKey);
+      this.onPeer(peer);
+      this.peers.set(name, peer);
+    }
+    return peer;
+  }
+  /** Which VM's Fake answers a request: by the name or id it carries. */
+  private routed(route: string, body: string): Fake {
+    if (!this.multi) return this;
+    if (!this.peers.size && route !== "POST /vms") return this;
+    let name: string | undefined;
+    if (route === "POST /vms") {
+      try {
+        name = JSON.parse(body).name;
+      } catch { /* the fake refuses it */ }
+      return typeof name === "string" && name !== this.name
+        ? this.peer(name)
+        : this;
+    }
+    const byId = /^GET \/vms\?id=(.*)$/.exec(route);
+    if (byId) {
+      return [...this.peers.values()].find((p) => p.vm.id === byId[1]) ??
+        this;
+    }
+    const named = /^(?:GET|DELETE|POST) \/vms\/([a-z0-9-]+)/.exec(route);
+    if (named) return this.peers.get(named[1]) ?? this;
+    const poll = /^GET \/runs\/([0-9a-f-]+)/.exec(route);
+    if (poll) {
+      return [...this.peers.values()].find((p) =>
+        p.runs.has(poll[1]) ||
+        [...p.kept.values()].some((k) => k.runId === poll[1])
+      ) ?? this;
+    }
+    return this;
+  }
   constructor(readonly dir: string, readonly name: string) {
     this.vm = machine(name);
   }

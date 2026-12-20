@@ -48,6 +48,7 @@ import {
   Foreign,
   id,
   locked,
+  pool as poolName,
   release,
   type Settings,
   settings,
@@ -383,7 +384,9 @@ const pinnedPool = (r: Runtime) => settings.parse(r.config).smoke?.pool;
 
 // Only the trusted caller receives this capability. Revalidate on each call,
 // including resumed workflow steps. The caller owns run and placement checks.
-export function boundMember(input: unknown, r: Runtime) {
+// `pool`: the placed smoke for that pool, in place of the settings' own
+// `smoke.pool` (the member must have the placed smoke installed).
+export function boundMember(input: unknown, r: Runtime, pool?: string) {
   async function invoke(command: () => string[]) {
     try {
       const config = validate(input, r);
@@ -409,6 +412,11 @@ export function boundMember(input: unknown, r: Runtime) {
     }
   }
   const flags = () => memberFlags(settings.parse(r.config).layout);
+  const placed = () => {
+    if (pool === undefined) return pinnedPool(r);
+    check(pinnedPool(r) !== undefined);
+    return poolName.parse(pool);
+  };
   return {
     validate: () =>
       invoke(
@@ -426,12 +434,12 @@ export function boundMember(input: unknown, r: Runtime) {
           "--input",
           "challenge=" +
           z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/).parse(challenge),
-          ...pinnedPool(r) ? ["--input", "pool=" + pinnedPool(r)] : [],
+          ...placed() ? ["--input", "pool=" + placed()] : [],
           "--detach",
         ],
       ),
     /** The labels the smoke's step is placed with, or null: local. */
-    placement: () => pinnedPool(r) ? { pool: pinnedPool(r)! } : null,
+    placement: () => placed() ? { pool: placed()! } : null,
     history: (run: string) =>
       invoke(
         () => [
@@ -506,7 +514,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.20.1",
+    version: "2026.12.20.2",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

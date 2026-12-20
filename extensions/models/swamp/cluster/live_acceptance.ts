@@ -13,7 +13,12 @@
  */
 import assert from "node:assert/strict";
 import { release } from "../serve/state.ts";
-import type { AuditReport, Proposal } from "./acceptance.ts";
+import {
+  type Acceptance,
+  type AuditReport,
+  distributed,
+  type Proposal,
+} from "./acceptance.ts";
 import type { LiveCase } from "./live_fixture.ts";
 import { load, type Observation, releaseReconciled } from "./state.ts";
 
@@ -49,7 +54,41 @@ export interface LiveBed {
 
 export interface LiveAcceptance {
   row: string;
+  /** Worker pools for this row's cluster, on worker machines of their own. */
+  workers?: Acceptance["workers"];
   run(bed: LiveBed): Promise<void>;
+}
+const WORKERS = ["general-0", "build-0", "build-1", "deploy-0"];
+
+/** Every replica a healthy worker of its pool, each pool's step on one. */
+async function poolsVerified(c: LiveCase, o: Observation) {
+  assert.deepEqual(o.workers.map((w) => w.name), WORKERS);
+  for (const w of o.workers) {
+    equal(w.status, "verified", w.name + ": " + w.reason);
+    assert(w.providerId && w.machineId && w.digest, w.name);
+  }
+  // A machine each: the SSH measurements differ.
+  equal(new Set(o.workers.map((w) => w.digest)).size, WORKERS.length);
+  assert.deepEqual(o.placements.map((p) => p.pool), [
+    "general",
+    "build",
+    "deploy",
+  ]);
+  for (const p of o.placements) {
+    equal(p.status, "verified", p.pool + ": " + p.reason);
+    assert(p.runId && p.worker!.startsWith(p.pool + "-"), p.pool);
+    equal(p.digest, o.workers.find((w) => w.name === p.worker)!.digest);
+    // The run as the member's own swamp has it, by its ID: placed by the
+    // pool's label, succeeded.
+    const history = await c.memberSwamp([
+      "workflow",
+      "history",
+      "get",
+      p.runId,
+    ]);
+    equal(history.status, "succeeded", p.pool);
+    equal(history.inputs?.pool, p.pool);
+  }
 }
 
 const verified = (o: Observation, what: string) =>
@@ -387,6 +426,81 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
       );
       assert(report.files > 200 && report.fixtures > 50 && report.printed > 0);
       assert(await planted() > 20);
+    },
+  },
+
+  "first apply with worker pools": {
+    row: "A remote-only member with general x1, build x2 and deploy x1: " +
+      "every replica a real worker of its pool, each pool's placed step " +
+      "measured on a worker of that pool, an unplaced step refused",
+    workers: distributed,
+    async run({ c, plan, apply }) {
+      const proposal = await plan();
+      equal(proposal.serve.execution, "remote-only");
+      assert.deepEqual(
+        proposal.workers.map((w) => [w.name, w.action]),
+        WORKERS.map((w) => [w, "create"]),
+      );
+      const o = await apply(proposal.fingerprint);
+      verified(o, "first apply");
+      live(o);
+      // The serve's VM and one per replica.
+      equal((await c.rig.creates()).length, 5);
+      for (const w of o.workers) {
+        equal(w.action, "create");
+        equal(w.binary, "installed", w.name);
+        equal(w.token, "minted", w.name);
+        equal(w.serverToken, "minted", w.name);
+        equal(w.start, "started", w.name);
+      }
+      await poolsVerified(c, o);
+      // The Hub sees the member remote-only, with its four workers.
+      const m = await c.hubMember();
+      assert(m, "the Hub has no member");
+      equal(m.fingerprint.remoteOnly, true);
+      equal((m.fingerprint.workers as { total: number }).total, 4);
+      // A step with no placement: refused by the member's swamp.
+      const refused = await c.memberCli([
+        "behavior",
+        "run",
+        "serve-measure",
+        "measure",
+        "--input",
+        "challenge=" + "a".repeat(64),
+      ]);
+      const all = refused.out + refused.err;
+      assert(!refused.success, "an unplaced step ran");
+      assert.match(all, /remote-only/, all.slice(-2000));
+      assert.match(all, /no placement/, all.slice(-2000));
+    },
+  },
+
+  "repeat apply reuses every worker": {
+    row: "No create, install, token mint or restart of any worker",
+    workers: distributed,
+    async run({ c, apply }) {
+      verified(await apply(), "first apply");
+      const creates = await c.rig.creates();
+      const tokens = Object.fromEntries(
+        await Promise.all(
+          WORKERS.map(async (w) => [w, await c.workerTokens(w)] as const),
+        ),
+      );
+      const again = await apply();
+      verified(again, "repeat apply");
+      live(again);
+      assert.deepEqual(await c.rig.creates(), creates);
+      for (const w of again.workers) {
+        equal(w.action, "reuse", w.name);
+        equal(w.binary, "kept", w.name);
+        equal(w.unit, "kept", w.name);
+        equal(w.token, "kept", w.name);
+        equal(w.serverToken, "kept", w.name);
+        equal(w.start, "unchanged", w.name);
+        equal(await c.workerStarts(w.name), 1, w.name);
+        assert.deepEqual(await c.workerTokens(w.name), tokens[w.name], w.name);
+      }
+      await poolsVerified(c, again);
     },
   },
 };

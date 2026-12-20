@@ -47,6 +47,12 @@ function binary(name: string) {
  * its own, the host file system is read-only, and its one writable directory
  * is removed when it ends. Every process it started ends with it.
  */
+/** The loopback addresses a sandboxed script may reach. */
+export const LOOPBACK = Array.from(
+  { length: 63 },
+  (_, i) => "127.0.0." + (i + 1),
+);
+
 export async function sandbox(
   script: string | URL,
   args: string[] = [],
@@ -119,7 +125,9 @@ export async function sandbox(
         "--cached-only",
         "--allow-read",
         "--allow-write=" + dir,
-        "--allow-net=127.0.0.1",
+        // Loopback only: 127.0.0.1, and the addresses of machines of their
+        // own (Sshd.start `address`).
+        "--allow-net=" + LOOPBACK.join(","),
         "--allow-env",
         "--allow-run",
         script instanceof URL ? script.pathname : script,
@@ -205,7 +213,6 @@ export function keyLines(privateKey: string) {
 
 /** An sshd on the sandbox's loopback that accepts the keys it is given. */
 export class Sshd {
-  readonly address = "127.0.0.1";
   readonly user: string;
   /** Holds the throwaway keys. Leave it out of an audit. */
   readonly dir: string;
@@ -222,6 +229,8 @@ export class Sshd {
     readonly hostKey: string,
     /** `SHA256:...` of {@link hostKey}. */
     readonly hostKeyFingerprint: string,
+    /** Where it listens: 127.0.0.1 unless it was given its own. */
+    readonly address = "127.0.0.1",
   ) {
     this.#dir = dir;
     this.dir = dir;
@@ -236,22 +245,45 @@ export class Sshd {
    */
   static async start(
     base: string,
-    options: { name?: string; config?: string[] } = {},
+    options: {
+      name?: string;
+      config?: string[];
+      /** A loopback address of its own, as another machine has. */
+      address?: string;
+      /** A port of its own; a free one when not set. */
+      port?: number;
+      /**
+       * `/etc/machine-id` as this machine has it: sshd and everything it
+       * starts run in a mount namespace of their own (a nested bubblewrap)
+       * that shows this value there, as on another machine.
+       */
+      machineId?: string;
+      /**
+       * With `machineId`: directories of this machine's own, each mounted
+       * over a path the sandbox has (`[source, path]`), so paths the
+       * machines share hold what is this machine's.
+       */
+      binds?: [string, string][];
+    } = {},
   ): Promise<Sshd> {
     assert(insideSandbox(), "the harness sshd only starts inside sandbox()");
     const dir = base + "/" + (options.name ?? "sshd");
     await Deno.mkdir(dir, { mode: 0o700 });
     const host = await generateKey(dir, "host_key");
     await Deno.writeTextFile(dir + "/authorized_keys", "", { mode: 0o600 });
-    const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
-    const port = (listener.addr as Deno.NetAddr).port;
-    listener.close();
+    const address = options.address ?? "127.0.0.1";
+    let port = options.port;
+    if (port === undefined) {
+      const listener = Deno.listen({ hostname: address, port: 0 });
+      port = (listener.addr as Deno.NetAddr).port;
+      listener.close();
+    }
     await Deno.writeTextFile(
       dir + "/sshd_config",
       [
         ...(options.config ?? []),
         "Port " + port,
-        "ListenAddress 127.0.0.1",
+        "ListenAddress " + address,
         "HostKey " + host.path,
         "PidFile none",
         "AuthorizedKeysFile " + dir + "/authorized_keys",
@@ -269,8 +301,53 @@ export class Sshd {
         "",
       ].join("\n"),
     );
-    const child = new Deno.Command(binary("sshd"), {
-      args: ["-D", "-f", dir + "/sshd_config", "-E", dir + "/sshd.log"],
+    const sshdArgs = [
+      "-D",
+      "-f",
+      dir + "/sshd_config",
+      "-E",
+      dir + "/sshd.log",
+    ];
+    let command = binary("sshd");
+    let args = sshdArgs;
+    if (options.machineId !== undefined) {
+      assert(/^[0-9a-f]{32}$/.test(options.machineId), "bad machine id");
+      const file = dir + "/machine-id";
+      await Deno.writeTextFile(file, options.machineId + "\n");
+      // The sandbox's own writable directory stays writable; the rest is
+      // what the sandbox sees, but /etc/machine-id.
+      const writable = Deno.env.get("TMPDIR")!;
+      command = binary("bwrap");
+      args = [
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/run",
+        "--dir",
+        "/run/sshd",
+        // A /tmp of its own, writable, as a machine has (the sandbox's own
+        // directory, which may be under it, is mounted again after).
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        writable,
+        writable,
+        "--ro-bind",
+        file,
+        "/etc/machine-id",
+        ...(options.binds ?? []).flatMap(([from, to]) => ["--bind", from, to]),
+        binary("sshd"),
+        ...sshdArgs,
+      ];
+    }
+    const child = new Deno.Command(command, {
+      args,
       stdin: "null",
       stdout: "null",
       stderr: "null",
@@ -283,10 +360,11 @@ export class Sshd {
       port,
       host.pair.publicKey,
       host.pair.fingerprint,
+      address,
     );
     for (let i = 0; i < 100; i++) {
       try {
-        (await Deno.connect({ hostname: "127.0.0.1", port })).close();
+        (await Deno.connect({ hostname: address, port })).close();
         return sshd;
       } catch {
         await new Promise((r) => setTimeout(r, 50));

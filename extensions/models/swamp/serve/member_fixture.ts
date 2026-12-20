@@ -196,7 +196,10 @@ async function run(): Promise<unknown> {
           "--ca-cert " + file("ca"),
           "SWAMP_API_KEY_FILE=" + file("club"),
           "EnvironmentFile=" + file("signin"),
-        ].every((x) => content.includes(x)) && !content.includes("remote-only"),
+        ].every((x) => content.includes(x)) &&
+          // Remote-only needs the listener for its workers.
+          (!content.includes(" --remote-only") ||
+            content.includes(" --trusted-hosts ")),
       );
       for (const name of ["key", "ca", "cert", "club", "signin"]) {
         const value = await read(name);

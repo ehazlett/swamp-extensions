@@ -199,6 +199,10 @@ async function check(names: string[]) {
     /^(host_key|user_key_\d+|other_host_key)$/.test(
       path.startsWith(sshd.dir + "/") ? path.slice(sshd.dir.length + 1) : "",
     ) ||
+    // A worker machine's host key, and the files a worker's tokens are
+    // delivered to.
+    /\/machine-[0-9.]+\/host_key$/.test(path) ||
+    /\/workers\/secrets\/[a-z0-9-]+\/(token|server-token)$/.test(path) ||
     /\/members\/[^/]+\/root\/(club|signin|key|cert|ca|access|join)$/.test(path);
   const fixtures = ["extensions/models/provider", "extensions/models/swamp"]
     .map((dir) => repoRoot() + dir);
@@ -221,8 +225,18 @@ async function check(names: string[]) {
    * private key files and the files a secret is delivered to on the member.
    * It also fails on any whole private key, whoever made it.
    */
+  /** The fixture of the row that runs now, for its worker tokens. */
+  let current: Fixture | undefined;
   async function scan(vault = true): Promise<AuditReport> {
     if (vault) await vaultSecrets();
+    // The tokens the worker double delivered are secrets too.
+    for (
+      const [name, value] of Object.entries(await current?.workerTokens() ?? {})
+    ) {
+      if (!audit.names.includes("worker " + name)) {
+        audit.add("worker " + name, value);
+      }
+    }
     const all = printed.join("\n");
     audit.check(all, "what swamp printed");
     assert(!WHOLE_KEY.test(all), "a private key is in what swamp printed");
@@ -323,7 +337,13 @@ async function check(names: string[]) {
       const line: Line = { name, ok: true, ms: 0 };
       let f: Fixture | undefined;
       try {
-        f = await Fixture.open(bench, kind);
+        f = current = await Fixture.open(
+          bench,
+          kind,
+          undefined,
+          undefined,
+          scenario.workers,
+        );
         const fixture = f;
         // The scenario's whole parameter: a cluster behavior over one
         // provider behavior, named in the operator's entry.

@@ -1,9 +1,10 @@
 id: 834e2cdb-7645-4cd1-b44d-495e80de7f2a
 name: "@ehazlett/swamp/cluster-apply"
 description: >-
-  Reconcile and verify one standalone serve on a machine of the provider the
-  cluster's operator configuration selects. Every step runs on the
-  orchestrator: none takes a placement.
+  Reconcile and verify one cluster on machines of the provider the cluster's
+  operator configuration selects: its serve, then each worker replica of its
+  pools, then one placed smoke per pool, verified where it ran. Every step
+  runs on the orchestrator: none takes a placement.
 inputs:
   type: object
   additionalProperties: false
@@ -75,11 +76,64 @@ jobs:
           inputs:
             run: ${{ run.id }}
             generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
-      - name: smoke
+      # One step per worker replica, one at a time: each is its own method
+      # execution (swamp's 100 runModel calls per method), and the
+      # controller takes one claim at a time. Slots past the plan's
+      # replicas are skipped. forEach.in resolves when the job starts, so
+      # the slots are a fixed list (validation allows 8 replicas).
+      - name: worker-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
         dependsOn:
           - step: bootstrap
             condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress" && self.slot < size(steps.bootstrap.outputs.workers)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: worker
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: workers
+        dependsOn:
+          - step: worker-${{ self.slot }}
+            condition: { type: always }
         guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: workers
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      # One placed smoke per pool, one at a time, each read back by run ID
+      # and held to an SSH measurement of the pool's workers.
+      - name: place-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: workers
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress" && self.slot < size(steps.workers.outputs.placements)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: place
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: smoke
+        dependsOn:
+          - step: place-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress") }}
         task:
           type: behavior
           behavior: ${{ inputs.cluster }}

@@ -87,6 +87,7 @@ async function standalone(input: unknown, config: unknown) {
     vmName: plan.vmName,
     resolvedVersion: pin,
     digest: plan.digest,
+    workersDigest: plan.workersDigest,
   });
 }
 
@@ -106,11 +107,12 @@ if (Deno.args.length) {
   Deno.test("Aster files: standalone.yaml and operator.example.json", async () => {
     await standalone(example("standalone"), config());
   });
-  Deno.test("Aster files: distributed.yaml rejects worker pools before dispatch", async () => {
+  Deno.test("Aster files: distributed.yaml is held to the provider's limits before dispatch", async () => {
+    // Its build pool asks 8 CPUs of a provider whose limit is 4.
     await rejectsBoth(
       example("distributed"),
       config(),
-      "workerPools must be empty",
+      "workerPools[1].cpus exceeds provider limit",
     );
   });
   Deno.test("Aster files: multi-cluster.yaml rejects cluster count before dispatch", async () => {
@@ -132,17 +134,192 @@ Deno.test("reject unsupported cluster counts, pools and execution independently"
       "exactly one cluster",
     );
   }
-  for (const workerPools of [[{ name: "build" }], null, {}, ""]) {
+  for (const workerPools of [null, {}, ""]) {
     await rejectsBoth(
       { ...desired, clusters: [{ ...cluster, workerPools }] },
       operator,
-      "workerPools must be empty",
+      "workerPools must be a list",
     );
   }
   await rejectsBoth(
     withServe({ execution: "remote-only" }),
     operator,
-    "serve.execution must be local",
+    "remote-only needs a worker pool",
+  );
+  await rejectsBoth(
+    withServe({ execution: marker }),
+    operator,
+    "serve.execution must be local or remote-only",
+  );
+});
+
+const small = { cpus: 2, memoryMb: 2048, diskGb: 20 };
+const classes = { ...operator, sizeClasses: { small } };
+const pool = (changes: Record<string, unknown> = {}) => ({
+  name: "build",
+  replicas: 2,
+  sizeClass: "small",
+  labels: { role: "build" },
+  ...changes,
+});
+const withPools = (
+  workerPools: unknown[],
+  execution: "local" | "remote-only" = "remote-only",
+) => ({
+  ...desired,
+  clusters: [{ ...cluster, serve: { ...shape, execution }, workerPools }],
+});
+
+Deno.test("worker pools: replicas, size classes and labels resolve into logical machines", async () => {
+  const spec = withPools([
+    pool({ name: "general", replicas: 1, labels: { role: "general" } }),
+    pool(),
+    pool({ name: "deploy", replicas: 1, sizeClass: undefined, ...small }),
+  ]);
+  delete (spec.clusters[0].workerPools[2] as Record<string, unknown>)
+    .sizeClass;
+  const plan = await planCluster(spec, classes);
+  assertEquals(plan.serve, { ...shape, execution: "remote-only" });
+  assertEquals(
+    plan.workerPools.map((p) => [p.name, p.replicas, p.labels]),
+    [
+      ["general", 1, { role: "general", pool: "general" }],
+      ["build", 2, { role: "build", pool: "build" }],
+      ["deploy", 1, { role: "build", pool: "deploy" }],
+    ],
+  );
+  assertEquals(plan.workerPools[1].sizeClass, "small");
+  assertEquals(plan.workerPools[2].sizeClass, undefined);
+  for (const p of plan.workerPools) {
+    assertEquals([p.cpus, p.memoryMb, p.diskGb], [2, 2048, 20]);
+  }
+  const machines = plan.workerPools.flatMap((p) => p.machines);
+  assertEquals(machines.map((m) => m.worker), [
+    "general-0",
+    "build-0",
+    "build-1",
+    "deploy-0",
+  ]);
+  for (const m of machines) {
+    assertMatch(m.vmName, /^sandbox-dev-worker-[a-f0-9]{16}$/);
+  }
+  assertEquals(new Set(machines.map((m) => m.vmName)).size, 4);
+  assertNotEquals(machines[1].vmName, plan.vmName);
+});
+
+Deno.test("worker pools and execution leave the serve's identity digest as it was", async () => {
+  const standalonePlan = await planCluster(desired, classes);
+  for (
+    const spec of [
+      withPools([pool()]),
+      withPools([pool()], "local"),
+      withPools([pool(), pool({ name: "deploy", replicas: 1 })]),
+    ]
+  ) {
+    const plan = await planCluster(spec, classes);
+    assertEquals(plan.digest, standalonePlan.digest);
+    assertEquals(plan.vmName, standalonePlan.vmName);
+    assertNotEquals(plan.workersDigest, standalonePlan.workersDigest);
+  }
+  const a = await planCluster(withPools([pool()]), classes);
+  const b = await planCluster(
+    withPools([pool({ labels: { role: "ci" } })]),
+    classes,
+  );
+  assertNotEquals(a.workersDigest, b.workersDigest);
+  assertEquals(a.digest, b.digest);
+  // A supplied plan from before a pool change is stale.
+  await rejectsApply(
+    withPools([pool({ replicas: 1 })]),
+    classes,
+    a,
+    "plan is invalid or stale",
+  );
+});
+
+Deno.test("the distributed example plans five machines: the serve and general x1, build x2, deploy x1", async () => {
+  const here = (name: string) =>
+    Deno.readTextFileSync(new URL("./examples/" + name, import.meta.url));
+  const plan = await planCluster(
+    parse(here("distributed.yaml")),
+    JSON.parse(here("operator.example.json")),
+  );
+  assertEquals(plan.serve.execution, "remote-only");
+  assertEquals(
+    plan.workerPools.map((p) => [p.name, p.replicas, p.cpus, p.labels]),
+    [
+      ["general", 1, 2, { role: "general", pool: "general" }],
+      ["build", 2, 2, { role: "build", pool: "build" }],
+      ["deploy", 1, 2, { role: "deploy", pool: "deploy" }],
+    ],
+  );
+  assertEquals(
+    plan.workerPools.flatMap((p) => p.machines.map((m) => m.worker)),
+    ["general-0", "build-0", "build-1", "deploy-0"],
+  );
+});
+
+Deno.test("reject bad pools before any write", async () => {
+  const cases: [unknown[], string][] = [
+    [[pool({ name: "Build" })], "workerPools[0].name"],
+    [[pool({ name: "x".repeat(31) })], "exceeds 30 characters"],
+    [[pool(), pool()], "names must be unique"],
+    [[pool({ replicas: 0 })], "replicas must be a positive integer"],
+    [[pool({ replicas: 9 })], "at most 8 replicas"],
+    [
+      [pool({ replicas: 5 }), pool({ name: "deploy", replicas: 4 })],
+      "at most 8 replicas",
+    ],
+    [
+      Array.from({ length: 9 }, (_, i) => pool({ name: "p" + i, replicas: 1 })),
+      "at most 8 pools",
+    ],
+    [[pool({ sizeClass: "huge" })], "not an operator size class"],
+    [[pool({ cpus: 2 })], "a size class or sizes, not both"],
+    [[pool({ labels: { pool: "x" } })], "may not set pool"],
+    [[pool({ labels: { role: "a b" } })], "label keys to label values"],
+    [[pool({ labels: { role: 3 } })], "label keys to label values"],
+    [
+      [pool({
+        labels: Object.fromEntries(
+          Array.from({ length: 16 }, (_, i) => ["k" + i, "v"]),
+        ),
+      })],
+      "more than 15 labels",
+    ],
+    [[pool({ [marker]: true })], "unsupported field"],
+  ];
+  for (const [pools, reason] of cases) {
+    await rejectsBoth(withPools(pools), classes, reason);
+  }
+  const noClass = { ...pool(), sizeClass: undefined } as Record<
+    string,
+    unknown
+  >;
+  delete noClass.sizeClass;
+  await rejectsBoth(withPools([noClass]), classes, "cpus must be");
+  // Sizes are held to the provider's limits and catalog, as the serve's.
+  await rejectsBoth(
+    withPools(
+      [pool({ sizeClass: undefined, cpus: 9, memoryMb: 2048, diskGb: 20 })].map(
+        (p) => {
+          delete (p as Record<string, unknown>).sizeClass;
+          return p;
+        },
+      ),
+    ),
+    classes,
+    "workerPools[0].cpus exceeds provider limit",
+  );
+  await rejectsBoth(
+    withPools([pool()]),
+    { ...operator, sizeClasses: { small: { ...small, memoryMb: 3000 } } },
+    "workerPools[0].memoryMb must be a provider catalog size",
+  );
+  await rejectsBoth(
+    withPools([pool()]),
+    { ...operator, sizeClasses: { Small: small } },
+    "operator sizeClasses name",
   );
 });
 
