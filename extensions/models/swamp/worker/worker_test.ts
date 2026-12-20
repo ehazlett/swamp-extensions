@@ -123,6 +123,9 @@ Deno.test("worker: settings refuse odd values", () => {
     const change of [
       { url: "ws://10.0.0.1:9443" },
       { url: "wss://10.0.0.1:9443/path" },
+      { url: "wss://member.example?a b" },
+      { url: "wss://member.example?%n" },
+      { url: "wss://member.example:99999" },
       { name: "Build 1" },
       { labels: { pool: "a b" } },
       { tokenDuration: "30 days" },

@@ -88,11 +88,13 @@ servers)
 rotate)
   # rotate <name> <duration>
   out=$(sw worker token rotate "$1" --duration "$2") || why "$out" rotate
+  d=$(field "$out" delivered)
+  case $d in true|false) ;; *) d=false ;; esac
   persisted=$(printf '%s\n' "$out" | grep -c '"persisted": true' || true)
   none=false
   printf '%s\n' "$out" | grep -q '^  "notRotated": \[\],\{0,1\}$' && none=true
   printf '{"expiresAt":"%s","delivered":%s,"persisted":%s,"notRotatedEmpty":%s}\n' \
-    "$(field "$out" expiresAt)" "$(field "$out" delivered)" "\${persisted:-0}" "$none"
+    "$(field "$out" expiresAt)" "$d" "\${persisted:-0}" "$none"
   out=
   ;;
 revoke)

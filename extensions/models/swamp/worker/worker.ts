@@ -56,11 +56,12 @@ const host = z.string().regex(
 const portPart = "(:([1-9][0-9]{0,4}))?";
 /** The member's serve as the worker dials it: TLS only. */
 const connectUrl = z.string().regex(
-  new RegExp("^wss://[^/:]+" + portPart + "$"),
-)
-  .refine((u) =>
-    host.safeParse(new URL(u.replace(/^wss/, "https")).hostname).success
-  );
+  new RegExp("^wss://[a-z0-9.-]{1,253}" + portPart + "$"),
+).refine((u) => {
+  const m = /^wss:\/\/([a-z0-9.-]+)(:([0-9]+))?$/.exec(u);
+  return m !== null && host.safeParse(m[1]).success &&
+    (m[3] === undefined || Number(m[3]) <= 65535);
+});
 /** The member's own serve, from the member: loopback HTTPS only. */
 const localServer = z.string().regex(
   new RegExp("^https://(localhost|127\\.0\\.0\\.1)" + portPart + "$"),
@@ -495,7 +496,9 @@ class Run {
     args: string[],
     path: string,
     source: WorkerRecord["secrets"][number]["source"],
-  ) {
+    /** The digest of the file already there: the same bytes are not sent. */
+    present?: string,
+  ): Promise<boolean> {
     const argv = [
       ...(this.m.sudo ? ["sudo", "-n", "--"] : []),
       ...this.memberArgv(op, args, true),
@@ -511,6 +514,7 @@ class Run {
         );
       }
       const digest = await sha256(data);
+      if (digest === present) return false;
       try {
         await this.rt.deliver(
           this.s.target,
@@ -526,6 +530,7 @@ class Run {
         );
       }
       this.secrets.push({ path, sha256: digest, source });
+      return true;
     } finally {
       data?.fill(0);
     }
@@ -732,11 +737,19 @@ export async function deliverToken(input: unknown, rt: WorkerRuntime) {
     if (!sameLabels(row.labels ?? {}, s.labels)) {
       throw new WorkerStepError("token", "labels-changed");
     }
-    if (probe.token === true) run.summary.token = "kept";
-    else {
-      await run.deliverFrom("reveal", [s.name], f.token, "revealed");
-      run.summary.token = "revealed";
-    }
+    // The file there may hold an old credential (a rotate that stopped
+    // short): read the current one and send it only when it differs.
+    const present = probe.token === true
+      ? String((await run.op("sha", s.layout.root)).token)
+      : undefined;
+    const sent = await run.deliverFrom(
+      "reveal",
+      [s.name],
+      f.token,
+      "revealed",
+      present,
+    );
+    run.summary.token = sent ? "revealed" : "kept";
   } else if (state === "absent" || state === "revoked" || state === "expired") {
     await run.deliverFrom(
       "create",
@@ -775,11 +788,15 @@ export const serverTokenName = (s: WorkerSettings) =>
   s.name + "-c" + Date.now().toString(36);
 
 /** The digest of what the unit runs: a change restarts the worker. */
-async function runDigest(s: WorkerSettings) {
+async function runDigest(
+  s: WorkerSettings,
+  probe: Record<string, z.infer<typeof scalar>>,
+) {
+  // The CA as it is on the worker: a CA from a vault changes with its value.
   return await sha256(JSON.stringify({
     binary: s.release.binary,
     unit: await sha256(workerUnit(s)),
-    ca: "pem" in s.ca ? await sha256(s.ca.pem) : s.ca,
+    ca: String(probe.ca),
   }));
 }
 
@@ -792,6 +809,7 @@ async function needsFiles(run: Run, s: WorkerSettings) {
   ) {
     throw new WorkerStepError("probe", "not-installed");
   }
+  if (probe.ca === "none") throw new WorkerStepError("probe", "not-installed");
   if (probe.token !== true || probe.serverToken !== true) {
     throw new WorkerStepError("probe", "no-token");
   }
@@ -825,12 +843,13 @@ export async function connect(input: unknown, rt: WorkerRuntime) {
   const s = settingsOf(input);
   const run = new Run(s, rt);
   await run.verify(true);
-  await needsFiles(run, s);
+  const probe = await needsFiles(run, s);
   const started = await run.op(
     "start",
     s.layout.root,
+    s.layout.owner,
     s.layout.unit,
-    await runDigest(s),
+    await runDigest(s, probe),
   );
   run.summary.start = String(started.start);
   const w = await run.connected();
@@ -944,8 +963,9 @@ export async function rotate(input: unknown, rt: WorkerRuntime) {
     const started = await run.op(
       "start",
       s.layout.root,
+      s.layout.owner,
       s.layout.unit,
-      await runDigest(s),
+      await runDigest(s, probe),
     );
     run.summary.start = String(started.start);
     await run.connected();

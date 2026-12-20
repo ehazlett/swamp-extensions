@@ -30,19 +30,19 @@ swamp behavior run build-1 connect
 swamp behavior run build-1 health
 ```
 
-| Setting           | Is                                                                                                                                         |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `target`          | The worker machine's SSH target. Its user is `root`, the worker's account, or any user with `layout.sudo`                                  |
-| `name`            | The worker's name: its enrollment token's, and its server token's principal `worker:<name>`                                                |
-| `labels`          | Scheduling labels, at most 16. They are bound into the token: the worker cannot offer other values, and a change needs `remove` first      |
-| `url`             | The member's serve as the worker dials it: `wss://<address>[:<port>]`. The serve's certificate must name that address                      |
-| `ca`              | The CA of the member serve's certificate, `{ "pem": "..." }` or a vault key `{ "vault", "key" }`. It is not a secret                       |
-| `release`         | The swamp release: archive URL and the pins of archive and binary. Default: the pinned release from `artifacts.swamp-club.com`             |
-| `layout`          | `root` `/var/lib/swamp-worker`, `owner` `swamp-worker`, `binary` `/usr/local/bin/swamp`, `unit` `swamp-worker`, `unitDir`, `sudo`          |
-| `member`          | The member: its SSH `target`, `sudo`, the `account` swamp runs as there (`swamp`), its `root` (`/var/lib/swamp-serve`) and paths, `server` |
-| `tokenDuration`   | Lifetime of both tokens, default `30d`. For the enrollment token it is a hard deadline: swamp disconnects the worker when it ends          |
-| `drainTimeoutSec` | How long a drain may take before systemd kills the worker (`TimeoutStopSec`), default 900                                                  |
-| `concurrency`     | Dispatch slots, default 1                                                                                                                  |
+| Setting           | Is                                                                                                                                            |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `target`          | The worker machine's SSH target. Its user is `root`, or any user with `layout.sudo` (the account itself only where it may write, as in tests) |
+| `name`            | The worker's name: its enrollment token's, and its server token's principal `worker:<name>`                                                   |
+| `labels`          | Scheduling labels, at most 16. They are bound into the token: the worker cannot offer other values, and a change needs `remove` first         |
+| `url`             | The member's serve as the worker dials it: `wss://<address>[:<port>]`. The serve's certificate must name that address                         |
+| `ca`              | The CA of the member serve's certificate, `{ "pem": "..." }` or a vault key `{ "vault", "key" }`. It is not a secret                          |
+| `release`         | The swamp release: archive URL and the pins of archive and binary. Default: the pinned release from `artifacts.swamp-club.com`                |
+| `layout`          | `root` `/var/lib/swamp-worker`, `owner` `swamp-worker`, `binary` `/usr/local/bin/swamp`, `unit` `swamp-worker`, `unitDir`, `sudo`             |
+| `member`          | The member: its SSH `target`, `sudo`, the `account` swamp runs as there (`swamp`), its `root` (`/var/lib/swamp-serve`) and paths, `server`    |
+| `tokenDuration`   | Lifetime of both tokens, default `30d`. For the enrollment token it is a hard deadline: swamp disconnects the worker when it ends             |
+| `drainTimeoutSec` | How long a drain may take before systemd kills the worker (`TimeoutStopSec`), default 900                                                     |
+| `concurrency`     | Dispatch slots, default 1                                                                                                                     |
 
 `member` paths default to `@ehazlett/swamp/serve`'s member layout under `root`:
 `binary` `<root>/swamp`, `home` `<root>`, `swampHome` `<root>/home`, `configDir`
@@ -92,10 +92,11 @@ and a summary. A method that ends short of its goal (`not-bound`,
 - **`deliverToken`.** The enrollment token is
   `swamp worker token create <name> --max-enrollments 1 --label k=v ... --duration <tokenDuration>`,
   run on the member against its own serve. One that exists, unused or enrolled,
-  is kept when the worker has its file, and revealed again
-  (`swamp worker token reveal`) when the file is gone. Only a missing, revoked
-  or expired token is minted. Labels that differ from the token's refuse the run
-  (`labels-changed`).
+  is revealed (`swamp worker token reveal`) and compared, by digest, with the
+  worker's file: the same credential is kept, and a missing file or another
+  credential (a rotate that stopped short) gets the current one. Only a missing,
+  revoked or expired token is minted. Labels that differ from the token's refuse
+  the run (`labels-changed`).
 - **The server token.** A serve in token auth mode admits no WebSocket without a
   server token, workers included. `deliverToken` mints one for the principal
   `worker:<name>`, which holds no grants (it cannot read or run anything), as
@@ -115,6 +116,9 @@ and a summary. A method that ends short of its goal (`not-bound`,
 - **`remove`** leaves the account, the binary and the cache. The member's record
   of the disconnected worker stays until swamp's own worker GC drops it (24 h by
   default): `swamp worker prune` acts on the whole pool, not on one worker.
+- **As root**, files in the account's directory (the machine id, the `.applied`
+  stamp) are read and written as the account (`runuser`), and a symlink there is
+  refused, so a dispatched step cannot point root at another file.
 - **The unit** runs as the account, `UMask=0077`, `NoNewPrivileges`,
   `PrivateTmp`, `ProtectSystem=strict` with only `root` writable,
   `Restart=on-failure`. Dispatched steps run under the same limits.
@@ -184,8 +188,8 @@ In the sandbox:
   member serve is offline, so it cannot vouch for the worker: the worker gets
   the sandbox's cached sign-in in its config directory instead.
 - Scenarios: install, a repeat that changes nothing, both tokens minted with
-  their lifetime and labels, a repeat that mints nothing, a lost token file
-  revealed again, connect bound to the machine id, a repeat that restarts
+  their lifetime and labels, a repeat that mints nothing, a lost or stale token
+  file revealed again, connect bound to the machine id, a repeat that restarts
   nothing, health, a restart that keeps the identity on the same token, drain by
   one SIGTERM, rotate of both tokens, changed labels refused, remove, and a
   repeat remove.

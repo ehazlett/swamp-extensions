@@ -15,7 +15,8 @@
  * (../serve/hub_script.ts), run the same way.
  *
  * Programs it needs on the machine: sh, id, stat, mkdir, chown, chmod, cat,
- * mktemp, mv, rm, sha256sum, uname, useradd (root only), systemctl.
+ * mktemp, mv, rm, sha256sum, uname, runuser and useradd (root only),
+ * systemctl.
  */
 // `\${` stands for `${`, which a template literal would interpolate.
 export const workerScript = String.raw`set -eu
@@ -27,6 +28,8 @@ fail() { printf '{"error":"%s"}\n' "$1"; exit 0; }
 sum() { set -- $(sha256sum < "$1"); printf %s "$1"; }
 fsum() { if [ -f "$1" ] && [ ! -L "$1" ]; then sum "$1"; else printf none; fi; }
 present() { if [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; then printf true; else printf false; fi; }
+# Run as the service account: files in its directory are never opened as root.
+as() { u=$1; shift; if [ "$(id -un)" = "$u" ]; then "$@"; else runuser -u "$u" -- "$@"; fi; }
 active() { a=$(systemctl is-active "$1.service" 2>/dev/null || true); printf %s "\${a:-unknown}"; }
 case $op in
 probe)
@@ -36,8 +39,8 @@ probe)
   rootstat=none; [ -d "$root" ] && rootstat=$(stat -c "%U:%a" -- "$root")
   secrets=none; [ -d "$root/secrets" ] && secrets=$(stat -c "%U:%a" -- "$root/secrets")
   machine=none
-  if [ -f "$root/cache/machine-id" ]; then
-    m=$(cat -- "$root/cache/machine-id")
+  if [ -f "$root/cache/machine-id" ] && [ ! -L "$root/cache/machine-id" ]; then
+    m=$(as "$owner" cat -- "$root/cache/machine-id" || true)
     case $m in ""|*[!0-9a-f-]*) machine=other ;; *) machine=$m ;; esac
   fi
   printf '{"arch":"%s","uid":%s,"account":%s,"root":"%s","secrets":"%s","binary":"%s","unit":"%s","ca":"%s","token":%s,"serverToken":%s,"machineId":"%s","active":"%s"}\n' \
@@ -58,7 +61,7 @@ account)
   for d in "$root" "$root/home" "$root/cache" "$root/secrets"; do
     [ ! -L "$d" ] || fail symlink
     mkdir -p -- "$d"
-    chown "$owner:" -- "$d" 2>/dev/null || chown "$owner" -- "$d"
+    chown -h "$owner:" -- "$d" 2>/dev/null || chown -h "$owner" -- "$d"
     chmod 0700 -- "$d"
     [ "$(stat -c "%U %a" -- "$d")" = "$owner 700" ] || fail directory
   done
@@ -85,12 +88,13 @@ unit)
   printf '{"unit":"installed"}\n'
   ;;
 start)
-  # start <root> <unit> <digest>: enable, then start when stopped, restart
-  # when the digest of what it runs changed, and otherwise leave it alone.
-  root=$1 unit=$2 digest=$3
+  # start <root> <owner> <unit> <digest>: enable, then start when stopped,
+  # restart when the digest of what it runs changed, and otherwise leave it
+  # alone. The stamp is read and written as the owner.
+  root=$1 owner=$2 unit=$3 digest=$4
   stamp=$root/.applied
   same=false
-  [ -f "$stamp" ] && [ "$(cat -- "$stamp")" = "$digest" ] && same=true
+  [ "$(as "$owner" cat -- "$stamp" 2>/dev/null || true)" = "$digest" ] && same=true
   systemctl is-enabled --quiet "$unit.service" 2>/dev/null ||
     systemctl enable "$unit.service" >/dev/null 2>&1 || fail enable
   if [ "$(active "$unit")" = active ]; then
@@ -101,7 +105,8 @@ start)
     systemctl start "$unit.service" || fail start
     did=started
   fi
-  printf %s "$digest" > "$stamp.new" && mv -fT -- "$stamp.new" "$stamp"
+  as "$owner" /bin/sh -c 'umask 077; printf %s "$1" > "$2.new" &&
+    mv -fT -- "$2.new" "$2"' sh "$digest" "$stamp" || fail stamp
   printf '{"start":"%s"}\n' "$did"
   ;;
 stop)

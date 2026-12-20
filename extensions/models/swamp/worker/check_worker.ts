@@ -307,13 +307,24 @@ export const scenarios: Record<string, Scenario> = {
     );
   },
 
-  async "a lost token file is revealed again, not minted"(b) {
+  async "a lost or stale token file is revealed again, not minted"(b) {
     const before = await Deno.readTextFile(b.root + "/secrets/token");
     await Deno.remove(b.root + "/secrets/token");
     const ran = await b.run(NAME, "deliverToken");
     assert(ran.success, ran.out.slice(-2000));
     assert.equal(summary(ran.record).token, "revealed");
     assert.equal(summary(ran.record).serverToken, "kept");
+    assert.equal(await Deno.readTextFile(b.root + "/secrets/token"), before);
+    // A file that holds another credential (a rotate that stopped short) is
+    // replaced with the current one.
+    await Deno.writeTextFile(
+      b.root + "/secrets/token",
+      "w1.stale-credential-that-is-not-current\n",
+      { mode: 0o600 },
+    );
+    const stale = await b.run(NAME, "deliverToken");
+    assert(stale.success, stale.out.slice(-2000));
+    assert.equal(summary(stale.record).token, "revealed");
     assert.equal(await Deno.readTextFile(b.root + "/secrets/token"), before);
   },
 
