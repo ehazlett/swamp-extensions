@@ -234,6 +234,8 @@ export class Lab {
         configuredHub: null,
         running: false,
         link: "unjoined",
+        listen: null,
+        admin: false,
       },
       grants: [],
       accepted: false,

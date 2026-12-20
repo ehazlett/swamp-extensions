@@ -409,6 +409,59 @@ member's join token into. The runtime then needs `hubAccess`
 (`federationHub(context, config.federation)`) and `sources.join` (for example
 `vaultSecrets(context, files).join(ref)`). The simulation has neither.
 
+## Workers and remote-only
+
+Three settings change how a member's serve runs. They are not part of the
+journal's scope (`reconfigurable` in `state.ts`), so a member keeps its identity
+when they are added, changed or taken away, and a member set up without them has
+the scope it always had:
+
+| Setting      | Does                                                                                                                                                                                                                                                                 |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `listen`     | The member's IPv4 address on the provider network, where workers reach its serve. The unit binds every address (`--host 0.0.0.0`) and trusts this one as a Host (`--trusted-hosts <listen>`). Loopback works as before                                               |
+| `remoteOnly` | `true`: the unit adds `--remote-only`. Every step needs a placement and runs on a worker; swamp refuses an unplaced step. Needs `listen` and `smoke.pool`                                                                                                            |
+| `smoke`      | `workflowHash`: the smoke workflow installed in place of the one the member was set up with (`workflowHash` at the top, part of the identity). `pool`: the worker label `pool` the placed smoke's step goes to; needs `listen` and the placed smoke's `workflowHash` |
+
+swamp's `--host` takes one address, so a serve that has to answer both
+`https://localhost:9443` (the Hub-side commands over SSH) and the network
+address binds `0.0.0.0`, as swamp's own help shows for workers. Every port is
+TLS with token auth; the anonymous API is refused on either address. The
+member's certificate has to name the address (`IP:<listen>`, see the cluster
+README's openssl recipe), since workers connect to `wss://<listen>:9443`.
+
+With `listen`, the member also gets the serve's admin token: `serve-admin`, for
+`user:serve-admin`, minted with a local command while the serve is stopped and
+revealed into the 0600 `admin` file on the member, never over SSH. Worker
+enrollment tokens are made through the serve by an admin only
+(`swamp worker token create … --server https://localhost:9443 --token-file
+<root>/admin`);
+`@ehazlett/swamp/worker`'s `deliverToken` uses it.
+
+**In place.** Bootstrap compares what the member has with the settings after the
+install step: the smoke workflow (same workflow ID, new bytes), the unit (by
+digest, among the loopback, configured and installed listener variants, local or
+remote-only) and the admin file. When something differs it puts the new smoke
+and unit in place (`reconfigure`) and delivers `key`, `cert` and `ca` again from
+their sources (a certificate that names the new address goes with the change),
+and a running serve restarts with them; when the admin token is missing it stops
+the serve for the mint first, and `start` brings it up. `serve.yaml`, with the
+Hub link in it, is left alone. The Hub then sees a new instance of the same
+member: `confirm` waits for its check-in with the new fingerprint (`remoteOnly`
+as set) and ignores an instance the Hub last saw before this one started. Run
+again, nothing differs and nothing is touched. A member whose installed listener
+names another address than `listen` is not recognized: `reconcile`.
+
+Two smoke workflows ship, with the same ID and name: `serve-smoke.yaml`, whose
+step has no placement (the member runs it; under remote-only swamp refuses it),
+unchanged since 2026.12.19.1; and `serve-smoke-placed.yaml`, whose step is
+placed by `labels: { pool: <input pool> }`. The pinned swamp takes a literal
+record for `labels` (an expression for the whole record fails its schema), so
+the label key is fixed: a pool's workers carry `pool=<name>`. A remote-only
+member has the placed one installed (`smoke.workflowHash`); switching back puts
+the local one back. `boundMember(...).submit` passes
+`--input pool=<smoke.pool>`, and `placement()` returns `{ pool }`, so the
+verifier knows the step ran on a worker of that pool.
+
 ## Hub boundary
 
 Serve makes every Hub request itself, through its own transport (`hubTransport`
@@ -476,31 +529,36 @@ SHA-256 of whatever is at `layout.helper` (and makes its directory, 0755, when
 there is none). A missing helper is copied there, 0700, owned by the login user
 (with `sudo`, root's, through a root shell that checks its SHA-256 before the
 rename), and read again. A helper with any other content is someone else's: the
-run ends `foreign-installation` and nothing is written over it.
+run ends `foreign-installation` and nothing is written over it, with one
+exception: the helper 2026.12.19.1 shipped for this layout
+(`member_helper_previous.ts`, frozen byte for byte) is ours and is replaced
+(with `sudo`, only after the root shell has checked the old file's SHA-256).
 
 `member_fixture.ts` is a test double of the same contract. The simulation
 scenarios use it for faults a real member cannot make on demand (lost replies,
 patched probes, foreign owners).
 
-| Operation                                              | Does                                                                                                                                                                                 |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `inspect`                                              | The installation, without a secret and without writing: scope, binary and version, repo, smoke payloads, unit, client, join file, configured Hub, running, link state                |
-| `prepare <owner> 0700`                                 | Only where nothing is: the account (as root, `useradd --system`), the private directory, `home`, `config`, `tmp`, the scope                                                          |
-| `stat <file>`                                          | Owner, mode, links of one file directly in the private directory, and of the directory                                                                                               |
-| `assemble`, `extract`, `version`, `activate`           | The archive from its pieces in order; only `swamp` out of it (the archive must hold nothing else); `--version`; the checked binary into place                                        |
-| `repo`                                                 | `swamp repo init` as the account. Without a Swamp Club sign-in: `not-signed-in`                                                                                                      |
-| `install workflow\|behavior <sha>`                     | The smoke workflow as `workflows/workflow-<id>.yaml`, `measure.ts` as a local extension and the `serve-measure` definition                                                           |
-| `configure "version: 2" swamp-serve.service <sha>`     | `serve.yaml` version 2 (`schedule: false`, `dispatch-env-allow: []`), then the unit: read as the account, checked against the digest, put into the unit directory, `daemon-reload`   |
-| `access serve-probe`                                   | swamp's grant and token listings (no token is in either) and whether the client file is there                                                                                        |
-| `grant`, `mint`                                        | The four grants of `user:serve-probe`, then its server token, with local commands before the serve starts                                                                            |
-| `deliver`                                              | `swamp access token reveal` on the member: the token goes from its output into the 0600 `access` file. It is never printed                                                           |
-| `join`                                                 | `swamp serve hub join <hub> --token-file <root>/join`: the federation block in `serve.yaml`. swamp reads the token only when the serve starts                                        |
-| `start`                                                | `systemctl enable --now`, then waits up to 90 s for `/ready` over TLS with the member's CA                                                                                           |
-| `stop`                                                 | `systemctl stop`: before a replacement join token, which swamp reads only at start                                                                                                   |
-| `probe <flags> serve hub`                              | TLS (`/ready` with the member's CA), anonymous `/api/v1/health` refused, `swamp serve hub` with the access token through `https://localhost:9443`: the instance, its start, the link |
-| `remove-join`                                          | The join file, once both sides confirmed the join                                                                                                                                    |
-| `member <flags> workflow validate\|run\|history get …` | The smoke workflow through the member's own serve, with the access token. Only these words, the smoke workflow and a URL-safe challenge or a run UUID                                |
-| `measure`                                              | SHA-256 of `<machine-id>\n<boot_id>`, measured by the helper, as the smoke behavior does                                                                                             |
+| Operation                                              | Does                                                                                                                                                                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `inspect`                                              | The installation, without a secret and without writing: scope, binary and version, repo, smoke payloads, unit, client, join file, configured Hub, running, link state, the unit's listener address, the admin file |
+| `prepare <owner> 0700`                                 | Only where nothing is: the account (as root, `useradd --system`), the private directory, `home`, `config`, `tmp`, the scope                                                                                        |
+| `stat <file>`                                          | Owner, mode, links of one file directly in the private directory, and of the directory                                                                                                                             |
+| `assemble`, `extract`, `version`, `activate`           | The archive from its pieces in order; only `swamp` out of it (the archive must hold nothing else); `--version`; the checked binary into place                                                                      |
+| `repo`                                                 | `swamp repo init` as the account. Without a Swamp Club sign-in: `not-signed-in`                                                                                                                                    |
+| `install workflow\|behavior <sha>`                     | The smoke workflow as `workflows/workflow-<id>.yaml`, `measure.ts` as a local extension and the `serve-measure` definition                                                                                         |
+| `configure "version: 2" swamp-serve.service <sha>`     | `serve.yaml` version 2 (`schedule: false`, `dispatch-env-allow: []`), then the unit: read as the account, checked against the digest, put into the unit directory, `daemon-reload`                                 |
+| `access serve-probe`                                   | swamp's grant and token listings (no token is in either) and whether the client file is there                                                                                                                      |
+| `grant`, `mint`                                        | The four grants of `user:serve-probe`, then its server token, with local commands before the serve starts                                                                                                          |
+| `deliver`                                              | `swamp access token reveal` on the member: the token goes from its output into the 0600 `access` file. It is never printed                                                                                         |
+| `join`                                                 | `swamp serve hub join <hub> --token-file <root>/join`: the federation block in `serve.yaml`. swamp reads the token only when the serve starts                                                                      |
+| `start`                                                | `systemctl enable --now`, then waits up to 90 s for `/ready` over TLS with the member's CA                                                                                                                         |
+| `stop`                                                 | `systemctl stop`: before a replacement join token, which swamp reads only at start, and before the admin token's local mint                                                                                        |
+| `admin swamp access token mint serve-admin …`          | With the serve stopped: the admin token of `user:serve-admin` (minted unless it exists), revealed into the 0600 `admin` file on the member. It is never printed                                                    |
+| `reconfigure swamp-serve.service <sha>`                | An installed unit replaced (checked against the digest), `daemon-reload`, and a running serve restarted and waited for (`/ready`, 90 s). `serve.yaml` is left as it is                                             |
+| `probe <flags> serve hub`                              | TLS (`/ready` with the member's CA), anonymous `/api/v1/health` refused, `swamp serve hub` with the access token through `https://localhost:9443`: the instance, its start, the link                               |
+| `remove-join`                                          | The join file, once both sides confirmed the join                                                                                                                                                                  |
+| `member <flags> workflow validate\|run\|history get …` | The smoke workflow through the member's own serve, with the access token. Only these words, the smoke workflow, a URL-safe challenge (and for the placed smoke `--input pool=<pool>`), or a run UUID               |
+| `measure`                                              | SHA-256 of `<machine-id>\n<boot_id>`, measured by the helper, as the smoke behavior does                                                                                                                           |
 
 How it runs:
 
@@ -515,8 +573,11 @@ How it runs:
   directory, `SWAMP_API_KEY_FILE` (`club`) and `SWAMP_SIGNIN_TOKEN` read from
   `signin` by the account's own shell. The unit sets the same.
 - **The member serve**: loopback `127.0.0.1:9443`, `--auth-mode token`,
-  `--admins user:serve-admin` (a principal no token is minted for), TLS with the
-  delivered `cert` and `key`, `--ca-cert ca`, `--no-schedule`, local execution.
+  `--admins user:serve-admin`, TLS with the delivered `cert` and `key`,
+  `--ca-cert ca`, `--no-schedule`, local execution. With `listen`, every address
+  with `--trusted-hosts <listen>`, and a member-local admin token in `admin`;
+  with `remoteOnly`, `--remote-only` (see
+  [Workers and remote-only](#workers-and-remote-only)).
 - **The probe principal** `user:serve-probe` gets
   `read access:swamp/federation`,
   `run,read workflow:@ehazlett/swamp/serve-smoke`, `run behavior:serve-measure`
@@ -650,6 +711,19 @@ setting, with nothing simulated on the member but systemd and root:
   repos, the member's repo and config, the journal, logs) but the secret files
   themselves, and every line printed. It must find nothing, and it must find a
   copy planted on purpose.
+- The remote run (`{ remote: true }`) sets the member up as 2026.12.19.1 did
+  (its smoke, then its frozen helper put back), then switches it in place to
+  `remoteOnly` with `listen: 127.0.0.2` (the sandbox has only loopback; the
+  certificate names it) and the placed smoke (`pool: smoke`): the helper is
+  replaced, the admin token minted with one stop and start, the unit and smoke
+  switched, `serve.yaml`'s Hub link kept. It checks TLS on both addresses, then
+  a real `swamp worker connect` over `wss://127.0.0.2:9443` with an enrollment
+  token made through the serve with the admin token (label `pool=smoke`) and a
+  worker access token; the Hub's fingerprint says `remoteOnly: true` with one
+  worker; the cluster's verifier runs the placed smoke and reads it back by run
+  ID; an unplaced step (the measure method run through the serve with no
+  placement) is refused with swamp's remote-only error; a repeat bootstrap
+  changes nothing. The audit adds the admin token and both worker tokens.
 - The last line is the evidence: the resolved version, member and instance IDs,
   the smoke run ID, the Hub's view of TLS and auth, the number of SSH calls (58
   for a first bootstrap, 16 for a repeat) and what the audit looked for.
@@ -668,11 +742,15 @@ authorized cleanup: the live run is the next step.
 Install only the reviewed bytes of measure.ts and workflows/serve-smoke.yaml in
 the member repo. Create the definition with
 `swamp behavior create @ehazlett/swamp/measure serve-measure --json`. The
-unplaced main/measure step takes a fresh URL-safe challenge, reads the machine
-ID and invokes /usr/bin/cat with fixed arguments and an empty environment to
-read the Linux boot ID. Direct procfs access is restricted in the Swamp Deno
-runtime. The measurement resource contains only the marker and SHA-256 digest of
-the trimmed machine ID, newline and trimmed boot ID. The controller validates
-`@ehazlett/swamp/serve-smoke` in the member repo before submitting it and checks
-the exact run against an independent measurement on the machine. See the cluster
-README for the isolated CLI check.
+main/measure step (placed by `pool` in serve-smoke-placed.yaml) takes a fresh
+URL-safe challenge, reads the machine ID and invokes /usr/bin/cat with fixed
+arguments and an empty environment to read the Linux boot ID. Direct procfs
+access is restricted in the Swamp Deno runtime. The measurement resource
+contains only the marker and SHA-256 digest of the trimmed machine ID, newline
+and trimmed boot ID. The controller validates `@ehazlett/swamp/serve-smoke` in
+the member repo before submitting it and checks the exact run against an
+independent measurement on the machine. A placed run measures a worker, and the
+pinned swamp's history names no worker: the verifier holds the run's `pool`
+input to the placement instead, on a serve whose remote-only setting `confirm`
+has checked at the Hub, where swamp refuses a step no worker with that label
+takes. See the cluster README for the isolated CLI check.

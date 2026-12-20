@@ -124,3 +124,28 @@ Deno.test("the helper leaves the login directory before it runs anything", async
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test({
+  name:
+    "a 2026.12.19.1 member switched in place to remote-only: listener, worker, placed smoke",
+  ignore: Deno.env.get("SERVE_MEMBER") === "0",
+  async fn() {
+    const run = await runMemberCheck(await pinnedArchive(), { remote: true });
+    const steps = run.lines.filter((l): l is Step => "step" in l);
+    for (const s of steps) assert(s.ok, s.step + ": " + s.error);
+    const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
+    assert(
+      evidence,
+      "the check did not finish:\n" + run.stdout.slice(-3000) +
+        run.stderr.slice(-3000),
+    );
+    assert(evidence.secrets.includes("worker token"), evidence.secrets.join());
+    for (
+      const name of [
+        "an unplaced step is refused under remote-only",
+        "smoke: placed on the worker by its label, read back by run ID",
+        "a second in-place bootstrap changes nothing",
+      ]
+    ) assert(steps.some((s) => s.step === name), name);
+  },
+});

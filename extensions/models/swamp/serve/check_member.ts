@@ -76,6 +76,9 @@ const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const HUB_PORT = 18471;
 const HUB = "https://localhost:" + HUB_PORT;
 const HUB_NAME = "test-hub";
+/** The member's worker-facing address in the sandbox, where only lo is. */
+const LISTEN = "127.0.0.2";
+const POOL = { pool: "smoke" };
 const MEMBER = "m1";
 const VAULT = "default";
 const fedMethods = {
@@ -174,7 +177,8 @@ export async function certificates(dir: string) {
   ]);
   await Deno.writeTextFile(
     dir + "/ext",
-    "subjectAltName=DNS:localhost,IP:127.0.0.1\n",
+    // 127.0.0.2 stands in for the member's provider network address.
+    "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:" + LISTEN + "\n",
   );
   for (const name of ["hub", "member"]) {
     await openssl([
@@ -219,20 +223,24 @@ units='${units}' state='${state}'
 alive() { p=$(cat "$state/$1.pid" 2>/dev/null) && kill -0 "$p" 2>/dev/null; }
 case $1 in
 daemon-reload) echo daemon-reload >> "$state/calls"; exit 0 ;;
-stop)
-  echo "stop $2" >> "$state/calls"
+stop|restart)
+  echo "$1 $2" >> "$state/calls"
   p=$(cat "$state/$2.pid" 2>/dev/null) || exit 0
   kill "$p" 2>/dev/null
-  for i in 1 2 3 4 5 6 7 8 9 10; do alive "$2" || exit 0; sleep 0.3; done
-  kill -9 "$p" 2>/dev/null; exit 0 ;;
+  for i in $(seq 1 60); do alive "$2" || break; sleep 0.3; done
+  alive "$2" && kill -9 "$p" 2>/dev/null
+  [ "$1" = restart ] || exit 0
+  exec "$0" start "$2" ;;
 is-active)
   shift; q=; [ "$1" = --quiet ] && { q=1; shift; }
   if alive "$1"; then [ -n "$q" ] || echo active; exit 0; fi
   [ -n "$q" ] || echo inactive; exit 3 ;;
-enable)
-  [ "$2" = --now ] || exit 1
-  u=$3 f=$units/$3
-  echo "enable --now $u" >> "$state/calls"
+enable|start)
+  if [ "$1" = enable ]; then
+    [ "$2" = --now ] || exit 1
+    u=$3; echo "enable --now $u" >> "$state/calls"
+  else u=$2; fi
+  f=$units/$u
   alive "$u" && exit 0
   wd=$(sed -n 's/^WorkingDirectory=//p' "$f")
   ef=$(sed -n 's/^EnvironmentFile=//p' "$f")
@@ -299,7 +307,12 @@ exec "$@"
 `;
 }
 
-async function check(archivePath: string, sudo: boolean, renew: boolean) {
+async function check(
+  archivePath: string,
+  sudo: boolean,
+  renew: boolean,
+  remote: boolean,
+) {
   const base = Deno.env.get("TMPDIR")!;
   const steps: Step[] = [];
   const audit = new Audit();
@@ -405,6 +418,7 @@ async function check(archivePath: string, sudo: boolean, renew: boolean) {
           "install.ts",
           "federation.ts",
           "member_helper.ts",
+          "member_helper_previous.ts",
           "serve.ts",
           "measure.ts",
           "lab.ts",
@@ -616,7 +630,12 @@ async function check(archivePath: string, sudo: boolean, renew: boolean) {
     audit.add("Swamp Club key", secrets.club);
     audit.add("sign-in token", secrets.signin);
 
+    // The smoke 2026.12.19.1 shipped, unchanged; remote switches the
+    // member to the placed one in place.
     const workflow = await Deno.readFile(here("workflows/serve-smoke.yaml"));
+    const smoke = await Deno.readFile(
+      here("workflows/serve-smoke-placed.yaml"),
+    );
     const behavior = await Deno.readFile(here("measure.ts"));
     const settings = {
       simulated: false,
@@ -885,6 +904,403 @@ async function check(archivePath: string, sudo: boolean, renew: boolean) {
       );
     });
 
+    if (remote) {
+      // swamp in the member's repo, as the member's account runs it: the
+      // daemon's environment and the pinned binary.
+      const memberEnv = async () => {
+        const signin = (await Deno.readTextFile(layout.root + "/signin"))
+          .trim().replace(/^SWAMP_SIGNIN_TOKEN=/, "");
+        return {
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          HOME: layout.root,
+          SWAMP_HOME: layout.root + "/home",
+          SWAMP_CONFIG_DIR: layout.root + "/config",
+          TMPDIR: layout.root + "/tmp",
+          SWAMP_API_KEY_FILE: layout.root + "/club",
+          SWAMP_NO_TELEMETRY: "1",
+          SWAMP_NO_INBOX_NOTICE: "1",
+          SWAMP_SIGNIN_TOKEN: signin,
+        };
+      };
+      const memberSwamp = async (args: string[], keep = true) => {
+        const r = await new Deno.Command(layout.root + "/swamp", {
+          cwd: layout.root + "/repo",
+          args,
+          env: await memberEnv(),
+          clearEnv: true,
+          stdin: "null",
+          stdout: "piped",
+          stderr: "piped",
+          signal: AbortSignal.timeout(120000),
+        }).output();
+        const out = text(r.stdout), err = text(r.stderr);
+        if (keep) transcript.push(out, err);
+        return { success: r.success, out, err };
+      };
+      const switched = {
+        ...settings,
+        remoteOnly: true,
+        listen: LISTEN,
+        smoke: { workflowHash: await digest(smoke), pool: POOL.pool },
+      };
+      const remoteRig: Runtime = {
+        ...rig,
+        config: switched as unknown as Settings,
+        sources: { ...rig.sources, workflow: () => Promise.resolve(smoke) },
+      };
+
+      await step(
+        "an unplaced smoke is refused in the settings under remote-only",
+        async () => {
+          const { settings: schema } = await import("./state.ts");
+          const bad = { ...switched, target, smoke: undefined };
+          assert.equal(schema.safeParse(bad).success, false);
+          const noListen = { ...switched, target, listen: undefined };
+          assert.equal(schema.safeParse(noListen).success, false);
+          assert.equal(
+            schema.safeParse({ ...switched, target }).success,
+            true,
+          );
+        },
+      );
+
+      await step(
+        "the member as 2026.12.19.1 left it: its helper and its smoke",
+        async () => {
+          const { previousHelper, previousHelperDigest } = await import(
+            "./member_helper_previous.ts"
+          );
+          // The frozen helper's bytes, written where the old release put it.
+          const old = bytes(previousHelper(layout));
+          assert.equal(await digest(old), await previousHelperDigest(layout));
+          await Deno.writeFile(layout.helper, old, { mode: 0o700 });
+          const installed = await Deno.readFile(
+            layout.root + "/repo/workflows/workflow-" +
+              "a8268400-ba69-4cb8-9b6f-985f8a536561.yaml",
+          );
+          assert.equal(await digest(installed), settings.workflowHash);
+        },
+      );
+
+      let switchCalls = 0;
+      let switchedOut: Awaited<ReturnType<typeof bootstrap>> | undefined;
+      await step(
+        "in place: listener, remote-only and the placed smoke, one restart",
+        async () => {
+          const before = relay!.calls;
+          const deliveredBefore = delivers;
+          const calls = (await Deno.readTextFile(member + "/systemd/calls"))
+            .split("\n").length;
+          for (let attempt = 0; attempt < 8; attempt++) {
+            switchedOut = await bootstrap(request(), remoteRig);
+            if (switchedOut.status !== "pending") break;
+            await new Promise((r) => setTimeout(r, 5000));
+          }
+          switchCalls = relay!.calls - before;
+          assert.deepEqual(
+            { status: switchedOut!.status, reason: switchedOut!.reason },
+            { status: "ready", reason: "verified" },
+            "switch: " + JSON.stringify(switchedOut) + "\n" +
+              trace.slice(-30).map((t) => t.slice(0, 300)).join("\n") +
+              "\nmember: " +
+              (await Deno.readTextFile(
+                member + "/systemd/swamp-serve.service.log",
+              ).catch(() => "(no serve log)")).slice(-4000),
+          );
+          assert.equal(switchedOut!.memberId, first!.memberId);
+          assert.notEqual(switchedOut!.instanceId, first!.instanceId);
+          // The current helper replaced the old one.
+          assert.equal(
+            await digest(await Deno.readFile(layout.helper)),
+            (await helperPayload(layout)).sha256,
+          );
+          const unitText = await Deno.readTextFile(
+            units + "/swamp-serve.service",
+          );
+          assert(
+            unitText.includes(
+              "--host 0.0.0.0 --trusted-hosts " + LISTEN + " --port 9443",
+            ) && unitText.includes(" --remote-only "),
+            unitText,
+          );
+          const installed = await Deno.readFile(
+            layout.root + "/repo/workflows/workflow-" +
+              "a8268400-ba69-4cb8-9b6f-985f8a536561.yaml",
+          );
+          assert.equal(await digest(installed), await digest(smoke));
+          // The Hub link in serve.yaml survived.
+          const yaml = await Deno.readTextFile(
+            layout.root + "/repo/.swamp/serve.yaml",
+          );
+          assert.match(yaml, /^ {2}hub: "https:\/\/localhost:18471"$/m);
+          const systemd = (await Deno.readTextFile(member + "/systemd/calls"))
+            .split("\n").slice(calls - 1).filter(Boolean);
+          // Stopped for the admin token's local mint, started once with the
+          // new unit and smoke.
+          assert.deepEqual(
+            systemd,
+            [
+              "stop swamp-serve.service",
+              "daemon-reload",
+              "enable --now swamp-serve.service",
+            ],
+            systemd.join(","),
+          );
+          const admin = (await Deno.readTextFile(layout.root + "/admin"))
+            .trim();
+          assert.match(admin, /^serve-admin\./);
+          audit.add("admin token", admin);
+          assert.equal(
+            (await Deno.lstat(layout.root + "/admin")).mode! & 0o777,
+            0o600,
+          );
+          assert.equal(vault.size, 0, "a join token was minted");
+          // key, cert and ca went again with the change, nothing else.
+          assert.equal(delivers - deliveredBefore, 3);
+        },
+      );
+
+      await step(
+        "the listener: TLS on the network address, loopback as before",
+        async () => {
+          for (const host of [LISTEN, "localhost"]) {
+            const r = await run("curl", [
+              "-fsS",
+              "--cacert",
+              tls + "/ca.pem",
+              "https://" + host + ":9443/ready",
+            ], { keep: false });
+            assert(r.success, host + ": " + r.err);
+          }
+          // Without the access token the API stays closed on it.
+          const anon = await run("curl", [
+            "-s",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--cacert",
+            tls + "/ca.pem",
+            "https://" + LISTEN + ":9443/api/v1/health",
+          ], { keep: false });
+          assert(["401", "403"].includes(anon.out), anon.out);
+        },
+      );
+
+      let worker: Deno.ChildProcess | undefined;
+      let workerToken = "";
+      await step(
+        "a real worker joins over the listener with a pool label",
+        async () => {
+          // Through the member's serve with its admin token, as the
+          // worker package does it on the member.
+          const viaMember = [
+            "--server",
+            "https://localhost:9443",
+            "--ca-cert",
+            layout.root + "/ca",
+            "--token-file",
+            layout.root + "/admin",
+            "--json",
+          ];
+          const created = await memberSwamp([
+            "worker",
+            "token",
+            "create",
+            "w-smoke",
+            "--duration",
+            "1h",
+            "--max-enrollments",
+            "1",
+            "--label",
+            "pool=" + POOL.pool,
+            ...viaMember,
+          ], false);
+          assert(created.success, (created.out + created.err).slice(-2000));
+          const t = json(created.out);
+          workerToken = String(
+            t.token ?? t.plaintext ?? t.secret ?? t.enrollmentToken ?? "",
+          );
+          assert(
+            workerToken.length > 20,
+            "token fields: " + Object.keys(t).join(","),
+          );
+          audit.add("worker token", workerToken);
+          // The worker's server access token: a worker principal, no grants.
+          const minted = await memberSwamp([
+            "access",
+            "token",
+            "mint",
+            "w-smoke-c",
+            "--principal",
+            "worker:w-smoke",
+            ...viaMember,
+          ], false);
+          assert(minted.success, (minted.out + minted.err).slice(-2000));
+          const revealed = await memberSwamp([
+            "access",
+            "token",
+            "reveal",
+            "w-smoke-c",
+            "--yes",
+            ...viaMember,
+          ], false);
+          assert(revealed.success, revealed.err.slice(-2000));
+          const serverToken = String(json(revealed.out).token ?? "");
+          assert(serverToken.startsWith("w-smoke-c."));
+          audit.add("worker server token", serverToken);
+          await Deno.mkdir(base + "/worker", { recursive: true });
+          await Deno.writeTextFile(base + "/worker/server-token", serverToken, {
+            mode: 0o600,
+          });
+          const tokenFile = base + "/worker/token";
+          await Deno.mkdir(base + "/worker/cache", {
+            recursive: true,
+            mode: 0o700,
+          });
+          await Deno.writeTextFile(tokenFile, workerToken, { mode: 0o600 });
+          const env = await memberEnv();
+          worker = new Deno.Command(layout.root + "/swamp", {
+            cwd: base + "/worker",
+            args: [
+              "worker",
+              "connect",
+              "wss://" + LISTEN + ":9443",
+              "--token-file",
+              tokenFile,
+              "--server-token-file",
+              base + "/worker/server-token",
+              "--ca-cert",
+              tls + "/ca.pem",
+              "--label",
+              "pool=" + POOL.pool,
+              "--cache-dir",
+              base + "/worker/cache",
+            ],
+            env: {
+              ...env,
+              HOME: base + "/worker",
+              SWAMP_HOME: base + "/worker/home",
+              SWAMP_CONFIG_DIR: base + "/worker/config",
+              TMPDIR: base + "/worker/tmp",
+            },
+            clearEnv: true,
+            stdin: "null",
+            stdout: "piped",
+            stderr: "piped",
+          }).spawn();
+          for (const d of ["home", "config", "tmp"]) {
+            await Deno.mkdir(base + "/worker/" + d, { recursive: true });
+          }
+          await logTo(worker, base + "/worker.log");
+          const deadline = Date.now() + 90000;
+          let seen = false;
+          while (!seen && Date.now() < deadline) {
+            const r = await viaHub(["get", MEMBER], false);
+            if (r.success) {
+              seen = json(r.out).member?.fingerprint?.workers?.total >= 1;
+            }
+            if (!seen) await new Promise((r) => setTimeout(r, 2000));
+          }
+          assert(
+            seen,
+            "the worker never showed: " +
+              (await Deno.readTextFile(base + "/worker.log")
+                .catch(() => "")).slice(-3000),
+          );
+        },
+      );
+
+      await step(
+        "the Hub sees the member remote-only, with its worker",
+        async () => {
+          const r = await viaHub(["get", MEMBER]);
+          assert(r.success, r.err.slice(-1000));
+          const m = json(r.out).member;
+          assert.equal(m.fingerprint.remoteOnly, true);
+          assert.equal(m.fingerprint.workers.total, 1);
+          assert.equal(m.status, "online");
+        },
+      );
+
+      let placedRun = "";
+      await step(
+        "smoke: placed on the worker by its label, read back by run ID",
+        async () => {
+          const challenge = await digest(bytes(crypto.randomUUID()));
+          const proof = await executeSmoke(
+            boundMember(request(), remoteRig),
+            challenge,
+            (id) => {
+              placedRun = id;
+              return Promise.resolve();
+            },
+          ).catch(async (error) => {
+            // The run as swamp recorded it, for the failure.
+            const h = placedRun
+              ? await boundMember(request(), remoteRig).history(placedRun)
+                .catch(() => null)
+              : null;
+            throw new Error(
+              String(error) + "\nhistory: " + JSON.stringify(h).slice(0, 6000),
+            );
+          });
+          assert.equal(proof.marker, challenge);
+          const h = await boundMember(request(), remoteRig).history(placedRun);
+          trace.push("placed history -> " + JSON.stringify(h).slice(0, 3000));
+        },
+      );
+
+      await step(
+        "an unplaced step is refused under remote-only",
+        async () => {
+          const challenge = await digest(bytes(crypto.randomUUID()));
+          // The smoke behavior's method run through the serve with no
+          // placement: the step swamp runs for it is unplaced.
+          const r = await memberSwamp([
+            "behavior",
+            "run",
+            "serve-measure",
+            "measure",
+            "--input",
+            "challenge=" + challenge,
+            "--server",
+            "https://localhost:9443",
+            "--ca-cert",
+            layout.root + "/ca",
+            "--token-file",
+            layout.root + "/access",
+            "--json",
+          ]);
+          const all = r.out + r.err;
+          assert.match(all, /remote-only/, all.slice(-3000));
+          assert.match(all, /no placement/, all.slice(-3000));
+        },
+      );
+
+      await step("a second in-place bootstrap changes nothing", async () => {
+        const calls = await Deno.readTextFile(member + "/systemd/calls");
+        const copiesBefore = copies;
+        const deliversBefore = delivers;
+        const again = await bootstrap(request(), remoteRig);
+        assert.equal(again.status, "ready", JSON.stringify(again));
+        assert.equal(again.instanceId, switchedOut!.instanceId);
+        assert.equal(copies, copiesBefore, "something was copied again");
+        assert.equal(delivers, deliversBefore, "something was delivered");
+        assert.equal(
+          await Deno.readTextFile(member + "/systemd/calls"),
+          calls,
+          "systemd was asked again",
+        );
+        assert(switchCalls < 80, "switch made " + switchCalls + " calls");
+      });
+
+      try {
+        worker?.kill("SIGTERM");
+        await worker?.status;
+      } catch { /* gone */ }
+    }
+
     await step(
       "a helper that is not ours is refused before anything is written",
       async () => {
@@ -947,13 +1363,24 @@ async function check(archivePath: string, sudo: boolean, renew: boolean) {
         // themselves, the binary and swamp's runtime cache are left out:
         // its repo (the serve's datastore, the smoke run's records), its
         // config and everything else are read.
-        const own = ["club", "signin", "key", "cert", "ca", "access", "join"]
+        const own = [
+          "club",
+          "signin",
+          "key",
+          "cert",
+          "ca",
+          "access",
+          "join",
+          "admin",
+        ]
           .map((f) => layout.root + "/" + f);
         const skip = (p: string) =>
           own.includes(p) || p === layout.root + "/swamp" ||
           p.startsWith(layout.root + "/home/") ||
           p.startsWith(sshd!.dir + "/") ||
           p.startsWith(tls + "/") || p === adminFile ||
+          // The worker's own token files.
+          p === base + "/worker/token" || p === base + "/worker/server-token" ||
           // The sandbox's cached sign-in: where the test took it from.
           p.startsWith(config + "/");
         for await (const path of walk(base)) {
@@ -1010,12 +1437,13 @@ async function check(archivePath: string, sudo: boolean, renew: boolean) {
 /** Run the check in one sandbox. One line per step. */
 export async function runMemberCheck(
   archive: string,
-  options: { sudo?: boolean; renew?: boolean } = {},
+  options: { sudo?: boolean; renew?: boolean; remote?: boolean } = {},
 ) {
   const result = await sandbox(here(import.meta.url), [
     archive,
     options.sudo ? "sudo" : "",
     options.renew ? "renew" : "",
+    options.remote ? "remote" : "",
   ]);
   const lines: (Step | Evidence)[] = [];
   for (const line of result.stdout.split("\n")) {
@@ -1072,6 +1500,7 @@ if (import.meta.main) {
       Deno.args[0],
       Deno.args[1] === "sudo",
       Deno.args[2] === "renew",
+      Deno.args[3] === "remote",
     );
   } else {
     const result = await runMemberCheck(await pinnedArchive());

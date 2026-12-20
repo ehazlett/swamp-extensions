@@ -44,21 +44,26 @@ fi
 /**
  * Run through `@swamp/ssh` under sudo, the helper's bytes on standard input:
  * puts a missing helper in place (root's, 0700) only when its SHA-256 is the
- * expected one. Anything already at the path is left alone.
+ * expected one. Anything already at the path is left alone, except, with a
+ * third argument, a regular file with exactly that SHA-256: an earlier
+ * helper of ours, replaced.
  */
 export const helperInstall = String.raw`set -eu
 exec 2>/dev/null
-h=$1 want=$2
+h=$1 want=$2 old=\${3:-}
 d=$(dirname -- "$h")
 [ -d "$d" ] || mkdir -p -m 0755 -- "$d"
-if [ -e "$h" ] || [ -L "$h" ]; then exit 3; fi
+if [ -n "$old" ]; then
+  [ -f "$h" ] && [ ! -L "$h" ] || exit 3
+  s=$(sha256sum < "$h"); [ "\${s%% *}" = "$old" ] || exit 3
+elif [ -e "$h" ] || [ -L "$h" ]; then exit 3; fi
 t=$(mktemp -- "$d/.swamp-serve-helper.XXXXXXXXXX")
 trap 'rm -f -- "$t"' EXIT
 cat > "$t"
 chmod 0700 -- "$t"
 s=$(sha256sum < "$t")
 [ "\${s%% *}" = "$want" ] || exit 4
-mv -nT -- "$t" "$h"
+if [ -n "$old" ]; then mv -fT -- "$t" "$h"; else mv -nT -- "$t" "$h"; fi
 trap - EXIT
 `.replaceAll("\\${", "${");
 
@@ -306,7 +311,15 @@ export class Channel {
    * Another program at that path is someone else's: nothing is written over
    * it.
    */
-  async ensureHelper(helper: { data: Uint8Array; sha256: string }) {
+  /**
+   * The helper at the layout's path is this one: installed when there is
+   * none, replaced when it is an earlier helper of ours (`previous`, by
+   * digest), and anything else is someone else's.
+   */
+  async ensureHelper(
+    helper: { data: Uint8Array; sha256: string },
+    previous: string[] = [],
+  ) {
     const path = this.config.layout.helper;
     const read = async () => {
       const stdout = await this.dispatch(() =>
@@ -322,7 +335,8 @@ export class Channel {
     };
     const found = await read();
     if (found === helper.sha256) return;
-    if (found !== "none") throw new Foreign();
+    const upgrade = previous.includes(found);
+    if (found !== "none" && !upgrade) throw new Foreign();
     if (this.sudo) {
       // @swamp/ssh copies only as the login user: the bytes go on standard
       // input to a root shell. The helper is code, never a secret.
@@ -336,6 +350,7 @@ export class Channel {
             "swamp-serve-helper",
             path,
             helper.sha256,
+            ...upgrade ? [found] : [],
           ],
           this.remaining(),
           { sudo: true, stdin: new TextDecoder().decode(helper.data) },

@@ -50,6 +50,8 @@ export interface MemberState {
     configuredHub: string | null;
     running: boolean;
     link: string;
+    listen: string | null;
+    admin: boolean;
   };
   grants: string[];
   accepted: boolean;
@@ -74,6 +76,10 @@ export interface MemberState {
   /** Replies of `member` commands, by the words after the flags. */
   replies: Record<string, unknown>;
   measure: unknown;
+  /** How often `reconfigure` replaced the unit. */
+  restarts?: number;
+  /** The serve was stopped after it ran: its next start is a new instance. */
+  stopped?: boolean;
 }
 
 const stateFile = dir + "/state.json";
@@ -91,6 +97,22 @@ async function read(name: string) {
 const has = async (name: string) => (await read(name)) !== null;
 const octal = (mode: number | null) =>
   ((mode ?? 0) & 0o7777).toString(8).padStart(4, "0");
+
+/** A serve started again: a new instance, a minute after the last. */
+function restarted() {
+  s.instance = crypto.randomUUID();
+  s.started = new Date(Date.parse(s.started) + 60000).toISOString();
+  s.link = {
+    ...s.link,
+    instances: [{
+      instanceId: s.instance,
+      startedAt: s.started,
+      stoppedAt: null,
+      result: "ok",
+      lastSuccessAt: new Date(Date.parse(s.started) + 30000).toISOString(),
+    }],
+  };
+}
 
 async function run(): Promise<unknown> {
   if (op !== "inspect" && op !== "prepare") check(g.scope === scope);
@@ -184,6 +206,39 @@ async function run(): Promise<unknown> {
         }
       }
       g.service = a[2];
+      g.listen = /--trusted-hosts ([0-9.]+) /.exec(content)?.[1] ?? null;
+      break;
+    }
+    case "stop":
+      check(a.join(" ") === "systemctl stop " + s.unit);
+      g.running = false;
+      s.stopped = true;
+      break;
+    case "admin":
+      check(
+        !g.running && !g.admin &&
+          a.join(" ") ===
+            "swamp access token mint serve-admin --principal user:serve-admin",
+      );
+      await Deno.writeTextFile(file("admin"), "serve-admin.simulated", {
+        mode: 0o600,
+      });
+      g.admin = true;
+      break;
+    case "reconfigure": {
+      // The unit replaced in place; a running serve restarts as a new
+      // instance, a minute after the last one started.
+      const unit = await read("unit");
+      check(
+        unit && g.service && g.repo && a[0] === s.unit &&
+          a[1] === await digest(unit),
+      );
+      g.service = a[1];
+      g.listen = /--trusted-hosts ([0-9.]+) /.exec(text(unit))?.[1] ?? null;
+      if (g.running) {
+        s.restarts = (s.restarts ?? 0) + 1;
+        restarted();
+      }
       break;
     }
     case "access":
@@ -240,6 +295,11 @@ async function run(): Promise<unknown> {
           a.join(" ") === "systemctl enable --now " + s.unit,
       );
       g.running = true;
+      if (s.stopped) {
+        s.stopped = false;
+        s.restarts = (s.restarts ?? 0) + 1;
+        restarted();
+      }
       if (g.link !== "joined") {
         const join = await read("join");
         check(join && s.issued && await digest(join) === s.joinDigest);

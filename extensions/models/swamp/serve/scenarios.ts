@@ -11,7 +11,7 @@ import {
   release,
   targetGuard,
 } from "./serve.ts";
-import { bytes, check } from "./state.ts";
+import { bytes, check, digest, smokeWorkflow } from "./state.ts";
 import { grants } from "./install.ts";
 import {
   type Bench,
@@ -21,6 +21,7 @@ import {
   lab,
   now,
   unique,
+  workflow,
   zero,
 } from "./lab.ts";
 
@@ -95,6 +96,109 @@ export const scenarios: Record<string, Scenario> = {
       await assert.rejects(() => m.history("invalid"));
       l.claim = false;
       await assert.rejects(() => m.measure());
+    }),
+
+  "remote-only switched in place with a listener and a placed smoke": (b) =>
+    lab(b, async (l) => {
+      const before = await expect(l, "ready");
+      const placed = bytes("workflow: " + smokeWorkflow + " placed");
+      const hashed = await digest(placed);
+      const base = l.rig.config;
+      const config = {
+        ...base,
+        remoteOnly: true as const,
+        listen: "10.0.48.2",
+        smoke: { workflowHash: hashed, pool: "smoke" },
+      };
+      // Without a placement for the smoke, or a listener, it is refused
+      // before anything is reached.
+      for (
+        const bad of [
+          { ...config, smoke: { workflowHash: hashed } },
+          { ...config, smoke: { pool: "smoke" } },
+          { ...config, listen: undefined },
+          { ...config, listen: "0.0.0.0" },
+        ]
+      ) {
+        l.rig = { ...l.rig, config: bad };
+        const out = await l.run();
+        equal(out.phase, "guard", JSON.stringify(out));
+      }
+      l.rig = {
+        ...l.rig,
+        config,
+        sources: { ...l.rig.sources, workflow: () => Promise.resolve(placed) },
+      };
+      // The Hub still has the fingerprint from before the restart: pending.
+      const pending = await expect(l, "pending", "stale fingerprint");
+      equal(pending.reason, "check-in-pending");
+      // Stopped once for the admin token, the unit and smoke switched, and
+      // started again: one restart.
+      for (const op of ["stop", "admin", "reconfigure"]) equal(l.count(op), 1);
+      equal(l.count("start"), 2);
+      equal(l.count("install"), 3);
+      assert(await l.has("admin"));
+      // The TLS files went again with the change; the sign-in did not.
+      for (const f of ["key", "cert", "ca"]) equal(l.count("put:" + f), 2, f);
+      equal(l.count("put:club"), 1);
+      const m = await l.member();
+      equal(m.restarts, 1);
+      assert.notEqual(m.instance, before.instanceId);
+      const unitFile = await l.read("unit");
+      assert(
+        unitFile.includes("--host 0.0.0.0 --trusted-hosts 10.0.48.2") &&
+          unitFile.includes(" --remote-only "),
+      );
+      // The restarted serve checks in, remote-only; the old instance was
+      // last seen before it started.
+      const stopped = l.record.live.instances[0];
+      stopped.lastSeenAt = iso(now - 121000);
+      l.record.fingerprint.remoteOnly = true;
+      l.record.fingerprint.workers.total = 1;
+      l.record.live.instances.push({
+        instanceId: m.instance as typeof stopped.instanceId,
+        lastSeenAt: iso(),
+        runtime: { startedAt: m.started, ready: true },
+      });
+      const after = await expect(l, "ready");
+      equal(after.memberId, before.memberId);
+      equal(after.instanceId, m.instance);
+      // Nothing was enrolled, started or restarted again.
+      for (const op of ["federation.token.create", "join", "mint", "admin"]) {
+        equal(l.count(op), 1, op);
+      }
+      equal(l.count("reconfigure"), 1);
+      equal(l.count("start"), 2);
+      assert.deepEqual(await l.run(), after);
+      equal(l.count("reconfigure"), 1);
+      equal((await l.member()).restarts, 1);
+      // The smoke goes with its placement.
+      await boundMember(l.request, l.rig).submit(unique());
+      assert(
+        l.logs.some((x) => x.includes('"--input","pool=smoke","--detach"')),
+      );
+      // A second serve of the member, seen after this one started: refused.
+      stopped.lastSeenAt = iso(now - 1000);
+      equal((await l.run()).status, "blocked");
+      stopped.lastSeenAt = iso(now - 121000);
+      // Back to local, in place: the old unit, one more restart.
+      // The local smoke goes back in place of the placed one.
+      l.rig = {
+        ...l.rig,
+        config: { ...base },
+        sources: {
+          ...l.rig.sources,
+          workflow: () => Promise.resolve(workflow),
+        },
+      };
+      l.record.fingerprint.remoteOnly = false;
+      // The remote-only instance stops with the restart.
+      l.record.live.instances[1].lastSeenAt = iso(now - 61000);
+      const back = await expect(l, "pending", "new instance not seen yet");
+      equal(back.reason, "check-in-pending");
+      equal(l.count("reconfigure"), 2);
+      equal(l.count("install"), 4);
+      assert(!(await l.read("unit")).includes("remote-only"));
     }),
 
   "reopen after lost acknowledgement of each guest effect": async (b) => {
@@ -225,7 +329,7 @@ export const scenarios: Record<string, Scenario> = {
     lab(b, async (l) => {
       l.drop = "federation.token.create";
       await expect(l, "blocked");
-      equal((await l.run()).reason, "reconcile");
+      equal((await l.run()).status, "blocked");
       equal(l.count("federation.token.create"), 1);
       equal(l.count("start"), 0);
     }),

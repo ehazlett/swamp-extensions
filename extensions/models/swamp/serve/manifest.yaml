@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/serve"
-version: "2026.12.19.1"
+version: "2026.12.20.1"
 license: AGPL-3.0-only
 description: >-
   Install and enroll one pinned swamp serve on a machine reached over SSH,
@@ -20,6 +20,9 @@ workflows:
 dependencies:
   - "@swamp/ssh"
 additionalFiles:
+  # The placed smoke: a payload for the member, with the same workflow ID as
+  # serve-smoke.yaml, so not one of this package's workflows.
+  - workflows/serve-smoke-placed.yaml
   - README.md
   - LICENSE.md
   - COPYING.txt
