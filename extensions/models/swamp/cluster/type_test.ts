@@ -26,3 +26,15 @@ Deno.test("cluster: every earlier version has an upgrade that keeps stateDir", (
     model.globalArguments.parse(args);
   }
 });
+
+Deno.test("cluster: live SSH readiness waits for a fresh VM to boot", async () => {
+  const { readinessWaits } = await import("./state.ts");
+  const total = (w: number[]) => w.reduce((a, b) => a + b, 0);
+  const live = readinessWaits(true);
+  assertEquals(live[0], 0);
+  // About a minute to boot a Nox VM; within 2 minutes, at most 8 checks.
+  assert(total(live) >= 90000 && total(live) <= 120000, String(total(live)));
+  assert(live.length <= 8);
+  // The simulation keeps its quick checks.
+  assertEquals(readinessWaits(false), [0, 500, 500, 500]);
+});

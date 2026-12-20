@@ -493,9 +493,11 @@ simulated and synthetic fields remain true even with real CLI execution.
 - **SSH readiness.** The machine is ready when the provider says it runs and
   hands over its SSH target, the resources it observed cover the request, the
   target's fleet reaches it with a pinned host key, and a command runs there.
-  `ensure` tries 4 times and otherwise leaves the apply pending with
-  `SSH readiness pending`. The target is saved then, and serve gets that target
-  and no other.
+  `ensure` (and `worker`, for a worker's machine) checks up to 8 times in live
+  mode, about 110 s in all with waits backing off from 5 to 20 s, since a fresh
+  VM takes about a minute to boot. The simulation checks 4 times, 0.5 s apart.
+  Otherwise it leaves the apply pending with `SSH readiness pending`. The target
+  is saved then, and serve gets that target and no other.
 - **A machine that carries someone else's serve.** When the machine already
   holds a serve installation of another scope, `bootstrap` stops at its first
   read with
