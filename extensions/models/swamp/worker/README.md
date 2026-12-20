@@ -1,0 +1,199 @@
+# @ehazlett/swamp/worker
+
+Install, enroll and run one swamp worker on a Linux x86-64 machine reached over
+SSH. The worker enrolls with a swamp serve, the **member**, which is reached
+over SSH too. The package takes two SSH targets, in the shape of the provider
+contract (`../../provider/contract`), and knows no provider. It works without
+Aster: any machine you can SSH into can be a worker of any serve you can SSH
+into.
+
+**Offline tested only.** The tests run a real member serve (TLS, token auth) and
+a real `swamp worker connect` in a bubblewrap sandbox with no network (see
+[Checks](#checks)). No live worker has been enrolled with this package yet.
+
+## Use
+
+One definition per worker. Its settings are the global arguments, so they are
+reviewed and versioned with the definition and never passed as workflow inputs:
+
+```sh
+swamp behavior create @ehazlett/swamp/worker build-1 \
+  --global-arg 'target:json={...the worker machine SSH target...}' \
+  --global-arg name=build-1 \
+  --global-arg 'labels:json={"pool":"build"}' \
+  --global-arg url=wss://192.0.2.17:9443 \
+  --global-arg 'ca:json={"vault":"aster","key":"cluster-ca"}' \
+  --global-arg 'member:json={"target":{...the member SSH target...},"sudo":true}'
+swamp behavior run build-1 install
+swamp behavior run build-1 deliverToken
+swamp behavior run build-1 connect
+swamp behavior run build-1 health
+```
+
+| Setting           | Is                                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `target`          | The worker machine's SSH target. Its user is `root`, the worker's account, or any user with `layout.sudo`                                  |
+| `name`            | The worker's name: its enrollment token's, and its server token's principal `worker:<name>`                                                |
+| `labels`          | Scheduling labels, at most 16. They are bound into the token: the worker cannot offer other values, and a change needs `remove` first      |
+| `url`             | The member's serve as the worker dials it: `wss://<address>[:<port>]`. The serve's certificate must name that address                      |
+| `ca`              | The CA of the member serve's certificate, `{ "pem": "..." }` or a vault key `{ "vault", "key" }`. It is not a secret                       |
+| `release`         | The swamp release: archive URL and the pins of archive and binary. Default: the pinned release from `artifacts.swamp-club.com`             |
+| `layout`          | `root` `/var/lib/swamp-worker`, `owner` `swamp-worker`, `binary` `/usr/local/bin/swamp`, `unit` `swamp-worker`, `unitDir`, `sudo`          |
+| `member`          | The member: its SSH `target`, `sudo`, the `account` swamp runs as there (`swamp`), its `root` (`/var/lib/swamp-serve`) and paths, `server` |
+| `tokenDuration`   | Lifetime of both tokens, default `30d`. For the enrollment token it is a hard deadline: swamp disconnects the worker when it ends          |
+| `drainTimeoutSec` | How long a drain may take before systemd kills the worker (`TimeoutStopSec`), default 900                                                  |
+| `concurrency`     | Dispatch slots, default 1                                                                                                                  |
+
+`member` paths default to `@ehazlett/swamp/serve`'s member layout under `root`:
+`binary` `<root>/swamp`, `home` `<root>`, `swampHome` `<root>/home`, `configDir`
+`<root>/config`, `clubFile` `<root>/club`, `signinFile` `<root>/signin`,
+`tokenFile` `<root>/admin` and `caCert` `<root>/ca`. `server` is the member's
+own serve from the member, `https://localhost:9443` by default; only a loopback
+HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
+`signinFile` to `false` for none.
+
+### What the member needs
+
+- A local admin token file (`tokenFile`): a server token of a principal in the
+  serve's `--admins`. swamp lets only an admin make worker and server tokens.
+  `@ehazlett/swamp/serve` makes `<root>/admin` for `user:serve-admin` on the
+  member when its serve listens for workers. It never leaves the member.
+- swamp runs there as `account` with only its daemon environment: `env -i`,
+  `HOME`, `SWAMP_HOME`, `SWAMP_CONFIG_DIR`, the Swamp Club key file and the
+  sign-in token read from `signinFile`. As root (or with `member.sudo`) it runs
+  as `account` through `runuser`.
+- **A serve that is online on its own Swamp Club key.** A worker has no sign-in
+  of its own: the serve vouches for the workers it enrolls. A serve that passed
+  its gate offline, or on a sign-in token alone, cannot, and the worker stops
+  with `auth gate blocked`.
+- The member's serve rate-limits bursts of connections from one address. Every
+  member command but `rotate` is tried again after 2, 5 and 10 s when it fails
+  for any reason but rights or sign-in.
+
+## Methods
+
+| Method         | Does                                                                                                                         | Repeat run                   |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `install`      | The pinned binary (digest-checked), the account and its 0700 `home`, `cache`, `secrets`, the CA, the unit. Starts nothing    | Changes nothing              |
+| `deliverToken` | Makes both tokens on the member and streams them into `secrets/token` and `secrets/server-token` on the worker               | Mints and delivers nothing   |
+| `connect`      | Starts the unit (restarts it when the binary, unit or CA changed), waits for the member to list the worker, checks binding   | Restarts nothing             |
+| `health`       | Reads the unit's state and, on the member, the worker's status and labels, its token's state, expiry and binding             | Reads only                   |
+| `drain`        | `systemctl stop`: one SIGTERM to the worker (`KillMode=mixed`), on which swamp finishes in-flight dispatches. Waits the stop | A stopped worker: `inactive` |
+| `rotate`       | Rotates the enrollment token in place, replaces the server token with a drained restart, revokes the old server tokens       | Rotates again                |
+| `remove`       | Drains, disables and deletes the unit and token files, revokes the enrollment token and the server tokens                    | Nothing left: succeeds as is |
+
+Every method writes one `worker` record, named by its phase (`installed`,
+`token`, `connected`, `health`, `drained`, `rotated`, `removed`): each step's
+reply, the files' paths and digests, the delivered tokens' paths, digests and
+how they were made (`minted`, `revealed`, `rotated`), the worker's machine id
+and a summary. A method that ends short of its goal (`not-bound`,
+`still-draining`) writes its record with `ok: false` and the reason, then fails.
+
+- **`deliverToken`.** The enrollment token is
+  `swamp worker token create <name> --max-enrollments 1 --label k=v ... --duration <tokenDuration>`,
+  run on the member against its own serve. One that exists, unused or enrolled,
+  is kept when the worker has its file, and revealed again
+  (`swamp worker token reveal`) when the file is gone. Only a missing, revoked
+  or expired token is minted. Labels that differ from the token's refuse the run
+  (`labels-changed`).
+- **The server token.** A serve in token auth mode admits no WebSocket without a
+  server token, workers included. `deliverToken` mints one for the principal
+  `worker:<name>`, which holds no grants (it cannot read or run anything), as
+  `<name>-c<time>` with the same lifetime, and the unit passes it as
+  `--server-token-file`.
+- **Identity.** The unit runs `swamp worker connect` with
+  `--cache-dir <root>/cache`, where swamp keeps the machine id the token binds
+  to. A restart re-enrolls on the same token; `connect` and `health` check that
+  the member's binding is the worker's machine id (`bound`).
+- **`rotate`.** `swamp worker token rotate <name> --duration <tokenDuration>`
+  hands the new token to the connected worker, which rewrites its token file
+  itself; the method waits for the file to change, and delivers the new token
+  itself when the worker was not connected. swamp drops a worker's connection
+  when its server token is revoked, and the worker reads the token file only at
+  start, so the server token is replaced: a new one is minted and delivered, the
+  worker is drained and started on it, and the older ones are revoked.
+- **`remove`** leaves the account, the binary and the cache. The member's record
+  of the disconnected worker stays until swamp's own worker GC drops it (24 h by
+  default): `swamp worker prune` acts on the whole pool, not on one worker.
+- **The unit** runs as the account, `UMask=0077`, `NoNewPrivileges`,
+  `PrivateTmp`, `ProtectSystem=strict` with only `root` writable,
+  `Restart=on-failure`. Dispatched steps run under the same limits.
+
+## Secrets
+
+`@swamp/ssh` records arguments and output verbatim in data, so no token goes
+through it:
+
+- The commands that print a token (`create`, `reveal`, `mint-server`,
+  `reveal-server` in `member_script.ts`) run on the member over `ssh` itself, as
+  the `member` source of serve's secret delivery (`../serve/deliver.ts`
+  `capture`): their standard output is the token, read into memory and never
+  logged. The script goes as one base64 argument, because `capture` takes
+  one-line arguments.
+- The token goes to the worker over SSH standard input with serve's `deliver`: a
+  0600 file in the 0700 `secrets` directory, owned by the account, renamed into
+  place after both sides agreed on its SHA-256. See serve's README,
+  [How it delivers](../serve/README.md#how-it-delivers).
+- `rotate` runs `swamp worker token rotate` through `@swamp/ssh`, but its reply,
+  which holds the new token, stays in a shell variable on the member: the script
+  prints only the expiry and counts.
+- Each target's private key is read from the vault it names, inside the method.
+  The method runs on the serve or in a local run, not on a remote worker.
+
+## Checks
+
+From the checkout, with `deno` and `swamp` on PATH:
+
+```sh
+pkg=extensions/models/swamp/worker
+deno fmt --check "$pkg"
+deno lint "$pkg"
+deno check "$pkg"
+deno test --allow-read --allow-write --allow-env --allow-run \
+  --allow-net=127.0.0.1 "$pkg/worker_test.ts"
+swamp extension push "$pkg/manifest.yaml" --dry-run
+```
+
+The tests need the SSH harness (`bwrap`, `sshd`, `ssh`, `ssh-agent`, `ssh-add`,
+and the pinned `@swamp/ssh` pulled once: see
+`../../provider/contract/README.md`), `openssl`, and the pinned release archive,
+downloaded once into `~/.cache/swamp-serve` and checked by digest. They take
+about a minute and a half. `WORKER_SANDBOX=0` runs only the tests without the
+sandbox.
+
+| File               | Holds                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------- |
+| `worker.ts`        | The behavior: settings, unit, methods, runtime                                          |
+| `worker_script.ts` | The operations run on the worker (serve-hub's `binary` installs the release)            |
+| `member_script.ts` | The operations run on the member: metadata through `@swamp/ssh`, tokens through capture |
+| `check_worker.ts`  | Inside the sandbox: the member, the worker machine, the scenarios, the secret scan      |
+| `worker_test.ts`   | One test per scenario, the scan, and tests of settings, unit and scripts                |
+
+In the sandbox:
+
+- The member is a real swamp serve (the pinned build) with TLS from its own CA,
+  token auth and `user:serve-admin` as admin, in serve's member layout, with its
+  Swamp Club key and sign-in token files, behind its own sshd. The worker
+  machine is another sshd. Every command goes through the pinned `@swamp/ssh`
+  and every token through serve's delivery, as in a real run.
+- The worker gets the real pinned archive through a fake `curl`, and its unit
+  runs the real `swamp worker connect` against the member serve.
+- Stand-ins: `systemctl` is a fake that starts the unit's ExecStart with its
+  environment and stops it with one SIGTERM, as `KillMode=mixed` does; each
+  login is the service account (no root, no `runuser` or `useradd`); and the
+  member serve is offline, so it cannot vouch for the worker: the worker gets
+  the sandbox's cached sign-in in its config directory instead.
+- Scenarios: install, a repeat that changes nothing, both tokens minted with
+  their lifetime and labels, a repeat that mints nothing, a lost token file
+  revealed again, connect bound to the machine id, a repeat that restarts
+  nothing, health, a restart that keeps the identity on the same token, drain by
+  one SIGTERM, rotate of both tokens, changed labels refused, remove, and a
+  repeat remove.
+- The scan looks for every token, the member's admin token, its Swamp Club key
+  and sign-in token and the TLS key (raw, by line and base64 encoded) in
+  everything swamp printed and every file the run left, except the worker's
+  `secrets`, the member's private directory and the harness's keys.
+- **Not in the sandbox:** a dispatch in flight during a drain. An offline serve
+  sends the worker no dispatch. It was checked by hand against an online member
+  serve of the same build (the dispatch finished, then the worker stopped), and
+  the live run covers it.

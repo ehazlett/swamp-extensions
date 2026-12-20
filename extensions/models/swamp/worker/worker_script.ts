@@ -1,0 +1,146 @@
+/**
+ * The script the worker behavior runs on the worker machine, one operation
+ * per call, through `@swamp/ssh` `exec` as
+ * `/bin/sh -c <script> swamp-worker <op> <args>`. Every argument is checked
+ * against a strict pattern before it is sent (worker.ts), and none is a
+ * secret: `@swamp/ssh` records arguments and output verbatim. Each operation
+ * prints one JSON object on standard output and nothing on standard error,
+ * and exits 0. A refusal is `{"error": <word>}`, also with exit 0, so the
+ * step can say why. Anything else fails the step.
+ *
+ * It never reads a token file's content: `probe` says whether one is there,
+ * `sha` gives its SHA-256 (to see swamp rewrite it on rotation).
+ *
+ * The release itself is installed by serve-hub's `binary` operation
+ * (../serve/hub_script.ts), run the same way.
+ *
+ * Programs it needs on the machine: sh, id, stat, mkdir, chown, chmod, cat,
+ * mktemp, mv, rm, sha256sum, uname, useradd (root only), systemctl.
+ */
+// `\${` stands for `${`, which a template literal would interpolate.
+export const workerScript = String.raw`set -eu
+op=$1; shift
+exec 2>/dev/null
+cd /
+umask 077
+fail() { printf '{"error":"%s"}\n' "$1"; exit 0; }
+sum() { set -- $(sha256sum < "$1"); printf %s "$1"; }
+fsum() { if [ -f "$1" ] && [ ! -L "$1" ]; then sum "$1"; else printf none; fi; }
+present() { if [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; then printf true; else printf false; fi; }
+active() { a=$(systemctl is-active "$1.service" 2>/dev/null || true); printf %s "\${a:-unknown}"; }
+case $op in
+probe)
+  # probe <root> <owner> <binary> <unitdir> <unit>
+  root=$1 owner=$2 bin=$3 unitdir=$4 unit=$5
+  acct=false; id -u "$owner" >/dev/null 2>&1 && acct=true
+  rootstat=none; [ -d "$root" ] && rootstat=$(stat -c "%U:%a" -- "$root")
+  secrets=none; [ -d "$root/secrets" ] && secrets=$(stat -c "%U:%a" -- "$root/secrets")
+  machine=none
+  if [ -f "$root/cache/machine-id" ]; then
+    m=$(cat -- "$root/cache/machine-id")
+    case $m in ""|*[!0-9a-f-]*) machine=other ;; *) machine=$m ;; esac
+  fi
+  printf '{"arch":"%s","uid":%s,"account":%s,"root":"%s","secrets":"%s","binary":"%s","unit":"%s","ca":"%s","token":%s,"serverToken":%s,"machineId":"%s","active":"%s"}\n' \
+    "$(uname -m)" "$(id -u)" "$acct" "$rootstat" "$secrets" "$(fsum "$bin")" \
+    "$(fsum "$unitdir/$unit.service")" "$(fsum "$root/ca.pem")" \
+    "$(present "$root/secrets/token")" "$(present "$root/secrets/server-token")" \
+    "$machine" "$(active "$unit")"
+  ;;
+account)
+  # account <owner> <root>: the service account and its 0700 directories
+  owner=$1 root=$2
+  made=false
+  if ! id -u "$owner" >/dev/null 2>&1; then
+    useradd --system --user-group --home-dir "$root" --no-create-home \
+      --shell /usr/sbin/nologin "$owner" || fail useradd
+    made=true
+  fi
+  for d in "$root" "$root/home" "$root/cache" "$root/secrets"; do
+    [ ! -L "$d" ] || fail symlink
+    mkdir -p -- "$d"
+    chown "$owner:" -- "$d" 2>/dev/null || chown "$owner" -- "$d"
+    chmod 0700 -- "$d"
+    [ "$(stat -c "%U %a" -- "$d")" = "$owner 700" ] || fail directory
+  done
+  printf '{"account":"%s","created":%s}\n' "$owner" "$made"
+  ;;
+unit)
+  # unit <root> <unitdir> <unit> <sha>: the unit staged in the private
+  # directory goes into the unit directory, 0644, when it differs.
+  root=$1 unitdir=$2 unit=$3 want=$4
+  staged=$root/$unit.service dst=$unitdir/$unit.service
+  if [ "$(fsum "$dst")" = "$want" ]; then printf '{"unit":"kept"}\n'; exit 0; fi
+  [ -f "$staged" ] && [ ! -L "$staged" ] || fail staged
+  [ "$(sum "$staged")" = "$want" ] || fail staged-digest
+  [ -d "$unitdir" ] && [ ! -L "$dst" ] || fail unit-dir
+  tmp=$(mktemp -- "$unitdir/.$unit.XXXXXXXX") || fail unit-dir
+  trap 'rm -f -- "$tmp"' EXIT
+  cat -- "$staged" > "$tmp"
+  chmod 0644 -- "$tmp"
+  [ "$(sum "$tmp")" = "$want" ] || fail unit-digest
+  mv -fT -- "$tmp" "$dst"
+  trap - EXIT
+  rm -f -- "$staged"
+  systemctl daemon-reload || fail daemon-reload
+  printf '{"unit":"installed"}\n'
+  ;;
+start)
+  # start <root> <unit> <digest>: enable, then start when stopped, restart
+  # when the digest of what it runs changed, and otherwise leave it alone.
+  root=$1 unit=$2 digest=$3
+  stamp=$root/.applied
+  same=false
+  [ -f "$stamp" ] && [ "$(cat -- "$stamp")" = "$digest" ] && same=true
+  systemctl is-enabled --quiet "$unit.service" 2>/dev/null ||
+    systemctl enable "$unit.service" >/dev/null 2>&1 || fail enable
+  if [ "$(active "$unit")" = active ]; then
+    if [ "$same" = true ]; then printf '{"start":"unchanged"}\n'; exit 0; fi
+    systemctl restart "$unit.service" || fail restart
+    did=restarted
+  else
+    systemctl start "$unit.service" || fail start
+    did=started
+  fi
+  printf %s "$digest" > "$stamp.new" && mv -fT -- "$stamp.new" "$stamp"
+  printf '{"start":"%s"}\n' "$did"
+  ;;
+stop)
+  # stop <unit> <seconds>: systemd sends the worker one SIGTERM (KillMode=
+  # mixed), on which it drains its dispatches; wait for it to end.
+  unit=$1 wait=$2 i=0
+  case $(active "$unit") in
+  active|activating|reloading|deactivating) ;;
+  *) printf '{"stop":"inactive"}\n'; exit 0 ;;
+  esac
+  systemctl stop --no-block "$unit.service" || fail stop
+  while [ "$i" -lt "$wait" ]; do
+    case $(active "$unit") in
+    active|activating|reloading|deactivating) ;;
+    *) printf '{"stop":"stopped","seconds":%s}\n' "$i"; exit 0 ;;
+    esac
+    i=$((i + 1)); sleep 1
+  done
+  printf '{"stop":"stopping","seconds":%s}\n' "$i"
+  ;;
+sha)
+  # sha <root>: the token file's SHA-256, to see swamp rewrite it
+  root=$1
+  printf '{"token":"%s"}\n' "$(fsum "$root/secrets/token")"
+  ;;
+remove)
+  # remove <root> <unitdir> <unit>: the unit and the token files. The
+  # account, the binary and the cache stay.
+  root=$1 unitdir=$2 unit=$3
+  had=false; [ -f "$unitdir/$unit.service" ] && had=true
+  if [ "$had" = true ]; then
+    systemctl disable "$unit.service" >/dev/null 2>&1 || true
+    rm -f -- "$unitdir/$unit.service"
+    systemctl daemon-reload || fail daemon-reload
+  fi
+  rm -f -- "$root/secrets/token" "$root/secrets/server-token" \
+    "$root/.applied" "$root/$unit.service"
+  printf '{"remove":"done","unit":%s}\n' "$had"
+  ;;
+*) fail operation ;;
+esac
+`.replaceAll("\\${", "${");

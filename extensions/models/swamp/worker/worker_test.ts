@@ -1,0 +1,213 @@
+// @ehazlett/swamp/worker, offline. The scenarios run in one bubblewrap
+// sandbox (check_worker.ts): a real member serve, a real `swamp worker
+// connect`, the real behavior through the swamp CLI and the pinned
+// @swamp/ssh. The pinned release archive is downloaded once into
+// ~/.cache/swamp-serve (checked by digest) when it is not there yet.
+// WORKER_SANDBOX=0 skips the sandbox; the other tests need nothing.
+import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1.0.19";
+import { pinnedArchive } from "../serve/check_member.ts";
+import { allNames, type Line, runWorkerChecks } from "./check_worker.ts";
+import {
+  memberScript,
+  memberSecretArgv,
+  memberSecretScript,
+  secretOps,
+} from "./member_script.ts";
+import { workerScript } from "./worker_script.ts";
+import {
+  deliverToken,
+  memberPaths,
+  memberSettings,
+  type WorkerRuntime,
+  workerSettings,
+  workerUnit,
+} from "./worker.ts";
+
+const sandboxed = Deno.env.get("WORKER_SANDBOX") !== "0";
+let started: ReturnType<typeof runWorkerChecks> | undefined;
+const once = async () =>
+  await (started ??= runWorkerChecks(await pinnedArchive(), allNames));
+
+for (const name of allNames) {
+  Deno.test({
+    name: "worker: " + name,
+    ignore: !sandboxed,
+    async fn() {
+      const run = await once();
+      const line = run.lines.find((l): l is Line =>
+        "name" in l && l.name === name
+      );
+      assert(
+        line,
+        "the scenario did not run:\n" + run.stdout.slice(-3000) +
+          run.stderr.slice(-3000),
+      );
+      assert(line.ok, line.error);
+    },
+  });
+}
+
+Deno.test({
+  name: "worker: no token or key is in swamp's data, logs or output",
+  ignore: !sandboxed,
+  async fn() {
+    const run = await once();
+    const scan = run.lines.find((l) => "scan" in l) as
+      | { scan: true; files: number; secrets: string[] }
+      | undefined;
+    assert(scan, "the secret scan did not finish:\n" + run.stderr.slice(-3000));
+    for (
+      const s of ["worker token", "worker server-token", "member admin token"]
+    ) assert(scan.secrets.includes(s), s + " was not audited");
+  },
+});
+
+const key =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwoJqEX+UZOwlWOAVLsIOmK7W/7GW6ial4Ob2Xj245I";
+const target = (host: string, user = "root") => ({
+  address: "192.0.2.7",
+  port: 22,
+  user,
+  hostKey: key,
+  hostKeyFingerprint: "SHA256:0000000000000000000000000000000000000000000",
+  key: { vault: "aster", key: host + "-key" },
+  fleet: "aster",
+  host,
+});
+const settings = {
+  target: target("w1"),
+  name: "build-1",
+  labels: { pool: "build" },
+  url: "wss://192.0.2.17:9443",
+  ca: { vault: "aster", key: "cluster-ca" },
+  member: { target: target("m1", "debian"), sudo: true },
+};
+
+Deno.test("worker: defaults are the pinned release, serve's member layout and 30 days", () => {
+  const s = workerSettings.parse(settings);
+  assertEquals(s.tokenDuration, "30d");
+  assertEquals(s.layout.root, "/var/lib/swamp-worker");
+  assertEquals(s.layout.owner, "swamp-worker");
+  assertMatch(s.release.url, /^https:\/\/artifacts\.swamp-club\.com\/swamp\//);
+  assertEquals(memberPaths(s.member), {
+    binary: "/var/lib/swamp-serve/swamp",
+    home: "/var/lib/swamp-serve",
+    swampHome: "/var/lib/swamp-serve/home",
+    configDir: "/var/lib/swamp-serve/config",
+    clubFile: "/var/lib/swamp-serve/club",
+    signinFile: "/var/lib/swamp-serve/signin",
+    tokenFile: "/var/lib/swamp-serve/admin",
+    caCert: "/var/lib/swamp-serve/ca",
+  });
+  assertEquals(s.member.server, "https://localhost:9443");
+});
+
+Deno.test("worker: the unit runs connect with the token files, cache dir, labels and CA", () => {
+  const s = workerSettings.parse({
+    ...settings,
+    labels: { region: "lab", pool: "build" },
+  });
+  const unit = workerUnit(s);
+  assertMatch(
+    unit,
+    /\nExecStart=\/usr\/local\/bin\/swamp worker connect wss:\/\/192\.0\.2\.17:9443 --token-file \/var\/lib\/swamp-worker\/secrets\/token --server-token-file \/var\/lib\/swamp-worker\/secrets\/server-token --cache-dir \/var\/lib\/swamp-worker\/cache --ca-cert \/var\/lib\/swamp-worker\/ca\.pem --concurrency 1 --label pool=build --label region=lab\n/,
+  );
+  assertMatch(unit, /\nUser=swamp-worker\n/);
+  assertMatch(unit, /\nKillMode=mixed\n/);
+  assertMatch(unit, /\nTimeoutStopSec=900\n/);
+  assert(!/token[^-]*=[A-Za-z0-9]{20}/.test(unit));
+});
+
+Deno.test("worker: settings refuse odd values", () => {
+  for (
+    const change of [
+      { url: "ws://10.0.0.1:9443" },
+      { url: "wss://10.0.0.1:9443/path" },
+      { name: "Build 1" },
+      { labels: { pool: "a b" } },
+      { tokenDuration: "30 days" },
+      { ca: { pem: "not a cert" } },
+      { member: { ...settings.member, server: "https://10.0.0.1:9443" } },
+      { layout: { root: "/var/lib/../etc" } },
+    ]
+  ) {
+    assert(
+      !workerSettings.safeParse({ ...settings, ...change }).success,
+      JSON.stringify(change),
+    );
+  }
+  assert(memberSettings.safeParse({ target: target("m") }).success);
+});
+
+Deno.test("worker: the remote scripts are valid sh", async () => {
+  for (const script of [workerScript, memberScript, memberSecretScript]) {
+    const out = await new Deno.Command("sh", {
+      args: ["-n", "-c", script],
+      stderr: "piped",
+    }).output();
+    assert(out.success, new TextDecoder().decode(out.stderr));
+    assert(!script.includes("\\${"));
+  }
+});
+
+/** A runtime that records what went where; nothing reaches a machine. */
+function recording(member: unknown) {
+  const execs: string[][] = [];
+  const captures: string[][] = [];
+  const rt: WorkerRuntime = {
+    remote: {
+      verify: () => Promise.resolve(),
+      exec: (_t, argv) => {
+        execs.push(argv);
+        const op = argv[0] === "/bin/sh" ? argv[4] : "";
+        if (argv[3] === "swamp-worker" && op === "probe") {
+          return Promise.resolve(JSON.stringify({
+            arch: "x86_64",
+            uid: 0,
+            root: "swamp-worker:700",
+            secrets: "swamp-worker:700",
+            token: false,
+            serverToken: false,
+          }));
+        }
+        if (op === "tokens") return Promise.resolve("[]");
+        if (op === "servers") return Promise.resolve("[]");
+        return Promise.resolve(JSON.stringify(member));
+      },
+      copy: () => Promise.resolve(),
+    },
+    deliver: () => Promise.resolve(),
+    capture: (_t, argv) => {
+      captures.push(argv);
+      return Promise.resolve(new TextEncoder().encode("tok.secret\n"));
+    },
+    secret: () => Promise.reject(new Error("no vault")),
+  };
+  return { rt, execs, captures };
+}
+
+Deno.test("worker: the secret script goes as one argument and decodes back", async () => {
+  const argv = memberSecretArgv(["reveal", "x"]);
+  assert(argv[3].length <= 4096, String(argv[3].length));
+  const out = await new Deno.Command("sh", {
+    args: ["-c", 'printf %s "$0" | base64 -d', argv[3]],
+    stdout: "piped",
+  }).output();
+  assertEquals(new TextDecoder().decode(out.stdout), memberSecretScript);
+});
+
+Deno.test("worker: token output never goes through @swamp/ssh", async () => {
+  const { rt, execs, captures } = recording({});
+  const record = await deliverToken(settings, rt);
+  // Both tokens came from the member through capture, under sudo there.
+  assertEquals(captures.map((a) => a[7]), ["create", "mint-server"]);
+  // One-line arguments only: serve's capture refuses any other.
+  for (const a of captures) assert(a.every((x) => !x.includes("\n")));
+  for (const a of captures) assertEquals(a.slice(0, 3), ["sudo", "-n", "--"]);
+  for (const argv of execs) {
+    const op = argv[3] === "swamp-worker-member" ? argv[4] : "";
+    assert(!(secretOps as readonly string[]).includes(op), op);
+  }
+  assertEquals(record.secrets.map((s) => s.source), ["minted", "minted"]);
+  assert(!JSON.stringify(record).includes("tok.secret"));
+});
