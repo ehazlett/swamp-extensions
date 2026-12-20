@@ -44,9 +44,34 @@ function method(op: Operation, args: z.ZodType<Args>) {
     },
   };
 }
+/** The type's versions: the global arguments are unchanged by each. */
+const upgrades = [
+  "2026.12.16.1",
+  "2026.12.16.2",
+  "2026.12.17.1",
+  "2026.12.17.2",
+  "2026.12.18.1",
+  "2026.12.18.2",
+  "2026.12.18.3",
+  "2026.12.18.4",
+  "2026.12.18.5",
+  "2026.12.18.6",
+  "2026.12.20.1",
+  "2026.12.20.2",
+  "2026.12.20.3",
+].map((toVersion) => ({
+  toVersion,
+  description: "Global arguments unchanged (stateDir)",
+  upgradeAttributes: (old: Record<string, unknown>) => old,
+}));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.20.2",
+  version: "2026.12.20.3",
+  // Every version so far: the global arguments have always been `stateDir`
+  // alone, so each step keeps them. A definition made by any earlier version
+  // (demo-lab on the hub-01 Hub, made by 2026.12.18.6) is then
+  // upgradable, not stranded.
+  upgrades: upgrades,
   globalArguments: globals,
   resources: {
     plan: {

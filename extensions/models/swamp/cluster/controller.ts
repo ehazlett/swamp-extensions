@@ -56,6 +56,7 @@ import {
   type Observation,
   owns,
   privateBytes,
+  readinessWaits,
   Refusal,
   requireApply,
   save,
@@ -126,7 +127,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MACHINE_VIEW_MS = 30000;
 // Bounds of the two loops that call the provider.
 const OPERATION_POLLS = 8;
-const READINESS_ATTEMPTS = 4;
 
 /** What the request needs from the provider, checked against what it offers. */
 function offered(c: Controller, caps: Capabilities) {
@@ -457,9 +457,9 @@ async function ensure(
   // target, the fleet reaches that target with a pinned key, and a command
   // runs there.
   const remote = sshRemote(context);
-  for (let attempt = 0; attempt < READINESS_ATTEMPTS; attempt++) {
+  for (const [attempt, wait] of readinessWaits(c.live).entries()) {
     if (attempt) {
-      await sleep(500);
+      await sleep(wait);
       machine = await p.inspectMachine(request.machine);
     }
     // A provider that cannot reach the machine yet may not know its id.

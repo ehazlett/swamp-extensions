@@ -20,6 +20,7 @@ import { type Context, diagnostic, provider } from "./provider.ts";
 import type { Controller } from "./setup.ts";
 import {
   checksum,
+  readinessWaits,
   Refusal,
   requireApply,
   save,
@@ -34,7 +35,6 @@ const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 const dimensions = ["cpus", "memoryMb", "diskGb"] as const;
 const OPERATION_POLLS = 8;
-const READINESS_ATTEMPTS = 4;
 /** The port the member serve listens on, for local commands and workers. */
 export const MEMBER_PORT = 9443;
 
@@ -196,9 +196,9 @@ async function reach(
     machine = await p.inspectMachine(request.machine);
   }
   const remote = sshRemote(context);
-  for (let attempt = 0; attempt < READINESS_ATTEMPTS; attempt++) {
+  for (const [attempt, wait] of readinessWaits(c.live).entries()) {
     if (attempt) {
-      await sleep(500);
+      await sleep(wait);
       machine = await p.inspectMachine(request.machine);
     }
     await observeWorker(c, saved, machine, w.vmName);

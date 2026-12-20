@@ -6,6 +6,16 @@ import {
 import { binding, bytes, digest, hash, id, release } from "../serve/state.ts";
 
 export class Refusal extends Error {}
+/**
+ * The waits before each SSH readiness check of a machine just made or found.
+ * Live, a fresh VM takes about a minute to boot: up to about 110 s in all,
+ * backing off (each check is about three runModel calls, inside the 100 a
+ * method may make). The simulation's machines answer at once.
+ */
+export const readinessWaits = (live: boolean) =>
+  live
+    ? [0, 5000, 10000, 15000, 20000, 20000, 20000, 20000]
+    : [0, 500, 500, 500];
 export function requireApply(
   condition: unknown,
   reason: string,

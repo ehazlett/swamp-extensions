@@ -20,6 +20,7 @@ export const hubPackages = [
   "aster",
   "swamp/cluster",
   "swamp/serve",
+  "swamp/worker",
   "swamp/federation",
 ];
 
@@ -114,6 +115,17 @@ export async function stageSource(
         stage + "/extensions/workflows/" +
           file.slice(file.lastIndexOf("/") + 1),
       );
+    }
+    // Workflow payloads beside the models, where the package's code finds
+    // them (serve-smoke-placed.yaml, the placed smoke a cluster with worker
+    // pools installs on its member). Docs, licenses and examples stay out.
+    for (const file of lists.additionalFiles ?? []) {
+      if (!byManifest || !/^workflows\/[^/]+\.yaml$/.test(file)) continue;
+      const dest = stage + "/extensions/models/" + pkg + "/" + file;
+      await Deno.mkdir(dest.slice(0, dest.lastIndexOf("/")), {
+        recursive: true,
+      });
+      await Deno.copyFile(dir + "/" + file, dest);
     }
   }
   for (const file of extraModels) {
