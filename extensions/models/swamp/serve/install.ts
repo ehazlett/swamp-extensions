@@ -11,17 +11,35 @@ import {
   measureBehavior,
   release,
   type Settings,
+  smokeHash,
   smokeWorkflow,
   unit,
 } from "./state.ts";
 
+/** How the serve runs: where it listens, and whether it runs steps itself. */
+export interface Execution {
+  /** The worker-facing address. Loopback only when left out. */
+  listen?: string;
+  remoteOnly?: boolean;
+}
+/** The serve's listener and execution flags. */
+function flags({ listen, remoteOnly }: Execution) {
+  return (listen
+    ? "--host 0.0.0.0 --trusted-hosts " + listen
+    : "--host 127.0.0.1") +
+    " --port 9443 --auth-mode token --admins user:serve-admin" +
+    (remoteOnly ? " --remote-only" : "");
+}
 /**
- * The member's systemd unit. Token auth and TLS on loopback, local
- * execution. `user:serve-admin` is the serve's admin principal: no token is
- * ever minted for it, so nothing reaches admin rights through the API. The
- * grants and the probe's token are made with local commands, before start.
+ * The member's systemd unit. Token auth and TLS, local execution on
+ * loopback; with `listen`, on every address for the workers, and with
+ * `remoteOnly`, steps only on workers. `user:serve-admin` is the serve's
+ * admin principal: no token is ever minted for it, so nothing reaches admin
+ * rights through the API. The grants and the probe's token are made with
+ * local commands, before start. With neither setting the unit is the one
+ * 2026.12.19.1 wrote, byte for byte.
  */
-export const service = ({ root, owner }: Layout) =>
+export const service = ({ root, owner }: Layout, e: Execution = {}) =>
   `[Unit]
 Description=Swamp serve
 After=network-online.target
@@ -38,7 +56,9 @@ Environment=TMPDIR=${root}/tmp
 Environment=SWAMP_NO_TELEMETRY=1
 Environment=SWAMP_API_KEY_FILE=${root}/club
 EnvironmentFile=${root}/signin
-ExecStart=${root}/swamp serve --repo-dir ${root}/repo --host 127.0.0.1 --port 9443 --auth-mode token --admins user:serve-admin --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
+ExecStart=${root}/swamp serve --repo-dir ${root}/repo ${
+    flags(e)
+  } --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
 NoNewPrivileges=yes
 StandardOutput=null
 StandardError=null
@@ -72,6 +92,10 @@ const snapshot = z.object({
   configuredHub: z.string().nullable(),
   running: z.boolean(),
   link: z.enum(["unjoined", "joining", "joined", "refused", "mismatched"]),
+  /** The worker-facing address the installed unit names. */
+  listen: z.ipv4().nullable(),
+  /** The serve's admin token file is there. */
+  admin: z.boolean(),
 });
 export type Guest = z.infer<typeof snapshot>;
 export async function observe(c: Channel) {
@@ -87,13 +111,42 @@ export async function observe(c: Channel) {
       : g.binary === (cfg.synthetic ?? release).binary &&
         g.version === release.version,
   );
-  check(g.workflow === null || g.workflow === cfg.workflowHash);
+  // The local smoke or the placed one: they switch in place.
+  check(
+    g.workflow === null || g.workflow === cfg.workflowHash ||
+      g.workflow === cfg.smoke?.workflowHash,
+  );
   check(g.behavior === null || g.behavior === cfg.behaviorHash);
+  // One of the units this package writes for the layout: loopback or the
+  // configured listener, local or remote-only. Which one is checked later.
   check(
     g.service === null ||
-      g.service === await digest(bytes(service(cfg.layout))),
+      (await units(cfg, g.listen)).includes(g.service),
   );
   return g;
+}
+/** The execution the settings ask for. */
+export const execution = (cfg: Settings): Execution => ({
+  listen: cfg.listen,
+  remoteOnly: cfg.remoteOnly === true,
+});
+/** The unit's digest for the settings. */
+export const wanted = async (cfg: Settings) =>
+  await digest(bytes(service(cfg.layout, execution(cfg))));
+/**
+ * Every unit an in-place change can start from, by digest: loopback, the
+ * configured listener, or the one the installed unit names.
+ */
+async function units(cfg: Settings, installed: string | null) {
+  const found: string[] = [];
+  for (const listen of [undefined, cfg.listen, installed ?? undefined]) {
+    for (const remoteOnly of [false, true]) {
+      found.push(
+        await digest(bytes(service(cfg.layout, { listen, remoteOnly }))),
+      );
+    }
+  }
+  return found;
 }
 export function clean(g: Guest) {
   return !g.repo && !g.running && !g.token && !g.binary && !g.service &&
@@ -296,7 +349,7 @@ export async function install(
     );
     const workflow = await payload(
       () => sources.workflow(),
-      c.config.workflowHash,
+      smokeHash(c.config),
       maxPiece,
     );
     const behavior = await payload(
@@ -335,7 +388,7 @@ export async function install(
     for (
       const [name, data, pin] of [
         ["behavior", behavior, c.config.behaviorHash],
-        ["workflow", workflow, c.config.workflowHash],
+        ["workflow", workflow, smokeHash(c.config)],
       ] as const
     ) {
       if (g[name] === null) {
@@ -344,7 +397,7 @@ export async function install(
       }
     }
     if (!g.service) {
-      const text = bytes(service(c.config.layout));
+      const text = bytes(service(c.config.layout, execution(c.config)));
       await c.put("unit", text);
       await c.apply("configure", "version: 2", unit, await digest(text));
     }
@@ -353,4 +406,66 @@ export async function install(
   installed(actual);
   for (const name of files) await c.inspectFile(name);
   await access(c, j);
+}
+
+/**
+ * An installed member whose smoke or unit is not the one the settings ask
+ * for: switched in place. The new smoke goes into the repo, the new unit in
+ * place, and a running serve restarts with both. A second run finds both
+ * and changes nothing.
+ */
+export async function reconfigure(
+  c: Channel,
+  g: Guest,
+  sources: Sources,
+): Promise<Guest> {
+  installed(g);
+  const pin = smokeHash(c.config);
+  const unitHash = await wanted(c.config);
+  // Workers need the serve's admin token on the member: their enrollment
+  // tokens are made through the serve. Made once, while the serve is
+  // stopped (a local mint needs the datastore); the start comes after.
+  const admin = !!c.config.listen && !g.admin;
+  if (g.workflow === pin && g.service === unitHash && !admin) return g;
+  // A new unit (a listener added or changed) starts with the TLS files as
+  // they are now, so a certificate that names the address goes with it.
+  for (
+    const name of g.service === unitHash ? [] : ["key", "cert", "ca"] as const
+  ) {
+    const secret = (await sources.secret(name)).slice();
+    try {
+      check(secret.length > 0 && secret.length <= 65536);
+      await c.putSecret(name, secret);
+    } finally {
+      secret.fill(0);
+    }
+  }
+  if (admin) {
+    if (g.running) await c.apply("stop", "systemctl", "stop", unit);
+    await c.apply(
+      "admin",
+      "swamp",
+      "access",
+      "token",
+      "mint",
+      "serve-admin",
+      "--principal",
+      "user:serve-admin",
+    );
+    await c.inspectFile("admin");
+  }
+  if (g.workflow !== pin) {
+    const workflow = await payload(() => sources.workflow(), pin, maxPiece);
+    await c.put("workflow", workflow);
+    await c.apply("install", "workflow", pin);
+  }
+  const text = bytes(service(c.config.layout, execution(c.config)));
+  await c.put("unit", text);
+  await c.apply("reconfigure", unit, unitHash);
+  const after = await observe(c);
+  check(
+    after.workflow === pin && after.service === unitHash &&
+      (!c.config.listen || after.admin),
+  );
+  return after;
 }

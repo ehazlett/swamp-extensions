@@ -360,6 +360,32 @@ Deno.test("reject remote, replayed, partial, wrong or contradictory smoke eviden
       { inputs: { challenge: "f".repeat(64) } },
     ]
   ) assert.throws(() => verify({}, patch));
+  // A local run has no pool.
+  assert.throws(() => verify({}, { inputs: { challenge, pool: "smoke" } }));
+  // A placed run: its pool is the placement. swamp names no worker in it;
+  // a later swamp's worker fields are allowed for a placed run only.
+  const placed = (patch = {}, extra = {}, labels = { pool: "smoke" }) =>
+    verifyHistory(
+      {
+        ...history,
+        inputs: { challenge, pool: "smoke" },
+        ...extra,
+        jobs: [{
+          name: "main",
+          status: "succeeded",
+          steps: [{ ...step, worker: "w-smoke", ...patch }],
+        }],
+      },
+      workflowId,
+      id,
+      challenge,
+      labels,
+    );
+  assert.deepEqual(placed(), outputs);
+  assert.deepEqual(placed({ worker: undefined }), outputs);
+  assert.throws(() => placed({}, {}, { pool: "build" }));
+  assert.throws(() => placed({}, { inputs: { challenge } }));
+  assert.throws(() => placed({ status: "failed" }));
   await assert.rejects(() =>
     model.methods.measure.execute({ challenge, digest: challenge }, {
       writeResource: () => Promise.resolve(),

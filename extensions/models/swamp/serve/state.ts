@@ -83,6 +83,14 @@ export const hubFederation = z.strictObject({
   key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/),
 });
 export type HubFederation = z.infer<typeof hubFederation>;
+/** A worker pool, as the label `pool` names it. */
+export const pool = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/);
+/**
+ * The settings a member changes in place, with a restart: they are not part
+ * of its scope, so a member set up without them keeps its identity when
+ * they are added, changed or taken away.
+ */
+export const reconfigurable = ["remoteOnly", "listen", "smoke"] as const;
 export const settings = z.strictObject({
   /**
    * `true`: the simulation, with a loopback Hub. `false` is the live setting:
@@ -96,10 +104,39 @@ export const settings = z.strictObject({
   hub: z.union([origin, liveOrigin]),
   hubName: name,
   member: name,
+  /**
+   * The smoke workflow the member was set up with. Part of its identity:
+   * a later smoke goes in `smoke.workflowHash`.
+   */
   workflowHash: hash,
   behaviorHash: hash,
   serviceRevision: hash, // operator revision of trust roots, grants and secret references
   synthetic: pins.optional(),
+  /**
+   * `true`: the serve runs remote-only (`--remote-only`). Every step needs a
+   * placement and runs on a worker; an unplaced step is refused. Needs
+   * `listen`, and the placed smoke in `smoke`.
+   */
+  remoteOnly: z.literal(true).optional(),
+  /**
+   * The member's own address on the provider network, where workers reach
+   * its serve. The serve then binds every address (`--host 0.0.0.0`) and
+   * trusts this one as a Host (`--trusted-hosts`); loopback stays as it is.
+   * The member's TLS certificate has to name it (`IP:<address>`).
+   */
+  listen: z.ipv4().refine((a) => a !== "0.0.0.0" && a !== "127.0.0.1")
+    .optional(),
+  /**
+   * The placed smoke: `workflowHash`, serve-smoke-placed.yaml's digest;
+   * `pool`, the worker label `pool` its step is placed by. With `pool` the
+   * placed smoke is installed in place of the local one (`workflowHash`
+   * above); without, the local one, and a member that has the placed one
+   * switches back.
+   */
+  smoke: z.strictObject({
+    workflowHash: hash.optional(),
+    pool: pool.optional(),
+  }).optional(),
   /**
    * The live setting only: the Hub's federation behavior and the vault key
    * it mints the member's join token into.
@@ -115,7 +152,13 @@ export const settings = z.strictObject({
       : liveOrigin.safeParse(c.hub).success && c.synthetic === undefined
   )
   // The live Hub is its federation behavior; the simulation has none.
-  .refine((c) => c.simulated === (c.federation === undefined));
+  .refine((c) => c.simulated === (c.federation === undefined))
+  // Remote-only: workers reach the serve, and the smoke has a placement (an
+  // unplaced smoke step would be refused).
+  .refine((c) => !c.remoteOnly || (c.listen && c.smoke?.pool))
+  // A placed smoke is its own workflow, and needs workers, and workers the
+  // listener.
+  .refine((c) => !c.smoke?.pool || (c.listen && c.smoke.workflowHash));
 export type Settings = z.infer<typeof settings>;
 
 /**
@@ -177,9 +220,18 @@ async function save(dir: string, scope: string, next: State) {
     throw new Error("checkpoint failed");
   }
 }
+/**
+ * The member's identity: its settings without the reconfigurable ones. A
+ * member set up without them has the scope it had before they existed.
+ */
 export async function scopeOf(config: Settings) {
-  return await digest(bytes(JSON.stringify(settings.parse(config))));
+  const parsed: Record<string, unknown> = { ...settings.parse(config) };
+  for (const key of reconfigurable) delete parsed[key];
+  return await digest(bytes(JSON.stringify(parsed)));
 }
+/** The smoke workflow the member has to have: placed, or local. */
+export const smokeHash = (c: Settings) =>
+  c.smoke?.pool && c.smoke.workflowHash ? c.smoke.workflowHash : c.workflowHash;
 /** Explicit setup once per binding. Never invoked on retry. */
 export async function initializeSimulation(dir: string, config: Settings) {
   try {

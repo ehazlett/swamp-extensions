@@ -314,8 +314,9 @@ const detail = z.object({
     swampVersion: z.literal(release.version),
     authMode: z.literal("token"),
     tls: z.literal(true),
-    remoteOnly: z.literal(false),
-    workers: z.object({ total: z.literal(0) }),
+    // As the member's serve last reported it: checked in `confirm`.
+    remoteOnly: z.boolean(),
+    workers: z.object({ total: z.int().nonnegative() }),
   }),
   live: z.object({
     instances: z.array(
@@ -630,7 +631,18 @@ export class Federation {
     const m = v.member;
     check(m.memberId === local.memberId);
     if (m.status !== "online") throw new Waiting();
-    const active = m.live.instances.filter((i) => v.now - i.lastSeenAt < 90000);
+    // A fingerprint from before a restart that switched remote-only: the
+    // restarted serve has not checked in yet.
+    if (m.fingerprint.remoteOnly !== (this.c.config.remoteOnly === true)) {
+      throw new Waiting();
+    }
+    // An instance the Hub last saw before this one started is a serve that
+    // stopped then (a restart): not a second serve of this member.
+    const active = m.live.instances.filter((i) =>
+      v.now - i.lastSeenAt < 90000 &&
+      (i.instanceId === local.instanceId ||
+        i.lastSeenAt > local.startedAt + 1000)
+    );
     if (!active.length) throw new Waiting();
     const [i] = active;
     check(

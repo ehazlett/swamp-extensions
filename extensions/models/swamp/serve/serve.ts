@@ -25,8 +25,15 @@ import {
   Unavailable,
   Waiting,
 } from "./federation.ts";
-import { install, installed, observe, type Sources } from "./install.ts";
+import {
+  install,
+  installed,
+  observe,
+  reconfigure,
+  type Sources,
+} from "./install.ts";
 import { helperPayload } from "./member_helper.ts";
+import { previousHelperDigest } from "./member_helper_previous.ts";
 import {
   deliverArguments,
   type DeliverContext,
@@ -262,7 +269,10 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       out.phase = "guest";
       // Live: the real helper, this package's own, before its first command.
       if (!config.simulated) {
-        await c.ensureHelper(await helperPayload(config.layout));
+        // A member set up by 2026.12.19.1 gets the current helper.
+        await c.ensureHelper(await helperPayload(config.layout), [
+          await previousHelperDigest(config.layout),
+        ]);
       }
       let g = await observe(c);
       out.guest = "verified";
@@ -290,6 +300,9 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       g = await observe(c);
       installed(g);
       check(g.client === "installed");
+      // The listener, remote-only and the smoke, as the settings ask now:
+      // in place, with a restart of a running serve.
+      g = await reconfigure(c, g, r.sources);
       out.version = release.version;
       out.phase = "enrollment";
       if (config.simulated && j.state.phase === "client") {
@@ -366,6 +379,8 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
   return out;
 }
 
+const pinnedPool = (r: Runtime) => settings.parse(r.config).smoke?.pool;
+
 // Only the trusted caller receives this capability. Revalidate on each call,
 // including resumed workflow steps. The caller owns run and placement checks.
 export function boundMember(input: unknown, r: Runtime) {
@@ -399,6 +414,7 @@ export function boundMember(input: unknown, r: Runtime) {
       invoke(
         () => ["member", ...flags(), "workflow", "validate", smokeWorkflow],
       ),
+    /** The smoke, with the placement the settings give its step. */
     submit: (challenge: string) =>
       invoke(
         () => [
@@ -410,9 +426,12 @@ export function boundMember(input: unknown, r: Runtime) {
           "--input",
           "challenge=" +
           z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/).parse(challenge),
+          ...pinnedPool(r) ? ["--input", "pool=" + pinnedPool(r)] : [],
           "--detach",
         ],
       ),
+    /** The labels the smoke's step is placed with, or null: local. */
+    placement: () => pinnedPool(r) ? { pool: pinnedPool(r)! } : null,
     history: (run: string) =>
       invoke(
         () => [
@@ -487,7 +506,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.18.6",
+    version: "2026.12.20.1",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

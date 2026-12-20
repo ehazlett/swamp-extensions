@@ -244,17 +244,22 @@ expiry, vault reference, SHA-256, whether its key was deleted) and the member
 
 ### The member's secret files
 
-| File                | Comes from                                                                                                                                                                                                    |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `club`, `signin`    | **One shared member token** (the person's decision, 2026-12-18): a collective token made once with `swamp auth token create`, whose `key` is `club` and whose `signinToken` is `signin`. Every member gets it |
-| `key`, `cert`, `ca` | Per cluster, made with openssl as below. The member serve listens on loopback only, `https://localhost:9443`, for local commands. `ca` is also the member serve's `--ca-cert` towards the Hub                 |
-| `join`              | The Hub's federation behavior, per apply (above)                                                                                                                                                              |
-| `access`            | Made on the member by its own swamp, never leaves it                                                                                                                                                          |
+| File                | Comes from                                                                                                                                                                                                                        |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `club`, `signin`    | **One shared member token** (the person's decision, 2026-12-18): a collective token made once with `swamp auth token create`, whose `key` is `club` and whose `signinToken` is `signin`. Every member gets it                     |
+| `key`, `cert`, `ca` | Per cluster, made with openssl as below. Local commands reach the member serve at `https://localhost:9443`; workers at `https://<listen>:9443`, which the cert names. `ca` is also the member serve's `--ca-cert` towards the Hub |
+| `join`              | The Hub's federation behavior, per apply (above)                                                                                                                                                                                  |
+| `access`            | Made on the member by its own swamp, never leaves it                                                                                                                                                                              |
 
 The pinned swamp runs no command, serve included, without a Swamp Club
 credential, so a member without `club` and `signin` stops at `repo` with
 `not-signed-in`. Revoking the shared member token signs every member out at
 once; a per-member token can replace it later without a change on the member.
+
+A member that gets workers later needs a certificate that names its address:
+make one as below with `IP:<address>` and put it in the vault keys before the
+apply that sets `listen`: serve delivers `key`, `cert` and `ca` again with the
+new unit, before the serve restarts.
 
 A Hub with a certificate from a public CA (hub.example.com) needs nothing in
 `ca` for the Hub: the member's system store has it. Put the member CA there
@@ -266,7 +271,9 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
   -days 825 -subj /CN=<cluster>-member-ca -keyout ca.key -out ca.pem
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
   -subj /CN=localhost -keyout member.key -out member.csr
-printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\n' > ext
+# <address>: the member's provider network address (serve's `listen`), where
+# workers reach it. Leave `,IP:<address>` out for a member without workers.
+printf 'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:<address>\n' > ext
 openssl x509 -req -in member.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
   -days 825 -extfile ext -out member.pem
 swamp vault put aster <cluster>-key  < member.key

@@ -1,0 +1,30 @@
+id: a8268400-ba69-4cb8-9b6f-985f8a536561
+name: "@ehazlett/swamp/serve-smoke"
+description: >-
+  Measure a worker of one pool for a fresh challenge: the smoke of a
+  remote-only serve, installed in place of serve-smoke.yaml.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [challenge, pool]
+  properties:
+    challenge:
+      type: string
+      pattern: "^[a-zA-Z0-9_-]{16,128}$"
+    pool:
+      type: string
+      pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$"
+jobs:
+  - name: main
+    steps:
+      - name: measure
+        # Placed on a worker whose label pool is the input.
+        labels:
+          pool: ${{ inputs.pool }}
+        task:
+          type: behavior
+          behavior: serve-measure
+          methodName: measure
+          inputs:
+            challenge: ${{ inputs.challenge }}
+version: 1

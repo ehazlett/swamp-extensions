@@ -43,8 +43,8 @@ Deno.test({
 });
 
 Deno.test("every scenario of the guest-agent suite is still covered", () => {
-  // 20 over SSH, and "bounded transfers" below, which needs no transport.
-  assertEquals(Object.keys(scenarios).length, 20);
+  // 21 over SSH, and "bounded transfers" below, which needs no transport.
+  assertEquals(Object.keys(scenarios).length, 21);
 });
 
 Deno.test("bounded transfers preserve every byte of the release", () => {

@@ -42,6 +42,8 @@ UNIT=swamp-serve.service
 SERVER=@SERVER@
 PROBE=user:serve-probe
 CLIENT=serve-probe
+ADMIN=user:serve-admin
+ADMINTOKEN=serve-admin
 SMOKE=@ehazlett/swamp/serve-smoke
 MEASURE=serve-measure
 PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -123,6 +125,7 @@ inspect)
   # What is installed, without a secret and without writing anything.
   scope=null binary=null ver=null repo=false workflow=null behavior=null
   service=null client=absent token=false hub=null running=false link=unjoined
+  listen=null admin=false
   if [ -e "$ROOT" ] || [ -L "$ROOT" ]; then
     s=$(as cat -- "$ROOT/.scope" 2>/dev/null) || s=
     if [ -d "$ROOT" ] && [ ! -L "$ROOT" ] && hash64 "$s" &&
@@ -162,14 +165,19 @@ inspect)
     fi
     if [ -f "$UNITS/$UNIT" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ]; then
       s=$(sha256sum < "$UNITS/$UNIT") && service=\"\${s%% *}\"
+      # The worker-facing address the unit names, if any.
+      a=$(sed -n 's/^ExecStart=.* --trusted-hosts \([0-9.]*\) .*$/\1/p' \
+        "$UNITS/$UNIT" | head -n 1)
+      [ -n "$a" ] && listen=\"$a\"
     fi
+    [ -f "$ROOT/admin" ] && admin=true
     [ -f "$ROOT/join" ] && token=true
     systemctl is-active --quiet "$UNIT" && running=true
   fi
-  printf '{"arch":"%s","os":"%s","scope":%s,"binary":%s,"version":%s,"repo":%s,"workflow":%s,"behavior":%s,"service":%s,"client":"%s","token":%s,"configuredHub":%s,"running":%s,"link":"%s"}\n' \
+  printf '{"arch":"%s","os":"%s","scope":%s,"binary":%s,"version":%s,"repo":%s,"workflow":%s,"behavior":%s,"service":%s,"client":"%s","token":%s,"configuredHub":%s,"running":%s,"link":"%s","listen":%s,"admin":%s}\n' \
     "$(uname -m)" "$(uname -s | tr A-Z a-z)" "$scope" "$binary" "$ver" \
     "$repo" "$workflow" "$behavior" "$service" "$client" "$token" "$hub" \
-    "$running" "$link"
+    "$running" "$link" "$listen" "$admin"
   ;;
 prepare)
   # prepare <owner> 0700: a fresh private directory, nothing else there.
@@ -301,6 +309,55 @@ configure)
   systemctl daemon-reload || fail daemon-reload
   ok
   ;;
+admin)
+  # admin swamp access token mint serve-admin --principal user:serve-admin:
+  # the serve's admin token, for local commands through it (worker tokens),
+  # made and revealed into the admin file here, on the member only. The
+  # serve is stopped: a local mint needs the datastore.
+  [ "$*" = "swamp access token mint $ADMINTOKEN --principal $ADMIN" ] ||
+    fail arguments
+  [ ! -e "$ROOT/admin" ] || fail exists
+  ! systemctl is-active --quiet "$UNIT" || fail running
+  if ! sw "$ROOT/repo" access token list --json | json1 |
+    grep -q "^    \"name\": \"$ADMINTOKEN\","; then
+    sw "$ROOT/repo" access token mint "$ADMINTOKEN" --principal "$ADMIN" \
+      --json >/dev/null || fail mint
+  fi
+  out=$(sw "$ROOT/repo" access token reveal "$ADMINTOKEN" --yes --json) ||
+    fail reveal
+  tok=$(printf '%s\n' "$out" | sed -n "s/^  \"token\": \"\($ADMINTOKEN\.[A-Za-z0-9_-]*\)\",\{0,1\}$/\1/p" |
+    head -n 1)
+  out=
+  [ -n "$tok" ] || fail reveal
+  printf %s "$tok" | as /bin/sh -c 'umask 077; cat > "$1.new" &&
+    mv -f -- "$1.new" "$1"' sh "$ROOT/admin" || { tok=; fail deliver; }
+  tok=
+  ok
+  ;;
+reconfigure)
+  # reconfigure swamp-serve.service <unit sha>: an installed serve's unit
+  # replaced in place (its listener, remote-only), and a running serve
+  # restarted with it and with the repo as it is now. serve.yaml, with the
+  # Hub link in it, stays as it is.
+  [ $# -eq 2 ] && [ "$1" = "$UNIT" ] && hash64 "$2" || fail arguments
+  [ -f "$UNITS/$UNIT" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
+    fail not-installed
+  tmp="$UNITS/.$UNIT.new"
+  rm -f -- "$tmp"
+  as cat -- "$ROOT/unit" > "$tmp" || { rm -f -- "$tmp"; fail unit; }
+  s=$(sha256sum < "$tmp")
+  [ "\${s%% *}" = "$2" ] || { rm -f -- "$tmp"; fail unit-digest; }
+  chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$UNITS/$UNIT" || fail unit
+  systemctl daemon-reload || fail daemon-reload
+  if systemctl is-active --quiet "$UNIT"; then
+    systemctl restart "$UNIT" >/dev/null || fail restart
+    i=0
+    until curl -fsS --max-time 5 --cacert "$ROOT/ca" "$SERVER/ready" >/dev/null; do
+      i=$((i + 1)); [ "$i" -lt 90 ] || fail not-ready; sleep 1
+    done
+  fi
+  ok
+  ;;
 access)
   # access serve-probe: the grants and server tokens, as swamp lists them.
   # A listing holds no token: names, principals, states and times.
@@ -418,10 +475,22 @@ member)
   case "$*" in
     "workflow validate $SMOKE") ;;
     "workflow run $SMOKE --input challenge="*" --detach")
-      [ $# -eq 6 ] || fail arguments
+      # The placed smoke: --input pool=<pool> before --detach.
+      [ "$1" = workflow ] && [ "$2" = run ] && [ "$3" = "$SMOKE" ] &&
+        [ "$4" = --input ] || fail arguments
       c=\${5#challenge=}
       case $c in *[!A-Za-z0-9_-]*|'') fail arguments ;; esac
       [ \${#c} -ge 16 ] && [ \${#c} -le 128 ] || fail arguments
+      if [ $# -eq 8 ]; then
+        [ "$6" = --input ] && [ "$8" = --detach ] || fail arguments
+        p=\${7#pool=}
+        [ "$p" != "$7" ] || fail arguments
+        case $p in [A-Za-z0-9]*) ;; *) fail arguments ;; esac
+        case $p in *[!A-Za-z0-9._-]*) fail arguments ;; esac
+        [ \${#p} -le 63 ] || fail arguments
+      else
+        [ $# -eq 6 ] && [ "$6" = --detach ] || fail arguments
+      fi
       ;;
     "workflow history get "*)
       [ $# -eq 4 ] && uuid "$4" || fail arguments

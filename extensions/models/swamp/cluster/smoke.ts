@@ -36,25 +36,57 @@ const run = z.object({
   workflowId: id,
   workflowName: z.literal(smokeWorkflow),
   status: z.string(),
-  inputs: z.strictObject({ challenge: hash }),
+  // The smoke's labels input: empty or absent for a local run.
+  inputs: z.strictObject({
+    challenge: hash,
+    pool: z.string().optional(),
+  }),
 });
+
+/**
+ * A placed smoke's step. The pinned swamp's history names no worker for a
+ * remote step: the proof of placement is the run's `pool` input, which the
+ * verifier holds to the placement, on a serve that runs remote-only (serve's
+ * `confirm` holds the Hub's fingerprint to it), where swamp refuses a step
+ * that no worker with that label takes. Worker fields a later swamp adds are
+ * allowed here only.
+ */
+const placedStep = step.extend({
+  worker: z.string().min(1).optional(),
+  workerId: z.string().min(1).optional(),
+  workerName: z.string().min(1).optional(),
+  target: z.unknown().optional(),
+  placement: z.unknown().optional(),
+  remote: z.unknown().optional(),
+});
+const placedJob = job.extend({ steps: z.tuple([placedStep]) });
 
 export function verifyHistory(
   value: unknown,
   workflow: string,
   runId: string,
   challenge: string,
+  /** The smoke's placement labels, or null: run on the member itself. */
+  placement: Record<string, string> | null = null,
 ) {
   const r = run.parse(value);
+  const same = (a: Record<string, string>, b: Record<string, string>) =>
+    JSON.stringify(Object.entries(a).sort()) ===
+      JSON.stringify(Object.entries(b).sort());
   requireApply(
     r.id === runId && r.workflowId === workflow &&
-      r.inputs.challenge === challenge,
+      r.inputs.challenge === challenge &&
+      same(
+        r.inputs.pool === undefined ? {} : { pool: r.inputs.pool },
+        placement ?? {},
+      ),
     "wrong smoke history",
   );
   if (["pending", "queued", "running"].includes(r.status)) return null;
   requireApply(r.status === "succeeded", "smoke did not succeed");
-  const measurement =
-    run.extend({ jobs: z.tuple([job]) }).parse(value).jobs[0].steps[0];
+  const measurement = run.extend({
+    jobs: z.tuple([placement ? placedJob : job]),
+  }).parse(value).jobs[0].steps[0];
   requireApply(
     measurement.outputs !== undefined ||
       measurement.dataArtifacts !== undefined,
@@ -119,17 +151,26 @@ export async function executeSmoke(
     delay = Math.min(4000, delay * 2), polls++
   ) {
     const history = await member.history(receipt.runId);
+    const placement = member.placement();
     const result = verifyHistory(
       history,
       validation.workflowId,
       receipt.runId,
       challenge,
+      placement,
     );
     if (result) {
-      const independent = z.strictObject({ digest: hash }).parse(
-        await member.measure(),
-      );
-      requireApply(independent.digest === result.digest, "placement mismatch");
+      // A local smoke measured the member: measured again here, it has to
+      // match. A placed one measured a worker of its pool.
+      if (!placement) {
+        const independent = z.strictObject({ digest: hash }).parse(
+          await member.measure(),
+        );
+        requireApply(
+          independent.digest === result.digest,
+          "placement mismatch",
+        );
+      }
       return result;
     }
     await new Promise((resolve) => setTimeout(resolve, delay));
