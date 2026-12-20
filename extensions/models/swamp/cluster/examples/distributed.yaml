@@ -1,0 +1,28 @@
+# A remote-only serve with three worker pools: what `cluster-apply` makes of
+# it is one serve machine and four worker machines, each a worker of its pool.
+# Its steps run only on workers: a step placed by `role: build` lands on a
+# build worker, one with no placement is refused. Sizes come from the
+# operator's size classes (operator.example.json).
+name: development
+provider: nox-01
+swampProfile: stable
+clusters:
+  - name: ci
+    serve:
+      execution: remote-only
+      cpus: 2
+      memoryMb: 4096
+      diskGb: 40
+    workerPools:
+      - name: general
+        replicas: 1
+        sizeClass: small
+        labels: { role: general }
+      - name: build
+        replicas: 2
+        sizeClass: small
+        labels: { role: build }
+      - name: deploy
+        replicas: 1
+        sizeClass: small
+        labels: { role: deploy }

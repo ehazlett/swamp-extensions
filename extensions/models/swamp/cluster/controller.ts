@@ -37,6 +37,16 @@ import {
   simulatedAt,
 } from "./setup.ts";
 import { executeSmoke } from "./smoke.ts";
+import {
+  applyWorker,
+  measureMachine,
+  observeWorker,
+  placedOn,
+  replicas,
+  runWorker,
+  workerBinding,
+  workerSettings,
+} from "./workers.ts";
 import { serveIdentity } from "./validation.ts";
 import {
   checksum,
@@ -70,12 +80,20 @@ export const proposal = z.strictObject({
     binary: hash,
   }),
   serve: z.strictObject({
-    execution: z.literal("local"),
+    execution: z.enum(["local", "remote-only"]),
     cpus: z.int(),
     memoryMb: z.int(),
     diskGb: z.int(),
   }),
   action: z.enum(["create", "resume", "reuse"]),
+  /** Every replica of every pool, and what applying it would do. */
+  workers: z.array(z.strictObject({
+    name,
+    pool: name,
+    ordinal: z.int().min(0),
+    vmName: name,
+    action: z.enum(["create", "resume", "reuse"]),
+  })).default([]),
   fingerprint: hash,
 });
 function publicPlan(c: Controller) {
@@ -123,19 +141,30 @@ function offered(c: Controller, caps: Capabilities) {
     target.network === undefined || caps.networks.includes(target.network),
     "network not offered by the provider",
   );
+  const shapes = [plan.serve, ...plan.workerPools];
   for (const d of dimensions) {
     requireApply(
-      plan.serve[d] <= caps.limits[d],
+      shapes.every((shape) => shape[d] <= caps.limits[d]),
       "size not offered by the provider",
     );
   }
-  if (target.sizeClass !== undefined) {
-    const found = caps.sizeClasses.find((k) => k.name === target.sizeClass);
-    requireApply(
-      found && dimensions.every((d) => plan.serve[d] <= found[d]),
-      "size class not offered by the provider",
-    );
-  }
+  // The operator's size class is the serve's. A pool's own class, when the
+  // provider lists one of that name, has to hold the pool's size.
+  const fits = (
+    shape: { cpus: number; memoryMb: number; diskGb: number },
+    className: string | undefined,
+    required: boolean,
+  ) => {
+    if (className === undefined) return true;
+    const found = caps.sizeClasses.find((k) => k.name === className);
+    if (!found) return !required;
+    return dimensions.every((d) => shape[d] <= found[d]);
+  };
+  requireApply(
+    fits(plan.serve, target.sizeClass, true) &&
+      plan.workerPools.every((pool) => fits(pool, pool.sizeClass, false)),
+    "size class not offered by the provider",
+  );
   const { cpus, memoryMb, diskGb } = plan.serve;
   return {
     machine: serveIdentity(plan),
@@ -221,6 +250,26 @@ async function propose(c: Controller, s: State, context: Context) {
     requireApply(same(machine.ssh, s.target), "SSH target changed");
   }
   const { state, providerId, operation, ssh } = machine;
+  // Every replica's machine, read only. A pool-less cluster reads none.
+  const workers = [];
+  const seen = [];
+  for (const w of replicas(c)) {
+    const m = await p.inspectMachine(w.identity);
+    const act = await observeWorker(c, s.workers?.[w.name], m, w.vmName);
+    workers.push({
+      name: w.name,
+      pool: w.pool,
+      ordinal: w.ordinal,
+      vmName: w.vmName,
+      action: act,
+    });
+    seen.push({
+      state: m.state,
+      providerId: m.providerId,
+      operation: m.operation,
+      ssh: m.ssh,
+    });
+  }
   const fingerprint = await checksum([
     c.scope,
     { state, providerId, operation, ssh },
@@ -228,6 +277,7 @@ async function propose(c: Controller, s: State, context: Context) {
     s.binding,
     s.memberId,
     s.initialization,
+    ...workers.length ? [seen, s.workers ?? {}] : [],
   ]);
   return {
     request,
@@ -236,6 +286,7 @@ async function propose(c: Controller, s: State, context: Context) {
       release: await resolvedRelease(c.live),
       serve: c.plan.serve,
       action,
+      workers,
       fingerprint,
     }),
   };
@@ -246,6 +297,106 @@ export async function plan(root: string, context: Context) {
     async (s) =>
       (await propose(await current(root, s.scope), s, context)).proposal,
   );
+}
+const optionalText = z.string().max(64).nullable();
+/** What `inspect` reports: the provider's and the workers' own view, now. */
+export const inspection = z.strictObject({
+  simulated: z.boolean(),
+  vmName: name,
+  execution: z.enum(["local", "remote-only"]),
+  memberId: id.nullable(),
+  listen: z.string().max(64).nullable(),
+  serve: z.strictObject({
+    state: z.string().max(16),
+    providerId: z.string().max(128).nullable(),
+    bound: z.boolean(),
+  }),
+  workers: z.array(z.strictObject({
+    name,
+    pool: name,
+    ordinal: z.int().min(0),
+    vmName: name,
+    state: z.string().max(16),
+    providerId: z.string().max(128).nullable(),
+    bound: z.boolean(),
+    /** The worker package's `health`, when its machine is ready. */
+    healthy: z.boolean().nullable(),
+    status: optionalText,
+    tokenState: optionalText,
+    tokenExpiresAt: optionalText,
+    reason: z.string().max(160),
+  })),
+  /** Workers the journal has that the plan no longer has. Left alone. */
+  extra: z.array(name),
+});
+/**
+ * Read only: the serve's and every replica's machine as the provider sees
+ * it, held to the journal's bindings, and each ready worker's `health`.
+ */
+export async function inspect(root: string, context: Context) {
+  return await locked(root, async (s) => {
+    const c = await current(root, s.scope);
+    const p = provider(context, c.target.behavior);
+    const m = await p.inspectMachine(serveIdentity(c.plan));
+    const bound = !!s.binding && m.name === c.plan.vmName &&
+      !!m.providerId &&
+      same(await bindingOf(c, m).catch(() => null), s.binding);
+    const workers = [];
+    for (const w of replicas(c)) {
+      const wm = await p.inspectMachine(w.identity);
+      const saved = s.workers?.[w.name];
+      const wBound = !!saved?.binding && !!wm.providerId &&
+        same(
+          await workerBinding(c, w.vmName, wm).catch(() => null),
+          saved.binding,
+        );
+      const row = {
+        name: w.name,
+        pool: w.pool,
+        ordinal: w.ordinal,
+        vmName: w.vmName,
+        state: wm.state,
+        providerId: wm.providerId ?? null,
+        bound: wBound,
+        healthy: null as boolean | null,
+        status: null as string | null,
+        tokenState: null as string | null,
+        tokenExpiresAt: null as string | null,
+        reason: "",
+      };
+      if (wBound && saved?.target && s.target && s.listen && c.workers) {
+        try {
+          const h = await runWorker(
+            c,
+            context,
+            "health",
+            workerSettings(c, s, w, sshTarget.parse(saved.target)),
+          );
+          const t = (v: unknown) =>
+            typeof v === "string" ? v.slice(0, 64) : null;
+          row.healthy = h.summary.healthy === true;
+          row.status = t(h.summary.status);
+          row.tokenState = t(h.summary.tokenState);
+          row.tokenExpiresAt = t(h.summary.tokenExpiresAt);
+        } catch (error) {
+          row.healthy = false;
+          row.reason = reason(error);
+        }
+      } else row.reason = wBound ? "worker not ready" : "machine not bound";
+      workers.push(row);
+    }
+    const planned = new Set(replicas(c).map((w) => w.name));
+    return inspection.parse({
+      simulated: !c.live,
+      vmName: c.plan.vmName,
+      execution: c.plan.serve.execution,
+      memberId: s.memberId,
+      listen: s.listen ?? null,
+      serve: { state: m.state, providerId: m.providerId ?? null, bound },
+      workers,
+      extra: Object.keys(s.workers ?? {}).filter((n) => !planned.has(n)),
+    });
+  });
 }
 export function reason(error: unknown) {
   if (error instanceof Refusal) return error.message.slice(0, 160);
@@ -339,6 +490,21 @@ async function ensure(
     ).then(() => true, () => false);
     if (!ready) continue;
     s.target = ssh;
+    if (c.plan.workerPools.length) {
+      // Where workers reach the member's serve: the setting, or the first
+      // address the provider reports that is not loopback.
+      const listen = c.listen ??
+        machine.addresses.find((a) =>
+          z.ipv4().safeParse(a).success && !a.startsWith("127.") &&
+          a !== "0.0.0.0"
+        );
+      requireApply(listen, "no member address for workers: set listen");
+      requireApply(
+        !s.listen || s.listen === listen || c.listen !== undefined,
+        "member address changed",
+      );
+      s.listen = listen;
+    }
     await save(c.root, s);
     o.guest = "verified";
     return;
@@ -384,6 +550,21 @@ async function runtime(
     ...c.live
       ? { federation: { behavior: c.federation!.behavior, ...join } }
       : { synthetic: await pins() },
+    // Worker pools: the listener for workers and the placed smoke on the
+    // first pool; remote-only when the spec says so. serve switches them in
+    // place: they are not part of the member's identity.
+    ...c.plan.workerPools.length
+      ? {
+        listen: s.listen ?? undefined,
+        smoke: {
+          workflowHash: c.placedWorkflowHash,
+          pool: c.plan.workerPools[0].name,
+        },
+        ...c.plan.serve.execution === "remote-only"
+          ? { remoteOnly: true as const }
+          : {},
+      }
+      : {},
   };
   // Checked before anything is written for this member, so a setting serve
   // would refuse stops the apply here and leaves initialization "new".
@@ -455,7 +636,11 @@ async function runtime(
         ? () => releaseArchive(root)
         : () => Promise.resolve(archive()),
       behavior: () => privateBytes(root + "/behavior"),
-      workflow: () => privateBytes(root + "/workflow"),
+      // The smoke the member must have: the placed one with pools.
+      workflow: () =>
+        privateBytes(
+          root + (c.plan.workerPools.length ? "/placed-workflow" : "/workflow"),
+        ),
       secret: secrets.secret,
       ...c.live ? { join: secrets.join(join) } : {},
     },
@@ -511,12 +696,143 @@ async function enroll(
   );
   s.memberId = result.memberId;
 }
+/** One replica: its machine, then its worker. One apply workflow slot. */
+async function workerSlot(
+  c: Controller,
+  s: State,
+  o: Observation,
+  slot: number,
+  context: Context,
+) {
+  const w = o.workers[slot];
+  requireApply(w, "no worker in this slot");
+  w.status = "pending";
+  w.reason = "";
+  await save(c.root, s);
+  const request = offered(
+    c,
+    await provider(context, c.target.behavior).capabilities(),
+  );
+  let done: boolean;
+  try {
+    done = await applyWorker(c, s, w, request, context);
+  } catch (error) {
+    w.reason = reason(error);
+    // An outage leaves the worker, and the apply, pending: not failed.
+    if (error instanceof Unavailable || error instanceof Waiting) {
+      w.status = "pending";
+      throw error;
+    }
+    w.status = "failed";
+    const prefix = "worker " + w.name;
+    throw new Refusal(
+      (w.reason.startsWith(prefix) ? w.reason : prefix + ": " + w.reason)
+        .slice(0, 160),
+    );
+  }
+  if (!done) {
+    w.status = "pending";
+    o.status = "pending";
+    o.reason = ("worker " + w.name + ": " + w.reason).slice(0, 160);
+    return;
+  }
+  w.status = "verified";
+  w.reason = "verified";
+}
+/** Every replica verified: the apply goes on to placement. */
+function workersDone(o: Observation) {
+  for (const w of o.workers) {
+    requireApply(
+      w.status === "verified",
+      ("worker " + w.name + " " + (w.reason || w.status)).slice(0, 160),
+    );
+  }
+}
+/**
+ * One pool's placed smoke, read back by run ID, then where its step ran:
+ * the step's measurement must be an independent SSH measurement of one of
+ * the pool's workers, and of no worker of another pool.
+ */
+async function place(
+  c: Controller,
+  s: State,
+  o: Observation,
+  slot: number,
+  context: Context,
+) {
+  const pl = o.placements[slot];
+  requireApply(pl, "no pool in this slot");
+  const r = await runtime(c, s, o, context);
+  const member = boundMember(
+    { ...s.binding, target: r.config.target },
+    r,
+    pl.pool,
+  );
+  s.challenge = crypto.getRandomValues(new Uint8Array(32)).toHex();
+  pl.status = "pending";
+  pl.runId = pl.worker = pl.digest = null;
+  pl.reason = "";
+  await save(c.root, s);
+  try {
+    const result = await executeSmoke(member, s.challenge, async (runId) => {
+      pl.runId = runId;
+      await save(c.root, s);
+    });
+    pl.digest = result.digest;
+    for (const w of o.workers) {
+      const target = s.workers?.[w.name]?.target;
+      requireApply(target, "worker " + w.name + " not ready");
+      w.digest = await measureMachine(context, sshTarget.parse(target));
+    }
+    // The member itself, measured the same way: a step it ran is not
+    // placed, and a worker that measures as the member is not a machine of
+    // its own.
+    const onMember = z.strictObject({ digest: hash }).parse(
+      await member.measure(),
+    ).digest;
+    requireApply(
+      result.digest !== onMember,
+      "placement mismatch: the step ran on the member",
+    );
+    requireApply(
+      o.workers.every((w) => w.digest !== onMember),
+      "placement ambiguous: a worker measures as the member",
+    );
+    pl.worker = placedOn(o.workers, pl.pool, result.digest);
+    pl.status = "verified";
+    pl.reason = "verified";
+  } catch (error) {
+    pl.reason = reason(error);
+    if (error instanceof Unavailable || error instanceof Waiting) {
+      pl.status = pl.runId ? "pending" : "unchecked";
+    } else {
+      pl.status = "failed";
+      if (
+        error instanceof Refusal && error.message.startsWith("placement")
+      ) o.placement = "failed";
+    }
+    throw error;
+  }
+}
 async function smoke(
   c: Controller,
   s: State,
   o: Observation,
   context: Context,
 ) {
+  if (c.plan.workerPools.length) {
+    // With pools the member has the placed smoke: one run per pool, each
+    // verified where it ran by `place`.
+    requireApply(
+      o.placements.length === c.plan.workerPools.length &&
+        o.placements.every((p) => p.status === "verified"),
+      "placement unverified",
+    );
+    o.smokeRunId = o.placements[0].runId;
+    o.digest = o.placements[0].digest;
+    o.smoke = o.placement = "verified";
+    return;
+  }
   const r = await runtime(c, s, o, context);
   const member = boundMember({ ...s.binding, target: r.config.target }, r);
   s.challenge = crypto.getRandomValues(new Uint8Array(32)).toHex();
@@ -541,14 +857,36 @@ async function smoke(
     throw error;
   }
 }
-const before = {
-  propose: "claim",
-  ensure: "propose",
-  bootstrap: "ensure",
-  smoke: "bootstrap",
-} as const;
-export type Operation = keyof typeof before | "validate" | "claim" | "finalize";
-export type Args = { run: string; generation?: string; fingerprint?: string };
+/** The phases each operation may follow. */
+const before: Record<string, readonly Observation["phase"][]> = {
+  propose: ["claim"],
+  ensure: ["propose"],
+  bootstrap: ["ensure"],
+  worker: ["bootstrap", "worker"],
+  workers: ["bootstrap", "worker"],
+  place: ["workers", "place"],
+  // A cluster without pools may go straight from bootstrap to its smoke;
+  // one with pools verifies only after every pool's placement.
+  smoke: ["bootstrap", "workers", "place"],
+};
+export type Operation =
+  | "validate"
+  | "claim"
+  | "propose"
+  | "ensure"
+  | "bootstrap"
+  | "worker"
+  | "workers"
+  | "place"
+  | "smoke"
+  | "finalize";
+export type Args = {
+  run: string;
+  generation?: string;
+  fingerprint?: string;
+  /** `worker` and `place`: the apply workflow's slot. */
+  slot?: number;
+};
 function fail(o: Observation, error: unknown) {
   o.reason = reason(error);
   o.status = "blocked";
@@ -576,7 +914,7 @@ export async function transition(
   args: Args,
   context: Context,
 ): Promise<Observation> {
-  const { run, generation, fingerprint } = args;
+  const { run, generation, fingerprint, slot } = args;
   id.parse(run);
   // Every record says the directory's mode, a refusal included.
   const simulated = await simulatedAt(root);
@@ -639,8 +977,19 @@ export async function transition(
         await save(root, s);
         return o;
       }
+      const slotted = op === "worker" || op === "place";
+      if (slotted) {
+        requireApply(
+          Number.isSafeInteger(slot) && slot! >= 0,
+          "slot required",
+        );
+        // A slot past the plan's, or after an earlier slot stopped the
+        // apply: nothing to do, and the apply stays as it is.
+        const slots = op === "worker" ? o.workers : o.placements;
+        if (o.status !== "progress" || slot! >= slots.length) return o;
+      }
       requireApply(
-        o.status === "progress" && o.phase === before[op],
+        o.status === "progress" && before[op]?.includes(o.phase),
         "unexpected phase",
       );
       o.phase = op;
@@ -651,6 +1000,27 @@ export async function transition(
           case "propose": {
             const { proposal: p } = await propose(c, s, context);
             o.fingerprint = p.fingerprint;
+            o.workers = p.workers.map((w) => ({
+              ...w,
+              providerId: s.workers?.[w.name]?.providerId ?? null,
+              machineId: null,
+              digest: null,
+              binary: null,
+              unit: null,
+              token: null,
+              serverToken: null,
+              start: null,
+              status: "unchecked" as const,
+              reason: "",
+            }));
+            o.placements = c.plan.workerPools.map((pool) => ({
+              pool: pool.name,
+              runId: null,
+              worker: null,
+              digest: null,
+              status: "unchecked" as const,
+              reason: "",
+            }));
             requireApply(
               !fingerprint || p.fingerprint === fingerprint,
               "stale plan",
@@ -662,6 +1032,15 @@ export async function transition(
             break;
           case "bootstrap":
             await enroll(c, s, o, context);
+            break;
+          case "worker":
+            await workerSlot(c, s, o, slot!, context);
+            break;
+          case "workers":
+            workersDone(o);
+            break;
+          case "place":
+            await place(c, s, o, slot!, context);
             break;
           case "smoke":
             await smoke(c, s, o, context);

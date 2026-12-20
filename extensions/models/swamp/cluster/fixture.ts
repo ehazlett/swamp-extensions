@@ -23,9 +23,9 @@ import { transition } from "./controller.ts";
 import type { SmokeControl } from "./member_double.ts";
 import type { Context } from "./provider.ts";
 import { type ProviderRig, type RigKind, rigs } from "./rigs.ts";
-import { initializeSimulation } from "./setup.ts";
+import { initializeSimulation, reconfigure } from "./setup.ts";
 import { type Observation } from "./state.ts";
-import { serveIdentity } from "./validation.ts";
+import { serveIdentity, workerIdentity } from "./validation.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 export const VAULT = "default";
@@ -53,6 +53,12 @@ export interface Bench {
   context?: Required<Context>;
   /** Have the next call start a new swamp process. */
   recycle?: () => Promise<void>;
+  /** Worker machines: an sshd each, with a machine identity of its own. */
+  machines: Sshd[];
+  /** The next loopback address a worker machine gets. */
+  nextAddress: number;
+  /** The directory of every worker machine there has been. */
+  machineDirs: string[];
   /** One record of a behavior, by name, or null. */
   record(
     behavior: string,
@@ -93,6 +99,7 @@ export const shipped: Record<string, string[]> = {
     "state.ts",
     "validation.ts",
     "hub.ts",
+    "workers.ts",
   ],
 };
 
@@ -113,7 +120,7 @@ export async function openBench(
     }
     await repo.addFiles(
       "swamp/cluster",
-      ["relay.ts", "relay_behavior.ts"].map(here),
+      ["relay.ts", "relay_behavior.ts", "worker_double.ts"].map(here),
     );
     const fleetKey = await sshd.authorize();
     await repo.putSecret(VAULT, "fleet-key", fleetKey.privateKey);
@@ -135,11 +142,16 @@ export async function openBench(
     }
     const keys = await sshd.authorizedKeys();
     let open = true;
-    const write = () =>
-      Deno.writeTextFile(
-        sshd.authorizedKeysFile,
-        open ? keys.map((k) => k + "\n").join("") : "",
-      );
+    // Every machine accepts every key the bench was given: the fleet's, and
+    // the one the provider makes for each machine.
+    const write = async () => {
+      for (const s of [sshd, ...bench.machines]) {
+        await Deno.writeTextFile(
+          s.authorizedKeysFile,
+          open ? keys.map((k) => k + "\n").join("") : "",
+        );
+      }
+    };
     const bench: Bench = {
       base,
       sshd,
@@ -149,6 +161,9 @@ export async function openBench(
       secrets,
       secretsFile,
       cases: 0,
+      machines: [],
+      nextAddress: 10,
+      machineDirs: [],
       async authorize(publicKey) {
         keys.push(publicKey);
         await write();
@@ -196,6 +211,12 @@ export class Fixture {
   budget = 0;
   rig!: ProviderRig;
   vmName = "";
+  /** Worker machines by machine name, and their machine ids by address. */
+  readonly workerMachines = new Map<string, Sshd>();
+  readonly machineIds: Record<string, string> = {};
+  /** The worker double's definition and state directory. */
+  readonly workers: string;
+  readonly workersDir: string;
   hub = "";
   down = false;
   /** The Hub goes down once the smoke run is submitted. */
@@ -216,6 +237,8 @@ export class Fixture {
     this.memberDir = bench.base + "/members/case-" + n;
     this.memberRoot = this.memberDir + "/root";
     this.helper = this.memberDir + "/helper";
+    this.workers = "workers-" + n;
+    this.workersDir = this.dir + "/workers";
   }
 
   /**
@@ -239,7 +262,22 @@ export class Fixture {
         const journal = JSON.parse(
           await Deno.readTextFile(this.root + "/controller.json"),
         );
-        assert.deepEqual(journal.data.operation, args.operation);
+        // The serve's, or a worker replica's.
+        const saved = [
+          journal.data.operation,
+          ...Object.values(
+            (journal.data.workers ?? {}) as Record<
+              string,
+              { operation: unknown }
+            >,
+          ).map((w) => w.operation),
+        ];
+        assert(
+          saved.some((o) =>
+            JSON.stringify(o) === JSON.stringify(args.operation)
+          ),
+          "an operation polled before it was saved",
+        );
       }
       this.calls.push(label);
       this.#spent += provider ? this.rig.cost : 1;
@@ -265,10 +303,25 @@ export class Fixture {
       e,
     /** The serve layout's owner, when not the member's login user. */
     owner?: string,
+    /**
+     * Worker pools (each `{name, replicas, labels}`, in the rig's pool size
+     * class), and the serve's execution. The member's placed smoke lands on
+     * the first worker of its pool unless `placed.misplace` says otherwise.
+     */
+    workers?: {
+      pools: {
+        name: string;
+        replicas: number;
+        labels: Record<string, string>;
+      }[];
+      execution: "local" | "remote-only";
+      /** Start without them; `addPools` gives them later. */
+      later?: boolean;
+    },
   ) {
     const f = new Fixture(bench, ++bench.cases);
     try {
-      await f.#setup(kind, entry, owner);
+      await f.#setup(kind, entry, owner, workers);
       return f;
     } catch (error) {
       await f.close();
@@ -280,6 +333,7 @@ export class Fixture {
     kind: RigKind,
     entry: (entry: Record<string, unknown>) => Record<string, unknown>,
     layoutOwner?: string,
+    workers?: Parameters<typeof Fixture.open>[4],
   ) {
     const { bench } = this;
     await Deno.mkdir(this.dir, { mode: 0o700 });
@@ -394,31 +448,85 @@ export class Fixture {
 
     const environment = { environment: "sandbox", cluster: "dev" };
     this.vmName = await machineName(serveIdentity(environment));
+    // Each worker replica's machine: an sshd at a loopback address of its
+    // own, on the bench sshd's port, with a machine id of its own.
+    for (const pool of workers?.pools ?? []) {
+      for (let ordinal = 0; ordinal < pool.replicas; ordinal++) {
+        const vmName = await machineName(
+          workerIdentity(environment, pool.name, ordinal),
+        );
+        const machineId = crypto.randomUUID().replaceAll("-", "");
+        const address = "127.0.0." + bench.nextAddress++;
+        const m = await Sshd.start(bench.base, {
+          name: "machine-" + address,
+          address,
+          port: bench.sshd.port,
+          machineId,
+        });
+        bench.machines.push(m);
+        bench.machineDirs.push(m.dir);
+        await bench.ssh(true);
+        this.workerMachines.set(vmName, m);
+        this.machineIds[address] = machineId;
+      }
+    }
     this.rig = await rigs[kind](bench, {
       n: this.n,
       dir: this.dir,
       vmName: this.vmName,
       memberDir: this.memberDir,
+      workers: this.workerMachines,
     });
     const workflow = await Deno.readFile(
       here("../serve/workflows/serve-smoke.yaml"),
     );
     const behavior = await Deno.readFile(here("../serve/measure.ts"));
-    await initializeSimulation(this.root, {
+    const placedWorkflow = await Deno.readFile(
+      here("../serve/workflows/serve-smoke-placed.yaml"),
+    );
+    if (workers) {
+      await Deno.mkdir(this.workersDir, { mode: 0o700 });
+      await bench.repo.define("@test/worker-double", this.workers, {
+        stateDir: this.workersDir,
+      });
+      await this.editSmoke((control) => {
+        control.placed = {
+          journal: this.root + "/controller.json",
+          machines: this.machineIds,
+        };
+      });
+    }
+    const { name: poolClass, ...poolSize } = this.rig.poolClass;
+    const settings = async (pooled: boolean) => ({
       desired: {
         name: environment.environment,
         provider: this.rig.key,
         swampProfile: "stable",
         clusters: [{
           name: environment.cluster,
-          serve: { execution: "local", ...this.rig.serve },
-          workerPools: [],
+          serve: {
+            execution: pooled ? workers!.execution : "local",
+            ...this.rig.serve,
+          },
+          workerPools: (pooled ? workers!.pools : []).map((p) => ({
+            ...p,
+            sizeClass: poolClass,
+          })),
         }],
       },
       operator: {
         profiles: { stable: release.version },
         providers: { [this.rig.key]: entry(this.rig.entry) },
+        ...pooled ? { sizeClasses: { [poolClass]: poolSize } } : {},
       },
+      ...pooled
+        ? {
+          workers: { behavior: this.workers },
+          placedWorkflowHash: await digest(placedWorkflow),
+          // The member's address for workers: loopback, but not 127.0.0.1.
+          listen: "127.0.0.2",
+        }
+        : {},
       hub: this.hub,
       hubName: "test-hub",
       member,
@@ -433,7 +541,60 @@ export class Fixture {
       serviceRevision: await digest(bytes("fixture")),
       workflowHash: await digest(workflow),
       behaviorHash: await digest(behavior),
-    }, { workflow, behavior });
+    });
+    const pooled = !!workers && !workers.later;
+    await initializeSimulation(
+      this.root,
+      await settings(pooled),
+      { workflow, behavior, ...pooled ? { placedWorkflow } : {} },
+    );
+    if (workers?.later) {
+      this.addPools = async () =>
+        await reconfigure(this.root, await settings(true), {
+          workflow,
+          behavior,
+          placedWorkflow,
+        });
+    }
+  }
+
+  /**
+   * For a fixture opened with `workers.later`: give the cluster its pools,
+   * remote-only and the worker settings, as an operator's `reconfigure`.
+   */
+  addPools: () => Promise<void> = () => {
+    throw new Error("the fixture has no later pools");
+  };
+
+  /** A worker double's state, by worker name. */
+  async workerState(name: string) {
+    return JSON.parse(
+      await Deno.readTextFile(this.workersDir + "/" + name + ".json"),
+    ) as {
+      installed: boolean;
+      token: boolean;
+      serverToken: boolean;
+      started: boolean;
+      starts: number;
+      machineId: string;
+    };
+  }
+  /** The tokens the worker double delivered, by worker name. */
+  async workerTokens(): Promise<Record<string, string>> {
+    const found: Record<string, string> = {};
+    try {
+      for await (const e of Deno.readDir(this.workersDir + "/secrets")) {
+        for (const t of ["token", "server-token"]) {
+          const value = await Deno.readTextFile(
+            this.workersDir + "/secrets/" + e.name + "/" + t,
+          ).catch(() => "");
+          if (value) found[e.name + " " + t] = value;
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+    return found;
   }
 
   count(op: string) {
@@ -482,6 +643,7 @@ export class Fixture {
     run: string;
     generation?: string;
     fingerprint?: string;
+    slot?: number;
   }) {
     this.#spent = 0;
     const result = await transition(this.root, op, args, this.context);
@@ -529,15 +691,19 @@ export class Fixture {
               fingerprint: {
                 swampVersion: release.version,
                 tls: true,
-                remoteOnly: false,
+                // As the member's serve runs now: its unit says.
+                remoteOnly: (await Deno.readTextFile(
+                  this.memberRoot + "/unit",
+                ).catch(() => "")).includes(" --remote-only"),
                 workers: { total: 0 },
                 authMode: "token",
               },
               live: {
+                // The member's running instance: a restart makes another.
                 instances: [{
-                  instanceId: this.instance,
+                  instanceId: s.instance,
                   lastSeenAt: now,
-                  runtime: { startedAt: this.started, ready: true },
+                  runtime: { startedAt: s.started, ready: true },
                 }],
               },
             }
@@ -575,6 +741,10 @@ export class Fixture {
     await this.bench.ssh(true);
     await this.rig?.close();
     await this.#server?.shutdown();
+    for (const m of this.workerMachines.values()) {
+      await m.stop();
+      this.bench.machines.splice(this.bench.machines.indexOf(m), 1);
+    }
   }
 }
 
@@ -589,8 +759,20 @@ export async function apply(
   const claim = await f.step("claim", { run });
   if (!claim.generation) return claim;
   const args = { run, generation: claim.generation, fingerprint };
-  for (const phase of ["propose", "ensure", "bootstrap", "smoke"] as const) {
-    const result = await f.step(phase, args);
+  // As the workflow runs them: a worker step per slot and a place step per
+  // slot (a slot past the last does nothing), each its own method.
+  const phases = [
+    "propose",
+    "ensure",
+    "bootstrap",
+    ...Array.from({ length: 8 }, (_, slot) => ["worker", slot] as const),
+    "workers",
+    ...Array.from({ length: 8 }, (_, slot) => ["place", slot] as const),
+    "smoke",
+  ] as const;
+  for (const phase of phases) {
+    const [op, slot] = typeof phase === "string" ? [phase] : phase;
+    const result = await f.step(op, { ...args, slot });
     if (result.status !== "progress") break;
   }
   return await f.step("finalize", args);

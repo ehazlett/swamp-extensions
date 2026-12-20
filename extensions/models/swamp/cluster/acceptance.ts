@@ -25,6 +25,13 @@ export interface Proposal {
   vmName: string;
   fingerprint: string;
   serve: { execution: string; cpus: number; memoryMb: number; diskGb: number };
+  workers: {
+    name: string;
+    pool: string;
+    ordinal: number;
+    vmName: string;
+    action: "create" | "resume" | "reuse";
+  }[];
 }
 
 export interface AuditReport {
@@ -63,8 +70,21 @@ export interface Bed {
 export interface Acceptance {
   /** The row of the acceptance table. */
   row: string;
+  /** Worker pools for this row's cluster (Fixture.open). */
+  workers?: Parameters<typeof Fixture.open>[4];
   run(bed: Bed): Promise<void>;
 }
+
+/** The distributed example's pools, at the size this harness can hold. */
+export const distributed: NonNullable<Acceptance["workers"]> = {
+  execution: "remote-only",
+  pools: [
+    { name: "general", replicas: 1, labels: {} },
+    { name: "build", replicas: 2, labels: { role: "build" } },
+    { name: "deploy", replicas: 1, labels: { role: "deploy" } },
+  ],
+};
+const WORKERS = ["general-0", "build-0", "build-1", "deploy-0"];
 
 const verified = (o: Observation, what: string) =>
   equal(o.status, "verified", what + ": " + o.phase + " " + o.reason);
@@ -382,6 +402,148 @@ export const acceptance: Record<string, Acceptance> = {
       assert(report.files > 200 && report.fixtures > 50 && report.printed > 0);
       // The scan does find a secret that is there.
       assert(await planted() > 20);
+    },
+  },
+
+  "plan with worker pools": {
+    row: "The serve and every worker replica proposed, zero writes",
+    workers: distributed,
+    async run({ f, plan, logins }) {
+      const seen = await logins();
+      const first = await plan();
+      equal(first.action, "create");
+      equal(first.serve.execution, "remote-only");
+      assert.deepEqual(
+        first.workers.map((w) => [w.name, w.pool, w.action]),
+        [
+          ["general-0", "general", "create"],
+          ["build-0", "build", "create"],
+          ["build-1", "build", "create"],
+          ["deploy-0", "deploy", "create"],
+        ],
+      );
+      // A machine name each, none the serve's.
+      assert.deepEqual(
+        first.workers.map((w) => w.vmName).sort(),
+        [...f.workerMachines.keys()].sort(),
+      );
+      equal((await plan()).fingerprint, first.fingerprint);
+      assert.deepEqual(await f.rig.creates(), []);
+      equal(await logins(), seen);
+      assert.deepEqual(await f.memberOps(), []);
+    },
+  },
+
+  "first apply with worker pools": {
+    row: "A remote-only member, every replica a healthy worker of its pool, " +
+      "and each pool's placed step measured on a worker of that pool",
+    workers: distributed,
+    async run({ f, plan, apply }) {
+      const o = await apply((await plan()).fingerprint);
+      verified(o, "first apply");
+      // The serve and one machine per replica.
+      equal((await f.rig.creates()).length, 5);
+      assert.deepEqual(o.workers.map((w) => w.name), WORKERS);
+      for (const w of o.workers) {
+        equal(w.status, "verified", w.name + ": " + w.reason);
+        equal(w.action, "create");
+        assert(w.providerId && w.machineId && w.digest, w.name);
+        equal(w.token, "minted");
+        equal(w.serverToken, "minted");
+        equal(w.start, "started");
+        const state = await f.workerState(w.name);
+        assert(state.installed && state.token && state.started, w.name);
+      }
+      // Distinct machines: one identity each.
+      equal(new Set(o.workers.map((w) => w.digest)).size, WORKERS.length);
+      // Each pool's placed step landed on a worker of that pool, read back
+      // by run ID and matched with that worker's own SSH measurement.
+      assert.deepEqual(o.placements.map((p) => p.pool), [
+        "general",
+        "build",
+        "deploy",
+      ]);
+      for (const p of o.placements) {
+        equal(p.status, "verified", p.pool + ": " + p.reason);
+        assert(p.runId && p.worker!.startsWith(p.pool + "-"), p.pool);
+        const w = o.workers.find((x) => x.name === p.worker)!;
+        equal(p.digest, w.digest);
+      }
+      // The member serves remote-only, listening for its workers.
+      const unit = await Deno.readTextFile(f.memberRoot + "/unit");
+      assert(unit.includes(" --remote-only"), "not remote-only");
+      assert(unit.includes("--trusted-hosts 127.0.0.2"), "no listener");
+      equal((await f.memberState()).guest.listen, "127.0.0.2");
+    },
+  },
+
+  "repeat apply reuses every worker": {
+    row: "No create, install, token mint or restart of any worker",
+    workers: distributed,
+    async run({ f, plan, apply }) {
+      verified(await apply((await plan()).fingerprint), "first apply");
+      const creates = await f.rig.creates();
+      const tokens = await f.workerTokens();
+      equal(Object.keys(tokens).length, 2 * WORKERS.length);
+      const proposal = await plan();
+      equal(proposal.action, "reuse");
+      for (const w of proposal.workers) equal(w.action, "reuse", w.name);
+      const o = await apply(proposal.fingerprint);
+      verified(o, "repeat apply");
+      assert.deepEqual(await f.rig.creates(), creates);
+      assert.deepEqual(await f.workerTokens(), tokens);
+      for (const w of o.workers) {
+        equal(w.action, "reuse", w.name);
+        equal(w.binary, "kept", w.name);
+        equal(w.unit, "kept", w.name);
+        equal(w.token, "kept", w.name);
+        equal(w.serverToken, "kept", w.name);
+        equal(w.start, "unchanged", w.name);
+        equal((await f.workerState(w.name)).starts, 1, w.name);
+      }
+      for (const p of o.placements) equal(p.status, "verified", p.pool);
+    },
+  },
+
+  "step placed on the wrong pool": {
+    row: "A build step that lands on a deploy worker fails the apply",
+    workers: distributed,
+    async run({ f, plan, apply }) {
+      await f.editSmoke((control) => {
+        control.placed!.misplace = { build: "deploy" };
+      });
+      const o = await apply((await plan()).fingerprint);
+      // The apply stops there: nothing verifies it.
+      equal(o.status, "blocked");
+      equal(o.placement, "failed");
+      const build = o.placements.find((p) => p.pool === "build")!;
+      equal(build.status, "failed");
+      assert.match(build.reason ?? "", /another pool/);
+      equal(
+        o.placements.find((p) => p.pool === "general")!.status,
+        "verified",
+      );
+    },
+  },
+
+  "credential handling with worker tokens": {
+    row: "Worker enrollment and server tokens delivered, and nowhere else",
+    workers: distributed,
+    async run({ f, plan, apply, audit }) {
+      verified(await apply((await plan()).fingerprint), "first apply");
+      verified(await apply(), "repeat apply");
+      const tokens = await f.workerTokens();
+      equal(Object.keys(tokens).length, 2 * WORKERS.length);
+      for (const name of WORKERS) {
+        for (const t of ["token", "server-token"]) {
+          const path = f.workersDir + "/secrets/" + name + "/" + t;
+          equal((await Deno.stat(path)).mode! & 0o777, 0o600, path);
+        }
+      }
+      const report = await audit();
+      for (const name of Object.keys(tokens)) {
+        assert(report.secrets.includes("worker " + name), name);
+      }
     },
   },
 };

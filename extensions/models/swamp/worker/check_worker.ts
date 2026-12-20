@@ -100,7 +100,7 @@ async function run(
  * main process one SIGTERM (KillMode=mixed) and the unit is `deactivating`
  * until it exits; `restart` stops, waits and starts.
  */
-function fakeSystemctl(units: string, state: string) {
+export function fakeSystemctl(units: string, state: string) {
   return `#!/bin/sh
 units='${units}' state='${state}'
 echo "$*" >> "$state/calls"
@@ -152,7 +152,7 @@ esac
 }
 
 /** curl for the worker: the pinned archive for any HTTPS URL. */
-function fakeCurl(archive: string, log: string) {
+export function fakeCurl(archive: string, log: string) {
   return `#!/bin/sh
 out= url=
 while [ $# -gt 0 ]; do
@@ -543,7 +543,12 @@ async function check(archive: string, names: string[]) {
     await Deno.mkdir(member + "/" + d, { mode: 0o700 });
   }
   await Deno.writeTextFile(member + "/club", auth.apiKey, { mode: 0o600 });
-  await Deno.writeTextFile(member + "/signin", signin, { mode: 0o600 });
+  // As serve writes it: the unit's EnvironmentFile.
+  await Deno.writeTextFile(
+    member + "/signin",
+    "SWAMP_SIGNIN_TOKEN=" + signin + "\n",
+    { mode: 0o600 },
+  );
   const memberEnv = {
     PATH: path,
     HOME: member,

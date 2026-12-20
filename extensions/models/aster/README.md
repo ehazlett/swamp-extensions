@@ -14,6 +14,8 @@ is in `docs/aster-plan.md` of the source repository.
 - `@ehazlett/swamp/cluster`: plans and applies a cluster. The app reads its
   data.
 - `@ehazlett/swamp/serve`: installs and enrolls the serve a cluster runs.
+- `@ehazlett/swamp/worker`: installs and connects the workers of a cluster's
+  worker pools.
 - `@ehazlett/swamp/federation`: the Hub side of federation (member tokens and
   members).
 

@@ -1,8 +1,9 @@
-// The offline acceptance suite: the eight first-milestone scenarios, each
-// against both providers in simulation, and again over the cluster's live
-// mode (a real Hub serve running cluster-apply, the federation-to-vault join
-// token route, a real member, the fake Nox API), through the swamp CLI and
-// the shipped cluster-apply workflow, with the secret audit after every one.
+// The offline acceptance suite: the eight first-milestone scenarios and the
+// worker pool rows, each against both providers in simulation, and again
+// over the cluster's live mode (a real Hub serve running cluster-apply, the
+// federation-to-vault join token route, a real member, real workers, the
+// fake Nox API), through the swamp CLI and the shipped cluster-apply
+// workflow, with the secret audit after every one.
 // From the repository root:
 //
 //     deno task acceptance
@@ -88,6 +89,19 @@ Deno.test({
     ) assert(summary.secrets.includes(secret), secret);
     // Every key of the Hub's vaults is looked for.
     assert(summary.secrets.some((s) => s.startsWith("vault default/")));
+    // Every worker's enrollment and server token, and the member serve's
+    // admin token, once a pool row ran.
+    if (live.some((n) => n.includes("worker pools"))) {
+      for (const kind of [" token", " server-token"]) {
+        assert(
+          summary.secrets.filter((s) =>
+            s.startsWith("worker ") && s.endsWith(kind)
+          ).length >= 4,
+          "worker" + kind + "s were not looked for",
+        );
+      }
+      assert(summary.secrets.some((s) => s.endsWith(" admin")));
+    }
     if (live.includes("live: credential handling")) {
       assert(summary.planted > 15, "no planted secret was looked for");
     }
@@ -139,8 +153,8 @@ Deno.test({
   },
 });
 
-Deno.test("all eight rows run against both providers", () => {
-  assert.deepEqual(Object.keys(acceptance), [
+Deno.test("every row runs against both providers, and the live rows cover the first milestone and pools", () => {
+  const milestone = [
     "plan on an empty environment",
     "first apply",
     "repeat apply",
@@ -149,11 +163,24 @@ Deno.test("all eight rows run against both providers", () => {
     "unowned machine with the same name",
     "Hub unavailable",
     "credential handling",
+  ];
+  assert.deepEqual(Object.keys(acceptance), [
+    ...milestone,
+    "plan with worker pools",
+    "first apply with worker pools",
+    "repeat apply reuses every worker",
+    "step placed on the wrong pool",
+    "credential handling with worker tokens",
   ]);
   assert.deepEqual(kinds, ["nox", "ssh"]);
-  // No row is left out for a provider, nor for the live mode.
-  assert.equal(allNames.length, 16);
-  assert.deepEqual(Object.keys(liveAcceptance), Object.keys(acceptance));
+  // No row is left out for a provider.
+  assert.equal(allNames.length, 26);
+  // Live: the eight, and the pool rows that need real workers.
+  assert.deepEqual(Object.keys(liveAcceptance), [
+    ...milestone,
+    "first apply with worker pools",
+    "repeat apply reuses every worker",
+  ]);
 });
 
 Deno.test("the audit finds a secret raw, by line and encoded at any offset", async () => {

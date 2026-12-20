@@ -87,7 +87,12 @@ async function check(archive: string, names: string[]) {
   try {
     // Every row's cluster and provider before the Hub starts: a serve loads
     // its definitions at start, and holds the repo's writer lease after.
-    for (const name of names) cases[name] = await LiveCase.open(bench);
+    for (const name of names) {
+      cases[name] = await LiveCase.open(
+        bench,
+        liveAcceptance[name.slice(livePrefix.length)].workers,
+      );
+    }
     for (const [name, value] of Object.entries(bench.secrets)) {
       audit.add(name, value);
     }
@@ -146,12 +151,30 @@ async function check(archive: string, names: string[]) {
           known.add(access);
           audit.add(c.member + " access", access);
         }
+        // The member serve's admin token, and every worker's enrollment and
+        // server token, as delivered.
+        const admin = (await Deno.readTextFile(c.memberRoot + "/admin")
+          .catch(() => "")).trim();
+        if (admin && !known.has(admin)) {
+          known.add(admin);
+          audit.add(c.member + " admin", admin);
+        }
+        for (const [address, dir] of Object.entries(c.machineDirs)) {
+          for (const t of ["token", "server-token"]) {
+            const value = (await Deno.readTextFile(dir + "/root/secrets/" + t)
+              .catch(() => "")).trim();
+            if (value && !known.has(value)) {
+              known.add(value);
+              audit.add("worker " + address + " " + t, value);
+            }
+          }
+        }
       }
     };
     const fixtures = ["extensions/models/provider", "extensions/models/swamp"]
       .map((dir) => repoRoot() + dir);
     const own =
-      /\/members\/case-\d+\/root\/(club|signin|key|cert|ca|access|join)$/;
+      /\/members\/case-\d+\/root\/(club|signin|key|cert|ca|access|join|admin)$/;
     const kept = (path: string) =>
       own.test(path) ||
       /\/members\/case-\d+\/(captured-join)$/.test(path) ||
@@ -161,6 +184,13 @@ async function check(archive: string, names: string[]) {
       /\/controller\/release\.tar\.gz$/.test(path) ||
       path.startsWith(bench.tls + "/") || path === bench.adminFile ||
       path.startsWith(bench.signinConfig + "/") ||
+      // A worker machine: its token files, its binary and runtime cache
+      // (its cached sign-in among them), its host key.
+      /\/machines\/[0-9.]+\/root\/secrets\/(token|server-token)$/.test(path) ||
+      // The member's CA, as its workers have it: in the vault, not a secret.
+      /\/machines\/[0-9.]+\/root\/ca\.pem$/.test(path) ||
+      /\/machines\/[0-9.]+\/(bin\/|root\/home\/|root\/cache\/)/.test(path) ||
+      /\/machine-[0-9.]+\/host_key$/.test(path) ||
       /^(host_key|user_key_\d+)$/.test(
         path.startsWith(bench.sshd.dir + "/")
           ? path.slice(bench.sshd.dir.length + 1)
@@ -369,6 +399,9 @@ async function check(archive: string, names: string[]) {
           WORKFLOW,
         ]).catch(() => null);
         if (report) line.error += "\n" + report.out.slice(-3000);
+        if (Object.keys(c.machineDirs).length) {
+          line.error += "\n" + await c.diagnose().catch((e) => String(e));
+        }
       }
       bench.relay.stop();
       await bench.relay.up().catch(() => {});

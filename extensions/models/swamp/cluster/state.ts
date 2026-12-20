@@ -16,6 +16,43 @@ export const checksum = (value: unknown) =>
   digest(bytes(JSON.stringify(value)));
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
 const check = z.enum(["unchecked", "pending", "verified", "failed"]);
+const reasonText = z.string().max(160);
+/** One worker replica in an apply: its machine and its worker. */
+export const workerCheck = z.strictObject({
+  name,
+  pool: name,
+  ordinal: z.int().min(0),
+  vmName: name,
+  /** What the plan said of its machine: create, resume or reuse. */
+  action: z.enum(["create", "resume", "reuse"]),
+  providerId: z.string().min(1).max(128).nullable(),
+  /** The machine id the worker's token is bound to, from its record. */
+  machineId: z.string().max(64).nullable(),
+  /** The worker machine's measurement over SSH, taken by `place`. */
+  digest: hash.nullable(),
+  /** What the worker package said it did: install, tokens, start. */
+  binary: z.string().max(32).nullable(),
+  unit: z.string().max(32).nullable(),
+  // swamp-quality-ignore credentials-sensitive-field: a word of the worker package's summary (minted, kept), never a token
+  token: z.string().max(32).nullable(),
+  // swamp-quality-ignore credentials-sensitive-field: a word of the worker package's summary, never a token
+  serverToken: z.string().max(32).nullable(),
+  start: z.string().max(32).nullable(),
+  status: check,
+  reason: reasonText,
+});
+export type WorkerCheck = z.infer<typeof workerCheck>;
+/** One pool's placed smoke: where its step ran. */
+export const placementCheck = z.strictObject({
+  pool: name,
+  runId: id.nullable(),
+  /** The worker whose SSH measurement the step's measurement is. */
+  worker: name.nullable(),
+  digest: hash.nullable(),
+  status: check,
+  reason: reasonText,
+});
+export type PlacementCheck = z.infer<typeof placementCheck>;
 export const observation = z.strictObject({
   schemaVersion: z.literal(2),
   /** False under the live setting: a real Hub, a real member. */
@@ -52,10 +89,17 @@ export const observation = z.strictObject({
     "propose",
     "ensure",
     "bootstrap",
+    "worker",
+    "workers",
+    "place",
     "smoke",
     "finalize",
   ]),
-  reason: z.string().max(160),
+  reason: reasonText,
+  /** Every replica the plan has, in order: the apply workflow's slots. */
+  workers: z.array(workerCheck).default([]),
+  /** Every pool, in order: the apply workflow's placement slots. */
+  placements: z.array(placementCheck).default([]),
 });
 export type Observation = z.infer<typeof observation>;
 export function empty(applyRunId: string): Observation {
@@ -87,8 +131,20 @@ export function empty(applyRunId: string): Observation {
     status: "progress",
     phase: "validate",
     reason: "",
+    workers: [],
+    placements: [],
   };
 }
+/** What the journal keeps of one worker's machine. It holds no key. */
+export const workerMachine = z.strictObject({
+  pool: name,
+  ordinal: z.int().min(0),
+  binding: z.strictObject({ providerBinding: hash, machineId: id }).nullable(),
+  providerId: z.string().min(1).max(128).nullable(),
+  operation: operationHandle.nullable(),
+  target: sshTarget.nullable(),
+});
+export type WorkerMachine = z.infer<typeof workerMachine>;
 export const journal = z.strictObject({
   version: z.literal(2),
   scope: hash,
@@ -103,6 +159,18 @@ export const journal = z.strictObject({
   memberId: id.nullable(),
   initialization: z.enum(["new", "creating", "ready"]),
   challenge: hash.nullable(),
+  /**
+   * The member's address where workers reach its serve, once its machine is
+   * ready. Absent in a journal from before worker pools.
+   */
+  listen: z.ipv4().nullable().optional(),
+  /** Each worker's machine, by worker name. Absent before worker pools. */
+  workers: z.record(name, workerMachine).optional(),
+  /**
+   * The scope a `reconfigure` is writing: set before its first file, gone
+   * with its last. Only the same reconfigure finishes one that stopped.
+   */
+  reconfiguring: hash.optional(),
 });
 export type State = z.infer<typeof journal>;
 export async function privateBytes(path: string, limit = 65536) {
@@ -143,11 +211,13 @@ export async function save(root: string, state: State) {
 }
 export async function load(root: string) {
   const { data, checksum: sum } = z.strictObject({
-    data: journal,
+    data: z.unknown(),
     checksum: hash,
   }).parse(await read(root + "/controller.json"));
+  // The checksum is of the journal as it was saved: a journal from before a
+  // field with a default still loads.
   requireApply(sum === await checksum(data), "corrupt controller checkpoint");
-  return data;
+  return journal.parse(data);
 }
 export async function locked<T>(root: string, fn: (s: State) => Promise<T>) {
   const info = await Deno.lstat(root);

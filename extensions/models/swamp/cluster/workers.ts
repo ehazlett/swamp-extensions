@@ -1,0 +1,400 @@
+/**
+ * Worker pools: one replica's machine through the provider, then its worker
+ * through the `@ehazlett/swamp/worker` behavior the cluster's settings name,
+ * and the independent measurement of each worker machine over SSH.
+ *
+ * Each replica is its own method execution (`worker`, one apply workflow
+ * slot): swamp allows 100 `runModel` calls in one method, and one replica
+ * takes about 50 (its machine, then the worker package's own SSH calls).
+ */
+import { z } from "npm:zod@4";
+import {
+  type Machine,
+  type MachineIdentity,
+  type SshTarget,
+  sshTarget,
+} from "../../provider/contract/contract.ts";
+import { sshRemote } from "../serve/serve.ts";
+import { digest as sha256, hash } from "../serve/state.ts";
+import { type Context, diagnostic, provider } from "./provider.ts";
+import type { Controller } from "./setup.ts";
+import {
+  checksum,
+  Refusal,
+  requireApply,
+  save,
+  type State,
+  type WorkerCheck,
+  type WorkerMachine,
+} from "./state.ts";
+import { workerIdentity } from "./validation.ts";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+const dimensions = ["cpus", "memoryMb", "diskGb"] as const;
+const OPERATION_POLLS = 8;
+const READINESS_ATTEMPTS = 4;
+/** The port the member serve listens on, for local commands and workers. */
+export const MEMBER_PORT = 9443;
+
+/** The pool and replica of one worker, from the plan. */
+export function replica(c: Controller, w: { pool: string; ordinal: number }) {
+  const pool = c.plan.workerPools.find((p) => p.name === w.pool);
+  const machine = pool?.machines.find((m) => m.ordinal === w.ordinal);
+  requireApply(pool && machine, "worker not in the plan");
+  return { pool, machine };
+}
+
+/** Every replica of the plan, in order: the apply workflow's slots. */
+export function replicas(c: Controller) {
+  return c.plan.workerPools.flatMap((pool) =>
+    pool.machines.map((m) => ({
+      name: m.worker,
+      pool: pool.name,
+      ordinal: m.ordinal,
+      vmName: m.vmName,
+      identity: workerIdentity(c.plan, pool.name, m.ordinal),
+    }))
+  );
+}
+
+/** The binding of a worker's machine: what serve's binding is, but the plan. */
+export async function workerBinding(c: Controller, vmName: string, m: Machine) {
+  requireApply(m.name === vmName && m.providerId, "unverified machine");
+  const providerBinding = await checksum([
+    c.target.behavior,
+    m.name,
+    m.providerId,
+  ]);
+  return {
+    providerBinding,
+    machineId: uuid(await checksum(["machine", providerBinding])),
+  };
+}
+function uuid(hex: string) {
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    "89ab"[parseInt(hex[16], 16) & 3] + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
+}
+
+/** What the provider says of one worker's machine, held to the journal. */
+export async function observeWorker(
+  c: Controller,
+  saved: WorkerMachine | undefined,
+  m: Machine,
+  vmName: string,
+) {
+  requireApply(m.name === vmName, "unverified machine");
+  if (!m.providerId) requireApply(m.state !== "failed", "machine failed");
+  // A bound machine that is gone (or another in its place) is for an
+  // operator, as the serve's is: nothing makes it again.
+  if (saved?.binding) {
+    requireApply(
+      m.providerId && m.providerId === saved.providerId &&
+        same(await workerBinding(c, vmName, m), saved.binding),
+      "machine binding changed",
+    );
+  }
+  if (saved?.operation && m.operation?.kind === "ensure") {
+    requireApply(
+      same(m.operation, saved.operation),
+      "provider operation changed",
+    );
+  }
+  if (saved?.target && m.ssh) {
+    requireApply(same(m.ssh, saved.target), "SSH target changed");
+  }
+  return m.state === "absent"
+    ? "create"
+    : m.operation?.kind === "ensure"
+    ? "resume"
+    : "reuse";
+}
+
+/** The machine request of one replica: the pool's size, the serve's image and network. */
+export function workerRequest(
+  c: Controller,
+  serveRequest: { image: string; network?: string },
+  identity: MachineIdentity,
+) {
+  const { pool } = replica(c, identity);
+  return {
+    machine: identity,
+    size: { cpus: pool.cpus, memoryMb: pool.memoryMb, diskGb: pool.diskGb },
+    image: serveRequest.image,
+    ...serveRequest.network === undefined
+      ? {}
+      : { network: serveRequest.network },
+  };
+}
+
+/**
+ * Make or find one replica's machine and wait until it can be reached over
+ * SSH, as `ensure` does for the serve. The operation handle is in the
+ * journal before its first poll; the binding and the target once known.
+ * Returns the target, or null when the machine is still on its way.
+ */
+async function reach(
+  c: Controller,
+  s: State,
+  w: WorkerCheck,
+  request: ReturnType<typeof workerRequest>,
+  context: Context,
+): Promise<SshTarget | null> {
+  const p = provider(context, c.target.behavior);
+  const workers = s.workers ??= {};
+  const saved = workers[w.name] ??= {
+    pool: w.pool,
+    ordinal: w.ordinal,
+    binding: null,
+    providerId: null,
+    operation: null,
+    target: null,
+  };
+  requireApply(
+    saved.pool === w.pool && saved.ordinal === w.ordinal,
+    "worker binding changed",
+  );
+  // What the journal holds, checked before anything is asked to change.
+  await observeWorker(
+    c,
+    saved,
+    await p.inspectMachine(request.machine),
+    w.vmName,
+  );
+  let machine = await p.ensureMachine(request);
+  if (machine.operation && machine.operation.kind !== "ensure") {
+    w.reason = "machine " + machine.operation.kind + " pending";
+    return null;
+  }
+  if (machine.operation) {
+    requireApply(
+      !saved.operation || same(machine.operation, saved.operation),
+      "provider operation changed",
+    );
+    saved.operation = machine.operation;
+    await save(c.root, s);
+    let done = false;
+    for (let poll = 0; poll < OPERATION_POLLS && !done; poll++) {
+      if (poll) await sleep(250);
+      const step = await p.inspectOperation(machine.operation);
+      requireApply(
+        step.status !== "failed",
+        "provider operation failed: " + (step.diagnostic ?? "no diagnostic"),
+      );
+      done = step.status === "succeeded";
+    }
+    if (!done) {
+      w.reason = "machine creation pending";
+      return null;
+    }
+    machine = await p.inspectMachine(request.machine);
+  }
+  const remote = sshRemote(context);
+  for (let attempt = 0; attempt < READINESS_ATTEMPTS; attempt++) {
+    if (attempt) {
+      await sleep(500);
+      machine = await p.inspectMachine(request.machine);
+    }
+    await observeWorker(c, saved, machine, w.vmName);
+    if (!machine.providerId) continue;
+    const bound = await workerBinding(c, w.vmName, machine);
+    if (!saved.binding) {
+      saved.binding = bound;
+      saved.providerId = machine.providerId;
+      await save(c.root, s);
+    }
+    w.providerId = machine.providerId;
+    const { ssh, resources } = machine;
+    if (machine.state !== "running" || !ssh) continue;
+    requireApply(
+      resources && dimensions.every((d) => resources[d] >= request.size[d]),
+      "machine below the requested size",
+    );
+    const ready = await remote.verify(ssh).then(
+      () => remote.exec(ssh, ["true"], 10000),
+    ).then(() => true, () => false);
+    if (!ready) continue;
+    saved.target = ssh;
+    await save(c.root, s);
+    return ssh;
+  }
+  w.reason = "SSH readiness pending";
+  return null;
+}
+
+// What the cluster reads of a worker record. Nothing in it is secret.
+const workerRecord = z.object({
+  worker: z.string(),
+  phase: z.string(),
+  ok: z.boolean(),
+  reason: z.string().optional(),
+  machineId: z.string().nullable(),
+  summary: z.record(
+    z.string(),
+    z.union([z.string(), z.boolean(), z.number(), z.null()]),
+  ),
+});
+export type WorkerRecord = z.infer<typeof workerRecord>;
+
+/** The worker's settings: the global arguments of one call. Never a secret. */
+export function workerSettings(
+  c: Controller,
+  s: State,
+  w: { name: string; pool: string; ordinal: number },
+  target: SshTarget,
+) {
+  requireApply(c.workers && s.target && s.listen, "member not ready");
+  const { pool } = replica(c, w);
+  return {
+    target,
+    name: w.name,
+    labels: pool.labels,
+    url: "wss://" + s.listen + ":" + MEMBER_PORT,
+    // The member serve's CA: the cluster's own `ca` source. Not a secret.
+    ca: c.sources.ca,
+    layout: c.workers.layout ?? { sudo: c.layout.sudo === true },
+    member: {
+      target: sshTarget.parse(s.target),
+      sudo: c.layout.sudo === true,
+      account: c.layout.owner,
+      root: c.layout.root,
+    },
+    ...c.workers.tokenDuration === undefined
+      ? {}
+      : { tokenDuration: c.workers.tokenDuration },
+  };
+}
+
+/** One method of the worker behavior, for one worker; its record, checked. */
+export async function runWorker(
+  c: Controller,
+  context: Context,
+  method: "install" | "deliverToken" | "connect" | "health",
+  settings: ReturnType<typeof workerSettings>,
+): Promise<WorkerRecord> {
+  requireApply(
+    context.runModel && c.workers,
+    "worker calls need the orchestrator: run this step without a placement",
+  );
+  const behavior = c.workers.behavior;
+  const result = await context.runModel({
+    definition: behavior,
+    method,
+    arguments: settings as unknown as Record<string, unknown>,
+  });
+  if (!result.ok) {
+    throw new Refusal(
+      "worker " + settings.name + " " + method + ": " +
+        diagnostic(result.error.message),
+    );
+  }
+  const names = new Set(result.resources.map((r) => r.name));
+  const written = (await context.readModelData(behavior, "worker")).filter((
+    r,
+  ) => names.has(r.name));
+  const parsed = workerRecord.safeParse(written[0]?.attributes);
+  requireApply(
+    written.length === 1 && parsed.success &&
+      parsed.data.worker === settings.name,
+    "worker broke the contract: " + method,
+  );
+  requireApply(
+    parsed.data.ok,
+    "worker " + settings.name + " " + method + ": " +
+      diagnostic(parsed.data.reason ?? "not ok"),
+  );
+  return parsed.data;
+}
+
+const text = (v: unknown) =>
+  typeof v === "string" ? v.slice(0, 32) : v === undefined ? null : String(v);
+
+/**
+ * One replica, start to end: its machine, then install, deliverToken,
+ * connect and health. `w` records what each said; the journal keeps the
+ * machine. Returns false when it is still on its way (`w.reason` says why).
+ */
+export async function applyWorker(
+  c: Controller,
+  s: State,
+  w: WorkerCheck,
+  serveRequest: { image: string; network?: string },
+  context: Context,
+): Promise<boolean> {
+  const request = workerRequest(
+    c,
+    serveRequest,
+    workerIdentity(
+      c.plan,
+      w.pool,
+      w.ordinal,
+    ),
+  );
+  const target = await reach(c, s, w, request, context);
+  if (!target) return false;
+  const settings = workerSettings(c, s, w, target);
+  const installed = await runWorker(c, context, "install", settings);
+  w.binary = text(installed.summary.binary);
+  w.unit = text(installed.summary.unit);
+  const token = await runWorker(c, context, "deliverToken", settings);
+  w.token = text(token.summary.token);
+  w.serverToken = text(token.summary.serverToken);
+  const connected = await runWorker(c, context, "connect", settings);
+  w.start = text(connected.summary.start);
+  const health = await runWorker(c, context, "health", settings);
+  requireApply(
+    health.summary.healthy === true,
+    "worker " + w.name + " unhealthy",
+  );
+  w.machineId = health.machineId?.slice(0, 64) ?? null;
+  return true;
+}
+
+const measured =
+  /^([0-9a-f]{32})\n([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\n?$/;
+/**
+ * One machine's identity, read over SSH with `cat`: SHA-256 of
+ * "<machine-id>\n<boot_id>", as `serve-measure` computes it where a step
+ * runs. It goes through the worker's fleet, not through swamp's dispatch.
+ */
+export async function measureMachine(context: Context, target: SshTarget) {
+  const out = await sshRemote(context).exec(
+    target,
+    ["cat", "/etc/machine-id", "/proc/sys/kernel/random/boot_id"],
+    15000,
+  );
+  const m = measured.exec(out);
+  requireApply(m && !/^0+$/.test(m[1]), "worker measurement failed");
+  return hash.parse(
+    await sha256(new TextEncoder().encode(m[1] + "\n" + m[2])),
+  );
+}
+
+/**
+ * Where a placed step ran: the one worker of `pool` whose measurement is
+ * the step's. A worker of another pool, or no worker at all, is a
+ * placement mismatch; two workers with one measurement are refused too.
+ */
+export function placedOn(
+  workers: { name: string; pool: string; digest: string | null }[],
+  pool: string,
+  stepDigest: string,
+) {
+  const matches = workers.filter((w) => w.digest === stepDigest);
+  requireApply(
+    matches.every((w) => w.pool === pool),
+    "placement mismatch: the step ran on a worker of another pool",
+  );
+  requireApply(
+    matches.length > 0,
+    "placement mismatch: the step ran on no worker of its pool",
+  );
+  requireApply(matches.length === 1, "placement ambiguous: shared identity");
+  return matches[0].name;
+}
