@@ -20,6 +20,7 @@ export const hubPackages = [
   "aster",
   "swamp/cluster",
   "swamp/serve",
+  "swamp/worker",
   "swamp/federation",
 ];
 
