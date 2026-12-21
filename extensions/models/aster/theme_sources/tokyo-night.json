@@ -1,0 +1,39 @@
+{
+  "name": "Tokyo Night",
+  "dark": {
+    "name": "Night",
+    "ui": {
+      "surface-0": "#1a1b26", "surface-1": "#1f2130", "surface-2": "#24283b", "surface-3": "#292e42",
+      "line": "#292e42", "line-strong": "#3b4261",
+      "fg": "#c0caf5", "fg-dim": "#a9b1d6", "fg-faint": "#8089b3",
+      "primary": "#7aa2f7", "primary-hover": "#7dcfff",
+      "danger-base": "#f7768e", "green-base": "#9ece6a", "amber-base": "#e0af68"
+    },
+    "hues": ["#7aa2f7", "#bb9af7", "#73daca", "#ff9e64", "#f7768e", "#9ece6a", "#2ac3de", "#e0af68"],
+    "term": {
+      "background": "#1a1b26", "foreground": "#c0caf5", "cursor": "#c0caf5", "selection": "#7aa2f7",
+      "black": "#15161e", "red": "#f7768e", "green": "#9ece6a", "yellow": "#e0af68",
+      "blue": "#7aa2f7", "magenta": "#bb9af7", "cyan": "#7dcfff", "white": "#a9b1d6",
+      "brightBlack": "#414868", "brightRed": "#f7768e", "brightGreen": "#9ece6a", "brightYellow": "#e0af68",
+      "brightBlue": "#7aa2f7", "brightMagenta": "#bb9af7", "brightCyan": "#7dcfff", "brightWhite": "#c0caf5"
+    }
+  },
+  "light": {
+    "name": "Day",
+    "ui": {
+      "surface-0": "#e1e2e7", "surface-1": "#d8dae3", "surface-2": "#d0d5e3", "surface-3": "#c4c8da",
+      "line": "#c4c8da", "line-strong": "#a8aecb",
+      "fg": "#3760bf", "fg-dim": "#3f5aa8", "fg-faint": "#5767a3",
+      "primary": "#2e7de9",
+      "danger-base": "#f52a65", "green-base": "#587539", "amber-base": "#8c6c3e"
+    },
+    "hues": ["#2e7de9", "#9854f1", "#118c74", "#b15c00", "#f52a65", "#587539", "#7847bd", "#8c6c3e"],
+    "term": {
+      "background": "#e1e2e7", "foreground": "#3760bf", "cursor": "#3760bf", "selection": "#2e7de9",
+      "black": "#e9e9ed", "red": "#f52a65", "green": "#587539", "yellow": "#8c6c3e",
+      "blue": "#2e7de9", "magenta": "#9854f1", "cyan": "#007197", "white": "#6172b0",
+      "brightBlack": "#a1a6c5", "brightRed": "#f52a65", "brightGreen": "#587539", "brightYellow": "#8c6c3e",
+      "brightBlue": "#2e7de9", "brightMagenta": "#9854f1", "brightCyan": "#007197", "brightWhite": "#3760bf"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "Rosé Pine",
+  "dark": {
+    "name": "Main",
+    "ui": {
+      "surface-0": "#191724", "surface-1": "#1f1d2e", "surface-2": "#26233a", "surface-3": "#2d2a42",
+      "line": "#403d52", "line-strong": "#524f67",
+      "fg": "#e0def4", "fg-dim": "#cbc8e0", "fg-faint": "#908caa",
+      "primary": "#c4a7e7", "primary-hover": "#ebbcba",
+      "danger-base": "#eb6f92", "green-base": "#9ccfd8", "amber-base": "#f6c177"
+    },
+    "hues": ["#9ccfd8", "#c4a7e7", "#3e8fb0", "#f6c177", "#eb6f92", "#ebbcba", "#a8a0e0", "#e8b26a"],
+    "term": {
+      "background": "#191724", "foreground": "#e0def4", "cursor": "#524f67", "selection": "#6e6a86",
+      "black": "#26233a", "red": "#eb6f92", "green": "#31748f", "yellow": "#f6c177",
+      "blue": "#9ccfd8", "magenta": "#c4a7e7", "cyan": "#ebbcba", "white": "#e0def4",
+      "brightBlack": "#6e6a86", "brightRed": "#eb6f92", "brightGreen": "#31748f", "brightYellow": "#f6c177",
+      "brightBlue": "#9ccfd8", "brightMagenta": "#c4a7e7", "brightCyan": "#ebbcba", "brightWhite": "#e0def4"
+    }
+  },
+  "light": {
+    "name": "Dawn",
+    "ui": {
+      "surface-0": "#faf4ed", "surface-1": "#f4ede8", "surface-2": "#f2e9e1", "surface-3": "#e9dfd7",
+      "line": "#dfdad9", "line-strong": "#cecacd",
+      "fg": "#575279", "fg-dim": "#625d85", "fg-faint": "#6e6a8a",
+      "primary": "#907aa9", "primary-hover": "#286983",
+      "danger-base": "#b4637a", "green-base": "#286983", "amber-base": "#ea9d34"
+    },
+    "hues": ["#286983", "#907aa9", "#56949f", "#d7827e", "#b4637a", "#3e7f6f", "#6e6aa8", "#b7792a"],
+    "term": {
+      "background": "#faf4ed", "foreground": "#575279", "cursor": "#575279", "selection": "#9893a5",
+      "black": "#f2e9e1", "red": "#b4637a", "green": "#286983", "yellow": "#ea9d34",
+      "blue": "#56949f", "magenta": "#907aa9", "cyan": "#d7827e", "white": "#575279",
+      "brightBlack": "#9893a5", "brightRed": "#b4637a", "brightGreen": "#286983", "brightYellow": "#ea9d34",
+      "brightBlue": "#56949f", "brightMagenta": "#907aa9", "brightCyan": "#d7827e", "brightWhite": "#575279"
+    }
+  }
+}
