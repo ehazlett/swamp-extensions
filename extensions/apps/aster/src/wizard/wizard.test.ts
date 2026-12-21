@@ -10,6 +10,7 @@ import {
   destroyPlan,
   failing,
   manifest,
+  plan,
   planRecord,
   record,
   revision,
@@ -309,7 +310,7 @@ describe("wizard: create, plan preview, apply, through the mock host", () => {
         },
       },
     });
-    const models = clusterModels([], [
+    const models = clusterModels([plan("alpha")], [
       revision("alpha", 1, "standalone"),
       authoritative("alpha", 1),
     ]);
@@ -351,7 +352,7 @@ describe("wizard: create, plan preview, apply, through the mock host", () => {
       form({ topology: "distributed" }),
     );
     expect(created.kind === "create" && created.run.error).toBe(refusal);
-    const models = clusterModels([], [
+    const models = clusterModels([plan("alpha")], [
       revision("alpha", 1, "standalone"),
       authoritative("alpha", 1),
     ]);
@@ -361,6 +362,13 @@ describe("wizard: create, plan preview, apply, through the mock host", () => {
       run: null,
       error: "spec.serve gives both a size class and sizes",
     });
+    // known only from its revisions: create again, not propose
+    const again = await submit(
+      c,
+      clusterModels([], [revision("alpha", 1, "standalone")]),
+      form({ cluster: "alpha", topology: "distributed" }),
+    );
+    expect(again.kind).toBe("create");
     // a plan the cluster refused: the preview says so, with its reason, and has no fingerprint
     const preview = previewOf(
       clusterModels([], [
@@ -398,7 +406,7 @@ describe("wizard: create, plan preview, apply, through the mock host", () => {
     });
     const revised = await submit(
       viewOnly,
-      clusterModels([], [revision("alpha", 1, "standalone")]),
+      clusterModels([plan("alpha")], [revision("alpha", 1, "standalone")]),
       form({ cluster: "alpha" }),
     );
     expect(revised.kind === "revise" && revised.error).toBe(

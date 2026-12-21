@@ -32,6 +32,7 @@ import {
   blankForm,
   blankPool,
   classesFor,
+  hasCluster,
   type Options,
   type PoolForm,
   type Preview,
@@ -207,7 +208,7 @@ export function Wizard(
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const [applyError, setApplyError] = useState<string | null>(null);
   const classes = classesFor(options, form.provider);
-  const exists = models.has(form.cluster.trim());
+  const exists = hasCluster(models, form.cluster.trim());
   const busy = stage.kind === "planning" || stage.kind === "applying";
   const set = (over: Partial<WizardForm>) =>
     setForm((f) => ({ ...f, ...over }));

@@ -325,6 +325,16 @@ export async function proposeSpec(
   }
 }
 
+/**
+ * The cluster behavior exists: it has written a plan, apply or inspect
+ * record. A cluster known only from aster-revisions (a create that stopped
+ * after propose) goes through create again, which changes nothing it made.
+ */
+export const hasCluster = (models: Map<string, ClusterModel>, name: string) => {
+  const m = models.get(name);
+  return !!m && (m.plan !== null || m.apply !== null || m.inspect !== null);
+};
+
 /** What the wizard submits, by whether the cluster exists. */
 export type Submission =
   | { kind: "create"; run: Followed }
@@ -343,7 +353,7 @@ export async function submit(
 ): Promise<Submission> {
   const cluster = form.cluster.trim();
   const spec = specOf(form);
-  if (!models.has(cluster)) {
+  if (!hasCluster(models, cluster)) {
     return {
       kind: "create",
       run: await runWorkflow(
