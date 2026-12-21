@@ -1,0 +1,215 @@
+id: 8c610ddb-cab3-4973-81d5-385fec49acb0
+name: "@ehazlett/aster/aster-cluster-apply"
+description: >-
+  Apply a cluster's authoritative revision: record the run as running in
+  aster-revisions, hand the revision to the cluster (its revise method), run
+  the steps of @ehazlett/swamp/cluster-apply as they are (copied, so every
+  phase records this run's ID), then record the outcome by revision. Every
+  step runs on the orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    revision:
+      type: integer
+      description: >-
+        The revision to act on. It must be the authoritative one; 0 means
+        whichever is.
+      default: 0
+      minimum: 0
+    fingerprint:
+      type: string
+      description: >-
+        The fingerprint of a reviewed plan (its plan record). When given, a
+        changed plan stops the apply.
+      default: ""
+      pattern: "^([0-9a-f]{64})?$"
+jobs:
+  - name: main
+    steps:
+      - name: stage
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: stage
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: ${{ inputs.revision }}
+            run: ${{ run.id }}
+      - name: revise
+        dependsOn:
+          - step: stage
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: revise
+          inputs:
+            desired: ${{ steps.stage.outputs.desired }}
+      - name: validate
+        dependsOn:
+          - step: revise
+            condition: { type: always }
+        guard: ${{ !(has(steps.revise) && has(steps.revise.outputs) && steps.revise.outputs.status == "staged") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: validate
+          inputs:
+            run: ${{ run.id }}
+      - name: claim
+        dependsOn:
+          - step: validate
+            condition: { type: always }
+        guard: ${{ !(has(steps.validate) && has(steps.validate.outputs) && steps.validate.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: claim
+          inputs:
+            run: ${{ run.id }}
+      - name: propose
+        dependsOn:
+          - step: claim
+            condition: { type: always }
+        guard: ${{ !(has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: propose
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            fingerprint: ${{ inputs.fingerprint }}
+      - name: ensure
+        dependsOn:
+          - step: propose
+            condition: { type: always }
+        guard: ${{ !(has(steps.propose) && has(steps.propose.outputs) && steps.propose.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: ensure
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: bootstrap
+        dependsOn:
+          - step: ensure
+            condition: { type: always }
+        guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: bootstrap
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      # One step per worker replica, one at a time: each is its own method
+      # execution (swamp's 100 runModel calls per method), and the
+      # controller takes one claim at a time. Slots past the plan's
+      # replicas are skipped. forEach.in resolves when the job starts, so
+      # the slots are a fixed list (validation allows 8 replicas).
+      - name: worker-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: bootstrap
+            condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress" && self.slot < size(steps.bootstrap.outputs.workers)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: worker
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: workers
+        dependsOn:
+          - step: worker-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: workers
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      # One placed smoke per pool, one at a time, each read back by run ID
+      # and held to an SSH measurement of the pool's workers.
+      - name: place-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: workers
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress" && self.slot < size(steps.workers.outputs.placements)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: place
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: smoke
+        dependsOn:
+          - step: place-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: smoke
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: finalize
+        dependsOn:
+          - step: smoke
+            condition: { type: always }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: finalize
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: record
+        dependsOn:
+          - step: finalize
+            condition: { type: always }
+        guard: ${{ !(has(steps.stage) && has(steps.stage.outputs)) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordApply
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: ${{ steps.stage.outputs.revision }}
+            run: ${{ run.id }}
+            reviseStatus: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.status : "" }}'
+            reviseReason: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.reason : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: record
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.record.outputs.status == "verified"'
+          message: Apply incomplete. Read its run record in aster-revisions.
+          severity: high
+version: 1

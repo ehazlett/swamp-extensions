@@ -17,6 +17,7 @@ import {
 } from "./validation.ts";
 import {
   checksum,
+  load,
   locked,
   privateBytes,
   read,
@@ -421,4 +422,90 @@ export async function current(
       return { ...c, root, scope, plan, target };
     },
   );
+}
+
+const sizeFields = ["cpus", "memoryMb", "diskGb"] as const;
+type Fields = Record<string, unknown>;
+const isFields = (v: unknown): v is Fields =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * A desired spec from outside the cluster (Aster's revisions), in the
+ * cluster's own spelling, against its operator configuration:
+ *
+ * - `provider` may name the provider behavior instead of the operator's
+ *   entry: the entry of that name, or else the one entry whose `behavior` it
+ *   is. None, or more than one, is refused.
+ * - A pool may give a `sizeClass` and its sizes both. When the operator has
+ *   that class with those sizes the class is kept (the pool record stays what
+ *   the operator's own spec made it), otherwise the sizes are.
+ *
+ * Everything else is left as it is, for validation to judge.
+ */
+export function spelled(desired: unknown, operator: unknown): unknown {
+  if (!isFields(desired) || !isFields(operator)) return desired;
+  const out: Fields = structuredClone(desired);
+  const providers = isFields(operator.providers) ? operator.providers : {};
+  const wanted = out.provider;
+  if (typeof wanted === "string" && !Object.hasOwn(providers, wanted)) {
+    const entries = Object.entries(providers).filter(([, e]) =>
+      isFields(e) && e.behavior === wanted
+    );
+    requireApply(
+      entries.length === 1,
+      entries.length === 0
+        ? "provider: no operator entry for this provider behavior"
+        : "provider: more than one operator entry for this provider behavior",
+    );
+    out.provider = entries[0][0];
+  }
+  const classes = isFields(operator.sizeClasses) ? operator.sizeClasses : {};
+  const clusters = Array.isArray(out.clusters) ? out.clusters : [];
+  for (const cluster of clusters) {
+    if (!isFields(cluster) || !Array.isArray(cluster.workerPools)) continue;
+    cluster.workerPools = cluster.workerPools.map((pool: unknown) => {
+      if (
+        !isFields(pool) || typeof pool.sizeClass !== "string" ||
+        !sizeFields.some((f) => Object.hasOwn(pool, f))
+      ) return pool;
+      const own = classes[pool.sizeClass];
+      const same = isFields(own) &&
+        Object.keys(own).length === sizeFields.length &&
+        sizeFields.every((f) => own[f] === pool[f]);
+      const { sizeClass, cpus, memoryMb, diskGb, ...rest } = pool;
+      return same
+        ? { ...rest, sizeClass }
+        : { ...rest, cpus, memoryMb, diskGb };
+    });
+  }
+  return out;
+}
+
+/**
+ * Stage a new desired spec on a cluster that exists: `reconfigure` with the
+ * cluster's own operator configuration, settings and payloads, after
+ * {@link spelled}. Every refusal of `reconfigure` holds (an apply in flight,
+ * the serve's identity, pools without the workers setting, validation).
+ * Returns the plan digests of what is staged.
+ */
+export async function revise(root: string, desired: unknown) {
+  const operator = await read(root + "/operator.json");
+  const settings = config.parse(await read(root + "/config.json"));
+  const payload = (file: string) => privateBytes(root + "/" + file);
+  const placed = settings.placedWorkflowHash === undefined
+    ? undefined
+    : await payload("placed-workflow");
+  const wanted = spelled(desired, operator);
+  await reconfigure(root, { ...settings, desired: wanted, operator }, {
+    workflow: await payload("workflow"),
+    behavior: await payload("behavior"),
+    ...placed ? { placedWorkflow: placed } : {},
+  });
+  const s = await load(root);
+  const c = await current(root, s.scope);
+  return {
+    desiredDigest: await checksum(wanted),
+    digest: c.plan.digest,
+    workersDigest: c.plan.workersDigest,
+  };
 }
