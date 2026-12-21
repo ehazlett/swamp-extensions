@@ -21,6 +21,7 @@ import {
 } from "./remote.ts";
 import { sshDeliverSecret, vaultValue } from "./deliver.ts";
 import { hubScript } from "./hub_script.ts";
+import { claimService } from "./claim_service.ts";
 import { release as pinnedRelease, releaseUrl } from "./state.ts";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -85,6 +86,21 @@ export const hubProxy = z.strictObject({
   allow: z.array(ipv4).min(1).max(16),
 });
 
+/**
+ * First-run claim (docs/aster-claim.md): instead of naming admins, the Hub
+ * waits for its first owner. A claim page in front of the serve asks for the
+ * one-time code in `code` (made by install when the key is empty, never on
+ * the Hub or in a record) and a Swamp Club sign-in; that account becomes the
+ * only admin and admitted user. The page takes claims for `windowMinutes`
+ * after each install while the Hub is unclaimed.
+ */
+export const hubClaim = z.strictObject({
+  code: vaultRef,
+  windowMinutes: z.int().min(5).max(1440).default(60),
+  /** The claim page's loopback port. */
+  port: port.default(9093),
+});
+
 export const hubSettings = z.strictObject({
   target: sshTarget,
   release: hubRelease.default(defaultHubRelease),
@@ -107,7 +123,9 @@ export const hubSettings = z.strictObject({
        * approves in a browser, and keeps the client in its own vault.
        */
       clientId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(),
-      admins: z.array(clubUser).min(1).max(16),
+      /** Set either the admins, or `claim` to let the first owner claim it. */
+      admins: z.array(clubUser).min(1).max(16).optional(),
+      claim: hubClaim.optional(),
       allowedUsers: z.array(clubUser).max(64).default([]),
       allowedCollectives: z.array(clubUser).max(64).default([]),
     }),
@@ -128,6 +146,23 @@ export const hubSettings = z.strictObject({
     (s.serve.oauth.clientId === undefined) ===
       (s.secrets.oauthClientSecret === undefined),
   { message: "oauth.clientId and secrets.oauthClientSecret go together" },
+).refine(
+  (s) =>
+    (s.serve.oauth.admins === undefined) !==
+      (s.serve.oauth.claim === undefined),
+  { message: "set exactly one of oauth.admins and oauth.claim" },
+).refine(
+  (s) =>
+    !s.serve.oauth.claim ||
+    (s.proxy !== undefined &&
+      s.serve.oauth.allowedUsers.length === 0 &&
+      s.serve.oauth.allowedCollectives.length === 0 &&
+      s.serve.oauth.claim.port !== s.serve.port),
+  {
+    message:
+      "oauth.claim needs the proxy, no other admitted users or collectives, " +
+      "and a port of its own",
+  },
 );
 export type HubSettings = z.infer<typeof hubSettings>;
 export type HubSettingsInput = z.input<typeof hubSettings>;
@@ -135,9 +170,18 @@ export type HubSettingsInput = z.input<typeof hubSettings>;
 const yamlList = (items: string[]) =>
   "[" + items.map((i) => JSON.stringify(i)).join(", ") + "]";
 
-/** `.swamp/serve.yaml`, version 2. */
-export function serveYaml(s: HubSettings) {
+/** What the claim page replaces with the claimer's name (JSON-quoted). */
+export const CLAIMER = "__CLAIMER__";
+
+/**
+ * `.swamp/serve.yaml`, version 2. In claim mode the claimer is the only
+ * admin and admitted user; with no claimer given, the text is the claim
+ * page's template.
+ */
+export function serveYaml(s: HubSettings, claimer = CLAIMER) {
   const { serve } = s;
+  const admins = serve.oauth.admins ?? [claimer];
+  const allowedUsers = serve.oauth.claim ? [claimer] : serve.oauth.allowedUsers;
   const lines = ["version: 2"];
   if (serve.federation) {
     lines.push(
@@ -149,8 +193,8 @@ export function serveYaml(s: HubSettings) {
   lines.push(
     "auth:",
     "  mode: oauth",
-    "  admins: " + yamlList(serve.oauth.admins),
-    "  allowed-users: " + yamlList(serve.oauth.allowedUsers),
+    "  admins: " + yamlList(admins),
+    "  allowed-users: " + yamlList(allowedUsers),
     "  allowed-collectives: " + yamlList(serve.oauth.allowedCollectives),
     "  oauth-provider: " + JSON.stringify(serve.oauth.provider),
     ...(serve.oauth.clientId
@@ -185,7 +229,15 @@ function environment(s: HubSettings) {
   ];
 }
 
-/** The serve's systemd unit. It binds loopback only. */
+/** Where the claim page keeps its files on the Hub. */
+export function claimDir(l: HubLayout) {
+  return l.root + "/claim";
+}
+
+/**
+ * The serve's systemd unit. It binds loopback only. In claim mode it cannot
+ * start before the claim is done.
+ */
 export function serveUnit(s: HubSettings) {
   const l = s.layout;
   return [
@@ -193,6 +245,9 @@ export function serveUnit(s: HubSettings) {
     "Description=swamp serve (" + (s.serve.federation?.name ?? l.unit) + ")",
     "After=network-online.target",
     "Wants=network-online.target",
+    ...(s.serve.oauth.claim
+      ? ["ConditionPathExists=" + claimDir(l) + "/claimed.json"]
+      : []),
     "",
     "[Service]",
     "User=" + l.owner,
@@ -218,6 +273,113 @@ export function serveUnit(s: HubSettings) {
 
 export function proxyUnitName(l: HubLayout) {
   return l.unit + "-proxy";
+}
+
+export function claimUnitName(l: HubLayout) {
+  return l.unit + "-claim";
+}
+
+/** Claim mode: systemd starts the serve when the claim page finishes. */
+export function servePathUnit(s: HubSettings) {
+  const l = s.layout;
+  return [
+    "[Unit]",
+    "Description=Start " + l.unit + " once the Hub is claimed",
+    "",
+    "[Path]",
+    "PathExists=" + claimDir(l) + "/claimed.json",
+    "Unit=" + l.unit + ".service",
+    "",
+    "[Install]",
+    "WantedBy=paths.target",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The claim page's unit: the service account, loopback only. It reads the
+ * journal (for the serve's sign-in code) and runs no longer than the claim.
+ */
+export function claimUnit(s: HubSettings) {
+  const l = s.layout;
+  const dir = claimDir(l);
+  return [
+    "[Unit]",
+    "Description=First-run claim page of " + l.unit,
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "ConditionPathExists=!" + dir + "/done",
+    "",
+    "[Service]",
+    "User=" + l.owner,
+    "Group=" + l.owner,
+    "SupplementaryGroups=systemd-journal",
+    "WorkingDirectory=" + dir,
+    "ExecStart=/usr/bin/python3 -I " + dir + "/claim.py " + dir +
+    "/config.json",
+    "Restart=on-failure",
+    "RestartSec=5",
+    "UMask=0077",
+    "NoNewPrivileges=yes",
+    "PrivateTmp=yes",
+    "ProtectSystem=strict",
+    "ProtectHome=yes",
+    "ReadWritePaths=" + l.root,
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ].join("\n");
+}
+
+/** The claim page's settings on the Hub. Holds a digest, never the code. */
+export function claimConfig(
+  s: HubSettings,
+  codeSha256: string,
+  windowEnds: number,
+  windowId: string,
+) {
+  const l = s.layout;
+  return JSON.stringify(
+    {
+      root: l.root,
+      binary: l.binary,
+      club: s.serve.oauth.provider,
+      port: s.serve.oauth.claim!.port,
+      servePort: s.serve.port,
+      serveUnit: l.unit,
+      dashboard: s.serve.dashboard,
+      windowEnds,
+      windowId,
+      codeSha256,
+      maxAttempts: 4,
+    },
+    null,
+    2,
+  ) + "\n";
+}
+
+/** The claim code's alphabet: no 0/O, 1/I/L or U. */
+export const CLAIM_ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789";
+
+/** A one-time claim code, XXXX-XXXX-XXXX-XXXX (about 78 bits). */
+export function newClaimCode() {
+  const out: string[] = [];
+  const max = 256 - (256 % CLAIM_ALPHABET.length);
+  while (out.length < 16) {
+    for (const b of crypto.getRandomValues(new Uint8Array(32))) {
+      if (b < max && out.length < 16) {
+        out.push(CLAIM_ALPHABET[b % CLAIM_ALPHABET.length]);
+      }
+    }
+  }
+  return [0, 4, 8, 12].map((i) => out.slice(i, i + 4).join("")).join("-");
+}
+
+/** The code as the claim page compares it: its alphabet only, upper case. */
+export function normalClaimCode(code: string) {
+  return [...code.toUpperCase()].filter((c) => CLAIM_ALPHABET.includes(c))
+    .join("");
 }
 
 /** HAProxy: one listener, only the allowed peers, to the loopback serve. */
@@ -274,21 +436,42 @@ export function proxyConfig(s: HubSettings) {
     "  acl page method GET",
     "  acl html req.hdr(accept) -m sub text/html",
     "  acl upgrade req.hdr(upgrade) -m found",
+    ...(s.serve.oauth.claim
+      ? [
+        // Until the serve is ready (unclaimed, or waiting for its sign-in),
+        // everything goes to the claim page.
+        "  acl serve_up nbsrv(serve) gt 0",
+        "  use_backend claim if !serve_up",
+      ]
+      : []),
     ...(s.serve.dashboard
       ? [
-        "  http-request redirect location /dashboard/ code 302 if root page html !upgrade",
+        "  http-request redirect location /dashboard/ code 302 if root page html !upgrade" +
+        (s.serve.oauth.claim ? " serve_up" : ""),
       ]
       : [
         "  acl dashboard path /dashboard",
         "  acl dashboard path_beg /dashboard/",
         "  http-request return status 503 content-type " +
         '"text/html; charset=utf-8" string "' + dashboardOffPage(s) +
-        '" if root page html !upgrade or dashboard',
+        '" if root page html !upgrade' +
+        (s.serve.oauth.claim ? " serve_up" : "") + " or dashboard" +
+        (s.serve.oauth.claim ? " serve_up" : ""),
       ]),
     "  default_backend serve",
     "",
     "backend serve",
-    "  server serve 127.0.0.1:" + s.serve.port,
+    ...(s.serve.oauth.claim
+      ? [
+        "  option httpchk",
+        "  http-check send meth GET uri /ready ver HTTP/1.1 hdr Host 127.0.0.1:" +
+        s.serve.port,
+        "  server serve 127.0.0.1:" + s.serve.port + " check inter 2s",
+        "",
+        "backend claim",
+        "  server claim 127.0.0.1:" + s.serve.oauth.claim.port,
+      ]
+      : ["  server serve 127.0.0.1:" + s.serve.port]),
     "",
   ].join("\n");
 }
@@ -336,6 +519,15 @@ export const hubRecord = z.strictObject({
   configDigest: hash.optional(),
   /** Device sign-in: the serve waits for an admin to approve it. */
   signIn: z.literal("pending").optional(),
+  /** Claim mode: open (waiting for its owner), claiming, or claimed. */
+  claim: z.strictObject({
+    state: z.enum(["open", "claiming", "claimed"]),
+    windowEnds: z.string().optional(),
+    /** This install made the claim code (the vault key was empty). */
+    codeMade: z.boolean().optional(),
+    by: z.string().optional(),
+    at: z.string().optional(),
+  }).optional(),
   files: z.array(z.strictObject({ path: z.string(), sha256: hash })),
   secrets: z.array(z.strictObject({
     path: z.string(),
@@ -351,6 +543,12 @@ export interface HubRuntime {
   deliver: DeliverSecret;
   /** A secret file's bytes, read from its vault key at use. */
   secret(ref: { vault: string; key: string }): Promise<string>;
+  /** The claim code in its vault key; a new one put there when it is empty. */
+  claimCode?(ref: { vault: string; key: string }): Promise<
+    { code: string; made: boolean }
+  >;
+  /** Now, in ms (tests set it). */
+  now?(): number;
   /** One deadline for the whole run, in ms. */
   timeoutMs?: number;
 }
@@ -445,9 +643,28 @@ export async function inspectHub(
   }
   const l = s.layout;
   await run.op("probe", l.root, l.owner, l.binary, l.unitDir, l.unit);
+  let claim: HubRecord["claim"];
+  if (s.serve.oauth.claim) {
+    const st = await run.op("claim-state", l.root);
+    if (st.claim === "claimed" || st.claim === "claiming") {
+      claim = {
+        state: st.claim,
+        ...(st.by ? { by: String(st.by) } : {}),
+        ...(st.at ? { at: new Date(Number(st.at) * 1000).toISOString() } : {}),
+      };
+    } else if (
+      Number(st.windowEnds) * 1000 > (rt.now?.() ?? Date.now())
+    ) {
+      claim = {
+        state: "open",
+        windowEnds: new Date(Number(st.windowEnds) * 1000).toISOString(),
+      };
+    }
+  }
   return {
     host: s.target.host,
     phase: "inspect",
+    ...(claim ? { claim } : {}),
     release: s.release.version,
     files: [],
     secrets: [],
@@ -496,7 +713,31 @@ export async function installHub(
     l.binary,
   );
   await run.op("account", l.owner, l.root);
-  await run.op("repo", l.owner, l.root, l.binary);
+  const claim = s.serve.oauth.claim;
+  let state: Record<string, string | boolean | number> | undefined;
+  if (claim) {
+    state = await run.op("claim-state", l.root);
+    // Never re-arm a claim over a Hub that already has an owner.
+    if (state.admins === true && state.claim === "unclaimed") {
+      throw new HubStepError("claim-state", "admin-exists");
+    }
+  }
+  const claimed = state?.claim === "claimed";
+  const unclaimed = state !== undefined && state.claim === "unclaimed";
+  if (state?.claim === "claiming") {
+    // The claim page holds the lock and is finishing; nothing to do yet.
+    return {
+      host: s.target.host,
+      phase: "installed",
+      release: r.version,
+      claim: { state: "claiming", by: String(state.by ?? "") || undefined },
+      files: [],
+      secrets: [],
+      steps: run.steps,
+    };
+  }
+  // Before the claim, swamp has no sign-in on the Hub: the claim makes one.
+  if (!unclaimed) await run.op("repo", l.owner, l.root, l.binary);
 
   const files = [];
   const owned = (path: string): RemoteFile => ({
@@ -510,8 +751,11 @@ export async function installHub(
     mode: "0600",
     owner: s.target.user === "root" ? "root" : l.owner,
   });
+  // In claim mode the claim page writes serve.yaml from this template.
   files.push(
-    await run.put(owned(l.root + "/repo/.swamp/serve.yaml"), serveYaml(s)),
+    claim
+      ? await run.put(owned(claimDir(l) + "/serve.yaml.in"), serveYaml(s))
+      : await run.put(owned(l.root + "/repo/.swamp/serve.yaml"), serveYaml(s)),
   );
 
   const secrets: HubRecord["secrets"] = [];
@@ -541,15 +785,17 @@ export async function installHub(
 
   // With no client, nothing can look the names up before the sign-in.
   const device = s.serve.oauth.clientId === undefined;
-  const checked = await run.op(
-    "check",
-    l.owner,
-    l.root,
-    l.binary,
-    device ? "role" : "full",
-  );
-  if (checked.federationRole !== (s.serve.federation?.role ?? "none")) {
-    throw new HubStepError("check", "federation-role");
+  if (!unclaimed) {
+    const checked = await run.op(
+      "check",
+      l.owner,
+      l.root,
+      l.binary,
+      device ? "role" : "full",
+    );
+    if (checked.federationRole !== (s.serve.federation?.role ?? "none")) {
+      throw new HubStepError("check", "federation-role");
+    }
   }
 
   const units = [l.unit];
@@ -559,6 +805,19 @@ export async function installHub(
       serveUnit(s),
     ),
   );
+  if (claim) {
+    files.push(
+      await run.put(
+        rootFile(l.unitDir + "/" + l.unit + ".path"),
+        servePathUnit(s),
+      ),
+      await run.put(
+        rootFile(l.unitDir + "/" + claimUnitName(l) + ".service"),
+        claimUnit(s),
+      ),
+    );
+    units.push(l.unit + ".path");
+  }
   if (s.proxy) {
     await run.op("proxy-package");
     files.push(await run.put(rootFile(l.proxyConfig), proxyConfig(s)));
@@ -577,6 +836,50 @@ export async function installHub(
     secrets: secrets.map((x) => x.sha256),
   }));
   await run.op("activate", l.root, configDigest, ...units);
+  if (claim && unclaimed) {
+    // Open (or reopen) the claim window: a fresh page config, the code's
+    // digest only, and the claim page (re)started.
+    if (!rt.claimCode) throw new HubStepError("claim-code", "vault");
+    let code: { code: string; made: boolean };
+    try {
+      code = await rt.claimCode(claim.code);
+    } catch {
+      throw new HubStepError("claim-code", "vault");
+    }
+    const normal = normalClaimCode(code.code);
+    if (normal.length < 16) throw new HubStepError("claim-code", "weak");
+    const ends = Math.floor((rt.now?.() ?? Date.now()) / 1000) +
+      claim.windowMinutes * 60;
+    const windowId = crypto.randomUUID();
+    const dir = claimDir(l);
+    await run.put(owned(dir + "/claim.py"), claimService);
+    await run.put(
+      owned(dir + "/config.json"),
+      claimConfig(s, await sha256(normal), ends, windowId),
+    );
+    await run.op("claim-arm", l.root, claimUnitName(l));
+    return {
+      host: s.target.host,
+      phase: "installed",
+      release: r.version,
+      configDigest,
+      claim: {
+        state: "open",
+        windowEnds: new Date(ends * 1000).toISOString(),
+        codeMade: code.made,
+      },
+      files,
+      secrets,
+      steps: run.steps,
+    };
+  }
+  const claimRecord = claimed
+    ? {
+      state: "claimed" as const,
+      by: String(state!.by),
+      at: new Date(Number(state!.at) * 1000).toISOString(),
+    }
+    : undefined;
   if (device) {
     const signIn = await run.op("signin", String(s.serve.port), l.unit, "60");
     if (signIn.signIn === "pending") {
@@ -588,6 +891,7 @@ export async function installHub(
         release: r.version,
         configDigest,
         signIn: "pending",
+        ...(claimRecord ? { claim: claimRecord } : {}),
         files,
         secrets,
         steps: run.steps,
@@ -603,6 +907,7 @@ export async function installHub(
     phase: "installed",
     release: r.version,
     configDigest,
+    ...(claimRecord ? { claim: claimRecord } : {}),
     files,
     secrets,
     steps: run.steps,
@@ -671,7 +976,10 @@ interface HubContext {
   definition: { name: string };
   runModel?: Parameters<typeof sshRemote>[0]["runModel"];
   readModelData: Parameters<typeof sshRemote>[0]["readModelData"];
-  vaultService?: { get(vault: string, key: string): Promise<string> };
+  vaultService?: {
+    get(vault: string, key: string): Promise<string>;
+    put?(vault: string, key: string, value: string): Promise<void>;
+  };
   writeResource: (
     spec: string,
     name: string,
@@ -694,6 +1002,21 @@ export function hubRuntime(context: HubContext): HubRuntime {
       vaultValue(context, target.key, "key")
     ),
     secret: read,
+    async claimCode(ref) {
+      const vault = context.vaultService;
+      if (!vault) throw new Error("no vault");
+      let value = "";
+      try {
+        value = await vault.get(ref.vault, ref.key);
+      } catch { /* an empty key gets a new code */ }
+      if (typeof value === "string" && value !== "") {
+        return { code: value, made: false };
+      }
+      if (!vault.put) throw new Error("vault is read-only");
+      const code = newClaimCode();
+      await vault.put(ref.vault, ref.key, code);
+      return { code, made: true };
+    },
   };
 }
 
@@ -714,7 +1037,7 @@ export function hubModel(runtime?: (context: HubContext) => HubRuntime) {
   };
   return {
     type: "@ehazlett/swamp/serve-hub",
-    version: "2026.12.18.1",
+    version: "2026.12.21.1",
     globalArguments: hubSettings,
     resources: {
       hub: {

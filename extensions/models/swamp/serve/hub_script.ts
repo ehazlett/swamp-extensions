@@ -68,7 +68,7 @@ account)
     made=true
   fi
   for d in "$root" "$root/repo" "$root/home" "$root/config" "$root/secrets" \
-    "$root/sources"; do
+    "$root/sources" "$root/claim"; do
     [ ! -L "$d" ] || fail symlink
     mkdir -p -- "$d"
     chown "$owner:" -- "$d" 2>/dev/null || chown "$owner" -- "$d"
@@ -137,22 +137,29 @@ proxy-package)
   printf '{"proxyPackage":"%s"}\n' "$(haproxy -v | sed -n '1s/^HAProxy version \([^ ]*\).*/\1/p')"
   ;;
 activate)
-  # activate <root> <digest> <unit> [<proxy unit>]: (re)start only on change
+  # activate <root> <digest> <unit>...: (re)start only on change. A unit is
+  # a service unless it names its type (the claim's .path). One held back by
+  # its condition (the serve of an unclaimed Hub) counts as in place.
   root=$1 digest=$2; shift 2
   stamp=$root/.applied
   same=false
   [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$digest" ] && same=true
   all=true
   for u in "$@"; do
-    [ "$(systemctl is-active "$u.service" 2>/dev/null || true)" = active ] || all=false
+    case $u in *.*) n=$u ;; *) n=$u.service ;; esac
+    [ "$(systemctl is-active "$n" 2>/dev/null || true)" = active ] && continue
+    [ "$(systemctl show -p ConditionResult --value "$n" 2>/dev/null || true)" = no ] &&
+      continue
+    all=false
   done
   if [ "$same" = true ] && [ "$all" = true ]; then
     printf '{"activate":"unchanged"}\n'; exit 0
   fi
   systemctl daemon-reload || fail daemon-reload
   for u in "$@"; do
-    systemctl enable "$u.service" >/dev/null 2>&1 || fail enable
-    systemctl restart "$u.service" || fail restart
+    case $u in *.*) n=$u ;; *) n=$u.service ;; esac
+    systemctl enable "$n" >/dev/null 2>&1 || fail enable
+    systemctl restart "$n" || fail restart
   done
   printf %s "$digest" > "$stamp.new" && mv -fT -- "$stamp.new" "$stamp"
   printf '{"activate":"restarted"}\n'
@@ -186,6 +193,48 @@ sources)
     systemctl restart "$unit.service" || fail restart
   fi
   printf '{"sources":"%s","changed":%s}\n' "$sha" "$changed"
+  ;;
+claim-state)
+  # claim-state <root>: "unclaimed", "claiming" (the claim page holds the
+  # lock and is finishing) or "claimed", with the claimer; whether serve.yaml
+  # names admins; the open window's end. Codes are never on the Hub.
+  root=$1 dir=$1/claim
+  admins=false
+  if [ -f "$root/repo/.swamp/serve.yaml" ] &&
+    grep -Eq '^ *admins: *\[ *"' "$root/repo/.swamp/serve.yaml"; then
+    admins=true
+  fi
+  user() { sed -n 's/.*"user": *"\([A-Za-z0-9_-]*\)".*/\1/p' "$1" | head -1; }
+  at() { sed -n 's/.*"at": *\([0-9]*\).*/\1/p' "$1" | head -1; }
+  if [ -f "$dir/claimed.json" ]; then
+    when=$(at "$dir/claimed.json")
+    printf '{"claim":"claimed","by":"%s","at":%s,"admins":%s}\n' \
+      "$(user "$dir/claimed.json")" "\${when:-0}" "$admins"
+  elif [ -f "$dir/lock" ]; then
+    printf '{"claim":"claiming","by":"%s","admins":%s}\n' \
+      "$(user "$dir/lock")" "$admins"
+  else
+    ends=$(sed -n 's/^ *"windowEnds": *\([0-9]*\).*/\1/p' "$dir/config.json" \
+      2>/dev/null | head -1)
+    printf '{"claim":"unclaimed","windowEnds":%s,"admins":%s}\n' \
+      "\${ends:-0}" "$admins"
+  fi
+  ;;
+claim-arm)
+  # claim-arm <root> <claim unit>: the claim page (re)started on its new
+  # config, after a check for what it runs on (python3 3.11+, script).
+  root=$1 unit=$2
+  v=$(/usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' \
+    2>/dev/null) || fail python3
+  case $v in 3.1[1-9]|3.[2-9][0-9]) ;; *) fail python3-version ;; esac
+  command -v script >/dev/null 2>&1 || fail script
+  for f in claim.py config.json serve.yaml.in; do
+    [ -f "$root/claim/$f" ] && [ ! -L "$root/claim/$f" ] || fail claim-files
+  done
+  systemctl daemon-reload || fail daemon-reload
+  systemctl enable "$unit.service" >/dev/null 2>&1 || fail enable
+  systemctl restart "$unit.service" || fail restart
+  printf '{"claimArm":"restarted","python":"%s"}\n' "$v"
   ;;
 signin)
   # signin <port> <unit> <seconds>: a serve with no OAuth client waits at

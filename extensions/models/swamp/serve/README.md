@@ -212,7 +212,7 @@ swamp behavior run aster-hub sources --input archive=/abs/sources.tar.gz --input
 | `target`  | The SSH target, with its `jump` when there is one. The user is `root` (or the service account, which can install only where it may write).                                          |
 | `release` | The archive URL and the pins of archive and binary. Default: the pinned release from `artifacts.swamp-club.com`.                                                                    |
 | `layout`  | `root` `/var/lib/swamp-hub`, `owner` `swamp-hub`, `binary` `/usr/local/bin/swamp`, `unit` `swamp-hub`, `unitDir` `/etc/systemd/system`, `proxyConfig` `/etc/haproxy/swamp-hub.cfg`. |
-| `serve`   | The loopback `port` (9091), `federation` (`role: hub`, `name`), `oauth` (provider, client ID, admins, allowed users and collectives) and `trustedHosts`.                            |
+| `serve`   | The loopback `port` (9091), `federation` (`role: hub`, `name`), `oauth` (provider, client ID, admins or a first-run `claim`, allowed users and collectives) and `trustedHosts`.     |
 | `secrets` | Vault keys of the Swamp Club API key and the OAuth client's secret. They are read inside the method and never echoed.                                                               |
 | `proxy`   | Optional HAProxy in front: listen address and port, and the only peers it accepts.                                                                                                  |
 
@@ -279,6 +279,45 @@ from the journal on the machine (`journalctl -u <unit>`): it is never in a
 record. Run `install` again once the sign-in is approved; it then finds the
 serve ready.
 
+**First-run claim.** Instead of `oauth.admins`, set `oauth.claim`
+(`{"code":{"vault":"aster-hub","key":"claim-code"},"windowMinutes":60,"port":9093}`;
+`windowMinutes` 5 to 1440, default 60). The Hub then belongs to whoever claims
+it first at its own address. Design and safety rules: `docs/aster-claim.md`.
+Claim mode needs `proxy`, and allows no other `allowedUsers` or
+`allowedCollectives`: the claimer is the only admin and admitted user.
+
+- `install` on an unclaimed Hub skips `repo` and `check`, which need the
+  account's own sign-in (the claim provides it). It writes the serve's config as
+  a template (`<root>/claim/serve.yaml.in`), the claim page (`claim_service.ts`:
+  stdlib Python 3.11+, run as the account on loopback with `script` from
+  util-linux), its config, and three units. The serve unit has
+  `ConditionPathExists=<root>/claim/claimed.json`, so it cannot start before the
+  claim. `<unit>.path` starts it once the claim is done. `<unit>-claim` runs the
+  page. HAProxy sends everything to the page until the serve answers `/ready`.
+- The claim code: the vault key's value, or a new code (`XXXX-XXXX-XXXX-XXXX`)
+  that `install` puts there when the key is empty (`codeMade: true`). Read it
+  with `swamp vault read-secret <vault> <key>`. Only its SHA-256 goes to the
+  Hub, and no record holds it. Empty the key to get a new code.
+- Each `install` before the claim reopens the window for `windowMinutes` and
+  restarts the page. The record says `claim: {state: open, windowEnds}`.
+- At the address: enter the code and press **Claim this Hub with Swamp Club**.
+  The page runs the account's `swamp auth login` for that attempt and shows the
+  Swamp Club code and link. The first attempt to be approved takes the claim
+  lock (an exclusive create of `<root>/claim/lock`). Its sign-in becomes the
+  account's, its user goes into `serve.yaml`, and `claimed.json` (0600: user,
+  time, address, window) starts the serve. The page then shows the serve's own
+  device sign-in (read from the journal) to the claimer only. Once the serve is
+  ready, it sends them to the dashboard and stops for good
+  (`<root>/claim/done`).
+- Refusals: a claim after the window; any claim once the lock exists; a wrong
+  code (5 per address in 15 minutes, 100 in all, then locked); more than 4
+  sign-ins at once or two from one address. `install` refuses claim mode on a
+  Hub whose `serve.yaml` names admins without a claim (`admin-exists`), and
+  never reopens a claim. While the page holds the lock but is still finishing,
+  `install` ends with `claim: {state: claiming}` and changes nothing. After the
+  claim, it records `claim: {state: claimed, by, at}` and restarts nothing.
+  `inspect` reports the same.
+
 `sources` copies a tar.gz of extension sources (digest checked, at most 50 MiB)
 to `<root>/sources/<sha256>.tar.gz` and extracts it beside the archive. It makes
 that tree the repo's one entry in `.swamp-sources.yaml` and restarts the serve
@@ -293,9 +332,15 @@ Tests (`hub_test.ts`, part of `deno task test:swamp:full`; `HUB_SERVE=0` skips
 them) put a jump sshd in front of the machine's sshd in the sandbox and run the
 real behavior through the swamp CLI: inspect, install, a repeat that restarts
 nothing, a changed setting that restarts the serve, sources, a target whose jump
-is not the fleet's, a jump host with another key, a wrong login user, and the
-secret scan. The machine's systemctl, curl, useradd, apt-get and haproxy are
-fakes that log, and the release is a synthetic archive. Everything else is real:
+is not the fleet's, a jump host with another key, a wrong login user, claim mode
+(the window opened with the code only in the vault, a repeat that keeps the
+code, the record after a claim, the refusal over an owned Hub), and the secret
+scan. `claim_service_test.ts` runs the claim page itself with python3 against a
+fake Swamp Club, signing in with the real pinned `swamp auth login`: one claim
+through to the serve's sign-in, two attempts racing, a closed window, an owned
+Hub, wrong codes, and a step that fails after the lock and is finished after a
+restart. The machine's systemctl, curl, useradd, apt-get and haproxy are fakes
+that log, and the release is a synthetic archive. Everything else is real:
 files, modes, digests, routes and host keys.
 
 ## Names on the member

@@ -31,11 +31,15 @@ import {
 } from "../../provider/contract/ssh_harness.ts";
 import { inSlot } from "../test_plan.ts";
 import {
+  claimUnit,
   type HubSettingsInput,
+  normalClaimCode,
   proxyConfig,
+  servePathUnit,
   serveUnit,
   serveYaml,
 } from "./hub.ts";
+import { claimService } from "./claim_service.ts";
 import { hubSettings } from "./hub.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
@@ -86,6 +90,7 @@ async function machine(base: string) {
   const fakes = base + "/fakes";
   const state = base + "/state";
   const log = state + "/log";
+  const units = base + "/machine/units";
   await Deno.mkdir(fakes);
   await Deno.mkdir(state);
   await Deno.writeTextFile(log, "");
@@ -137,6 +142,8 @@ https://*) cp ${archive} "$out" ;;
 *:9092/ready) [ -f ${state}/active-swamp-hub-device ] && [ -f ${state}/approved ] ||
     exit 7
   printf '{"ready":true,"instanceId":"dev-%s"}' "$(cat ${state}/active-swamp-hub-device)" ;;
+*:9094/ready) [ -f ${state}/active-hubc ] || exit 7
+  printf '{"ready":true,"instanceId":"claimed-%s"}' "$(cat ${state}/active-hubc)" ;;
 */api/v1/health) printf 401 ;;
 *) exit 6 ;;
 esac
@@ -149,9 +156,19 @@ echo "systemctl $*" >> ${log}
 case $1 in
 is-active) u=\${2%.service}
   if [ -f ${state}/active-$u ]; then echo active; else echo inactive; exit 3; fi ;;
+show) u=\${5%.service}
+  cat ${state}/cond-$u 2>/dev/null || echo yes ;;
 restart) u=\${2%.service}
   n=$(( $(cat ${state}/restarts 2>/dev/null || echo 0) + 1 ))
-  echo $n > ${state}/restarts; echo $n > ${state}/active-$u ;;
+  echo $n > ${state}/restarts
+  # A unit held back by its condition (the serve of an unclaimed Hub).
+  case $2 in *.*) f=${units}/$2 ;; *) f=${units}/$2.service ;; esac
+  need=$(sed -n 's/^ConditionPathExists=\\([^!].*\\)$/\\1/p' "$f" 2>/dev/null)
+  if [ -n "$need" ] && [ ! -e "$need" ]; then
+    echo no > ${state}/cond-$u; rm -f ${state}/active-$u
+  else
+    echo yes > ${state}/cond-$u; echo $n > ${state}/active-$u
+  fi ;;
 esac
 `,
   );
@@ -208,6 +225,10 @@ interface Bench {
   >;
   log(): Promise<string[]>;
   restarts(): Promise<number>;
+  /** A secret from the repo's vault (the claim code). */
+  readSecret(key: string): Promise<string>;
+  /** Values the final scan must not find anywhere (the claim code). */
+  secretValues: string[];
   jumpLog(): Promise<string>;
 }
 
@@ -404,6 +425,176 @@ export const scenarios: Record<string, Scenario> = {
     assert.equal(steps(again.record).activate.activate, "unchanged");
   },
 
+  async "a claim-mode install opens the claim window with the code only in the vault"(
+    b,
+  ) {
+    const s = hubSettings.parse(claimSettings(b));
+    const l = s.layout;
+    await b.define("hub-claim", claimSettings(b));
+    const ran = await b.run("hub-claim", "install");
+    assert(ran.success, ran.out.slice(-3000));
+    const claim = ran.record?.claim as Record<string, unknown>;
+    assert.equal(claim.state, "open");
+    assert.equal(claim.codeMade, true);
+    const ends = Date.parse(String(claim.windowEnds));
+    assert(Math.abs(ends - (Date.now() + 30 * 60000)) < 120000, "window 30m");
+    const st = steps(ran.record);
+    assert.equal(st["claim-state"].claim, "unclaimed");
+    assert.equal(st.repo, undefined, "no repo before the claim");
+    assert.equal(st.check, undefined, "no check before the claim");
+    assert.equal(st.ready, undefined);
+    assert.match(String(st["claim-arm"].python), /^3\.\d+$/);
+    // The code: in the vault, in the claim page's config only as a digest.
+    const code = await b.readSecret("claim-code");
+    b.secretValues.push(code);
+    assert.match(code, /^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
+    const config = JSON.parse(
+      await Deno.readTextFile(l.root + "/claim/config.json"),
+    );
+    assert.equal(
+      config.codeSha256,
+      await sha256(
+        new TextEncoder().encode(normalClaimCode(code)),
+      ),
+    );
+    assert.equal(config.port, 9095);
+    assert.equal(config.servePort, 9094);
+    assert.equal(config.windowEnds, Math.floor(ends / 1000));
+    const expect: [string, string][] = [
+      [l.root + "/claim/serve.yaml.in", serveYaml(s)],
+      [l.root + "/claim/claim.py", claimService],
+      [l.unitDir + "/hubc.service", serveUnit(s)],
+      [l.unitDir + "/hubc.path", servePathUnit(s)],
+      [l.unitDir + "/hubc-claim.service", claimUnit(s)],
+      [l.proxyConfig, proxyConfig(s)],
+    ];
+    for (const [path, text] of expect) {
+      assert.equal(await Deno.readTextFile(path), text, path);
+      assert.equal((await Deno.stat(path)).mode! & 0o777, 0o600, path);
+    }
+    // No serve.yaml and no running serve before the claim.
+    assert.equal(
+      await Deno.stat(l.root + "/repo/.swamp/serve.yaml").catch(() => null),
+      null,
+    );
+    assert.equal(
+      (await Deno.readTextFile(b.m.state + "/cond-hubc")).trim(),
+      "no",
+    );
+    const log = await b.log();
+    for (
+      const line of [
+        "systemctl restart hubc.service",
+        "systemctl restart hubc.path",
+        "systemctl enable hubc-claim.service",
+        "systemctl restart hubc-claim.service",
+      ]
+    ) assert(log.includes(line), line + " in " + log.join("|"));
+    assert(!ran.out.includes(code), "the claim code was printed");
+  },
+
+  async "a repeat before the claim keeps the code and reopens the window"(b) {
+    const s = hubSettings.parse(claimSettings(b));
+    const before = JSON.parse(
+      await Deno.readTextFile(s.layout.root + "/claim/config.json"),
+    );
+    const ran = await b.run("hub-claim", "install");
+    assert(ran.success, ran.out.slice(-3000));
+    const claim = ran.record?.claim as Record<string, unknown>;
+    assert.equal(claim.state, "open");
+    assert.equal(claim.codeMade, false);
+    assert.equal(steps(ran.record).activate.activate, "unchanged");
+    assert.equal(steps(ran.record)["claim-arm"].claimArm, "restarted");
+    const after = JSON.parse(
+      await Deno.readTextFile(s.layout.root + "/claim/config.json"),
+    );
+    assert.equal(after.codeSha256, before.codeSha256);
+    assert.notEqual(after.windowId, before.windowId);
+    const seen = await b.run("hub-claim", "inspect");
+    assert(seen.success, seen.out.slice(-2000));
+    assert.equal((seen.record?.claim as { state: string }).state, "open");
+  },
+
+  async "after the claim, install records the claimer and restarts nothing"(
+    b,
+  ) {
+    const s = hubSettings.parse(claimSettings(b));
+    const l = s.layout;
+    // What the claim page leaves (claim_service_test.ts runs the page):
+    // first the lock while it finishes, then serve.yaml and claimed.json.
+    const at = Math.floor(Date.now() / 1000);
+    const lock = JSON.stringify({
+      attempt: "a1",
+      user: "alice",
+      session: "0".repeat(64),
+      address: "198.51.100.1",
+      at,
+      windowId: "w",
+    });
+    await Deno.writeTextFile(l.root + "/claim/lock", lock, { mode: 0o600 });
+    const claiming = await b.run("hub-claim", "install");
+    assert(claiming.success, claiming.out.slice(-3000));
+    assert.deepEqual(claiming.record?.claim, {
+      state: "claiming",
+      by: "alice",
+    });
+    assert.equal(steps(claiming.record).activate, undefined);
+
+    await Deno.mkdir(l.root + "/repo/.swamp", { recursive: true });
+    await Deno.writeTextFile(
+      l.root + "/repo/.swamp/serve.yaml",
+      serveYaml(s, "alice"),
+    );
+    await Deno.writeTextFile(l.root + "/claim/claimed.json", lock + "\n");
+    // The path unit starts the serve.
+    await Deno.writeTextFile(b.m.state + "/active-hubc", "1");
+    await Deno.writeTextFile(b.m.state + "/cond-hubc", "yes");
+    const before = await b.restarts();
+    const ran = await b.run("hub-claim", "install");
+    assert(ran.success, ran.out.slice(-3000));
+    const claim = ran.record?.claim as Record<string, unknown>;
+    assert.equal(claim.state, "claimed");
+    assert.equal(claim.by, "alice");
+    assert.equal(claim.at, new Date(at * 1000).toISOString());
+    const st = steps(ran.record);
+    assert.equal(st.repo.repo, "kept");
+    assert.equal(st.check.federationRole, "hub");
+    assert.equal(st.activate.activate, "unchanged");
+    assert.equal(st["claim-arm"], undefined, "no window after the claim");
+    assert.match(String(st.ready.instanceId), /^claimed-/);
+    assert.equal(await b.restarts(), before);
+    // The serve's config is still the claim's, byte for byte.
+    assert.equal(
+      await Deno.readTextFile(l.root + "/repo/.swamp/serve.yaml"),
+      serveYaml(s, "alice"),
+    );
+    const seen = await b.run("hub-claim", "inspect");
+    assert(seen.success, seen.out.slice(-2000));
+    assert.equal((seen.record?.claim as { by: string }).by, "alice");
+  },
+
+  async "claim mode over a Hub that has an admin is refused"(b) {
+    const owned = claimSettings(b, "hubo");
+    const root = b.base + "/machine/hubo";
+    for (const d of ["", "/repo", "/repo/.swamp"]) await Deno.mkdir(root + d);
+    await Deno.writeTextFile(
+      root + "/repo/.swamp/serve.yaml",
+      'version: 2\nauth:\n  mode: oauth\n  admins: ["carol"]\n',
+    );
+    await b.define("hub-owned", owned);
+    const ran = await b.run("hub-owned", "install");
+    assert(!ran.success);
+    assert.match(ran.out, /hub step claim-state failed: admin-exists/);
+    assert.equal(
+      await Deno.stat(root + "/claim/config.json").catch(() => null),
+      null,
+    );
+    assert.equal(
+      await Deno.stat(b.base + "/machine/units/hubo.service").catch(() => null),
+      null,
+    );
+  },
+
   async "a client ID without its secret is refused"(b) {
     const half = structuredClone(b.settings) as HubSettingsInput;
     half.secrets = { clubApiKey: half.secrets!.clubApiKey };
@@ -464,7 +655,14 @@ async function check(names: string[]) {
     ]);
     await repo.addFiles(
       "swamp/serve",
-      ["state.ts", "remote.ts", "deliver.ts", "hub.ts", "hub_script.ts"].map(
+      [
+        "state.ts",
+        "remote.ts",
+        "deliver.ts",
+        "hub.ts",
+        "hub_script.ts",
+        "claim_service.ts",
+      ].map(
         here,
       ),
     );
@@ -595,11 +793,17 @@ async function check(names: string[]) {
         (await Deno.readTextFile(m.log)).split("\n").filter(Boolean),
       restarts: async () =>
         Number(await Deno.readTextFile(m.state + "/restarts").catch(() => "0")),
+      async readSecret(key) {
+        const out = await repo.swamp(["vault", "read-secret", VAULT, key]);
+        return String(out.value);
+      },
+      secretValues: [],
       jumpLog: () => jump.log(),
     };
 
     const values = [...Object.values(secrets), DEVICE_CODE];
-    const leaked = (text: string) => values.some((v) => text.includes(v));
+    const leaked = (text: string) =>
+      [...values, ...bench.secretValues].some((v) => text.includes(v));
     let failed = false;
     for (const name of names) {
       const started = performance.now();
@@ -647,6 +851,30 @@ async function check(names: string[]) {
     await jump.stop();
     await target.stop();
   }
+}
+
+/** Claim mode, on a layout of its own (unit `hubc` unless named). */
+function claimSettings(b: Bench, unit = "hubc"): HubSettingsInput {
+  const c = structuredClone(b.settings) as HubSettingsInput;
+  c.layout = {
+    ...c.layout,
+    root: b.base + "/machine/" + unit,
+    unit,
+    proxyConfig: b.base + "/machine/etc/" + unit + ".cfg",
+  };
+  c.serve.port = 9094;
+  c.serve.oauth = {
+    claim: {
+      code: {
+        vault: VAULT,
+        key: unit === "hubc" ? "claim-code" : unit + "-code",
+      },
+      windowMinutes: 30,
+      port: 9095,
+    },
+  };
+  c.secrets = {};
+  return c;
 }
 
 export const allNames = Object.keys(scenarios);
