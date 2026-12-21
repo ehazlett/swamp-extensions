@@ -28,7 +28,9 @@ import {
   revisionsQuery,
 } from "./clusters/clusters.ts";
 import { type MemberRead, memberStatus } from "./clusters/members.ts";
-import { OPERATIONS_PATH, parseRoute } from "./routes.ts";
+import { newPath, OPERATIONS_PATH, parseRoute } from "./routes.ts";
+import { optionsOf, optionsQuery } from "./wizard/wizard.ts";
+import { Wizard } from "./views/Wizard.tsx";
 import { Link } from "./ui.tsx";
 import { ClusterList } from "./views/ClusterList.tsx";
 import { ClusterDetails } from "./views/ClusterDetails.tsx";
@@ -42,6 +44,10 @@ export function App() {
   // Only the details view shows members; a swamp that is not a Hub refuses.
   const members = useRequest("federation.member.list", undefined, {
     enabled: route.view === "cluster",
+  });
+  // Only the wizard offers providers and size classes.
+  const choices = useRequest("data.query", optionsQuery, {
+    enabled: route.view === "new",
   });
   const { version } = useDataChanges({ types: [CLUSTER_TYPE, REVISIONS_TYPE] });
   const { refetch: refetchClusters } = clusters;
@@ -79,6 +85,11 @@ export function App() {
   }];
   if (route.view === "cluster") crumbs.push({ label: route.name });
   if (route.view === "operations") crumbs.push({ label: "Operations" });
+  if (route.view === "new") {
+    crumbs.push({
+      label: route.cluster ? `New spec for ${route.cluster}` : "New cluster",
+    });
+  }
   if (route.view === "run") {
     crumbs.push({ label: "Operations", to: OPERATIONS_PATH }, {
       label: route.runId,
@@ -120,6 +131,24 @@ export function App() {
           </AlertDescription>
         </Alert>
       );
+  } else if (route.view === "new") {
+    body = choices.error
+      ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not read the providers and size classes</AlertTitle>
+          <AlertDescription>{choices.error}</AlertDescription>
+        </Alert>
+      )
+      : choices.loading && !choices.data
+      ? <Skeleton className="h-24 w-full" />
+      : (
+        <Wizard
+          key={route.cluster ?? ""}
+          models={models}
+          options={optionsOf(choices.data?.data.results ?? [])}
+          initial={route.cluster ?? undefined}
+        />
+      );
   } else if (route.view === "operations") {
     body = <OperationsList runs={operations(models)} />;
   } else {
@@ -140,6 +169,7 @@ export function App() {
         <nav className="flex items-center gap-4 text-sm">
           <Link to="/">Clusters</Link>
           <Link to={OPERATIONS_PATH}>Operations</Link>
+          <Link to={newPath()}>New cluster</Link>
           <Badge variant={connected ? "secondary" : "outline"}>
             {connected ? "Connected" : "Reconnecting"}
           </Badge>

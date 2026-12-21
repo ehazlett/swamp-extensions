@@ -1,0 +1,39 @@
+id: 48b5bf0b-1b4d-4e26-91e8-301a9760c985
+name: "@ehazlett/aster/aster-cluster-destroy-plan"
+description: >-
+  Plan the narrow destroy of a cluster, for review: the cluster's
+  destroyPlan (the machines it owns, its Hub member and tokens, what is
+  kept), recorded in aster-revisions as the plan a destroy may act on.
+  Changes nothing else: desired state stays as it is. Every step runs on
+  the orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+jobs:
+  - name: main
+    steps:
+      - name: plan
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyPlan
+          inputs: {}
+      - name: record
+        dependsOn:
+          - step: plan
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordDestroyPlan
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            run: ${{ run.id }}
+version: 1

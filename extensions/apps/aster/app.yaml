@@ -5,8 +5,6 @@ bridge: 1
 # useAppLink (view links that survive a reload and open in a new tab) needs
 # 1.11; nothing newer is used.
 platform: "1.11"
-# Reads only. No run: and no methods: until the app starts workflows or runs
-# methods.
 capabilities:
   # The cluster list and details read @ehazlett/swamp/cluster and
   # aster-revisions (@ehazlett/aster/revisions) records, and hear when they
@@ -18,3 +16,30 @@ capabilities:
   # Cluster details show the serve's federation member status
   # (federation.member.list on this Hub).
   - federation:read
+# The workflows the app starts, and nothing else. Each is its own workflow so
+# serve's grants can give them to different operators (the aster README,
+# Grants): viewing (plan, refresh, destroy plan) changes no machine; applying
+# (create, apply) does; destroying is its own grant. The viewer's own grants
+# still apply on top: an operator without workflow.run on one of these sees
+# the app's button refused.
+run:
+  # The wizard, for a new cluster: propose, the Hub's cluster template's
+  # create, then the plan.
+  - "@ehazlett/aster/aster-cluster-create"
+  # The wizard, after a new desired spec for an existing cluster.
+  - "@ehazlett/aster/aster-cluster-plan"
+  # Apply of the previewed plan, by its revision and fingerprint.
+  - "@ehazlett/aster/aster-cluster-apply"
+  # Desired against observed (writes observations only).
+  - "@ehazlett/aster/aster-cluster-refresh"
+  # The reviewed destroy plan the confirm shows.
+  - "@ehazlett/aster/aster-cluster-destroy-plan"
+  # The narrow destroy of that plan; refuses a stale or mismatched one.
+  - "@ehazlett/aster/aster-cluster-destroy"
+# The methods the app runs, pinned to their type.
+methods:
+  # A new desired spec for an existing cluster. propose checks it and says
+  # what it refuses; the app repeats none of its rules.
+  - behavior: aster-revisions
+    type: "@ehazlett/aster/revisions"
+    methods: [propose]

@@ -1066,12 +1066,17 @@ export function workerModel(
   };
   const method = (description: string, run: Method) => ({
     description,
+    // One definition can serve many workers, and its records are a log of
+    // what each method did: none of them is the end of the behavior's data.
+    // swamp would read a method named `remove` as a delete and mark every
+    // record of the definition deleted, the record it just wrote included.
+    kind: "action" as const,
     arguments: z.object({}),
     execute: (_: unknown, context: WorkerContext) => record(context, run),
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.20.2",
+    version: "2026.12.21.1",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1124,5 +1129,5 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.20.2",
+  version: "2026.12.21.1",
 };

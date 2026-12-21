@@ -1,0 +1,102 @@
+id: bd97bf94-3a96-4140-9045-527c7d24cc06
+name: "@ehazlett/aster/aster-cluster-destroy"
+description: >-
+  Destroy a cluster from its reviewed destroy plan (aster-cluster-destroy-plan
+  gives the fingerprint): retire records desired state absent in
+  aster-revisions and the run, then the steps of
+  @ehazlett/swamp/cluster-destroy (each worker's tokens revoked and machine
+  deleted, the member's join token revoked, the member removed, the serve's
+  machine deleted; only machines the cluster owns; its state, records and
+  vault keys kept), then the outcome is recorded. A fingerprint that is not
+  the newest plan's, or a plan gone stale, stops it before anything is
+  removed. Every step runs on the orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster, fingerprint]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    fingerprint:
+      type: string
+      description: The reviewed destroy plan's fingerprint.
+      pattern: "^[0-9a-f]{64}$"
+jobs:
+  - name: main
+    steps:
+      - name: retire
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: retire
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            fingerprint: ${{ inputs.fingerprint }}
+            run: ${{ run.id }}
+      - name: destroy
+        dependsOn:
+          - step: retire
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyStart
+          inputs:
+            run: ${{ run.id }}
+            fingerprint: ${{ inputs.fingerprint }}
+      # One step per worker, one at a time (swamp's 100 runModel calls per
+      # method; the worker's remove makes its own SSH calls). Slots past the
+      # plan's workers are skipped.
+      - name: worker-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: destroy
+            condition: { type: succeeded }
+        guard: ${{ !(has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "progress" && self.slot < size(steps.destroy.outputs.machines.filter(m, m.role == "worker"))) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyWorker
+          inputs:
+            run: ${{ run.id }}
+            slot: ${{ self.slot }}
+      - name: finish
+        dependsOn:
+          - step: worker-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyFinish
+          inputs:
+            run: ${{ run.id }}
+      - name: record
+        dependsOn:
+          - step: finish
+            condition: { type: always }
+        guard: ${{ !(has(steps.retire) && has(steps.retire.outputs)) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordDestroy
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            run: ${{ run.id }}
+      - name: verdict
+        dependsOn:
+          - step: record
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.record.outputs.status == "verified"'
+          message: The destroy did not finish. Read its run record in aster-revisions and the cluster's destroy record.
+          severity: high
+version: 1

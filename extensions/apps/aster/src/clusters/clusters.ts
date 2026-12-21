@@ -80,6 +80,8 @@ export interface Observed {
 
 export interface RunEntry {
   runId: string;
+  /** `destroy`: the narrow destroy of an absent revision. */
+  kind: "apply" | "destroy";
   revision: number | null;
   status: string;
   phase: string | null;
@@ -95,6 +97,10 @@ export interface PlanEntry {
   reason: string;
   runId: string | null;
   plannedAt: string | null;
+  /** The cluster's plan fingerprint: what an apply of this plan names. */
+  fingerprint: string | null;
+  /** The cluster's `plan` record, as it is: the wizard's preview. */
+  proposal: Fields | null;
 }
 
 /** Everything the app knows of one cluster. */
@@ -111,6 +117,8 @@ export interface ClusterModel {
   presentRevision: Fields | null;
   runs: RunEntry[];
   plans: PlanEntry[];
+  /** The newest reviewed destroy plan (`destroy-plan-<cluster>`), as recorded. */
+  destroyPlan: Fields | null;
   updatedAt: string;
 }
 
@@ -137,6 +145,7 @@ function blank(name: string): ClusterModel {
     presentRevision: null,
     runs: [],
     plans: [],
+    destroyPlan: null,
     updatedAt: "",
   };
 }
@@ -227,6 +236,7 @@ export function clusterModels(
         if (!runId || !status || !RUN_STATUSES.has(status)) break;
         m.runs.push({
           runId,
+          kind: f.kind === "destroy" ? "destroy" : "apply",
           revision: count(f.revision),
           status,
           phase: text(f.phase),
@@ -245,8 +255,13 @@ export function clusterModels(
             reason: text(f.reason) ?? "",
             runId: text(f.runId),
             plannedAt: text(f.plannedAt) ?? r.createdAt,
+            fingerprint: text(f.fingerprint),
+            proposal: object(f.proposal),
           });
         }
+        break;
+      case "destroyPlan":
+        if (text(f.fingerprint) && text(f.status)) m.destroyPlan = f;
         break;
     }
   }

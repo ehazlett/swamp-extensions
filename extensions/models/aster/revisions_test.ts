@@ -885,19 +885,27 @@ Deno.test("refresh: an observation, and desired state as it was", async () => {
 
 Deno.test("model: methods, records and the shapes refusal messages take", () => {
   assert.deepEqual(Object.keys(model.methods).toSorted(), [
+    "certify",
     "observe",
     "propose",
     "recordApply",
+    "recordDestroy",
+    "recordDestroyPlan",
     "recordPlan",
+    "retire",
     "stage",
+    "summary",
   ]);
   assert.deepEqual(Object.keys(model.resources).toSorted(), [
     "authoritative",
+    "certify",
+    "destroyPlan",
     "observation",
     "plan",
     "revision",
     "run",
     "staged",
+    "summary",
   ]);
   // A refusal is a SpecError: one line, the field it is about.
   assert.throws(() => parseSpec({}), SpecError);

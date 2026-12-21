@@ -76,13 +76,25 @@ Deno.test("ensure arguments default to three classes and the aster vault", () =>
     "aster-vault-join-tokens",
     "aster-vault-serve-secrets",
     "aster-ssh-key-policy",
+    "aster-revisions",
   ]);
   assert(
     own.filter((o) => o.kind === "vault-ref").every((o) =>
       o.globalArguments.vault === "aster"
     ),
   );
-  const policy = own.at(-1)!.globalArguments;
+  // With template settings, the cluster template too, with them as given.
+  const template = { stateRoot: "/var/lib/aster/clusters", tlsVault: "aster" };
+  const withTemplate = ownBehaviors(ensureArgs.parse({ template }));
+  assert.deepEqual(withTemplate.at(-1), {
+    kind: "cluster-template",
+    name: "aster-cluster-template",
+    type: "@ehazlett/aster/cluster-template",
+    method: "check",
+    globalArguments: template,
+  });
+  const policy = own.find((o) => o.kind === "ssh-key-policy")!
+    .globalArguments;
   assert.equal(policy.vaultRef, "aster-vault-ssh-keys");
   assert.equal(
     clusterKeyName(keyPolicySettings.parse(policy), "prod", "c1"),
@@ -115,7 +127,15 @@ const okChecks: ChecksRecord = {
   checkedAt: new Date().toISOString(),
 };
 const okEnsure: EnsureRecord = {
-  items: [{ kind: "provider", name: "p", type: "@a/p", action: "exists" }],
+  items: [
+    { kind: "provider", name: "p", type: "@a/p", action: "exists" },
+    {
+      kind: "cluster-template",
+      name: "aster-cluster-template",
+      type: "@ehazlett/aster/cluster-template",
+      action: "exists",
+    },
+  ],
   providerTypes: [{ type: "@a/p", behaviors: ["p"], requiredArguments: [] }],
   sizeFits: [{ sizeClass: "small", providers: ["p"] }],
   vaults: [{ purpose: "ssh-keys", vault: "aster", exists: true }],
@@ -127,6 +147,16 @@ Deno.test("missing: nothing when every check and item is fine", () => {
     items: [],
     manualSteps: [],
   });
+});
+
+Deno.test("missing: no cluster template says the app cannot create clusters", () => {
+  const out = missing(okChecks, {
+    ...okEnsure,
+    items: okEnsure.items.filter((i) => i.kind !== "cluster-template"),
+  });
+  assert.equal(out.items.length, 1);
+  assert.match(out.items[0].what, /No cluster template/);
+  assert.match(out.items[0].how, /template input/);
 });
 
 Deno.test("missing: the role is a manual step, never taken", () => {
@@ -188,14 +218,15 @@ Deno.test("missing: build, platform, items, providers, sizes and vaults", () => 
 });
 
 Deno.test("missing: no provider behavior names the installed types", () => {
+  const items = okEnsure.items.filter((i) => i.kind === "cluster-template");
   const out = missing(okChecks, {
     ...okEnsure,
-    items: [],
+    items,
     providerTypes: [{ type: "@a/p", behaviors: [], requiredArguments: [] }],
   });
   assert.equal(out.items.length, 1);
   assert.match(out.items[0].how, /@a\/p/);
-  const none = missing(okChecks, { ...okEnsure, items: [], providerTypes: [] });
+  const none = missing(okChecks, { ...okEnsure, items, providerTypes: [] });
   assert.match(none.items[0].how, /Pull a provider package/);
 });
 
@@ -346,7 +377,9 @@ Deno.test("ensure finds providers by type and creates each behavior once", async
   assert.equal(by.p1, "created");
   assert.equal(by.p2, "skipped");
   assert.equal(by["aster-ssh-key-policy"], "created");
-  assert.equal(runs.length, 8);
+  // aster-revisions too, with no settings, through its read-only summary.
+  assert.equal(by["aster-revisions"], "created");
+  assert.equal(runs.length, 9);
   assert.deepEqual(first.sizeFits, [
     { sizeClass: "small", providers: ["p1"] },
     { sizeClass: "medium", providers: ["p1"] },

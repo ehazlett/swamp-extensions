@@ -1,0 +1,494 @@
+// The cluster template (create, check, certify) and the destroy records of
+// aster-revisions (recordDestroyPlan, retire, recordDestroy). The method
+// context is an in-memory data store and vault; `create` runs the real
+// cluster `initialize` (in a temporary state root) behind a fake runModel.
+import assert from "node:assert/strict";
+import { model as clusterModel } from "../swamp/cluster/cluster.ts";
+import { current } from "../swamp/cluster/setup.ts";
+import { load } from "../swamp/cluster/state.ts";
+import { release } from "../swamp/serve/state.ts";
+import { names, SpecError } from "./revision.ts";
+import {
+  type Context as RevisionsContext,
+  propose,
+  recordDestroy,
+  recordDestroyPlan,
+  retire,
+} from "./revisions.ts";
+import {
+  certify,
+  check,
+  type Context,
+  create,
+  io,
+  madeRecord,
+  memberAddress,
+  tlsKeys,
+} from "./template.ts";
+import { certificateAddresses, signedBy } from "./tls.ts";
+
+type Row = {
+  behavior: string;
+  spec: string;
+  name: string;
+  version: number;
+  createdAt: string;
+  attributes: Record<string, unknown>;
+};
+
+class Store {
+  rows: Row[] = [];
+  vault = new Map<string, string>();
+  behaviors = new Map<string, { type: string; globalArguments: unknown }>();
+  runs: { modelType: string; name: string; method: string }[] = [];
+  #clock = 0;
+  put(behavior: string, spec: string, name: string, attributes: unknown) {
+    const version =
+      this.rows.filter((r) => r.behavior === behavior && r.name === name)
+        .length + 1;
+    this.rows.push({
+      behavior,
+      spec,
+      name,
+      version,
+      createdAt: new Date(Date.UTC(2026, 11, 21) + ++this.#clock * 1000)
+        .toISOString(),
+      attributes: structuredClone(attributes) as Record<string, unknown>,
+    });
+    return { name };
+  }
+  latest(behavior: string, name: string) {
+    return this.rows.filter((r) => r.behavior === behavior && r.name === name)
+      .at(-1)?.attributes;
+  }
+  read = (behavior: string, spec?: string) =>
+    Promise.resolve(
+      this.rows.filter((r) =>
+        r.behavior === behavior && (!spec || r.spec === spec)
+      ),
+    );
+  vaultService = {
+    get: (v: string, k: string) => {
+      const value = this.vault.get(v + "/" + k);
+      return value === undefined
+        ? Promise.reject(new Error("no such key"))
+        : Promise.resolve(value);
+    },
+    put: (v: string, k: string, value: string) => {
+      this.vault.set(v + "/" + k, value);
+      return Promise.resolve();
+    },
+    getVaultNames: () => ["aster", "joins"],
+  };
+  revisions(): RevisionsContext {
+    return {
+      definition: { name: "aster-revisions" },
+      vaultService: this.vaultService,
+      writeResource: (spec, n, data) =>
+        Promise.resolve(this.put("aster-revisions", spec, n, data)),
+      readModelData: this.read,
+    };
+  }
+  template(globalArgs: unknown): Context {
+    return {
+      repoDir: "/nowhere",
+      globalArgs,
+      definition: { name: "aster-cluster-template" },
+      vaultService: this.vaultService,
+      writeResource: (spec, n, data) =>
+        Promise.resolve(this.put("aster-cluster-template", spec, n, data)),
+      readModelData: this.read,
+      runModel: async ({ modelType, name, method, arguments: args }) => {
+        this.runs.push({ modelType, name, method });
+        const { stateDir, ...rest } = args as Record<string, unknown>;
+        // runModel by type saves the definition before the method runs.
+        this.behaviors.set(name, {
+          type: modelType,
+          globalArguments: { stateDir },
+        });
+        const m = clusterModel.methods[
+          method as "initialize"
+        ];
+        await m.execute(rest, {
+          globalArgs: { stateDir },
+          readModelData: this.read,
+          writeResource: (spec: string, n: string, data: unknown) =>
+            Promise.resolve(this.put(name, spec, n, data)),
+        });
+        return { ok: true as const, resources: [{ name: "initialization" }] };
+      },
+    };
+  }
+}
+
+/** `swamp behavior get` over the store's behaviors. */
+function runner(store: Store) {
+  io.runner = (args) => {
+    const name = args[2];
+    const b = store.behaviors.get(name);
+    return Promise.resolve(
+      b
+        ? {
+          code: 0,
+          stdout: new TextEncoder().encode(JSON.stringify(b)),
+        }
+        : { code: 1, stdout: new Uint8Array() },
+    );
+  };
+}
+
+const ENTRY = {
+  baseUrl: "http://127.0.0.1:18080",
+  project: "aster-test",
+  network: "demo-lab",
+  image: "debian-13",
+  credentialRef: "vault:aster/api",
+  limits: { cpus: 4, memoryMb: 8192, diskGb: 64 },
+};
+const settings = (stateRoot: string) => ({
+  stateRoot,
+  live: false,
+  hub: "http://127.0.0.1:18081",
+  hubName: "test-hub",
+  memberToken: {
+    club: { vault: "aster", key: "member-club" },
+    signin: { vault: "aster", key: "member-signin" },
+  },
+  tlsVault: "aster",
+  profiles: { stable: release.version },
+  providers: { "lab-vms": ENTRY },
+});
+const spec = {
+  environment: "development",
+  name: "ci",
+  topology: "standalone",
+  provider: "lab-vms",
+  serve: { sizeClass: "small" },
+};
+
+async function bench() {
+  const store = new Store();
+  store.put("aster-size-small", "sizeClass", "sizeClass", {
+    name: "small",
+    cpus: 2,
+    memoryMb: 4096,
+    diskGb: 40,
+  });
+  store.put("lab-vms", "capabilities", "capabilities", {
+    images: ["debian-13"],
+    sizeClasses: [],
+    limits: { cpus: 4, memoryMb: 8192, diskGb: 64 },
+    networks: ["demo-lab"],
+    features: [],
+  });
+  runner(store);
+  const dir = await Deno.makeTempDir();
+  return { store, dir, t: settings(dir + "/clusters") };
+}
+
+Deno.test("create: a cluster from its authoritative revision, its TLS files, and again nothing", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    await propose({ cluster: "ci", spec }, store.revisions());
+    const made = await create({ cluster: "ci" }, store.template(t));
+    assert.equal(made.status, "created");
+    assert.equal(made.tls.action, "created");
+    assert.equal(made.stateDir, t.stateRoot + "/ci");
+    assert.deepEqual(store.runs, [{
+      modelType: "@ehazlett/swamp/cluster",
+      name: "ci",
+      method: "initialize",
+    }]);
+    // The cluster's own state: the template's settings, the revision's
+    // desired spec, the provider's operator entry.
+    const c = await current(made.stateDir, (await load(made.stateDir)).scope);
+    assert.equal(c.member, "ci");
+    assert.equal(c.hubName, "test-hub");
+    assert.deepEqual(c.sources.cert, { vault: "aster", key: "ci-cert" });
+    assert.deepEqual(c.sources.club, { vault: "aster", key: "member-club" });
+    assert.equal(c.plan.cluster, "ci");
+    assert.equal(c.plan.serve.cpus, 2);
+    assert.equal(c.target.behavior, "lab-vms");
+    // The member's TLS files: a CA and its certificate for localhost.
+    const k = tlsKeys("ci");
+    const cert = store.vault.get("aster/" + k.cert)!;
+    const ca = store.vault.get("aster/" + k.ca)!;
+    assert(await signedBy(cert, ca));
+    assert.deepEqual(certificateAddresses(cert), ["127.0.0.1"]);
+    assert(store.vault.get("aster/" + k.key)!.includes("PRIVATE KEY"));
+    assert(store.vault.get("aster/" + k.caKey)!.includes("PRIVATE KEY"));
+
+    // The same again: nothing changes, the TLS files are kept.
+    const vault = new Map(store.vault);
+    const journal = await Deno.readTextFile(made.stateDir + "/controller.json");
+    const again = await create({ cluster: "ci" }, store.template(t));
+    assert.equal(again.status, "exists");
+    assert.equal(again.tls.action, "kept");
+    assert.deepEqual(store.vault, vault);
+    assert.equal(
+      await Deno.readTextFile(made.stateDir + "/controller.json"),
+      journal,
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("create: refusals come back from the behavior that makes them", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    // No revision yet.
+    await assert.rejects(
+      () => create({ cluster: "ci" }, store.template(t)),
+      /has no revision: propose one first/,
+    );
+    // A name that cannot be a member name.
+    await assert.rejects(
+      () => create({ cluster: "CI" }, store.template(t)),
+      /lowercase name/,
+    );
+    await propose({ cluster: "ci", spec }, store.revisions());
+    // A provider the template has no entry for.
+    await assert.rejects(
+      () => create({ cluster: "ci" }, store.template({ ...t, providers: {} })),
+      /no entry in the cluster template/,
+    );
+    // An operator-made cluster of that name is not the template's.
+    store.behaviors.set("ci", {
+      type: "@ehazlett/swamp/cluster",
+      globalArguments: { stateDir: "/elsewhere/ci" },
+    });
+    await assert.rejects(
+      () => create({ cluster: "ci" }, store.template(t)),
+      /the template did not make it/,
+    );
+    store.behaviors.delete("ci");
+    // The cluster's own validation: a loopback provider in the simulation.
+    await assert.rejects(
+      () =>
+        create(
+          { cluster: "ci" },
+          store.template({
+            ...t,
+            providers: {
+              "lab-vms": { ...ENTRY, baseUrl: "https://nox.example" },
+            },
+          }),
+        ),
+      /cluster: loopback provider required/,
+    );
+    // Some TLS keys there and not others: nothing is replaced.
+    const other = await bench();
+    await propose({ cluster: "ci", spec }, other.store.revisions());
+    other.store.vault.set("aster/ci-cert", "someone else's");
+    await assert.rejects(
+      () => create({ cluster: "ci" }, other.store.template(other.t)),
+      (e) => e instanceof SpecError && /replaces none/.test(e.message),
+    );
+    await Deno.remove(other.dir, { recursive: true });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("certify: the member certificate names the serve machine's address", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    await propose({ cluster: "ci", spec }, store.revisions());
+    const made = await create({ cluster: "ci" }, store.template(t));
+    store.put(
+      "aster-cluster-template",
+      "cluster",
+      "cluster-ci",
+      madeRecord.parse(made),
+    );
+    // No machine name yet.
+    assert.equal(
+      (await certify({ cluster: "ci" }, store.revisions())).status,
+      "waiting",
+    );
+    store.put("ci", "apply", "ensure-run", { vmName: "ci-serve-0" });
+    store.put("lab-vms", "machine", "ci-serve-0", {
+      name: "ci-serve-0",
+      addresses: ["127.0.0.1", "10.0.48.7", "fd00::7"],
+    });
+    const k = tlsKeys("ci");
+    const ca = store.vault.get("aster/" + k.ca)!;
+    const issued = await certify({ cluster: "ci" }, store.revisions());
+    assert.equal(issued.status, "issued", issued.reason);
+    assert.equal(issued.address, "10.0.48.7");
+    const cert = store.vault.get("aster/" + k.cert)!;
+    assert.deepEqual(certificateAddresses(cert), ["127.0.0.1", "10.0.48.7"]);
+    // Same CA; a new key.
+    assert.equal(store.vault.get("aster/" + k.ca), ca);
+    assert(await signedBy(cert, ca));
+    const kept = await certify({ cluster: "ci" }, store.revisions());
+    assert.equal(kept.status, "kept");
+    assert.equal(store.vault.get("aster/" + k.cert), cert);
+    // A cluster the template did not make is left alone.
+    assert.equal(
+      (await certify({ cluster: "demo-lab" }, store.revisions())).status,
+      "skipped",
+    );
+    // A failure is a record, never a failed method.
+    store.vault.delete("aster/" + k.caKey);
+    store.put("lab-vms", "machine", "ci-serve-0", {
+      name: "ci-serve-0",
+      addresses: ["10.0.48.9"],
+    });
+    const failed = await certify({ cluster: "ci" }, store.revisions());
+    assert.equal(failed.status, "failed");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("memberAddress: the first IPv4 that is not loopback", () => {
+  assert.equal(memberAddress(["127.0.0.1", "fd00::1", "10.0.0.2"]), "10.0.0.2");
+  assert.equal(memberAddress(["0.0.0.0", "::1"]), null);
+});
+
+Deno.test("check: the providers' catalogs and the vaults the template names", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    const ok = await check(store.template(t));
+    assert.equal(ok.ok, true, ok.problems.join("; "));
+    const bad = await check(store.template({
+      ...t,
+      tlsVault: "tls",
+      providers: { ...t.providers, racks: {} },
+    }));
+    assert.equal(bad.ok, false);
+    assert.deepEqual(bad.providers, ["lab-vms", "racks"]);
+    assert.match(bad.problems.join("\n"), /racks has no capabilities/);
+    assert.match(bad.problems.join("\n"), /vault tls does not exist/);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+const FINGERPRINT = "a".repeat(64);
+function clusterPlan(store: Store, status: "planned" | "nothing", fp: string) {
+  store.put("ci", "destroyPlan", "destroy-plan", {
+    status,
+    fingerprint: fp,
+    machines: [],
+  });
+}
+
+Deno.test("destroy: retire acts only on the reviewed plan, and desired goes absent once", async () => {
+  const { store, dir } = await bench();
+  try {
+    await propose({ cluster: "ci", spec }, store.revisions());
+    const run = "4d3c2b1a-0000-4000-8000-00000000d001";
+    // No reviewed plan yet.
+    await assert.rejects(
+      () =>
+        retire(
+          { cluster: "ci", fingerprint: FINGERPRINT, run },
+          store.revisions(),
+        ),
+      /no reviewed destroy plan/,
+    );
+    clusterPlan(store, "planned", FINGERPRINT);
+    await recordDestroyPlan(
+      { cluster: "ci", run: "plan-run" },
+      store.revisions(),
+    );
+    const recorded = store.latest("aster-revisions", names.destroyPlan("ci"))!;
+    assert.equal(recorded.fingerprint, FINGERPRINT);
+    assert.equal(recorded.status, "planned");
+    // A fingerprint that is not the newest plan's.
+    await assert.rejects(
+      () =>
+        retire(
+          { cluster: "ci", fingerprint: "b".repeat(64), run },
+          store.revisions(),
+        ),
+      /not cluster ci's newest destroy plan/,
+    );
+    await retire(
+      { cluster: "ci", fingerprint: FINGERPRINT, run },
+      store.revisions(),
+    );
+    const a = store.latest("aster-revisions", names.authoritative("ci"))!;
+    assert.equal(a.state, "absent");
+    assert.equal(a.revision, 2);
+    const r = store.latest("aster-revisions", names.revision("ci", 2))!;
+    assert.equal(r.state, "absent");
+    assert.equal(r.spec, null);
+    assert.equal(r.previous, 1);
+    const started = store.latest("aster-revisions", names.run("ci", run))!;
+    assert.equal(started.kind, "destroy");
+    assert.equal(started.status, "running");
+
+    // The cluster's destroy record decides the outcome.
+    store.put("ci", "destroy", "destroy-" + run, {
+      status: "destroyed",
+      phase: "finish",
+      reason: "",
+      simulated: true,
+    });
+    await recordDestroy({ cluster: "ci", run }, store.revisions());
+    const ended = store.latest("aster-revisions", names.run("ci", run))!;
+    assert.equal(ended.status, "verified");
+    assert.equal(ended.kind, "destroy");
+    assert.equal(ended.phase, "finish");
+
+    // A repeat: already absent, no new revision; its outcome is its own.
+    const again = "4d3c2b1a-0000-4000-8000-00000000d002";
+    clusterPlan(store, "nothing", "c".repeat(64));
+    await recordDestroyPlan({ cluster: "ci", run: "" }, store.revisions());
+    await retire(
+      { cluster: "ci", fingerprint: "c".repeat(64), run: again },
+      store.revisions(),
+    );
+    assert.equal(
+      store.latest("aster-revisions", names.authoritative("ci"))!.revision,
+      2,
+    );
+    assert.equal(
+      store.rows.filter((x) => x.spec === "revision").length,
+      2,
+    );
+    store.put("ci", "destroy", "destroy-" + again, {
+      status: "nothing",
+      phase: "destroy",
+      reason: "nothing to remove",
+      simulated: true,
+    });
+    await recordDestroy({ cluster: "ci", run: again }, store.revisions());
+    assert.equal(
+      store.latest("aster-revisions", names.run("ci", again))!.status,
+      "verified",
+    );
+    // A refused destroy (a stale plan) and one that recorded nothing.
+    const stale = "4d3c2b1a-0000-4000-8000-00000000d003";
+    await retire(
+      { cluster: "ci", fingerprint: "c".repeat(64), run: stale },
+      store.revisions(),
+    );
+    store.put("ci", "destroy", "destroy-" + stale, {
+      status: "refused",
+      phase: "destroy",
+      reason: "stale destroy plan",
+      simulated: true,
+    });
+    await recordDestroy({ cluster: "ci", run: stale }, store.revisions());
+    const refused = store.latest("aster-revisions", names.run("ci", stale))!;
+    assert.equal(refused.status, "refused");
+    assert.equal(refused.reason, "stale destroy plan");
+    const lost = "4d3c2b1a-0000-4000-8000-00000000d004";
+    await retire(
+      { cluster: "ci", fingerprint: "c".repeat(64), run: lost },
+      store.revisions(),
+    );
+    await recordDestroy({ cluster: "ci", run: lost }, store.revisions());
+    assert.equal(
+      store.latest("aster-revisions", names.run("ci", lost))!.status,
+      "failed",
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

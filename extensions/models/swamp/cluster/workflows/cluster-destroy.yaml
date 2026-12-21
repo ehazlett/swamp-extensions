@@ -1,0 +1,74 @@
+id: 5d0f2c47-8a51-4c1e-9b3e-2f6a7c9e0d14
+name: "@ehazlett/swamp/cluster-destroy"
+description: >-
+  The narrow destroy of one cluster, from a reviewed plan (the cluster's
+  destroyPlan method gives the fingerprint): each worker's tokens revoked on
+  the member and its machine deleted, then the member's join token revoked,
+  the member removed at the Hub and the serve's machine deleted. Only
+  machines the cluster's journal binds are deleted; its state directory,
+  records and vault keys are kept. A stale plan is refused before anything.
+  Every step runs on the orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster, fingerprint]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to destroy.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    fingerprint:
+      type: string
+      description: The reviewed destroyPlan record's fingerprint.
+      pattern: "^[0-9a-f]{64}$"
+jobs:
+  - name: main
+    steps:
+      - name: destroy
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyStart
+          inputs:
+            run: ${{ run.id }}
+            fingerprint: ${{ inputs.fingerprint }}
+      # One step per worker, one at a time (swamp's 100 runModel calls per
+      # method; the worker's remove makes its own SSH calls). Slots past the
+      # plan's workers are skipped.
+      - name: worker-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: destroy
+            condition: { type: succeeded }
+        guard: ${{ !(has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "progress" && self.slot < size(steps.destroy.outputs.machines.filter(m, m.role == "worker"))) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyWorker
+          inputs:
+            run: ${{ run.id }}
+            slot: ${{ self.slot }}
+      - name: finish
+        dependsOn:
+          - step: worker-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyFinish
+          inputs:
+            run: ${{ run.id }}
+      - name: verdict
+        dependsOn:
+          - step: finish
+            condition: { type: always }
+        task:
+          type: assert
+          expr: '(has(steps.finish) && has(steps.finish.outputs) && steps.finish.outputs.status == "destroyed") || (has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "nothing")'
+          message: The destroy did not finish. Read the cluster's destroy record.
+          severity: high
+version: 1

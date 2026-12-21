@@ -129,6 +129,12 @@ export const ensureArgs = z.object({
   keyPattern: keyPolicySettings.shape.keyPattern.default(
     "ssh-{environment}-{cluster}",
   ),
+  /**
+   * The cluster template's settings (`@ehazlett/aster/cluster-template`,
+   * the Hub's settings each cluster the wizard makes gets). Empty: no
+   * template, and the report says so. The template type checks them.
+   */
+  template: z.record(z.string(), z.unknown()).default({}),
 });
 export type EnsureArgs = z.infer<typeof ensureArgs>;
 
@@ -163,8 +169,28 @@ export function ownBehaviors(args: EnsureArgs) {
       keyPattern: args.keyPattern,
     }) as Record<string, unknown>,
   };
-  return [...sizes, ...vaults, policy];
+  // Every cluster's desired revisions; the workflows also make it on first use.
+  const revisions = {
+    kind: "revisions" as const,
+    name: REVISIONS_BEHAVIOR,
+    type: "@ehazlett/aster/revisions",
+    method: "summary",
+    globalArguments: {} as Record<string, unknown>,
+  };
+  const template = Object.keys(args.template).length === 0 ? [] : [{
+    kind: "cluster-template" as const,
+    name: TEMPLATE_BEHAVIOR,
+    type: "@ehazlett/aster/cluster-template",
+    method: "check",
+    globalArguments: args.template,
+  }];
+  return [...sizes, ...vaults, policy, revisions, ...template];
 }
+
+/** The behavior holding every cluster's desired revisions. */
+export const REVISIONS_BEHAVIOR = "aster-revisions";
+/** The Hub-wide cluster template the wizard creates clusters from. */
+export const TEMPLATE_BEHAVIOR = "aster-cluster-template";
 
 /** JSON with object keys sorted, so equal settings compare equal. */
 export function canonical(value: unknown): string {
@@ -258,7 +284,14 @@ export const itemAction = z.enum([
   "failed",
 ]);
 export const ensureItem = z.strictObject({
-  kind: z.enum(["provider", "size-class", "vault-ref", "ssh-key-policy"]),
+  kind: z.enum([
+    "provider",
+    "size-class",
+    "vault-ref",
+    "ssh-key-policy",
+    "revisions",
+    "cluster-template",
+  ]),
   name: z.string(),
   type: z.string(),
   action: itemAction,
@@ -386,6 +419,14 @@ export function missing(
         ? "Check its settings, then run its method again: swamp behavior run " +
           item.name
         : "Fix the cause, then run aster-setup again",
+    });
+  }
+  if (!ensure.items.some((i) => i.kind === "cluster-template")) {
+    items.push({
+      what:
+        "No cluster template: the app can show clusters but not create them",
+      how: "Run aster-setup with a template input (the aster README, " +
+        "Cluster template)",
     });
   }
   const providers = ensure.providerTypes.filter((t) => t.behaviors.length > 0);

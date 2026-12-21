@@ -16,8 +16,8 @@ export const manifest = Bun.YAML.parse(
 ) as {
   capabilities: string[];
   platform: string;
-  run?: unknown;
-  methods?: unknown;
+  run?: string[];
+  methods?: { behavior?: string; type: string; methods: string[] }[];
 };
 export const manifestText = await Bun.file(new URL("app.yaml", appDir)).text();
 export { appDir };
@@ -374,10 +374,16 @@ export async function client(
     now?: string;
     responses?: MockHostOptions["responses"];
     streams?: MockHostOptions["streams"];
+    /** The grant the operator approved; app.yaml's by default. */
+    grant?: { run?: string[]; methods?: NonNullable<typeof manifest.methods> };
   } = {},
 ) {
   const host = createMockHost({
-    app: { capabilities: manifest.capabilities },
+    app: {
+      capabilities: manifest.capabilities,
+      run: options.grant?.run ?? manifest.run ?? [],
+      methods: options.grant?.methods ?? manifest.methods ?? [],
+    },
     responses: {
       "data.query": (payload: unknown) => {
         const { predicate } = payload as { predicate: string };
@@ -402,4 +408,83 @@ export async function client(
     },
   });
   return (await connectApp({}, host.port)).client;
+}
+
+/** aster-revisions' plan record of one run: what the wizard previews. */
+export function planRecord(
+  cluster: string,
+  n: number,
+  runId: string,
+  status: "planned" | "refused" | "failed" = "planned",
+  workers: { pool: string; ordinal: number }[] = [],
+  reason = "",
+) {
+  return rev("plan", `plan-${cluster}-${n}`, {
+    cluster,
+    revision: n,
+    digest: HASH,
+    runId,
+    status,
+    reason,
+    fingerprint: status === "planned" ? "f".repeat(64) : null,
+    proposal: status === "planned" ? proposal(cluster, workers) : null,
+    plannedAt: "2026-12-18T00:30:00.000Z",
+  }, "2026-12-18T00:30:00.000Z");
+}
+
+/** aster-revisions' newest destroy plan of a cluster, holding the cluster's own. */
+export function destroyPlan(
+  cluster: string,
+  status: "planned" | "nothing" = "planned",
+  fingerprint = "d".repeat(64),
+) {
+  return rev("destroyPlan", `destroy-plan-${cluster}`, {
+    cluster,
+    runId: null,
+    status,
+    fingerprint,
+    plan: {
+      simulated: true,
+      environment: "development",
+      cluster,
+      destroyed: false,
+      status,
+      machines: status === "nothing" ? [] : [
+        {
+          role: "serve",
+          worker: null,
+          pool: "serve",
+          ordinal: 0,
+          vmName: `${cluster}-serve-0`,
+          providerId: "vm-1",
+          state: "running",
+          action: "delete",
+          revokeTokens: false,
+          reason: "",
+        },
+        {
+          role: "worker",
+          worker: "general-0",
+          pool: "general",
+          ordinal: 0,
+          vmName: `${cluster}-general-0`,
+          providerId: "vm-2",
+          state: "running",
+          action: "delete",
+          revokeTokens: true,
+          reason: "",
+        },
+      ],
+      member: {
+        name: cluster,
+        memberId: status === "nothing" ? null : MEMBER_ID,
+        action: status === "nothing" ? "none" : "remove",
+        joinReservations: 0,
+      },
+      kept: ["state directory", "persistent data"],
+      fingerprint,
+      plannedAt: "2026-12-18T00:40:00.000Z",
+    },
+    plannedAt: "2026-12-18T00:40:00.000Z",
+  }, "2026-12-18T00:40:00.000Z");
 }

@@ -275,7 +275,7 @@ export function workerSettings(
 export async function runWorker(
   c: Controller,
   context: Context,
-  method: "install" | "deliverToken" | "connect" | "health",
+  method: "install" | "deliverToken" | "connect" | "health" | "remove",
   settings: ReturnType<typeof workerSettings>,
 ): Promise<WorkerRecord> {
   requireApply(

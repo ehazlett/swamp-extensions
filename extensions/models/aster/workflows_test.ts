@@ -10,11 +10,18 @@ const clusterApply = new URL(
   "../swamp/cluster/workflows/cluster-apply.yaml",
   import.meta.url,
 );
+const clusterDestroy = new URL(
+  "../swamp/cluster/workflows/cluster-destroy.yaml",
+  import.meta.url,
+);
 const NAMES = [
   "aster-setup",
   "aster-cluster-plan",
   "aster-cluster-apply",
   "aster-cluster-refresh",
+  "aster-cluster-create",
+  "aster-cluster-destroy-plan",
+  "aster-cluster-destroy",
 ];
 
 type Step = Record<string, unknown> & { name: string };
@@ -66,17 +73,46 @@ Deno.test("aster-cluster-apply: the cluster's apply steps, as they are", async (
   const ours = (await load(new URL("aster-cluster-apply.yaml", dir))).jobs[0]
     .steps;
   const names = ours.map((s) => s.name);
-  // stage, revise, the cluster's steps but their verdict, record, verdict.
+  // stage, revise, the cluster's steps but their verdict (with certify
+  // before bootstrap), record, verdict.
   assert.deepEqual(names, [
     "stage",
     "revise",
-    ...theirs.map((s) => s.name).filter((n) => n !== "verdict"),
+    ...theirs.map((s) => s.name).filter((n) => n !== "verdict")
+      .flatMap((n) => n === "bootstrap" ? ["certify", n] : [n]),
     "record",
     "verdict",
   ]);
+  const certify = ours.find((s) => s.name === "certify")!;
+  const ensure = theirs.find((s) => s.name === "ensure")!;
+  assert.deepEqual(certify.dependsOn, [{
+    step: "ensure",
+    condition: { type: "always" },
+  }]);
+  // It runs when bootstrap would, on aster-revisions, which every Aster
+  // workflow makes: a Hub without the cluster template still applies.
+  const bootstrap = theirs.find((s) => s.name === "bootstrap")!;
+  assert.equal(certify.guard, bootstrap.guard);
+  assert.deepEqual(certify.task, {
+    type: "behavior",
+    behaviorType: "@ehazlett/aster/revisions",
+    behaviorName: "aster-revisions",
+    methodName: "certify",
+    inputs: { cluster: "${{ inputs.cluster }}" },
+  });
+  assert(ensure);
   for (const step of theirs.filter((s) => s.name !== "verdict")) {
     const copy = ours.find((s) => s.name === step.name)!;
-    if (step.name === "validate") {
+    if (step.name === "bootstrap") {
+      // After certify, which runs after ensure.
+      const { dependsOn, ...rest } = copy;
+      const { dependsOn: _, ...original } = step;
+      assert.deepEqual(rest, original);
+      assert.deepEqual(dependsOn, [{
+        step: "certify",
+        condition: { type: "always" },
+      }]);
+    } else if (step.name === "validate") {
       // Ours runs only once the revision is staged on the cluster.
       const { dependsOn, guard, ...rest } = copy;
       assert.deepEqual(rest, step);
@@ -125,5 +161,81 @@ Deno.test("aster workflows: what each step records, and on which behavior", asyn
   assert.deepEqual(
     refresh.map((s) => (s.task as { methodName: string }).methodName),
     ["inspect", "observe"],
+  );
+});
+
+Deno.test("aster-cluster-create: propose, the template's create, then the plan's steps", async () => {
+  const plan = (await load(new URL("aster-cluster-plan.yaml", dir))).jobs[0]
+    .steps;
+  const ours = (await load(new URL("aster-cluster-create.yaml", dir))).jobs[0]
+    .steps;
+  assert.deepEqual(ours.map((s) => s.name), [
+    "propose",
+    "create",
+    ...plan.map((s) => s.name),
+  ]);
+  const task = (n: string) =>
+    ours.find((s) => s.name === n)!.task as Record<string, unknown>;
+  assert.equal(task("propose").behaviorName, "aster-revisions");
+  assert.equal(task("propose").methodName, "propose");
+  assert.equal(task("create").behavior, "aster-cluster-template");
+  assert.equal(task("create").methodName, "create");
+  for (const step of plan) {
+    const copy = ours.find((s) => s.name === step.name)!;
+    if (step.name === "stage") {
+      // After the cluster exists, on whichever revision is authoritative.
+      const { dependsOn, task: t, ...rest } = copy;
+      const { task: theirTask, ...original } = step;
+      assert.deepEqual(rest, original);
+      assert.deepEqual(dependsOn, [{
+        step: "create",
+        condition: { type: "succeeded" },
+      }]);
+      const { inputs, ...taskRest } = t as Record<string, unknown>;
+      const { inputs: theirInputs, ...theirRest } = theirTask as Record<
+        string,
+        unknown
+      >;
+      assert.deepEqual(taskRest, theirRest);
+      assert.deepEqual(inputs, {
+        ...(theirInputs as Record<string, unknown>),
+        revision: 0,
+      });
+    } else assert.deepEqual(copy, step);
+  }
+});
+
+Deno.test("aster-cluster-destroy: retire, the cluster's destroy steps, record", async () => {
+  const theirs = (await load(clusterDestroy)).jobs[0].steps;
+  const ours = (await load(new URL("aster-cluster-destroy.yaml", dir)))
+    .jobs[0].steps;
+  assert.deepEqual(ours.map((s) => s.name), [
+    "retire",
+    ...theirs.map((s) => s.name).filter((n) => n !== "verdict"),
+    "record",
+    "verdict",
+  ]);
+  for (const step of theirs.filter((s) => s.name !== "verdict")) {
+    const copy = ours.find((s) => s.name === step.name)!;
+    if (step.name === "destroy") {
+      // Only once retire recorded the decision from the reviewed plan.
+      const { dependsOn, ...rest } = copy;
+      assert.deepEqual(rest, step);
+      assert.deepEqual(dependsOn, [{
+        step: "retire",
+        condition: { type: "succeeded" },
+      }]);
+    } else assert.deepEqual(copy, step);
+  }
+  const task = (n: string) =>
+    ours.find((s) => s.name === n)!.task as Record<string, unknown>;
+  assert.equal(task("retire").methodName, "retire");
+  assert.equal(task("record").methodName, "recordDestroy");
+  // The plan is its own workflow, and it only reads and records.
+  const plan = (await load(new URL("aster-cluster-destroy-plan.yaml", dir)))
+    .jobs[0].steps;
+  assert.deepEqual(
+    plan.map((s) => (s.task as { methodName: string }).methodName),
+    ["destroyPlan", "recordDestroyPlan"],
   );
 });

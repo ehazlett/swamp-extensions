@@ -65,15 +65,39 @@ async function modelOf(
 }
 
 describe("app.yaml", () => {
-  test("declares only the reads it uses, no run: and no methods:", () => {
+  test("declares only the reads it uses, the workflows it starts and the one method it runs", () => {
     expect(manifest.capabilities).toEqual([
       "data:read",
       "runs:read",
       "federation:read",
     ]);
-    expect(manifest.run).toBeUndefined();
-    expect(manifest.methods).toBeUndefined();
+    expect(manifest.run).toEqual([
+      "@ehazlett/aster/aster-cluster-create",
+      "@ehazlett/aster/aster-cluster-plan",
+      "@ehazlett/aster/aster-cluster-apply",
+      "@ehazlett/aster/aster-cluster-refresh",
+      "@ehazlett/aster/aster-cluster-destroy-plan",
+      "@ehazlett/aster/aster-cluster-destroy",
+    ]);
+    expect(manifest.methods).toEqual([{
+      behavior: "aster-revisions",
+      type: "@ehazlett/aster/revisions",
+      methods: ["propose"],
+    }]);
     expect(manifest.platform).toBe("1.11");
+  });
+
+  test("each workflow and method grant carries a comment saying why", () => {
+    const lines = manifestText.split("\n");
+    for (const name of manifest.run ?? []) {
+      const at = lines.findIndex((l) => l.trim() === `- "${name}"`);
+      expect({ name, commented: lines[at - 1]?.trim().startsWith("#") })
+        .toEqual({ name, commented: true });
+    }
+    const at = lines.findIndex((l) =>
+      l.trim() === "- behavior: aster-revisions"
+    );
+    expect(lines[at - 1]?.trim().startsWith("#")).toBe(true);
   });
 
   test("each capability carries a comment saying why", () => {
@@ -90,11 +114,15 @@ describe("app.yaml", () => {
     for (
       const [type, payload] of [
         ["workflow.run", {
-          workflowIdOrName: "@ehazlett/aster/aster-cluster-apply",
+          workflowIdOrName: "@ehazlett/aster/aster-setup",
         }],
         ["model.method.run", {
           modelIdOrName: "aster-revisions",
-          methodName: "propose",
+          methodName: "stage",
+        }],
+        ["model.method.run", {
+          modelIdOrName: "aster-cluster-template",
+          methodName: "create",
         }],
         ["worker.list", {}],
         ["model.search", {}],
