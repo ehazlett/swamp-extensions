@@ -12,13 +12,15 @@
  *    manifest ships, laid out as a pull lays them out. Its serve starts with
  *    token auth and no federation role.
  * 2. `aster-setup` runs through the serve. It finds both providers by type,
- *    creates their behaviors and Aster's own, and reports the role change as
- *    a manual step, which it does not take.
+ *    creates their behaviors and Aster's own, writes the packaged dashboard
+ *    themes into the repo (the serve's theme index lists all of them, with no
+ *    error and no default), and reports the role change as a manual step,
+ *    which it does not take.
  * 3. The test sets `federation.role: hub` and restarts the serve.
  * 4. `swamp app approve @ehazlett/aster`, then the app's cluster query returns
  *    no records and the app's own fold makes no rows of them.
- * 5. A second `aster-setup` creates nothing and changes no behavior, data or
- *    vault, and finds nothing missing.
+ * 5. A second `aster-setup` creates nothing and changes no behavior, data,
+ *    vault or theme, and finds nothing missing.
  * 6. The secret audit reads every file of the repo and the source, the serve
  *    logs and every line any command printed, for the admin token and a vault
  *    value, and checks that a planted copy is found.
@@ -31,6 +33,7 @@ import { hubPackages, stageSource } from "./stage_source.ts";
 import { insideSandbox, sandbox } from "../provider/contract/ssh_harness.ts";
 import { Audit } from "../swamp/cluster/audit.ts";
 import { TESTED_BUILD } from "./settings.ts";
+import { PACKAGED_THEMES } from "./themes_packaged.ts";
 
 export const PORT = 18481;
 const HUB = "http://127.0.0.1:" + PORT;
@@ -152,6 +155,8 @@ class Serve {
         "--host",
         "127.0.0.1",
         "--no-schedule",
+        // As on the Hub: swamp serves dashboard themes only with it.
+        "--dashboard",
         "--auth-mode",
         "token",
         "--admins",
@@ -289,6 +294,30 @@ async function check() {
     return { defs, data, vault };
   };
 
+  /** The serve's theme index: every packaged theme, no error, no default. */
+  const assertServedThemes = async () => {
+    for (const t of PACKAGED_THEMES) {
+      assert.equal(
+        await Deno.readTextFile(
+          hub + "/dashboard-themes/" + t.id + "/theme.yaml",
+        ),
+        t.yaml,
+      );
+    }
+    const r = await fetch(HUB + "/dashboard-theme");
+    assert.equal(r.status, 200);
+    const index = await r.json();
+    assert.deepEqual(index.errors, [], JSON.stringify(index.errors));
+    assert.deepEqual(
+      index.themes.map((t: { id: string; label: string }) => [t.id, t.label]),
+      PACKAGED_THEMES.map((t) => [t.id, t.label]).sort((a, b) =>
+        a[0].localeCompare(b[0])
+      ),
+    );
+    assert.equal(index.default, null);
+    assert.equal(index.locked, false);
+  };
+
   let summary: Summary | undefined;
   let first = "";
   try {
@@ -408,6 +437,14 @@ async function check() {
           large: ["hosts"],
         });
         assert(ensure.vaults.every((v: { exists: boolean }) => v.exists));
+        // The themes are in the hub's repo, and its serve loads every one.
+        const themes = await record(SETUP, "themes");
+        assert.deepEqual(
+          themes.items.map((i: { id: string; action: string }) => i.action),
+          PACKAGED_THEMES.map(() => "installed"),
+          JSON.stringify(themes.items),
+        );
+        await assertServedThemes();
         const missing = await record(SETUP, "missing");
         assert.equal(missing.complete, false);
         assert.equal(missing.items.length, 1, JSON.stringify(missing.items));
@@ -518,6 +555,11 @@ async function check() {
       for (const item of ensure.items) {
         assert.equal(item.action, "exists", item.name + ": " + item.action);
       }
+      const themes = await record(SETUP, "themes");
+      for (const item of themes.items) {
+        assert.equal(item.action, "current", item.id + ": " + item.action);
+      }
+      await assertServedThemes();
       const checks = await record(SETUP, "checks");
       assert.equal(checks.federation.role, "hub");
       const missing = await record(SETUP, "missing");

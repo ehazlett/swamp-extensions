@@ -1,0 +1,110 @@
+# @ehazlett/aster dashboard theme, converted from glyph's Tokyo Night
+# (internal/themes/builtin/tokyo-night.json) by
+# extensions/models/aster/theme_convert.ts. aster-setup's themes method
+# keeps it current while it is unchanged and leaves it alone once edited.
+# To change it, copy the folder to a new id and edit the copy.
+#
+# Changed from glyph to meet WCAG contrast (4.5:1 for text, 3:1 for
+# chart bars), each moved just far enough: text toward the text colour,
+# status, chart and on-accent colours toward white or black:
+#   light text-1 #3760bf → #345bb5: 4.1:1 on surface, needs 4.5:1
+#   light text-3 #5767a3 → #375cb3: 3.8:1 on bg and surface, needs 4.5:1
+#   light on-accent #e1e2e7 → #141415: 3.1:1 on accent, needs 4.5:1
+#   light success #587539 → #4b6330: 3.5:1 on success-bg and surface, needs 4.5:1
+#   light warning #8c6c3e → #715732: 3.2:1 on warning-bg and surface, needs 4.5:1
+#   light danger #f52a65 → #ae1e48: 2.5:1 on danger-bg and surface, needs 4.5:1
+#   light info #2e7de9 → #225baa: 2.7:1 on info-bg and surface, needs 4.5:1
+#   light running #9854f1 → #723fb5: 2.9:1 on running-bg and surface, needs 4.5:1
+#   light cancelled #5767a3 → #4b598c: 3.6:1 on cancelled-bg and surface, needs 4.5:1
+#   light sidebar-text-active #3760bf → #345bb5: 4.1:1 on sidebar-bg, needs 4.5:1
+#   light sidebar-text-muted #5767a3 → #375cb3: 3.8:1 on sidebar-bg, needs 4.5:1
+#   light chart-bar-2 #f52a65 → #eb2861: 2.7:1 on surface, needs 3:1
+#   light chart-label #5767a3 → #375cb3: 3.8:1 on surface, needs 4.5:1
+#   dark cancelled #8089b3 → #8890b8: 4.1:1 on cancelled-bg, needs 4.5:1
+label: "Tokyo Night"
+colors:
+  light:
+    bg: "#e1e2e7"
+    surface: "#d8dae3"
+    surface-hover: "#c4c8da"
+    surface-inset: "#d0d5e3"
+    border: "#c4c8da"
+    border-subtle: "#d3d5e1"
+    border-strong: "#a8aecb"
+    text-1: "#345bb5"
+    text-2: "#3f5aa8"
+    text-3: "#375cb3"
+    accent: "#2e7de9"
+    accent-hover: "#3174dc"
+    accent-subtle: "#ccd6e7"
+    on-accent: "#141415"
+    sidebar-bg: "#d8dae3"
+    sidebar-text: "#3f5aa8"
+    sidebar-text-active: "#345bb5"
+    sidebar-text-muted: "#375cb3"
+    sidebar-hover: "#d0d5e3"
+    sidebar-active: "#c4cfe4"
+    sidebar-accent: "#2e7de9"
+    success: "#4b6330"
+    success-bg: "#d1d5d2"
+    warning: "#715732"
+    warning-bg: "#d7d4d3"
+    danger: "#ae1e48"
+    danger-bg: "#e3ccd7"
+    info: "#225baa"
+    info-bg: "#ccd6e7"
+    running: "#723fb5"
+    running-bg: "#d8d1e8"
+    cancelled: "#4b598c"
+    cancelled-bg: "#d0d3df"
+    tile-idle: "#a8aecb"
+    chart-bar-1: "#587539"
+    chart-bar-2: "#eb2861"
+    chart-bar-4: "#9854f1"
+    chart-bar-5: "#5767a3"
+    chart-grid: "#c4c8da"
+    chart-label: "#375cb3"
+    skel-shine: "#ffffffa6"
+  dark:
+    bg: "#1a1b26"
+    surface: "#1f2130"
+    surface-hover: "#292e42"
+    surface-inset: "#24283b"
+    border: "#292e42"
+    border-subtle: "#222534"
+    border-strong: "#3b4261"
+    text-1: "#c0caf5"
+    text-2: "#a9b1d6"
+    text-3: "#8089b3"
+    accent: "#7aa2f7"
+    accent-hover: "#7dcfff"
+    accent-subtle: "#272e43"
+    on-accent: "#1a1b26"
+    sidebar-bg: "#1f2130"
+    sidebar-text: "#a9b1d6"
+    sidebar-text-active: "#c0caf5"
+    sidebar-text-muted: "#8089b3"
+    sidebar-hover: "#24283b"
+    sidebar-active: "#2c334c"
+    sidebar-accent: "#7aa2f7"
+    success: "#9ece6a"
+    success-bg: "#2c3430"
+    warning: "#e0af68"
+    warning-bg: "#36302f"
+    danger: "#f7768e"
+    danger-bg: "#392835"
+    info: "#7aa2f7"
+    info-bg: "#272e43"
+    running: "#bb9af7"
+    running-bg: "#312d43"
+    cancelled: "#8890b8"
+    cancelled-bg: "#282a3a"
+    tile-idle: "#3b4261"
+    chart-bar-1: "#9ece6a"
+    chart-bar-2: "#f7768e"
+    chart-bar-4: "#bb9af7"
+    chart-bar-5: "#8089b3"
+    chart-grid: "#292e42"
+    chart-label: "#8089b3"
+    skel-shine: "#ffffff0d"
+# aster-sha256: 47da0d2605b0b34ace7b5f4fbe3daa6a7ac4ae6237035d38a0d819b10d0876b8

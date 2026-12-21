@@ -1,0 +1,105 @@
+# @ehazlett/aster dashboard theme, converted from glyph's Rosé Pine
+# (internal/themes/builtin/rose-pine.json) by
+# extensions/models/aster/theme_convert.ts. aster-setup's themes method
+# keeps it current while it is unchanged and leaves it alone once edited.
+# To change it, copy the folder to a new id and edit the copy.
+#
+# Changed from glyph to meet WCAG contrast (4.5:1 for text, 3:1 for
+# chart bars), each moved just far enough: text toward the text colour,
+# status, chart and on-accent colours toward white or black:
+#   light text-3 #6e6a8a → #6c6889: 4.4:1 on surface, needs 4.5:1
+#   light on-accent #faf4ed → #1b1b1a: 3.4:1 on accent, needs 4.5:1
+#   light warning #b7834c → #896239: 2.7:1 on warning-bg and surface, needs 4.5:1
+#   light danger #b4637a → #955265: 3.3:1 on danger-bg and surface, needs 4.5:1
+#   light info #907aa9 → #726086: 3.0:1 on info-bg and surface, needs 4.5:1
+#   light running #907aa9 → #726086: 3.0:1 on running-bg and surface, needs 4.5:1
+#   light cancelled #6e6a8a → #666380: 4.0:1 on cancelled-bg and surface, needs 4.5:1
+#   light sidebar-text-muted #6e6a8a → #6c6889: 4.4:1 on sidebar-bg, needs 4.5:1
+#   light chart-label #6e6a8a → #6c6889: 4.4:1 on surface, needs 4.5:1
+label: "Rosé Pine"
+colors:
+  light:
+    bg: "#faf4ed"
+    surface: "#f4ede8"
+    surface-hover: "#e9dfd7"
+    surface-inset: "#f2e9e1"
+    border: "#dfdad9"
+    border-subtle: "#ede7e3"
+    border-strong: "#cecacd"
+    text-1: "#575279"
+    text-2: "#625d85"
+    text-3: "#6c6889"
+    accent: "#907aa9"
+    accent-hover: "#286983"
+    accent-subtle: "#ede5e5"
+    on-accent: "#1b1b1a"
+    sidebar-bg: "#f4ede8"
+    sidebar-text: "#625d85"
+    sidebar-text-active: "#575279"
+    sidebar-text-muted: "#6c6889"
+    sidebar-hover: "#f2e9e1"
+    sidebar-active: "#e8dfe0"
+    sidebar-accent: "#907aa9"
+    success: "#286983"
+    success-bg: "#e1e3e0"
+    warning: "#896239"
+    warning-bg: "#f8ead7"
+    danger: "#955265"
+    danger-bg: "#f2e3df"
+    info: "#726086"
+    info-bg: "#ede5e5"
+    running: "#726086"
+    running-bg: "#ede5e5"
+    cancelled: "#666380"
+    cancelled-bg: "#e9e3e1"
+    tile-idle: "#cecacd"
+    chart-bar-1: "#286983"
+    chart-bar-2: "#b4637a"
+    chart-bar-4: "#907aa9"
+    chart-bar-5: "#6e6a8a"
+    chart-grid: "#dfdad9"
+    chart-label: "#6c6889"
+    skel-shine: "#ffffffa6"
+  dark:
+    bg: "#191724"
+    surface: "#1f1d2e"
+    surface-hover: "#2d2a42"
+    surface-inset: "#26233a"
+    border: "#403d52"
+    border-subtle: "#2d2a3b"
+    border-strong: "#524f67"
+    text-1: "#e0def4"
+    text-2: "#cbc8e0"
+    text-3: "#908caa"
+    accent: "#c4a7e7"
+    accent-hover: "#ebbcba"
+    accent-subtle: "#312b3f"
+    on-accent: "#191724"
+    sidebar-bg: "#1f1d2e"
+    sidebar-text: "#cbc8e0"
+    sidebar-text-active: "#e0def4"
+    sidebar-text-muted: "#908caa"
+    sidebar-hover: "#26233a"
+    sidebar-active: "#363048"
+    sidebar-accent: "#c4a7e7"
+    success: "#9ccfd8"
+    success-bg: "#2b313d"
+    warning: "#f6c177"
+    warning-bg: "#382f30"
+    danger: "#eb6f92"
+    danger-bg: "#362333"
+    info: "#c4a7e7"
+    info-bg: "#312b3f"
+    running: "#c4a7e7"
+    running-bg: "#312b3f"
+    cancelled: "#908caa"
+    cancelled-bg: "#2a2737"
+    tile-idle: "#524f67"
+    chart-bar-1: "#9ccfd8"
+    chart-bar-2: "#eb6f92"
+    chart-bar-4: "#c4a7e7"
+    chart-bar-5: "#908caa"
+    chart-grid: "#403d52"
+    chart-label: "#908caa"
+    skel-shine: "#ffffff0d"
+# aster-sha256: 88b25a87dab36671ba1fc6f429e422f8353536c8227dbaf856d6ba77092a818b

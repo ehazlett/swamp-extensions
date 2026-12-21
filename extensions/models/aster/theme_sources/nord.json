@@ -1,0 +1,20 @@
+{
+  "name": "Nord",
+  "dark": {
+    "ui": {
+      "surface-0": "#2e3440", "surface-1": "#323946", "surface-2": "#3b4252", "surface-3": "#434c5e",
+      "line": "#434c5e", "line-strong": "#4c566a",
+      "fg": "#eceff4", "fg-dim": "#d8dee9",
+      "primary": "#88c0d0", "primary-hover": "#8fbcbb", "accent-base": "#88c0d0",
+      "danger-base": "#bf616a", "green-base": "#a3be8c", "amber-base": "#ebcb8b"
+    },
+    "hues": ["#81a1c1", "#b48ead", "#8fbcbb", "#d08770", "#bf616a", "#a3be8c", "#5e81ac", "#ebcb8b"],
+    "term": {
+      "background": "#2e3440", "foreground": "#d8dee9", "cursor": "#d8dee9", "selection": "#88c0d0",
+      "black": "#3b4252", "red": "#bf616a", "green": "#a3be8c", "yellow": "#ebcb8b",
+      "blue": "#81a1c1", "magenta": "#b48ead", "cyan": "#88c0d0", "white": "#e5e9f0",
+      "brightBlack": "#4c566a", "brightRed": "#bf616a", "brightGreen": "#a3be8c", "brightYellow": "#ebcb8b",
+      "brightBlue": "#81a1c1", "brightMagenta": "#b48ead", "brightCyan": "#8fbcbb", "brightWhite": "#eceff4"
+    }
+  }
+}

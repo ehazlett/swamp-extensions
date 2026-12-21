@@ -4,6 +4,7 @@
  * platform will do, and what is still missing. No I/O here.
  */
 import { z } from "npm:zod@4";
+import type { ThemesRecord } from "./themes.ts";
 
 /** The swamp build every @ehazlett package here is tested against. */
 export const TESTED_BUILD = "20261213.225510.0-sha.9320de7f";
@@ -314,6 +315,8 @@ export function roleSteps(): string[] {
 export function missing(
   checks: ChecksRecord | null,
   ensure: EnsureRecord | null,
+  /** null: the themes method has not run; undefined: not asked about. */
+  themes?: ThemesRecord | null,
 ): { items: MissingItem[]; manualSteps: string[] } {
   const items: MissingItem[] = [];
   const manualSteps: string[] = [];
@@ -343,6 +346,23 @@ export function missing(
       });
       manualSteps.push(...roleSteps());
     }
+  }
+  if (themes === null) {
+    items.push({
+      what: "No dashboard themes written yet",
+      how: "Run aster-setup",
+    });
+  }
+  for (const t of themes?.items ?? []) {
+    if (t.action !== "kept" && t.action !== "skipped") continue;
+    items.push({
+      what: "Theme " + t.id + ": " + t.action +
+        (t.detail ? " (" + t.detail + ")" : ""),
+      how: t.action === "kept"
+        ? "Optional: Aster leaves it as it is; move it aside and run aster-setup again for Aster's " +
+          t.label
+        : "Optional: remove a theme folder from dashboard-themes/ and run aster-setup again",
+    });
   }
   if (!ensure) {
     items.push({ what: "Nothing ensured yet", how: "Run aster-setup" });
