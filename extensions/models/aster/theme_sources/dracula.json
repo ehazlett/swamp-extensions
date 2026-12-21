@@ -1,0 +1,20 @@
+{
+  "name": "Dracula",
+  "dark": {
+    "ui": {
+      "surface-0": "#282a36", "surface-1": "#2c2e3b", "surface-2": "#343746", "surface-3": "#3c3f4f",
+      "line": "#44475a", "line-strong": "#565a72",
+      "fg": "#f8f8f2",
+      "primary": "#bd93f9", "primary-hover": "#ff79c6",
+      "danger-base": "#ff5555", "green-base": "#50fa7b", "amber-base": "#f1fa8c"
+    },
+    "hues": ["#8be9fd", "#bd93f9", "#50fa7b", "#ffb86c", "#ff79c6", "#69ff94", "#d6acff", "#f1fa8c"],
+    "term": {
+      "background": "#282a36", "foreground": "#f8f8f2", "cursor": "#f8f8f2", "selection": "#6272a4",
+      "black": "#21222c", "red": "#ff5555", "green": "#50fa7b", "yellow": "#f1fa8c",
+      "blue": "#bd93f9", "magenta": "#ff79c6", "cyan": "#8be9fd", "white": "#f8f8f2",
+      "brightBlack": "#6272a4", "brightRed": "#ff6e6e", "brightGreen": "#69ff94", "brightYellow": "#ffffa5",
+      "brightBlue": "#d6acff", "brightMagenta": "#ff92df", "brightCyan": "#a4ffff", "brightWhite": "#ffffff"
+    }
+  }
+}

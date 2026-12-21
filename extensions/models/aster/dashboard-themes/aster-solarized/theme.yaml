@@ -1,0 +1,118 @@
+# @ehazlett/aster dashboard theme, converted from glyph's Solarized
+# (internal/themes/builtin/solarized.json) by
+# extensions/models/aster/theme_convert.ts. aster-setup's themes method
+# keeps it current while it is unchanged and leaves it alone once edited.
+# To change it, copy the folder to a new id and edit the copy.
+#
+# Changed from glyph to meet WCAG contrast (4.5:1 for text, 3:1 for
+# chart bars), each moved just far enough: text toward the text colour,
+# status, chart and on-accent colours toward white or black:
+#   light text-3 #6e7c7d → #607073: 3.7:1 on bg and surface, needs 4.5:1
+#   light success #819605 → #5f6f04: 2.7:1 on success-bg and surface, needs 4.5:1
+#   light warning #af8605 → #836504: 2.7:1 on warning-bg and surface, needs 4.5:1
+#   light danger #dc322f → #bf2c29: 3.6:1 on danger-bg and surface, needs 4.5:1
+#   light info #1e70aa → #1c6aa2: 4.1:1 on info-bg, needs 4.5:1
+#   light running #6c71c4 → #5d61a9: 3.5:1 on running-bg and surface, needs 4.5:1
+#   light cancelled #6e7c7d → #5e696a: 3.5:1 on cancelled-bg and surface, needs 4.5:1
+#   light sidebar-text-muted #6e7c7d → #607073: 3.7:1 on sidebar-bg, needs 4.5:1
+#   light chart-bar-1 #819605 → #7e9305: 2.9:1 on surface, needs 3:1
+#   light chart-label #6e7c7d → #607073: 3.7:1 on surface, needs 4.5:1
+#   dark text-2 #839496 → #849596: 4.4:1 on surface, needs 4.5:1
+#   dark text-3 #74888b → #849596: 3.7:1 on bg and surface, needs 4.5:1
+#   dark on-accent #002b36 → #00222b: 4.0:1 on accent, needs 4.5:1
+#   dark success #859900 → #92a41c: 3.9:1 on success-bg and surface, needs 4.5:1
+#   dark warning #b58900 → #bc951a: 3.9:1 on warning-bg and surface, needs 4.5:1
+#   dark danger #dc322f → #e66d6b: 3.0:1 on danger-bg and surface, needs 4.5:1
+#   dark info #268bd2 → #54a3db: 3.4:1 on info-bg and surface, needs 4.5:1
+#   dark running #6c71c4 → #9194d3: 2.9:1 on running-bg and surface, needs 4.5:1
+#   dark cancelled #74888b → #8e9fa1: 3.3:1 on cancelled-bg and surface, needs 4.5:1
+#   dark sidebar-text #839496 → #849596: 4.4:1 on sidebar-bg, needs 4.5:1
+#   dark sidebar-text-muted #74888b → #849596: 3.7:1 on sidebar-bg, needs 4.5:1
+#   dark chart-label #74888b → #849596: 3.7:1 on surface, needs 4.5:1
+label: "Solarized"
+colors:
+  light:
+    bg: "#fdf6e3"
+    surface: "#f6efdb"
+    surface-hover: "#e4ddc8"
+    surface-inset: "#eee8d5"
+    border: "#ddd6c1"
+    border-subtle: "#ede6d2"
+    border-strong: "#c9c2ad"
+    text-1: "#3d535b"
+    text-2: "#586e75"
+    text-3: "#607073"
+    accent: "#1e70aa"
+    accent-hover: "#276792"
+    accent-subtle: "#e2e6dc"
+    on-accent: "#fdf6e3"
+    sidebar-bg: "#f6efdb"
+    sidebar-text: "#586e75"
+    sidebar-text-active: "#3d535b"
+    sidebar-text-muted: "#607073"
+    sidebar-hover: "#eee8d5"
+    sidebar-active: "#dce0d5"
+    sidebar-accent: "#1e70aa"
+    success: "#5f6f04"
+    success-bg: "#efebc8"
+    warning: "#836504"
+    warning-bg: "#f4e9c8"
+    danger: "#bf2c29"
+    danger-bg: "#f9decd"
+    info: "#1c6aa2"
+    info-bg: "#e2e6dc"
+    running: "#5d61a9"
+    running-bg: "#ece6df"
+    cancelled: "#5e696a"
+    cancelled-bg: "#ece7d7"
+    tile-idle: "#c9c2ad"
+    chart-bar-1: "#7e9305"
+    chart-bar-2: "#dc322f"
+    chart-bar-4: "#6c71c4"
+    chart-bar-5: "#6e7c7d"
+    chart-grid: "#ddd6c1"
+    chart-label: "#607073"
+    skel-shine: "#ffffffa6"
+  dark:
+    bg: "#002b36"
+    surface: "#03303c"
+    surface-hover: "#0b3e4b"
+    surface-inset: "#073642"
+    border: "#0f4553"
+    border-subtle: "#083845"
+    border-strong: "#2a5561"
+    text-1: "#93a1a1"
+    text-2: "#849596"
+    text-3: "#849596"
+    accent: "#268bd2"
+    accent-hover: "#4792c3"
+    accent-subtle: "#05384c"
+    on-accent: "#00222b"
+    sidebar-bg: "#03303c"
+    sidebar-text: "#849596"
+    sidebar-text-active: "#93a1a1"
+    sidebar-text-muted: "#849596"
+    sidebar-hover: "#073642"
+    sidebar-active: "#083d51"
+    sidebar-accent: "#268bd2"
+    success: "#92a41c"
+    success-bg: "#133a2e"
+    warning: "#bc951a"
+    warning-bg: "#19382e"
+    danger: "#e66d6b"
+    danger-bg: "#1f2c35"
+    info: "#54a3db"
+    info-bg: "#05384c"
+    running: "#9194d3"
+    running-bg: "#0f354a"
+    cancelled: "#8e9fa1"
+    cancelled-bg: "#103842"
+    tile-idle: "#2a5561"
+    chart-bar-1: "#859900"
+    chart-bar-2: "#dc322f"
+    chart-bar-4: "#6c71c4"
+    chart-bar-5: "#74888b"
+    chart-grid: "#0f4553"
+    chart-label: "#849596"
+    skel-shine: "#ffffff0d"
+# aster-sha256: abb1610875253f6f6193c57e763fbb98efca25e939290c91ed22705819be7124

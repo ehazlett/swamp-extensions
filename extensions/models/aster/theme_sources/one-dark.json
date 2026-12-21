@@ -1,0 +1,20 @@
+{
+  "name": "One Dark",
+  "dark": {
+    "ui": {
+      "surface-0": "#282c34", "surface-1": "#21252b", "surface-2": "#2c313a", "surface-3": "#333842",
+      "line": "#3a3f4b", "line-strong": "#4b5263",
+      "fg": "#d7dae0", "fg-dim": "#abb2bf",
+      "primary": "#61afef",
+      "danger-base": "#e06c75", "green-base": "#98c379", "amber-base": "#e5c07b"
+    },
+    "hues": ["#61afef", "#c678dd", "#56b6c2", "#d19a66", "#e06c75", "#98c379", "#8a9bf0", "#e5c07b"],
+    "term": {
+      "background": "#282c34", "foreground": "#abb2bf", "cursor": "#528bff", "selection": "#61afef",
+      "black": "#3f4451", "red": "#e06c75", "green": "#98c379", "yellow": "#e5c07b",
+      "blue": "#61afef", "magenta": "#c678dd", "cyan": "#56b6c2", "white": "#d7dae0",
+      "brightBlack": "#4f5666", "brightRed": "#be5046", "brightGreen": "#98c379", "brightYellow": "#d19a66",
+      "brightBlue": "#61afef", "brightMagenta": "#c678dd", "brightCyan": "#56b6c2", "brightWhite": "#ffffff"
+    }
+  }
+}

@@ -29,6 +29,7 @@ import {
   VAULT_PURPOSES,
 } from "./settings.ts";
 import { vaultNames } from "./vault_ref.ts";
+import { installThemes, themesRecord } from "./themes.ts";
 
 type Handle = { name: string };
 interface DataRecord {
@@ -325,7 +326,7 @@ async function latest<T>(
 
 export const model = {
   type: "@ehazlett/aster/setup",
-  version: "2026.12.18.1",
+  version: "2026.12.21.1",
   globalArguments: z.object({}),
   reports: ["@ehazlett/aster/setup-report"],
   resources: {
@@ -338,6 +339,13 @@ export const model = {
     ensure: {
       description: "What setup created, found, or left as it was",
       schema: ensureRecord,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    themes: {
+      description:
+        "Which packaged dashboard themes were written into the repo, and which were kept",
+      schema: themesRecord,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
@@ -374,6 +382,20 @@ export const model = {
         };
       },
     },
+    themes: {
+      description:
+        "Write Aster's packaged dashboard themes into this repo's dashboard-themes/, keeping any theme someone else wrote; never sets default or locked",
+      arguments: z.object({}),
+      async execute(_args: unknown, context: Context) {
+        const value = await installThemes(context.repoDir);
+        for (const item of value.items) {
+          context.logger.info("theme {id}: {action}", { ...item });
+        }
+        return {
+          dataHandles: [await context.writeResource("themes", "themes", value)],
+        };
+      },
+    },
     report: {
       description: "Write what is still missing, and the manual steps",
       arguments: z.object({}),
@@ -381,6 +403,7 @@ export const model = {
         const { items, manualSteps } = missing(
           await latest(context, "checks", checksRecord),
           await latest(context, "ensure", ensureRecord),
+          await latest(context, "themes", themesRecord),
         );
         for (const item of items) {
           context.logger.info("missing: {what}. {how}", { ...item });

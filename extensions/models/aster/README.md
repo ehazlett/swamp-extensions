@@ -69,12 +69,13 @@ nothing that is, and reports what is still missing.
 
 ## aster-setup
 
-Three steps on one behavior, `aster-setup` of type `@ehazlett/aster/setup`:
+Four steps on one behavior, `aster-setup` of type `@ehazlett/aster/setup`:
 
 | Step     | Does                                                                                                                                                                                                          | Writes    |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
 | `check`  | Reads the swamp build and the configured federation role (`swamp serve fingerprint`) and the app platform this build serves (what `swamp app init` writes, in a throwaway repo). The app needs platform 1.10. | `checks`  |
 | `ensure` | Finds the installed provider types and creates the behaviors below. A behavior that exists is compared with what setup would create and left as it is.                                                        | `ensure`  |
+| `themes` | Writes Aster's dashboard themes into this repo's `dashboard-themes/` (see [Dashboard themes](#dashboard-themes)). A theme someone else wrote or edited is kept.                                               | `themes`  |
 | `report` | Lists what is still missing, with how to fix each, and the manual steps. The `@ehazlett/aster/setup-report` report prints them after the run.                                                                 | `missing` |
 
 **Providers are found by type.** A provider type is any installed behavior type
@@ -128,7 +129,10 @@ The `missing` record and the report list, each with how to fix it:
   `skipped`, is `incomplete` or `failed`;
 - no provider behavior at all, or an installed provider type without one;
 - a size class no provider's limits cover;
-- a vault that does not exist.
+- a vault that does not exist;
+- a packaged theme that was `kept` (its id holds someone else's theme) or
+  `skipped` (swamp serves at most 12 themes per repo), both optional;
+- no `themes` record (the `themes` step never ran).
 
 ```sh
 swamp report get @ehazlett/aster/setup-report --model aster-setup
@@ -214,6 +218,67 @@ change the serve's size, provider or identity (a resize comes with the lifecycle
 work), pools on a cluster without the `workers` setting, and anything while an
 apply holds the claim. The plan record keeps the reason.
 
+## Dashboard themes
+
+The package carries ten dashboard themes converted from glyph's built-in themes
+(2099, Default as "Aster Default", Catppuccin, Dracula, Gruvbox, Nord, One Dark,
+Rosé Pine, Solarized, Tokyo Night), each with a light and a dark palette, in
+`dashboard-themes/aster-<id>/theme.yaml`. swamp reads themes only from the
+serve's repo (`<repo>/dashboard-themes/`), never from a package, so the `themes`
+step (run by `aster-setup`, or alone with
+`swamp behavior run aster-setup themes`) writes them there. Viewers pick them
+from the sidebar's theme picker.
+
+- **Nobody else's theme is touched.** A missing folder is written. A folder
+  whose `theme.yaml` is one Aster wrote and nobody changed since (its last line
+  is the SHA-256 of the rest) is brought up to date. Anything else under that id
+  is `kept`, and no other file in a folder is changed. To change an Aster theme,
+  copy its folder to a new id and edit the copy.
+- **No `default` and no `locked`.** With several themes and no default, swamp's
+  own look stays what everyone sees first.
+- **At most 12.** swamp serves at most 12 themes per repo, by id; a theme that
+  would push the repo past 12 is `skipped`, so none of the repo's own themes
+  stops being served.
+
+**Where they come from.** `theme_sources/` is a byte-for-byte copy of glyph's
+`internal/themes/builtin/*.json`. `theme_convert.ts` completes each glyph
+variant the way glyph does (its `complete`, ported and checked against glyph's
+own output), maps it onto swamp's colour tokens and writes the theme files and
+`themes_packaged.ts` (the same themes as a module, which the method writes from:
+a running behavior cannot read package files). A theme with only a dark variant
+shows it in both modes, as glyph does. Nothing reads glyph at runtime.
+
+```sh
+# refresh from a glyph checkout, then regenerate
+deno run --allow-read --allow-write --allow-run \
+  extensions/models/aster/theme_convert.ts --glyph /data/glyph
+```
+
+| swamp token                                               | glyph colour                                                        |
+| --------------------------------------------------------- | ------------------------------------------------------------------- |
+| `bg`, `surface`, `surface-inset`, `surface-hover`         | `surface-0`, `surface-1`, `surface-2`, `surface-3`                  |
+| `border`, `border-strong` (`border-subtle` halfway to bg) | `line`, `line-strong`                                               |
+| `text-1`, `text-2`, `text-3`                              | `fg`, `fg-dim`, `fg-faint`                                          |
+| `accent`, `accent-hover`, `on-accent`                     | `primary`, `primary-hover`, `surface-0` (glyph's button text)       |
+| `sidebar-*`                                               | glyph's sidebar: `surface-1` with the text tiers and `primary`      |
+| `success`, `warning`, `danger`, `info`                    | `success`, `warning`, `error`, `accent-base`                        |
+| `running`, `cancelled`                                    | the second tile hue (glyph's purple), `fg-faint`                    |
+| each `-bg`, `accent-subtle`, `sidebar-active`             | the base colour at glyph's tint (14% dark, 12% light) over the page |
+| `chart-bar-1/2/4/5`, `chart-grid`, `chart-label`          | success, error, running, cancelled, `line`, `fg-faint`              |
+
+**Contrast.** Every theme meets WCAG in both modes: 4.5:1 for `text-1/2/3` on
+`bg` and `surface`, `on-accent` on `accent`, each status colour on its `-bg` and
+on `surface`, the sidebar text on `sidebar-bg` and `chart-label` on `surface`;
+3:1 for the chart bars on `surface`. glyph's own floor is lower for some (4.0
+for `fg-faint`, 3.0 for status colours, against the page only), so where a glyph
+colour falls short the converter moves it just far enough (text toward the text
+colour, status, chart and `on-accent` colours toward white or black, keeping
+their hue) and lists each change, with the ratio it had, at the top of that
+theme file. `themes_test.ts` checks the rules, swamp's theme.yaml schema, that
+the committed files are what the converter makes of `theme_sources/`, and (when
+a glyph checkout is at `GLYPH_DIR` or `/data/glyph`) that `theme_sources/` still
+matches glyph.
+
 ## The cluster list
 
 The app lists every behavior of type `@ehazlett/swamp/cluster` that has planned
@@ -285,15 +350,15 @@ groups. Add `--server <url>` to each command to act on a serve.
 ## Source layout
 
 The manifest uses swamp's typed directories, so the app stays where swamp loads
-apps from: the behavior types are in `extensions/models/aster`, the report in
-`extensions/reports/aster`, the workflows in `extensions/workflows/aster` and
-the app in `extensions/apps/aster`.
+apps from: the behavior types (and the themes) are in `extensions/models/aster`,
+the report in `extensions/reports/aster`, the workflows in
+`extensions/workflows/aster` and the app in `extensions/apps/aster`.
 
 ## Tests
 
 ```sh
 deno task check:aster
-deno task test:aster:setup    # setup's and the revisions' decisions, swamp faked
+deno task test:aster:setup    # setup's and the revisions' decisions, swamp faked, and the themes
 deno task acceptance:aster    # builds the app, then the fresh-swamp acceptance
                               # and the revisions acceptance
 ```
@@ -304,9 +369,11 @@ gets this package, its dependencies, `@ehazlett/provider/ssh`, the contract's
 fixture provider and `@swamp/ssh` from a local extension source; `aster-setup`
 runs through its serve; the test sets `federation.role: hub` and restarts the
 serve; `swamp app approve @ehazlett/aster`; the app's cluster query returns no
-records. A second `aster-setup` then changes no behavior, data or vault and
-finds nothing missing. A secret audit reads every file, the serve log and every
-line printed for the admin token and a vault value.
+records. The first run also writes the themes, and the serve's theme index
+(`/dashboard-theme`) lists all ten with no error and no default. A second
+`aster-setup` then changes no behavior, data, vault or theme and finds nothing
+missing. A secret audit reads every file, the serve log and every line printed
+for the admin token and a vault value.
 
 `acceptance:aster` also runs `check_revisions.ts`
 (`revisions_acceptance_test.ts`) in the cluster package's sandboxes: a
