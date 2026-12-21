@@ -1,13 +1,15 @@
 manifestVersion: 1
 name: "@ehazlett/aster"
-version: "2026.12.21.2"
+version: "2026.12.21.3"
 license: AGPL-3.0-only
 description: >-
-  Turns a swamp serve into a cluster-manager Hub. Ships the Aster app, a
-  read-only list of the clusters @ehazlett/swamp/cluster manages on this
-  swamp, and the aster-setup workflow, which checks the swamp, creates the
-  provider, size-class, vault-reference and SSH key policy behaviors, writes
-  Aster's dashboard themes into the repo, and reports what is still missing.
+  Turns a swamp serve into a cluster-manager Hub. Ships the Aster app
+  (read-only: the clusters @ehazlett/swamp/cluster manages on this swamp,
+  each cluster's desired against observed state, federation member status
+  and placement, and its operations followed live), and the aster-setup
+  workflow, which checks the swamp, creates the provider, size-class,
+  vault-reference and SSH key policy behaviors, writes Aster's dashboard
+  themes into the repo, and reports what is still missing.
   Providers are pulled separately and found by type. Holds each cluster's
   desired revisions (propose checks a spec against the Aster size classes and
   the provider's catalog) and runs the aster-cluster-plan, aster-cluster-apply
