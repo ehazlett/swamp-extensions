@@ -155,6 +155,101 @@ export const workerMachine = z.strictObject({
   target: sshTarget.nullable(),
 });
 export type WorkerMachine = z.infer<typeof workerMachine>;
+// The narrow destroy (destroy.ts): its plan, its record, and the journal's
+// part while one runs.
+/** One machine the cluster started, and what destroy does with it. */
+export const plannedMachine = z.strictObject({
+  role: z.enum(["serve", "worker"]),
+  /** The worker's name; null for the serve. */
+  worker: name.nullable(),
+  pool: name,
+  ordinal: z.int().min(0),
+  vmName: z.string().max(64),
+  providerId: z.string().min(1).max(128).nullable(),
+  /** The provider's state of it at plan time. */
+  state: z.string().max(16),
+  /**
+   * `delete`: the provider's machine is the one the journal binds. `gone`:
+   * the provider has none. `left`: the provider's machine is not the one the
+   * journal binds (or the journal binds none), so it is not this cluster's
+   * to delete.
+   */
+  action: z.enum(["delete", "gone", "left"]),
+  /** Revoke the worker's tokens on the member first (its `remove`). */
+  revokeTokens: z.boolean(),
+  reason: reasonText,
+});
+export type PlannedMachine = z.infer<typeof plannedMachine>;
+
+export const destroyPlanRecord = z.strictObject({
+  simulated: z.boolean(),
+  environment: name,
+  cluster: name,
+  /** The cluster's journal already says destroyed. */
+  destroyed: z.boolean(),
+  /** `nothing`: no machine to delete, no member or token to revoke. */
+  status: z.enum(["planned", "nothing"]),
+  machines: z.array(plannedMachine),
+  member: z.strictObject({
+    name,
+    memberId: id.nullable(),
+    /** `remove`: the Hub lists it and it is not removed. */
+    action: z.enum(["remove", "none"]),
+    /** Unused join tokens of the member to revoke. */
+    joinReservations: z.int().min(0),
+  }),
+  kept: z.array(z.string()),
+  fingerprint: hash,
+  plannedAt: z.string(),
+});
+export type DestroyPlan = z.infer<typeof destroyPlanRecord>;
+
+const result = z.enum([
+  "planned",
+  "removed",
+  "gone",
+  "pending",
+  "failed",
+  "left",
+]);
+export const destroyRecord = z.strictObject({
+  simulated: z.boolean(),
+  run: id,
+  fingerprint: hash.nullable(),
+  /**
+   * `refused`: nothing was done (a stale plan, an apply in flight).
+   * `progress`: under way. `pending`: a machine's deletion is still running
+   * at the provider. `blocked`: a step failed; read `reason`. `destroyed`:
+   * nothing the cluster owns is left. `nothing`: there was nothing to do.
+   */
+  status: z.enum([
+    "refused",
+    "progress",
+    "pending",
+    "blocked",
+    "destroyed",
+    "nothing",
+  ]),
+  phase: z.enum(["destroy", "worker", "finish"]),
+  reason: reasonText,
+  machines: z.array(plannedMachine.extend({
+    result,
+    tokens: z.enum(["planned", "revoked", "skipped", "failed"]),
+  })),
+  member: z.strictObject({
+    memberId: id.nullable(),
+    result: z.enum(["planned", "removed", "none", "failed"]),
+  }),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+});
+export type DestroyRecord = z.infer<typeof destroyRecord>;
+
+/** The journal's part: the accepted plan, while a destroy runs. */
+export const destroying = destroyRecord.omit({ simulated: true }).extend({
+  joinReservations: z.int().min(0),
+});
+
 export const journal = z.strictObject({
   version: z.literal(2),
   scope: hash,
@@ -181,6 +276,10 @@ export const journal = z.strictObject({
    * with its last. Only the same reconfigure finishes one that stopped.
    */
   reconfiguring: hash.optional(),
+  /** The destroy under way: its accepted plan and progress. */
+  destroying: destroying.optional(),
+  /** Every machine this cluster owned is gone: an apply is refused. */
+  destroyed: z.boolean().optional(),
 });
 export type State = z.infer<typeof journal>;
 export async function privateBytes(path: string, limit = 65536) {

@@ -19,6 +19,8 @@
  * 3. The test sets `federation.role: hub` and restarts the serve.
  * 4. `swamp app approve @ehazlett/aster`, then the app's cluster query returns
  *    no records and the app's own fold makes no rows of them.
+ *    With a `template` input it also makes aster-revisions and the cluster
+ *    template, whose `check` finds the loop provider's catalog.
  * 5. A second `aster-setup` creates nothing and changes no behavior, data,
  *    vault or theme, and finds nothing missing.
  * 6. The secret audit reads every file of the repo and the source, the serve
@@ -222,7 +224,24 @@ const OWN = [
   "aster-vault-join-tokens",
   "aster-vault-serve-secrets",
   "aster-ssh-key-policy",
+  "aster-revisions",
+  "aster-cluster-template",
 ];
+
+/** The cluster template setup makes: names and vault references only. */
+const template = (base: string) => ({
+  stateRoot: base.replace(/\/+$/, "") + "/aster-clusters",
+  live: false,
+  hub: "http://127.0.0.1:9",
+  hubName: "aster-test",
+  memberToken: {
+    club: { vault: "aster", key: "member-club" },
+    signin: { vault: "aster", key: "member-signin" },
+  },
+  tlsVault: "aster",
+  profiles: { stable: TESTED_BUILD },
+  providers: { loop: {} },
+});
 
 async function check() {
   const base = Deno.env.get("TMPDIR")!;
@@ -393,6 +412,8 @@ async function check() {
         const out = await runSetup([
           "--input",
           "providers:json=" + JSON.stringify(providerEntries(base)),
+          "--input",
+          "template:json=" + JSON.stringify(template(base)),
         ]);
         first = out.stdout + out.stderr;
         assert.match(first, /federation\.role: hub/, "no role step printed");
@@ -548,6 +569,8 @@ async function check() {
       const out = await runSetup([
         "--input",
         "providers:json=" + JSON.stringify(providerEntries(base)),
+        "--input",
+        "template:json=" + JSON.stringify(template(base)),
       ]);
       const after = await snapshot();
       assert.deepEqual(after, before);

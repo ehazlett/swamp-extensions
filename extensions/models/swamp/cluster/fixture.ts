@@ -100,6 +100,8 @@ export const shipped: Record<string, string[]> = {
     "validation.ts",
     "hub.ts",
     "workers.ts",
+    "destroy.ts",
+    "payloads.ts",
   ],
 };
 
@@ -224,6 +226,10 @@ export class Fixture {
   /** The Hub goes down once the sshd has let someone in after this many. */
   downAfterLogin: number | null = null;
   hubStatus = "online";
+  /** The narrow destroy removed the member at the Hub. */
+  memberRemoved = false;
+  /** The narrow destroy revoked the member's unused join token. */
+  joinRevoked = false;
   /** Lose the acknowledgement of this member operation, once. */
   dropAfter = "";
   #spent = 0;
@@ -577,6 +583,7 @@ export class Fixture {
       started: boolean;
       starts: number;
       machineId: string;
+      removed?: number;
     };
   }
   /** The tokens the worker double delivered, by worker name. */
@@ -682,7 +689,7 @@ export class Fixture {
       case "federation.member.get":
         data = {
           now,
-          member: s.accepted
+          member: s.accepted && !this.memberRemoved
             ? {
               name: member,
               memberId: this.memberId,
@@ -712,7 +719,7 @@ export class Fixture {
         break;
       case "federation.token.list":
         data = {
-          tokens: s.issued && !s.accepted
+          tokens: s.issued && !s.accepted && !this.joinRevoked
             ? [{ memberName: member, expiresAt }]
             : [],
         };
@@ -731,6 +738,14 @@ export class Fixture {
         };
         break;
       }
+      case "federation.member.remove":
+        this.memberRemoved = true;
+        data = {};
+        break;
+      case "federation.token.revoke":
+        this.joinRevoked = true;
+        data = {};
+        break;
       default:
         throw new Error("unexpected Hub operation");
     }

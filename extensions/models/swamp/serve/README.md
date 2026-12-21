@@ -517,6 +517,13 @@ An application that needs to look at the Hub itself calls
 `readHub(origin, hubName, op, name, signal)`, which allows only the member get
 and token list reads and returns the reply's `data`.
 
+A cluster's destroy calls `writeHub(origin, hubName, op, name, signal, live?)`,
+which allows only two writes: `federation.token.revoke` (the member's unused
+join token) and `federation.member.remove`. In the simulation it posts them
+through serve's transport and checks the Hub's name; live it runs the Hub's
+federation behavior's `revokeToken` and `removeMember` through `hubAccess`. It
+returns nothing, so no Hub reply reaches the caller. It never creates a token.
+
 `Runtime.hubTransport` replaces serve's transport for simulation tests that
 inject faults (`lab.ts`). An application leaves it out.
 

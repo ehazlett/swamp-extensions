@@ -11,8 +11,19 @@ import {
   reason,
   transition,
 } from "./controller.ts";
-import { observation, Refusal } from "./state.ts";
-import { revise, simulatedAt } from "./setup.ts";
+import {
+  destroyPlanRecord,
+  destroyRecord,
+  observation,
+  Refusal,
+} from "./state.ts";
+import { initializeFrom, revise, simulatedAt } from "./setup.ts";
+import {
+  destroy,
+  destroyFinish,
+  destroyPlan,
+  destroyWorker,
+} from "./destroy.ts";
 /** What `revise` staged, or why it refused. */
 const revision = z.strictObject({
   status: z.enum(["staged", "refused"]),
@@ -24,6 +35,14 @@ const revision = z.strictObject({
   workersDigest: hash.nullable(),
   simulated: z.boolean(),
   revisedAt: z.string(),
+});
+/** What `initialize` did. */
+const initialization = z.strictObject({
+  status: z.enum(["created", "exists", "refused"]),
+  reason: z.string().max(160),
+  stateDir: z.string(),
+  simulated: z.boolean(),
+  initializedAt: z.string(),
 });
 const globals = z.strictObject({ stateDir: z.string().startsWith("/") });
 // runModel and the vault service exist only where a method runs on the
@@ -73,6 +92,7 @@ const upgrades = [
   "2026.12.20.2",
   "2026.12.20.3",
   "2026.12.21.1",
+  "2026.12.21.2",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -80,7 +100,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.21.1",
+  version: "2026.12.21.2",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on the hub-01 Hub, made by 2026.12.18.6) is then
@@ -110,6 +130,26 @@ export const model = {
       description:
         "The last desired spec handed to `revise`: staged or refused",
       schema: revision,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    initialization: {
+      description: "What `initialize` did: created, exists or refused",
+      schema: initialization,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    destroyPlan: {
+      description:
+        "What a destroy would remove (the machines this cluster owns, its " +
+        "member, its tokens) and keep, with the plan's fingerprint",
+      schema: destroyPlanRecord,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    destroy: {
+      description: "One destroy, phase by phase: what it removed or left",
+      schema: destroyRecord,
       lifetime: "infinite",
       garbageCollection: 25,
     },
@@ -192,6 +232,135 @@ export const model = {
             await ctx.writeResource("revision", "revision", record),
           ],
         };
+      },
+    },
+    initialize: {
+      description:
+        "Create the cluster's state directory from settings, a desired " +
+        "spec and an operator configuration, with the payloads this " +
+        "package carries. The same call again changes nothing; anything " +
+        "else at the state directory is refused (a record)",
+      arguments: z.object({
+        settings: z.record(z.string(), z.unknown()),
+        desired: z.record(z.string(), z.unknown()),
+        operator: z.record(z.string(), z.unknown()),
+      }),
+      async execute(input: unknown, ctx: Context) {
+        const { stateDir } = globals.parse(ctx.globalArgs);
+        const args = z.object({
+          settings: z.record(z.string(), z.unknown()),
+          desired: z.record(z.string(), z.unknown()),
+          operator: z.record(z.string(), z.unknown()),
+        }).parse(input);
+        let status: "created" | "exists" | "refused";
+        let why = "";
+        try {
+          status = await initializeFrom(stateDir, args);
+        } catch (error) {
+          status = "refused";
+          why = error instanceof Refusal
+            ? error.message.slice(0, 160)
+            : reason(error);
+        }
+        return {
+          dataHandles: [
+            await ctx.writeResource("initialization", "initialization", {
+              status,
+              reason: why,
+              stateDir,
+              simulated: args.settings.live !== true,
+              initializedAt: new Date().toISOString(),
+            }),
+          ],
+        };
+      },
+    },
+    destroyPlan: {
+      description:
+        "Plan the narrow destroy: the machines this cluster owns, its Hub " +
+        "member and tokens, and what is kept. Reads only",
+      arguments: z.object({}),
+      async execute(_: unknown, ctx: Context) {
+        try {
+          const plan = await destroyPlan(
+            globals.parse(ctx.globalArgs).stateDir,
+            ctx,
+          );
+          return {
+            dataHandles: [
+              await ctx.writeResource("destroyPlan", "destroy-plan", plan),
+            ],
+          };
+        } catch (error) {
+          throw new Error(reason(error));
+        }
+      },
+    },
+    // Not `destroy`: swamp reads a method of that name as a delete and marks
+    // every record of the cluster deleted. The narrow destroy keeps them.
+    destroyStart: {
+      description:
+        "Start the narrow destroy from a reviewed plan: refused (a record) " +
+        "when the plan is stale or an apply holds the claim",
+      arguments: run.extend({ fingerprint: hash }),
+      async execute(input: unknown, ctx: Context) {
+        const args = run.extend({ fingerprint: hash }).parse(input);
+        const record = await destroy(
+          globals.parse(ctx.globalArgs).stateDir,
+          args,
+          ctx,
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource("destroy", "destroy-" + args.run, record),
+          ],
+        };
+      },
+    },
+    destroyWorker: {
+      description:
+        "One worker of a destroy: revoke its tokens on the member, delete " +
+        "its machine. One workflow slot",
+      arguments: run.extend({ slot: z.int().min(0).max(7) }),
+      async execute(input: unknown, ctx: Context) {
+        const args = run.extend({ slot: z.int().min(0).max(7) }).parse(input);
+        try {
+          const record = await destroyWorker(
+            globals.parse(ctx.globalArgs).stateDir,
+            args,
+            ctx,
+          );
+          return {
+            dataHandles: [
+              await ctx.writeResource("destroy", "destroy-" + args.run, record),
+            ],
+          };
+        } catch (error) {
+          throw new Error(reason(error));
+        }
+      },
+    },
+    destroyFinish: {
+      description:
+        "The end of a destroy: revoke the member's join token, remove the " +
+        "member, delete the serve's machine",
+      arguments: run,
+      async execute(input: unknown, ctx: Context) {
+        const args = run.parse(input);
+        try {
+          const record = await destroyFinish(
+            globals.parse(ctx.globalArgs).stateDir,
+            args,
+            ctx,
+          );
+          return {
+            dataHandles: [
+              await ctx.writeResource("destroy", "destroy-" + args.run, record),
+            ],
+          };
+        } catch (error) {
+          throw new Error(reason(error));
+        }
       },
     },
     validate: method("validate", run),

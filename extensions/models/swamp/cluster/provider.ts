@@ -90,6 +90,9 @@ export function provider(context: Context, behavior: string) {
       run("inspectMachine", { machine: identity }, machine),
     inspectOperation: (handle: OperationHandle) =>
       run("inspectOperation", { operation: handle }, operation),
+    /** Only for a machine the journal binds: the narrow destroy. */
+    deleteMachine: (identity: MachineIdentity) =>
+      run("deleteMachine", { machine: identity }, machine),
   };
 }
 export type Provider = ReturnType<typeof provider>;

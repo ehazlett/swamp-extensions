@@ -116,6 +116,10 @@ export const cost: Record<string, number> = {
   "worker pools: a failed worker method blocks the apply and the next resumes it without minting again":
     225,
   "worker pools: a standalone member gains pools and remote-only in place": 222,
+  // Estimates until profiled (swamp-extens-61).
+  "destroy: a reviewed plan removes only owned machines and revokes the member and worker tokens; a repeat changes nothing":
+    300,
+  "destroy: refused while an apply holds the claim": 150,
   // cluster/acceptance.ts (offline rigs)
   "plan on an empty environment": 43,
   "first apply": 149,

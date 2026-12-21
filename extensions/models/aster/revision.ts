@@ -374,13 +374,14 @@ export const planRecord = z.strictObject({
 });
 export type PlanRecord = z.infer<typeof planRecord>;
 
-/** `run-<cluster>-<runId>`: one apply, at its start and at its end. */
+/** `run-<cluster>-<runId>`: one apply or destroy, at its start and at its end. */
 export const runRecord = z.strictObject({
   cluster: behaviorName,
   revision: z.int().positive(),
   digest: hash,
   runId,
-  kind: z.literal("apply"),
+  /** `destroy`: the narrow destroy of an `absent` revision (swamp-extens-61). */
+  kind: z.enum(["apply", "destroy"]),
   /**
    * `running` until it ends; then the cluster's own verdict (`verified`,
    * `pending`, `blocked`), `refused` (revise refused the revision, nothing
@@ -404,6 +405,22 @@ export const runRecord = z.strictObject({
 });
 export type RunRecord = z.infer<typeof runRecord>;
 
+/**
+ * `destroy-plan-<cluster>`: the newest reviewed destroy plan of a cluster.
+ * A destroy acts only on this record's fingerprint.
+ */
+export const destroyPlanRecord = z.strictObject({
+  cluster: behaviorName,
+  runId: runId.nullable(),
+  /** `planned`: something to remove. `nothing`: no machine, member or token. */
+  status: z.enum(["planned", "nothing"]),
+  fingerprint: hash,
+  /** The cluster's `destroyPlan` record, as it is. */
+  plan: z.record(z.string(), z.unknown()),
+  plannedAt: z.string(),
+});
+export type DestroyPlanRecord = z.infer<typeof destroyPlanRecord>;
+
 /** `observation-<cluster>`: written only by refresh. */
 export const observationRecord = z.strictObject({
   cluster: behaviorName,
@@ -422,4 +439,5 @@ export const names = {
   plan: (cluster: string, n: number) => `plan-${cluster}-${n}`,
   run: (cluster: string, id: string) => `run-${cluster}-${id}`,
   observation: (cluster: string) => `observation-${cluster}`,
+  destroyPlan: (cluster: string) => `destroy-plan-${cluster}`,
 };

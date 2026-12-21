@@ -1,19 +1,20 @@
 manifestVersion: 1
 name: "@ehazlett/aster"
-version: "2026.12.21.3"
+version: "2026.12.21.4"
 license: AGPL-3.0-only
 description: >-
-  Turns a swamp serve into a cluster-manager Hub. Ships the Aster app
-  (read-only: the clusters @ehazlett/swamp/cluster manages on this swamp,
-  each cluster's desired against observed state, federation member status
-  and placement, and its operations followed live), and the aster-setup
-  workflow, which checks the swamp, creates the provider, size-class,
-  vault-reference and SSH key policy behaviors, writes Aster's dashboard
-  themes into the repo, and reports what is still missing.
+  Turns a swamp serve into a cluster-manager Hub. Ships the Aster app (the
+  clusters @ehazlett/swamp/cluster manages on this swamp, each cluster's
+  desired against observed state, federation member status and placement,
+  its operations followed live, a creation wizard with a plan preview, and
+  a reviewed destroy), and the aster-setup workflow, which checks the swamp,
+  creates the provider, size-class, vault-reference and SSH key policy
+  behaviors, aster-revisions and the cluster template, writes Aster's
+  dashboard themes into the repo, and reports what is still missing.
   Providers are pulled separately and found by type. Holds each cluster's
   desired revisions (propose checks a spec against the Aster size classes and
-  the provider's catalog) and runs the aster-cluster-plan, aster-cluster-apply
-  and aster-cluster-refresh workflows against the authoritative one.
+  the provider's catalog) and runs the aster-cluster-create, -plan, -apply,
+  -refresh, -destroy-plan and -destroy workflows, each its own grant.
 repository: https://github.com/ehazlett/swamp-extensions
 # Typed directories, not paths.base: manifest, so the app stays in
 # extensions/apps/aster, where swamp loads apps from.
@@ -23,6 +24,7 @@ models:
   - aster/vault_ref.ts
   - aster/ssh_key_policy.ts
   - aster/revisions.ts
+  - aster/template.ts
 reports:
   - aster/setup_report.ts
 workflows:
@@ -30,6 +32,9 @@ workflows:
   - aster/aster-cluster-plan.yaml
   - aster/aster-cluster-apply.yaml
   - aster/aster-cluster-refresh.yaml
+  - aster/aster-cluster-create.yaml
+  - aster/aster-cluster-destroy-plan.yaml
+  - aster/aster-cluster-destroy.yaml
 apps:
   - aster
 dependencies:

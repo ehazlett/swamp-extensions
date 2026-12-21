@@ -12,6 +12,12 @@ import assert from "node:assert/strict";
 import { distributed } from "./acceptance.ts";
 import { apply, type Fixture } from "./fixture.ts";
 import { inspect, plan } from "./controller.ts";
+import {
+  destroy,
+  destroyFinish,
+  destroyPlan,
+  destroyWorker,
+} from "./destroy.ts";
 import { load, locked, read, releaseReconciled } from "./state.ts";
 
 const equal: typeof assert.equal = assert.equal;
@@ -52,6 +58,18 @@ async function through(f: Fixture, last: "propose" | "ensure" | "bootstrap") {
     if (phase === last) break;
   }
   return { args, result };
+}
+
+/** A destroy as cluster-destroy.yaml runs it: begin, each worker, finish. */
+async function destroyed(f: Fixture, fingerprint: string) {
+  const run = crypto.randomUUID();
+  const begin = await destroy(f.root, { run, fingerprint }, f.context);
+  if (begin.status !== "progress") return begin;
+  const workers = begin.machines.filter((m) => m.role === "worker").length;
+  for (let slot = 0; slot < workers; slot++) {
+    await destroyWorker(f.root, { run, slot }, f.context);
+  }
+  return await destroyFinish(f.root, { run }, f.context);
 }
 
 function create(status: "failed" | "missing" | "cancelled"): Scenario {
@@ -473,6 +491,99 @@ export const scenarios: Record<string, Scenario> = {
         ["deploy-0", true, true],
       ]);
       assert.deepEqual(seen.extra, []);
+    },
+  },
+
+  "destroy: a reviewed plan removes only owned machines and revokes the member and worker tokens; a repeat changes nothing":
+    {
+      workers: distributed,
+      async run(f) {
+        const applied = await apply(f);
+        equal(
+          applied.status,
+          "verified",
+          applied.phase + ": " + applied.reason,
+        );
+        const reviewed = await destroyPlan(f.root, f.context);
+        equal(reviewed.status, "planned");
+        equal(reviewed.destroyed, false);
+        // The serve's machine and every replica's, each the one it binds.
+        equal(reviewed.machines.length, 5);
+        for (const m of reviewed.machines) {
+          equal(m.action, "delete", m.vmName + ": " + m.reason);
+          equal(m.revokeTokens, m.role === "worker", m.vmName);
+        }
+        equal(reviewed.member.action, "remove");
+        equal(reviewed.member.memberId, applied.memberId);
+        assert(reviewed.kept.length > 0);
+        // A plan changes nothing.
+        const journal = await read(f.root + "/controller.json");
+        equal(f.count("provider:deleteMachine"), 0);
+
+        // A fingerprint that is not the plan's is refused before anything.
+        const stale = await destroyed(f, "0".repeat(64));
+        equal(stale.status, "refused");
+        equal(stale.reason, "stale destroy plan");
+        assert.deepEqual(await read(f.root + "/controller.json"), journal);
+        equal(f.count("provider:deleteMachine"), 0);
+
+        const done = await destroyed(f, reviewed.fingerprint);
+        equal(done.status, "destroyed", done.phase + ": " + done.reason);
+        equal(done.member.result, "removed");
+        for (const m of done.machines) {
+          equal(m.result, "removed", m.vmName + ": " + m.reason);
+          if (m.role === "worker") equal(m.tokens, "revoked", m.vmName);
+        }
+        assert(f.memberRemoved, "the member was not removed at the Hub");
+        for (const m of done.machines.filter((m) => m.role === "worker")) {
+          const w = await f.workerState(m.worker!);
+          equal(w.removed, 1, m.worker!);
+          assert(!w.token && !w.serverToken, m.worker! + " kept a token");
+        }
+        // The state directory is kept, and says destroyed.
+        assert(await exists(f.root + "/desired.json"));
+        equal((await load(f.root)).destroyed, true);
+
+        // Nothing is left: the next plan has nothing to remove, and its
+        // destroy changes nothing, the journal included.
+        const deletes = f.count("provider:deleteMachine");
+        const again = await destroyPlan(f.root, f.context);
+        equal(again.status, "nothing");
+        equal(again.destroyed, true);
+        for (const m of again.machines) equal(m.action, "gone", m.vmName);
+        equal(again.member.action, "none");
+        const after = await read(f.root + "/controller.json");
+        const repeat = await destroyed(f, again.fingerprint);
+        equal(repeat.status, "nothing", repeat.reason);
+        assert.deepEqual(await read(f.root + "/controller.json"), after);
+        equal(f.count("provider:deleteMachine"), deletes);
+        assert.notEqual(f.calls.at(-1), "federation.member.remove");
+
+        // An apply of a destroyed cluster is refused.
+        const refused = await apply(f);
+        equal(refused.status, "blocked");
+        equal(refused.reason, "cluster destroyed");
+      },
+    },
+
+  "destroy: refused while an apply holds the claim": {
+    async run(f) {
+      const first = await apply(f);
+      equal(first.status, "verified", first.phase + ": " + first.reason);
+      const reviewed = await destroyPlan(f.root, f.context);
+      equal(reviewed.status, "planned");
+      equal(reviewed.machines.length, 1);
+      const run = crypto.randomUUID();
+      equal((await f.step("validate", { run })).status, "progress");
+      const claim = await f.step("claim", { run });
+      assert(claim.generation);
+      const journal = await read(f.root + "/controller.json");
+      const busy = await destroyed(f, reviewed.fingerprint);
+      equal(busy.status, "refused");
+      equal(busy.reason, "controller busy");
+      assert.deepEqual(await read(f.root + "/controller.json"), journal);
+      equal(f.count("provider:deleteMachine"), 0);
+      assert(!f.memberRemoved);
     },
   },
 };

@@ -1,0 +1,108 @@
+id: 49a94dc4-6c8b-4a26-9f1b-3434a171f865
+name: "@ehazlett/aster/aster-cluster-create"
+description: >-
+  Create a cluster from a spec and plan it: propose the spec in
+  aster-revisions (every check of the spec and the provider's catalog), make
+  the @ehazlett/swamp/cluster behavior from the authoritative revision with
+  the cluster template (aster-cluster-template: the Hub's settings and the
+  member's TLS files; the cluster's initialize checks the rest), then the
+  steps of aster-cluster-plan. The plan record is the wizard's preview; apply
+  it with aster-cluster-apply and its fingerprint. The same spec again
+  changes nothing but a new plan. Every step runs on the orchestrator: none
+  takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster, spec]
+  properties:
+    cluster:
+      type: string
+      description: >-
+        The cluster's name: its @ehazlett/swamp/cluster behavior and its
+        member name at the Hub (lowercase, at most 41 characters).
+      pattern: "^[a-z][a-z0-9-]{0,40}$"
+    spec:
+      type: object
+      description: The cluster spec (docs/aster-revisions.md), as propose takes it.
+jobs:
+  - name: main
+    steps:
+      - name: propose
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: propose
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            spec: ${{ inputs.spec }}
+      - name: create
+        dependsOn:
+          - step: propose
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: aster-cluster-template
+          methodName: create
+          inputs:
+            cluster: ${{ inputs.cluster }}
+      - name: stage
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: stage
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: 0
+            run: ""
+      - name: revise
+        dependsOn:
+          - step: stage
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: revise
+          inputs:
+            desired: ${{ steps.stage.outputs.desired }}
+      - name: plan
+        dependsOn:
+          - step: revise
+            condition: { type: succeeded }
+        guard: ${{ !(has(steps.revise) && has(steps.revise.outputs) && steps.revise.outputs.status == "staged") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: plan
+          inputs: {}
+      - name: record
+        dependsOn:
+          - step: plan
+            condition: { type: always }
+        guard: ${{ !(has(steps.stage) && has(steps.stage.outputs)) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordPlan
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: ${{ steps.stage.outputs.revision }}
+            run: ${{ run.id }}
+            reviseStatus: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.status : "" }}'
+            reviseReason: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.reason : "" }}'
+            fingerprint: '${{ has(steps.plan) && has(steps.plan.outputs) ? steps.plan.outputs.fingerprint : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: record
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.record.outputs.status == "planned"'
+          message: The revision was not planned. Read its plan record in aster-revisions.
+          severity: high
+version: 1

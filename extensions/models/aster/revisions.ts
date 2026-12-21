@@ -23,6 +23,8 @@ import {
   catalog,
   checkCatalog,
   desiredOf,
+  type DestroyPlanRecord,
+  destroyPlanRecord,
   digestOf,
   names,
   observationRecord,
@@ -38,6 +40,7 @@ import {
   stagedRecord,
 } from "./revision.ts";
 import { sizeBehavior, sizeClass } from "./settings.ts";
+import { certify, certifyRecord } from "./template.ts";
 
 interface DataRecord {
   name: string;
@@ -47,6 +50,10 @@ interface DataRecord {
 }
 export interface Context {
   definition: { name: string };
+  vaultService?: {
+    get(vault: string, key: string): Promise<string>;
+    put(vault: string, key: string, value: string): Promise<void>;
+  };
   writeResource(spec: string, name: string, data: unknown): Promise<unknown>;
   readModelData(behavior: string, spec?: string): Promise<DataRecord[]>;
 }
@@ -479,6 +486,240 @@ export async function observe(input: { cluster: string }, context: Context) {
   ];
 }
 
+/** What the cluster's `destroyPlan` wrote, as far as Aster reads it. */
+const clusterDestroyPlan = z.object({
+  status: z.enum(["planned", "nothing"]),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+/** The newest record of one name of a behavior's spec, by time. */
+async function newestOf(
+  context: Context,
+  behavior: string,
+  spec: string,
+  name: string,
+) {
+  return (await context.readModelData(behavior, spec))
+    .filter((r) => r.name === name)
+    .toSorted((a, b) =>
+      (b.createdAt ?? "").localeCompare(a.createdAt ?? "") ||
+      (b.version ?? 0) - (a.version ?? 0)
+    )[0];
+}
+
+/** Record the cluster's newest destroy plan: the one a destroy may act on. */
+export async function recordDestroyPlan(
+  input: { cluster: string; run: string },
+  context: Context,
+) {
+  const { cluster } = input;
+  const found = await newestOf(context, cluster, "destroyPlan", "destroy-plan");
+  const parsed = clusterDestroyPlan.safeParse(found?.attributes);
+  if (!found || !parsed.success) {
+    throw new SpecError(`cluster ${cluster} has no destroy plan record`);
+  }
+  const record: DestroyPlanRecord = destroyPlanRecord.parse({
+    cluster,
+    runId: input.run || null,
+    status: parsed.data.status,
+    fingerprint: parsed.data.fingerprint,
+    plan: found.attributes,
+    plannedAt: now(),
+  });
+  return [
+    await context.writeResource(
+      "destroyPlan",
+      names.destroyPlan(cluster),
+      record,
+    ),
+  ];
+}
+
+/**
+ * The decision to destroy: the fingerprint must be the newest reviewed
+ * destroy plan's. Desired state goes to `absent` (a new authoritative
+ * revision, unless it already is), and the destroy run is recorded as
+ * running.
+ */
+export async function retire(
+  input: { cluster: string; fingerprint: string; run: string },
+  context: Context,
+) {
+  const { cluster } = input;
+  const reviewed = await one(
+    context,
+    self(context),
+    "destroyPlan",
+    names.destroyPlan(cluster),
+    destroyPlanRecord,
+  );
+  if (!reviewed) {
+    throw new SpecError(
+      `cluster ${cluster} has no reviewed destroy plan: run ` +
+        `aster-cluster-destroy-plan first`,
+    );
+  }
+  if (reviewed.fingerprint !== input.fingerprint) {
+    throw new SpecError(
+      `the fingerprint is not cluster ${cluster}'s newest destroy plan: ` +
+        `review the plan again`,
+    );
+  }
+  const digest = await digestOf({ state: "absent" });
+  const current = await authoritative(context, cluster);
+  const at = now();
+  const handles: unknown[] = [];
+  let revision = current?.revision ?? 0;
+  if (!current || current.digest !== digest) {
+    const earlier = await revisions(context, cluster);
+    revision = Math.max(0, ...earlier.map((r) => r.revision)) + 1;
+    handles.push(
+      await context.writeResource(
+        "revision",
+        names.revision(cluster, revision),
+        revisionRecord.parse({
+          cluster,
+          revision,
+          state: "absent",
+          spec: null,
+          resolved: null,
+          desired: null,
+          digest,
+          catalog: null,
+          previous: current?.revision ?? null,
+          proposedAt: at,
+        }),
+      ),
+      await context.writeResource(
+        "authoritative",
+        names.authoritative(cluster),
+        authoritativeRecord.parse({
+          cluster,
+          revision,
+          digest,
+          state: "absent",
+          since: at,
+        }),
+      ),
+    );
+  }
+  handles.push(
+    await context.writeResource(
+      "run",
+      names.run(cluster, input.run),
+      runRecord.parse({
+        cluster,
+        revision,
+        digest,
+        runId: input.run,
+        kind: "destroy",
+        status: "running",
+        phase: null,
+        reason: "",
+        fingerprint: input.fingerprint,
+        simulated: null,
+        startedAt: at,
+        finishedAt: null,
+      }),
+    ),
+  );
+  return handles;
+}
+
+/** What the cluster's destroy record says, as far as Aster reads it. */
+const clusterDestroy = z.object({
+  status: z.enum([
+    "refused",
+    "progress",
+    "pending",
+    "blocked",
+    "destroyed",
+    "nothing",
+  ]),
+  phase: z.string(),
+  reason: z.string(),
+  simulated: z.boolean(),
+});
+
+/** Record the outcome of a destroy run, from the cluster's destroy record. */
+export async function recordDestroy(
+  input: { cluster: string; run: string },
+  context: Context,
+) {
+  const { cluster, run } = input;
+  const started = await one(
+    context,
+    self(context),
+    "run",
+    names.run(cluster, run),
+    runRecord,
+  );
+  if (!started || started.kind !== "destroy") {
+    throw new SpecError(`cluster ${cluster} has no destroy run ${run}`);
+  }
+  const found = await newestOf(context, cluster, "destroy", "destroy-" + run);
+  const parsed = clusterDestroy.safeParse(found?.attributes);
+  const outcome = !parsed.success
+    ? {
+      status: "failed" as const,
+      phase: null,
+      reason: "the cluster recorded no destroy of this run",
+      simulated: null,
+    }
+    : {
+      status: ({
+        destroyed: "verified",
+        nothing: "verified",
+        pending: "pending",
+        blocked: "blocked",
+        refused: "refused",
+        progress: "failed",
+      } as const)[parsed.data.status],
+      phase: parsed.data.phase.slice(0, 32),
+      reason: parsed.data.status === "progress"
+        ? "the destroy stopped after " + parsed.data.phase
+        : parsed.data.reason.slice(0, 200),
+      simulated: parsed.data.simulated,
+    };
+  return [
+    await context.writeResource(
+      "run",
+      names.run(cluster, run),
+      runRecord.parse({ ...started, ...outcome, finishedAt: now() }),
+    ),
+  ];
+}
+
+/** `summary`: every cluster with revisions, and its authoritative state. */
+export const summaryRecord = z.strictObject({
+  clusters: z.array(z.strictObject({
+    cluster: behaviorName,
+    revision: z.int().positive(),
+    state: z.enum(["present", "absent"]),
+  })),
+  summarizedAt: z.string(),
+});
+
+export async function summary(context: Context) {
+  const clusters = [
+    ...(await newest(context, self(context), "authoritative")).values(),
+  ].map((r) => authoritativeRecord.safeParse(r.attributes))
+    .filter((r) => r.success)
+    .map(({ data }) => ({
+      cluster: data!.cluster,
+      revision: data!.revision,
+      state: data!.state,
+    }))
+    .toSorted((a, b) => a.cluster.localeCompare(b.cluster));
+  return [
+    await context.writeResource(
+      "summary",
+      "summary",
+      summaryRecord.parse({ clusters, summarizedAt: now() }),
+    ),
+  ];
+}
+
 const kept = (description: string, schema: z.ZodType) => ({
   description,
   schema,
@@ -497,7 +738,14 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.21.1",
+  version: "2026.12.21.2",
+  // No global arguments to carry: an aster-revisions made by an earlier
+  // version stays usable.
+  upgrades: [{
+    toVersion: "2026.12.21.2",
+    description: "No global arguments",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: z.object({}),
   resources: {
     revision: kept("One desired revision of a cluster", revisionRecord),
@@ -514,6 +762,18 @@ export const model = {
     observation: kept(
       "What the cluster's inspect saw: never desired state",
       observationRecord,
+    ),
+    destroyPlan: kept(
+      "The newest reviewed destroy plan of a cluster",
+      destroyPlanRecord,
+    ),
+    certify: kept(
+      "What certify did with a member certificate made by the template",
+      certifyRecord,
+    ),
+    summary: kept(
+      "Every cluster with revisions, and its authoritative state",
+      summaryRecord,
     ),
   },
   methods: {
@@ -566,6 +826,60 @@ export const model = {
         args: Parameters<typeof recordApply>[0],
         context,
       ) => recordApply(args, context)),
+    },
+    recordDestroyPlan: {
+      description:
+        "Record the cluster's newest destroy plan: the one a destroy may act on",
+      arguments: clusterArg.extend({ run: runId.default("") }),
+      execute: handled((args: { cluster: string; run: string }, context) =>
+        recordDestroyPlan(args, context)
+      ),
+    },
+    retire: {
+      description:
+        "Decide a destroy from the reviewed destroy plan's fingerprint: " +
+        "desired state goes to absent, and the run is recorded as running",
+      arguments: clusterArg.extend({
+        fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+        run: runId.min(1),
+      }),
+      execute: handled((
+        args: { cluster: string; fingerprint: string; run: string },
+        context,
+      ) => retire(args, context)),
+    },
+    recordDestroy: {
+      description: "Record the outcome of a destroy run",
+      arguments: clusterArg.extend({ run: runId.min(1) }),
+      execute: handled((args: { cluster: string; run: string }, context) =>
+        recordDestroy(args, context)
+      ),
+    },
+    summary: {
+      description:
+        "Record every cluster with revisions and its authoritative state. " +
+        "Reads only (aster-setup runs it once it made the behavior)",
+      arguments: z.object({}),
+      execute: handled((_: unknown, context) => summary(context)),
+    },
+    certify: {
+      description:
+        "Issue a template-made cluster's member certificate again when it " +
+        "does not name the address the provider reports for the serve's " +
+        "machine. Any other cluster is skipped. Never fails: its record says",
+      arguments: clusterArg,
+      async execute(args: { cluster: string }, context: Context) {
+        const record = await certify(clusterArg.parse(args), context);
+        return {
+          dataHandles: [
+            await context.writeResource(
+              "certify",
+              "certify-" + record.cluster,
+              record,
+            ),
+          ],
+        };
+      },
     },
     observe: {
       description:

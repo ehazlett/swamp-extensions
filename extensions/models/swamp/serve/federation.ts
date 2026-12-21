@@ -20,7 +20,14 @@ import { DeliveryError } from "./deliver.ts";
 // means authoritative absence. Only transport unavailability is retried. Never
 // retry token creation.
 export type HubRequest =
-  | { op: "federation.member.get" | "federation.token.list"; name: string }
+  | {
+    op:
+      | "federation.member.get"
+      | "federation.token.list"
+      | "federation.token.revoke"
+      | "federation.member.remove";
+    name: string;
+  }
   | { op: "federation.token.create"; name: string; duration: "10m" };
 export type Hub = (
   origin: string,
@@ -48,6 +55,8 @@ export interface HubAccess {
   revoke(name: string): Promise<void>;
   /** Delete the vault key of the member's used token. */
   forget(name: string): Promise<void>;
+  /** Remove the member: its credential stops checking in. */
+  remove(name: string): Promise<void>;
 }
 
 interface HubContext {
@@ -203,6 +212,9 @@ export function federationHub(
     async forget(name) {
       await run("forgetToken", { member: name }, "token");
     },
+    async remove(name) {
+      await run("removeMember", { member: name }, "member");
+    },
   };
 }
 
@@ -283,6 +295,31 @@ export async function readHub(
       signal,
     ),
   ).data;
+}
+/**
+ * One write to the Hub, for a cluster's destroy: revoke the member's unused
+ * join token, or remove the member. Through serve's transport in the
+ * simulation, the Hub's federation behavior live. Nothing comes back.
+ */
+export async function writeHub(
+  origin: string,
+  hubName: string,
+  op: "federation.token.revoke" | "federation.member.remove",
+  name: string,
+  signal: AbortSignal,
+  live?: HubAccess,
+): Promise<void> {
+  if (op !== "federation.token.revoke" && op !== "federation.member.remove") {
+    throw new Error("not a Hub write");
+  }
+  if (live) {
+    if (op === "federation.token.revoke") await live.revoke(name);
+    else await live.remove(name);
+    return;
+  }
+  z.object({ hub: z.literal(hubName) }).parse(
+    await hubTransport(origin, { op, name }, signal),
+  );
 }
 async function liveRead(
   live: HubAccess,

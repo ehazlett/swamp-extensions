@@ -925,6 +925,12 @@ export async function transition(
         const o = { ...attempt(s, run, op), ...mode };
         try {
           requireApply(!s.owner, "controller busy");
+          // The narrow destroy (destroy.ts): nothing makes the machines
+          // again once a destroy started.
+          requireApply(
+            !s.destroyed && !s.destroying,
+            s.destroying ? "destroy in progress" : "cluster destroyed",
+          );
           const c = await current(root, s.scope);
           Object.assign(o, publicPlan(c));
           // Before the claim, the first write: the provider behavior exists,

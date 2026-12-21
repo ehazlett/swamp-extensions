@@ -514,7 +514,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.20.2",
+    version: "2026.12.21.1",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

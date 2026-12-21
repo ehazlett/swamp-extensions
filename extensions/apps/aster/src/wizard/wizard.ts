@@ -1,0 +1,467 @@
+// The creation wizard and the destroy confirm, without React: the form as
+// the spec aster-revisions takes, the options Aster's setup wrote, and the
+// runs the wizard starts. The behaviors decide what a spec may be; nothing
+// here repeats their rules. A refusal comes back as the behavior wrote it.
+import {
+  type DataQueryPayload,
+  type DataRecord,
+  IDLE_RUN,
+  runReducer,
+  type RunState,
+  type SwampClient,
+} from "@swamp-club/app-sdk";
+import type { ClusterModel } from "../clusters/clusters.ts";
+import {
+  count,
+  fields,
+  latestByName,
+  list,
+  object,
+  text,
+} from "../clusters/records.ts";
+
+/** The workflows the app starts: app.yaml's `run:`, no more. */
+export const WORKFLOWS = {
+  create: "@ehazlett/aster/aster-cluster-create",
+  plan: "@ehazlett/aster/aster-cluster-plan",
+  apply: "@ehazlett/aster/aster-cluster-apply",
+  refresh: "@ehazlett/aster/aster-cluster-refresh",
+  destroyPlan: "@ehazlett/aster/aster-cluster-destroy-plan",
+  destroy: "@ehazlett/aster/aster-cluster-destroy",
+} as const;
+/** The one method the app runs: a new desired spec for a cluster that exists. */
+export const PROPOSE = {
+  behavior: "aster-revisions",
+  type: "@ehazlett/aster/revisions",
+  method: "propose",
+} as const;
+
+export type SizeChoice =
+  | { mode: "class"; sizeClass: string }
+  | { mode: "explicit"; cpus: string; memoryMb: string; diskGb: string };
+
+export interface PoolForm {
+  name: string;
+  replicas: string;
+  size: SizeChoice;
+  /** `key=value`, one per line or comma-separated. */
+  labels: string;
+}
+
+export interface WizardForm {
+  cluster: string;
+  environment: string;
+  topology: "standalone" | "distributed";
+  provider: string;
+  serve: SizeChoice;
+  pools: PoolForm[];
+}
+
+export const blankPool = (n: number): PoolForm => ({
+  name: n === 0 ? "general" : `pool-${n + 1}`,
+  replicas: "1",
+  size: { mode: "class", sizeClass: "" },
+  labels: "",
+});
+
+export const blankForm = (): WizardForm => ({
+  cluster: "",
+  environment: "development",
+  topology: "standalone",
+  provider: "",
+  serve: { mode: "class", sizeClass: "" },
+  pools: [blankPool(0)],
+});
+
+/** A field as typed: a number when it reads as one, else the text, for the behavior to refuse. */
+const numberOr = (s: string): number | string => {
+  const t = s.trim();
+  return t !== "" && Number.isFinite(Number(t)) ? Number(t) : t;
+};
+
+function sizeOf(size: SizeChoice): Record<string, unknown> {
+  return size.mode === "class" ? { sizeClass: size.sizeClass } : {
+    cpus: numberOr(size.cpus),
+    memoryMb: numberOr(size.memoryMb),
+    diskGb: numberOr(size.diskGb),
+  };
+}
+
+/**
+ * `a=b, c=d` as labels. Only split: a pair without `=` becomes a key with an
+ * empty value, and the behavior says what is wrong with it.
+ */
+export function parseLabels(textValue: string): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const part of textValue.split(/[\n,]/)) {
+    const pair = part.trim();
+    if (!pair) continue;
+    const at = pair.indexOf("=");
+    if (at === -1) labels[pair] = "";
+    else labels[pair.slice(0, at).trim()] = pair.slice(at + 1).trim();
+  }
+  return labels;
+}
+
+/** The spec `propose` takes, as the form gives it; the cluster's name is its identity name. */
+export function specOf(form: WizardForm): Record<string, unknown> {
+  return {
+    environment: form.environment.trim(),
+    name: form.cluster.trim(),
+    topology: form.topology,
+    provider: form.provider,
+    serve: sizeOf(form.serve),
+    ...(form.topology === "distributed"
+      ? {
+        workerPools: form.pools.map((p) => ({
+          name: p.name.trim(),
+          replicas: numberOr(p.replicas),
+          ...sizeOf(p.size),
+          labels: parseLabels(p.labels),
+        })),
+      }
+      : {}),
+  };
+}
+
+/** What setup wrote that the wizard offers: Aster's size classes, the providers and their catalogs. */
+export const optionsQuery: DataQueryPayload = {
+  predicate:
+    `(specName == "sizeClass" || specName == "capabilities") && lifecycle != "deleted"`,
+  limit: 200,
+  sort: { field: "createdAt", direction: "desc" },
+};
+
+export interface SizeClassOption {
+  name: string;
+  cpus: number;
+  memoryMb: number;
+  diskGb: number;
+}
+export interface ProviderOption {
+  name: string;
+  /** The provider's own size classes: hosts that exist. Empty: it makes machines up to `limits`. */
+  sizeClasses: SizeClassOption[];
+  limits: { cpus: number; memoryMb: number; diskGb: number } | null;
+}
+export interface Options {
+  sizeClasses: SizeClassOption[];
+  providers: ProviderOption[];
+}
+
+function sizeClassOf(v: unknown): SizeClassOption | null {
+  const o = object(v);
+  if (!o) return null;
+  const name = text(o.name);
+  const cpus = count(o.cpus);
+  const memoryMb = count(o.memoryMb);
+  const diskGb = count(o.diskGb);
+  return name && cpus !== null && memoryMb !== null && diskGb !== null
+    ? { name, cpus, memoryMb, diskGb }
+    : null;
+}
+
+/** Aster's size classes (`aster-size-*`) and each provider behavior's newest catalog. */
+export function optionsOf(records: readonly DataRecord[]): Options {
+  const sizeClasses: SizeClassOption[] = [];
+  const providers: ProviderOption[] = [];
+  const newest = latestByName(
+    records.filter((r) =>
+      r.lifecycle !== "deleted" &&
+      (r.specName === "sizeClass" || r.specName === "capabilities")
+    ),
+  );
+  for (const r of newest.values()) {
+    const f = fields(r);
+    if (r.specName === "sizeClass" && r.modelName.startsWith("aster-size-")) {
+      const c = sizeClassOf(f);
+      if (c) sizeClasses.push(c);
+    } else if (r.specName === "capabilities") {
+      const limits = sizeClassOf({ name: "limits", ...object(f.limits) });
+      providers.push({
+        name: r.modelName,
+        sizeClasses: list(f.sizeClasses).map(sizeClassOf)
+          .filter((c): c is SizeClassOption => c !== null),
+        limits: limits
+          ? {
+            cpus: limits.cpus,
+            memoryMb: limits.memoryMb,
+            diskGb: limits.diskGb,
+          }
+          : null,
+      });
+    }
+  }
+  sizeClasses.sort((a, b) => a.cpus - b.cpus || a.memoryMb - b.memoryMb);
+  providers.sort((a, b) => a.name.localeCompare(b.name));
+  return { sizeClasses, providers };
+}
+
+/** The size classes a spec may name on this provider: its own, else Aster's. */
+export function classesFor(
+  options: Options,
+  provider: string,
+): SizeClassOption[] {
+  const p = options.providers.find((x) => x.name === provider);
+  return p && p.sizeClasses.length > 0 ? p.sizeClasses : options.sizeClasses;
+}
+
+/** A run followed to its end: its state, and the first failed step's error as it came. */
+export interface Followed {
+  state: RunState;
+  error: string | null;
+}
+
+/** The first failed step's error, else the run's: the behavior's own words. */
+export function failureOf(state: RunState): string | null {
+  if (state.status === "succeeded") return null;
+  const step = Object.values(state.steps).find((s) =>
+    s.status === "failed" && s.error
+  );
+  return step?.error ?? state.error ??
+    (state.status === "failed" || state.status === "cancelled"
+      ? `the run ended ${state.status}`
+      : null);
+}
+
+/**
+ * Starts a listed workflow and follows it to its end, as
+ * `useWorkflowRun().start` does. `onState` sees each step. A refused start
+ * (a grant the operator did not give) comes back as the run's error.
+ */
+export async function runWorkflow(
+  client: SwampClient,
+  workflowIdOrName: string,
+  inputs: Record<string, unknown>,
+  onState?: (state: RunState) => void,
+  signal?: AbortSignal,
+): Promise<Followed> {
+  let state = runReducer(IDLE_RUN, { kind: "begin", at: Date.now() });
+  try {
+    for await (
+      const event of client.workflowRunStream(
+        { workflowIdOrName, inputs },
+        { signal },
+      )
+    ) {
+      state = runReducer(state, { kind: "event", at: Date.now(), event });
+      onState?.(state);
+    }
+  } catch (reason) {
+    state = runReducer(state, {
+      kind: "failed",
+      at: Date.now(),
+      error: reason instanceof Error ? reason.message : String(reason),
+    });
+    onState?.(state);
+  }
+  return { state, error: failureOf(state) };
+}
+
+/**
+ * Starts a listed workflow and returns its run ID once serve has started it,
+ * for the operations view to follow. Stops following there; the run goes on.
+ */
+export async function startRun(
+  client: SwampClient,
+  workflowIdOrName: string,
+  inputs: Record<string, unknown>,
+): Promise<{ runId: string } | { error: string }> {
+  const controller = new AbortController();
+  try {
+    for await (
+      const event of client.workflowRunStream(
+        { workflowIdOrName, inputs },
+        { signal: controller.signal },
+      )
+    ) {
+      if (event.kind === "started" && !event.parentRunId) {
+        controller.abort();
+        return { runId: event.runId };
+      }
+      if (event.kind === "completed" || event.kind === "cancelled") break;
+    }
+    return { error: `${workflowIdOrName} ended before it started` };
+  } catch (reason) {
+    return { error: reason instanceof Error ? reason.message : String(reason) };
+  }
+}
+
+/** A new desired spec for an existing cluster: propose. Its refusal is the error, as written. */
+export async function proposeSpec(
+  client: SwampClient,
+  cluster: string,
+  spec: Record<string, unknown>,
+): Promise<{ revision: number | null } | { error: string }> {
+  try {
+    let revision: number | null = null;
+    for await (
+      const event of client.modelMethodRunStream({
+        modelIdOrName: PROPOSE.behavior,
+        methodName: PROPOSE.method,
+        inputs: { cluster, spec },
+        // spec values are data; never evaluated
+        literalInputs: true,
+        expectedType: PROPOSE.type,
+      })
+    ) {
+      if (event.kind === "error") return { error: event.error.message };
+      if (event.kind === "cancelled") {
+        return { error: event.reason ?? "propose was cancelled" };
+      }
+      if (event.kind === "completed") {
+        if (event.run.status !== "succeeded") {
+          return { error: `propose finished ${event.run.status}` };
+        }
+        // propose writes the revision record and the authoritative one
+        revision = event.run.dataArtifacts
+          .map((d) => count(d.attributes?.revision))
+          .find((n) => n !== null) ?? null;
+      }
+    }
+    return { revision };
+  } catch (reason) {
+    return { error: reason instanceof Error ? reason.message : String(reason) };
+  }
+}
+
+/** What the wizard submits, by whether the cluster exists. */
+export type Submission =
+  | { kind: "create"; run: Followed }
+  | { kind: "revise"; run: Followed | null; error: string | null };
+
+/**
+ * Create and plan. A new cluster: aster-cluster-create (propose, the
+ * template's create, the plan). An existing one: propose, then
+ * aster-cluster-plan. Either way the plan record is the preview.
+ */
+export async function submit(
+  client: SwampClient,
+  models: Map<string, ClusterModel>,
+  form: WizardForm,
+  onState?: (state: RunState) => void,
+): Promise<Submission> {
+  const cluster = form.cluster.trim();
+  const spec = specOf(form);
+  if (!models.has(cluster)) {
+    return {
+      kind: "create",
+      run: await runWorkflow(
+        client,
+        WORKFLOWS.create,
+        { cluster, spec },
+        onState,
+      ),
+    };
+  }
+  const proposed = await proposeSpec(client, cluster, spec);
+  if ("error" in proposed) {
+    return { kind: "revise", run: null, error: proposed.error };
+  }
+  const run = await runWorkflow(
+    client,
+    WORKFLOWS.plan,
+    proposed.revision === null
+      ? { cluster }
+      : { cluster, revision: proposed.revision },
+    onState,
+  );
+  return { kind: "revise", run, error: run.error };
+}
+
+/** The preview: the plan record the run wrote, as aster-revisions wrote it. */
+export interface Preview {
+  cluster: string;
+  revision: number;
+  status: "planned" | "refused" | "failed";
+  reason: string;
+  fingerprint: string | null;
+  serve:
+    | { cpus: number; memoryMb: number; diskGb: number; action: string }
+    | null;
+  workers: { name: string; pool: string; action: string }[];
+}
+
+export function previewOf(
+  model: ClusterModel | undefined,
+  runId: string | undefined,
+): Preview | null {
+  if (!model || !runId) return null;
+  const p = model.plans.find((x) => x.runId === runId);
+  if (!p || p.revision === null) return null;
+  const status = p.status as Preview["status"];
+  const proposal = p.proposal;
+  const serve = object(proposal?.serve);
+  const cpus = count(serve?.cpus);
+  const memoryMb = count(serve?.memoryMb);
+  const diskGb = count(serve?.diskGb);
+  return {
+    cluster: model.name,
+    revision: p.revision,
+    status,
+    reason: p.reason,
+    fingerprint: p.fingerprint,
+    serve: cpus !== null && memoryMb !== null && diskGb !== null
+      ? { cpus, memoryMb, diskGb, action: text(proposal?.action) ?? "" }
+      : null,
+    workers: list(proposal?.workers).map((w) => ({
+      name: text(w.name) ?? "",
+      pool: text(w.pool) ?? "",
+      action: text(w.action) ?? "",
+    })),
+  };
+}
+
+/** Apply the previewed plan: its revision and fingerprint, so a newer plan refuses it. */
+export const applyInputs = (p: Preview) => ({
+  cluster: p.cluster,
+  revision: p.revision,
+  fingerprint: p.fingerprint ?? "",
+});
+
+/** The destroy plan a confirm acts on: the newest one aster-revisions recorded. */
+export interface DestroyPreview {
+  cluster: string;
+  status: "planned" | "nothing";
+  fingerprint: string;
+  plannedAt: string;
+  machines: { name: string; role: string; action: string }[];
+  member: string | null;
+  kept: string[];
+}
+
+export function destroyPreviewOf(
+  model: ClusterModel | undefined,
+): DestroyPreview | null {
+  const d = model?.destroyPlan;
+  if (!model || !d) return null;
+  const plan = object(d.plan) ?? {};
+  const member = object(plan.member);
+  return {
+    cluster: model.name,
+    status: d.status === "nothing" ? "nothing" : "planned",
+    fingerprint: text(d.fingerprint) ?? "",
+    plannedAt: text(d.plannedAt) ?? "",
+    machines: list(plan.machines).map((m) => ({
+      name: text(m.vmName) ?? "",
+      role: text(m.role) ?? "",
+      action: text(m.action) ?? "",
+    })),
+    member: member
+      ? `${text(member.action) ?? ""} ${text(member.memberId) ?? ""}`.trim()
+      : null,
+    kept: Array.isArray(plan.kept)
+      ? plan.kept.filter((k): k is string => typeof k === "string")
+      : [],
+  };
+}
+
+/** The confirm opens only for the cluster's own name, typed. */
+export const confirmed = (preview: DestroyPreview, typed: string) =>
+  preview.status === "planned" && typed.trim() === preview.cluster &&
+  preview.fingerprint !== "";
+
+export const destroyInputs = (p: DestroyPreview) => ({
+  cluster: p.cluster,
+  fingerprint: p.fingerprint,
+});

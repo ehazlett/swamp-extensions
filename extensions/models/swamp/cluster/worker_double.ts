@@ -58,6 +58,8 @@ interface Worker {
   starts: number;
   machineId: string;
   url: string | null;
+  /** How many times `remove` ran. */
+  removed?: number;
 }
 
 async function sha256(text: string) {
@@ -102,6 +104,7 @@ async function act(
       deliverToken: "token",
       connect: "connected",
       health: "health",
+      remove: "removed",
     }[method] ?? method,
     ok: true,
     release: "double",
@@ -169,6 +172,15 @@ async function act(
       rec.summary.bound = w.started;
       rec.summary.healthy = w.started && w.token && w.serverToken;
       break;
+    case "remove":
+      // Drain, delete the unit and token files, revoke both tokens.
+      rec.summary.token = w.token ? "revoked" : "absent";
+      rec.summary.revokedServerTokens = w.serverToken ? 1 : 0;
+      await Deno.remove(secrets, { recursive: true }).catch(() => {});
+      w.started = false;
+      w.token = w.serverToken = false;
+      w.removed = (w.removed ?? 0) + 1;
+      break;
     default:
       throw new Error("worker double: no method " + method);
   }
@@ -182,6 +194,8 @@ interface Context {
 }
 const method = (name: string) => ({
   description: "The worker package's " + name + ", made up",
+  // As the worker package: `remove` is not a delete of the definition's data.
+  kind: "action" as const,
   arguments: z.object({}),
   async execute(_: unknown, ctx: Context) {
     const s = settings.parse(ctx.globalArgs);
@@ -227,5 +241,6 @@ export const model = {
     deliverToken: method("deliverToken"),
     connect: method("connect"),
     health: method("health"),
+    remove: method("remove"),
   },
 };

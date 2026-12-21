@@ -26,7 +26,8 @@ import {
   replicasOf,
 } from "../clusters/clusters.ts";
 import { formatAge, type MemberStatus } from "../clusters/members.ts";
-import { runPath } from "../routes.ts";
+import { newPath, runPath } from "../routes.ts";
+import { Destroy } from "./Destroy.tsx";
 import { Count, DesiredBadge, Link, Status, when } from "../ui.tsx";
 
 const SOURCES = {
@@ -329,6 +330,7 @@ export function ClusterDetails(
         {row.activeRunId
           ? <Link to={runPath(row.activeRunId)}>follow the running apply</Link>
           : null}
+        <Link to={newPath(model.name)}>new desired spec</Link>
       </div>
       {row.reason
         ? (
@@ -354,6 +356,7 @@ export function ClusterDetails(
       </div>
       <Placements model={model} />
       <Runs model={model} />
+      <Destroy model={model} />
     </div>
   );
 }

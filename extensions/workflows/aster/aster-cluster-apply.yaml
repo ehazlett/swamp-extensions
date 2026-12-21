@@ -4,7 +4,8 @@ description: >-
   Apply a cluster's authoritative revision: record the run as running in
   aster-revisions, hand the revision to the cluster (its revise method), run
   the steps of @ehazlett/swamp/cluster-apply as they are (copied, so every
-  phase records this run's ID), then record the outcome by revision. Every
+  phase records this run's ID) with certify (the member certificate's address) before
+  bootstrap, then record the outcome by revision. Every
   step runs on the orchestrator: none takes a placement.
 inputs:
   type: object
@@ -99,9 +100,25 @@ jobs:
           inputs:
             run: ${{ run.id }}
             generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
-      - name: bootstrap
+      # Aster's one step of its own among the cluster's: the member
+      # certificate names the address the provider gave the serve's machine
+      # before serve delivers it (a cluster the template did not make is
+      # skipped). It never fails the apply: its record says what it did.
+      - name: certify
         dependsOn:
           - step: ensure
+            condition: { type: always }
+        guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: certify
+          inputs:
+            cluster: ${{ inputs.cluster }}
+      - name: bootstrap
+        dependsOn:
+          - step: certify
             condition: { type: always }
         guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress") }}
         task:

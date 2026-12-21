@@ -52,7 +52,7 @@ export const rowNames = [
 /** What each row proves, for the test names. */
 export const rowTitle =
   "catalog refusal, plan and apply by revision, refresh leaves desired " +
-  "state alone, a second revision";
+  "state alone, a second revision, the narrow destroy and its repeat";
 
 export interface RowLine {
   name: string;
@@ -71,11 +71,16 @@ const ASTER_FILES = [
   "revision.ts",
   "settings.ts",
   "size_class.ts",
+  "template.ts",
+  "tls.ts",
+  "cli.ts",
 ];
 const WORKFLOWS = [
   "aster-cluster-plan",
   "aster-cluster-apply",
   "aster-cluster-refresh",
+  "aster-cluster-destroy-plan",
+  "aster-cluster-destroy",
 ];
 const REVISIONS = "aster-revisions";
 
@@ -400,6 +405,90 @@ async function row(d: Driver, topology: Topology, line: RowLine) {
       plan.id,
     );
   }
+  // The narrow destroy: a reviewed plan, a stale fingerprint refused with
+  // nothing removed, the destroy of that plan, and a repeat that changes
+  // nothing. Desired state goes absent through aster-revisions.
+  const destroyPlan = await workflow(d, "aster-cluster-destroy-plan", {
+    cluster: d.cluster,
+  });
+  equal(destroyPlan.status, "succeeded");
+  const reviewed = await latest(d, REVISIONS, "destroy-plan-" + d.cluster) as {
+    status: string;
+    runId: string;
+    fingerprint: string;
+    plan: { machines: { role: string; action: string }[]; kept: string[] };
+  };
+  equal(reviewed.status, "planned");
+  equal(reviewed.runId, destroyPlan.id);
+  assert.deepEqual(
+    reviewed.plan.machines.map((m) => m.action),
+    reviewed.plan.machines.map(() => "delete"),
+  );
+  equal(
+    reviewed.plan.machines.filter((m) => m.role === "worker").length,
+    topology === "standalone" ? 0 : WORKERS.length,
+  );
+  const owned = await d.rig.owned();
+  assert(owned, "no machine held before the destroy");
+  const staleDestroy = await workflow(d, "aster-cluster-destroy", {
+    cluster: d.cluster,
+    fingerprint: "0".repeat(64),
+  });
+  equal(staleDestroy.status, "failed");
+  equal(await d.rig.owned(), owned);
+  equal(
+    (await latest(d, REVISIONS, "authoritative-" + d.cluster))?.state,
+    "present",
+  );
+  const destroy = await workflow(d, "aster-cluster-destroy", {
+    cluster: d.cluster,
+    fingerprint: reviewed.fingerprint,
+  });
+  const destroyed = await latest(
+    d,
+    REVISIONS,
+    `run-${d.cluster}-${destroy.id}`,
+  ) as { status: string; kind: string; reason: string; revision: number };
+  equal(destroyed.status, "verified", destroyed.reason);
+  equal(destroyed.kind, "destroy");
+  equal(destroy.status, "succeeded");
+  const absent = await latest(d, REVISIONS, "authoritative-" + d.cluster);
+  equal(absent?.state, "absent");
+  equal(absent?.revision, destroyed.revision);
+  equal(await d.rig.owned(), null);
+  const journal = await latest(d, d.cluster, "destroy-" + destroy.id) as {
+    status: string;
+    member: { result: string };
+  };
+  equal(journal.status, "destroyed");
+  equal(journal.member.result, "removed");
+  // The repeat: nothing to remove, no new revision, nothing touched.
+  const creates = await d.rig.creates();
+  const repeatPlan = await workflow(d, "aster-cluster-destroy-plan", {
+    cluster: d.cluster,
+  });
+  equal(repeatPlan.status, "succeeded");
+  const nothing = await latest(d, REVISIONS, "destroy-plan-" + d.cluster) as {
+    status: string;
+    fingerprint: string;
+  };
+  equal(nothing.status, "nothing");
+  const repeat = await workflow(d, "aster-cluster-destroy", {
+    cluster: d.cluster,
+    fingerprint: nothing.fingerprint,
+  });
+  equal(repeat.status, "succeeded");
+  equal(
+    (await latest(d, REVISIONS, "authoritative-" + d.cluster))?.revision,
+    absent?.revision,
+  );
+  assert.deepEqual(await d.rig.creates(), creates);
+  // An apply after the destroy is refused before anything.
+  const after = await workflow(d, "aster-cluster-apply", {
+    cluster: d.cluster,
+  });
+  equal(after.status, "failed");
+
   const runs = await d.query(
     `model("${REVISIONS}") && specName == "run" && ` +
       `name.startsWith("run-${d.cluster}-")`,

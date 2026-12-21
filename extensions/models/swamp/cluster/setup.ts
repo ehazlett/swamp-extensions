@@ -26,6 +26,7 @@ import {
   save,
   write,
 } from "./state.ts";
+import { behaviorText, placedWorkflowText, workflowText } from "./payloads.ts";
 
 const origin = z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/).refine(
   (v) => new URL(v).origin === v,
@@ -508,4 +509,116 @@ export async function revise(root: string, desired: unknown) {
     digest: c.plan.digest,
     workersDigest: c.plan.workersDigest,
   };
+}
+
+/**
+ * The settings `initializeFrom` takes: those of {@link initialize} but the
+ * payload digests, which it computes from the payloads this package carries.
+ * `serviceRevision` defaults to a digest of the trust roots and secret
+ * references (`hub`, `hubName`, `federation`, `sources`).
+ */
+export const initialSettings = z.strictObject({
+  live: z.boolean().optional(),
+  hub: z.string(),
+  hubName: z.string(),
+  member: z.string(),
+  layout: z.unknown().optional(),
+  sources: z.unknown(),
+  federation: z.unknown().optional(),
+  serviceRevision: hash.optional(),
+  workers: z.unknown().optional(),
+  listen: z.string().optional(),
+});
+export type InitialSettings = z.infer<typeof initialSettings>;
+
+/** The payloads this package carries (payloads.ts), as bytes. */
+export function carriedPayloads(placed: boolean): Payloads {
+  return {
+    workflow: bytes(workflowText),
+    behavior: bytes(behaviorText),
+    ...placed ? { placedWorkflow: bytes(placedWorkflowText) } : {},
+  };
+}
+
+/**
+ * Create a cluster's state directory from settings, a desired spec and an
+ * operator configuration, with the payloads this package carries. A cluster
+ * with worker pools, or with the workers setting, gets the placed smoke.
+ * The parent directory is made (0700) when missing.
+ *
+ * The same call on a state directory it made changes nothing (`exists`).
+ * Anything else already there is refused: a cluster's identity is fixed once
+ * made (`reconfigure` and `revise` change what may change).
+ */
+export async function initializeFrom(
+  root: string,
+  input: { settings: unknown; desired: unknown; operator: unknown },
+): Promise<"created" | "exists"> {
+  requireApply(root.startsWith("/") && !root.endsWith("/"), "invalid root");
+  const s = initialSettings.safeParse(input.settings);
+  if (!s.success) {
+    throw new Refusal(
+      "settings: " + (s.error.issues[0]?.path.join(".") || "invalid") +
+        " " + (s.error.issues[0]?.message ?? ""),
+    );
+  }
+  const { serviceRevision, ...rest } = s.data;
+  const placed = rest.workers !== undefined;
+  const payloads = carriedPayloads(placed);
+  const setup = {
+    ...rest,
+    serviceRevision: serviceRevision ??
+      await checksum({
+        hub: rest.hub,
+        hubName: rest.hubName,
+        federation: rest.federation ?? null,
+        sources: rest.sources,
+      }),
+    workflowHash: await digest(payloads.workflow),
+    behaviorHash: await digest(payloads.behavior),
+    ...placed
+      ? { placedWorkflowHash: await digest(payloads.placedWorkflow!) }
+      : {},
+  };
+  const parsed = config.safeParse(setup);
+  if (!parsed.success) {
+    throw new Refusal(
+      "settings: " + (parsed.error.issues[0]?.path.join(".") || "invalid") +
+        " " + (parsed.error.issues[0]?.message ?? ""),
+    );
+  }
+  // As revise spells it: the provider by its operator entry, a pool's size
+  // class beside its sizes dropped. A repeat compares the spelled form.
+  const desired = spelled(input.desired, input.operator);
+  const existing = await Deno.lstat(root).then(() => true, (e) => {
+    if (e instanceof Deno.errors.NotFound) return false;
+    throw e;
+  });
+  if (existing) {
+    // The same cluster: its three documents are what this call would write.
+    const same = async (key: string, value: unknown) => {
+      try {
+        return JSON.stringify(await read(root + "/" + key + ".json")) ===
+          JSON.stringify(value);
+      } catch {
+        return false;
+      }
+    };
+    requireApply(
+      await same("config", parsed.data) &&
+        await same("desired", desired) &&
+        await same("operator", input.operator) &&
+        await load(root).then(() => true, () => false),
+      "a different cluster, or an unfinished one, is at this state directory",
+    );
+    return "exists";
+  }
+  const parent = root.slice(0, root.lastIndexOf("/")) || "/";
+  await Deno.mkdir(parent, { recursive: true, mode: 0o700 });
+  await initializeSimulation(
+    root,
+    { ...setup, desired, operator: input.operator } as Setup,
+    payloads,
+  );
+  return "created";
 }
