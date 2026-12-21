@@ -407,6 +407,7 @@ export class LiveBench {
     await repo.addFiles("swamp/serve", [
       here("../serve/hub.ts"),
       here("../serve/hub_script.ts"),
+      here("../serve/claim_service.ts"),
     ]);
     await repo.define("@ehazlett/swamp/worker", WORKERS, {});
     await Deno.copyFile(

@@ -642,7 +642,14 @@ async function check(archive: string, names: string[]) {
     ]);
     await repo.addFiles(
       "swamp/serve",
-      ["state.ts", "remote.ts", "deliver.ts", "hub.ts", "hub_script.ts"].map(
+      [
+        "state.ts",
+        "remote.ts",
+        "deliver.ts",
+        "hub.ts",
+        "hub_script.ts",
+        "claim_service.ts",
+      ].map(
         (f) => here("../serve/" + f),
       ),
     );

@@ -6,13 +6,19 @@
 import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1.0.19";
 import { allNames, type Line, runHubChecks } from "./check_hub_install.ts";
 import {
+  claimConfig,
+  claimUnit,
   dashboardOffPage,
   defaultHubRelease,
   hubSettings,
+  newClaimCode,
+  normalClaimCode,
   proxyConfig,
+  servePathUnit,
   serveUnit,
   serveYaml,
 } from "./hub.ts";
+import { claimService } from "./claim_service.ts";
 import { hubScript } from "./hub_script.ts";
 import { jumpProxyCommand } from "../../provider/contract/contract.ts";
 import { enabled, filter } from "../test_plan.ts";
@@ -154,6 +160,135 @@ Deno.test("serve-hub: settings refuse odd values", () => {
     ]
   ) {
     assert(!hubSettings.safeParse({ ...settings, ...change }).success);
+  }
+});
+
+const claimed = {
+  ...settings,
+  serve: {
+    ...settings.serve,
+    oauth: { claim: { code: { vault: "aster-hub", key: "claim-code" } } },
+    dashboard: true,
+  },
+  secrets: {},
+};
+
+Deno.test("serve-hub: claim mode, its units and proxy", () => {
+  const s = hubSettings.parse(claimed);
+  assertEquals(s.serve.oauth.claim?.windowMinutes, 60);
+  assertEquals(s.serve.oauth.claim?.port, 9093);
+  // The template, and the claimer's config from it, as the page writes it.
+  const template = serveYaml(s);
+  assertEquals(template.split('"__CLAIMER__"').length - 1, 2);
+  const yaml = serveYaml(s, "alice");
+  assertMatch(
+    yaml,
+    /\n {2}admins: \["alice"\]\n {2}allowed-users: \["alice"\]\n/,
+  );
+  assertMatch(yaml, /\n {2}allowed-collectives: \[\]\n/);
+  assertEquals(template.replaceAll('"__CLAIMER__"', '"alice"'), yaml);
+  // The serve waits for the claim; the path unit starts it.
+  assertMatch(
+    serveUnit(s),
+    /\nConditionPathExists=\/var\/lib\/swamp-hub\/claim\/claimed\.json\n/,
+  );
+  assert(!serveUnit(hubSettings.parse(settings)).includes("Condition"));
+  assertMatch(
+    servePathUnit(s),
+    /\nPathExists=\/var\/lib\/swamp-hub\/claim\/claimed\.json\nUnit=swamp-hub\.service\n/,
+  );
+  const unit = claimUnit(s);
+  assertMatch(unit, /\nUser=swamp-hub\n/);
+  assertMatch(
+    unit,
+    /\nConditionPathExists=!\/var\/lib\/swamp-hub\/claim\/done\n/,
+  );
+  assertMatch(
+    unit,
+    /\nExecStart=\/usr\/bin\/python3 -I \/var\/lib\/swamp-hub\/claim\/claim\.py \/var\/lib\/swamp-hub\/claim\/config\.json\n/,
+  );
+  assertMatch(unit, /\nSupplementaryGroups=systemd-journal\n/);
+  // Until the serve answers /ready, everything goes to the claim page.
+  const cfg = proxyConfig(s);
+  assertMatch(
+    cfg,
+    /\n {2}acl serve_up nbsrv\(serve\) gt 0\n[^]*\n {2}use_backend claim if !serve_up\n {2}default_backend serve\n/,
+  );
+  assertMatch(
+    cfg,
+    /redirect location \/dashboard\/ code 302 if root page html !upgrade serve_up\n/,
+  );
+  assertMatch(cfg, /\n {2}server serve 127\.0\.0\.1:9091 check inter 2s\n/);
+  assertMatch(cfg, /\nbackend claim\n {2}server claim 127\.0\.0\.1:9093\n/);
+  // The page's config holds the code's digest only.
+  const config = JSON.parse(claimConfig(s, "a".repeat(64), 1000, "w"));
+  assertEquals(config.codeSha256, "a".repeat(64));
+  assertEquals(config.club, "https://swamp-club.com");
+  assertEquals(config.servePort, 9091);
+  assert(!("code" in config));
+});
+
+Deno.test("serve-hub: claim settings refuse admins, other users, no proxy", () => {
+  const oauth = claimed.serve.oauth;
+  for (
+    const change of [
+      { serve: { ...claimed.serve, oauth: { ...oauth, admins: ["x"] } } },
+      { serve: { ...claimed.serve, oauth: { ...oauth, allowedUsers: ["x"] } } },
+      {
+        serve: {
+          ...claimed.serve,
+          oauth: { ...oauth, allowedCollectives: ["x"] },
+        },
+      },
+      { serve: { ...claimed.serve, oauth: {} } },
+      { proxy: undefined },
+      {
+        serve: {
+          ...claimed.serve,
+          oauth: { claim: { ...oauth.claim, port: 9091 } },
+        },
+      },
+      {
+        serve: {
+          ...claimed.serve,
+          oauth: { claim: { ...oauth.claim, windowMinutes: 2000 } },
+        },
+      },
+    ]
+  ) {
+    assert(
+      !hubSettings.safeParse({ ...claimed, ...change }).success,
+      JSON.stringify(change),
+    );
+  }
+});
+
+Deno.test("serve-hub: claim codes are random, readable and normalised", () => {
+  const seen = new Set<string>();
+  for (let i = 0; i < 200; i++) {
+    const code = newClaimCode();
+    assertMatch(
+      code,
+      /^[ABCDEFGHJKMNPQRSTVWXYZ2-9]{4}(-[ABCDEFGHJKMNPQRSTVWXYZ2-9]{4}){3}$/,
+    );
+    seen.add(code);
+  }
+  assertEquals(seen.size, 200);
+  assertEquals(normalClaimCode("abcd efgh-jkmn_pqrs"), "ABCDEFGHJKMNPQRS");
+  assertEquals(normalClaimCode("0O1IL"), "");
+});
+
+Deno.test("serve-hub: the claim page is valid Python", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(dir + "/claim.py", claimService);
+    const out = await new Deno.Command("python3", {
+      args: ["-I", "-m", "py_compile", dir + "/claim.py"],
+      stderr: "piped",
+    }).output();
+    assert(out.success, new TextDecoder().decode(out.stderr));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
 });
 
