@@ -6,12 +6,13 @@ starts, changes or clears.**
 ## Overview
 
 `alert/rules` is the middle step of a monitoring pipeline. A probe such as
-[`@ehazlett/probe/system`](../../probe/system/README.md) writes a sample for
-each host. `alert/rules` reads those samples, checks them against your rules,
-and records what changed. A notifier such as
-[`@ehazlett/notify/webhook`](../../notify/webhook/README.md) or
-[`@ehazlett/notify/pushover`](../../notify/pushover/README.md) then delivers
-those changes:
+[`@ehazlett/probe/system`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/probe/system/README.md)
+writes a sample for each host. `alert/rules` reads those samples, checks them
+against your rules, and records what changed. A notifier such as
+[`@ehazlett/notify/webhook`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/notify/webhook/README.md)
+or
+[`@ehazlett/notify/pushover`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/notify/pushover/README.md)
+then delivers those changes:
 
 ```text
 probe/system ──sample──▶ alert/rules ──transitions──▶ notify/webhook, notify/pushover
@@ -249,12 +250,17 @@ A pending alert that clears before it fires is dropped silently.
 - **Missing data is never taken as recovery.** When a target sends no newer
   usable sample, its alerts are held as they were. Noticing a silent host is the
   staleness rule's job, so a host that stops reporting raises `probe-stale`
-  rather than resolving its disk alert.
-- **An alert resolves without a clearing sample** when a newer sample no longer
-  has its series ("series no longer reported"), when its rule is removed ("rule
-  removed"), or when its target has sent nothing for `forgetAfter` ("no data for
-  …"), such as a decommissioned host. `forgetAfter` applies only while other
-  samples can be read. If nothing at all can be read, every alert is held.
+  rather than resolving its disk alert. A newer sample that lists `errors` is
+  partial: a series it leaves out is held, not resolved, since it may only have
+  failed to collect.
+- **An alert resolves without a clearing sample** when a newer sample without
+  `errors` no longer has its series ("series no longer reported"), when its rule
+  is removed ("rule removed"), or when its target's newest sample is older than
+  `forgetAfter` ("no data for …"), such as a decommissioned host whose last
+  sample is still stored. `forgetAfter` applies only while some other sample is
+  newer than that. If nothing recent can be read, every alert is held.
+- **A resolved transition's `value` and `threshold`** are those of the sample
+  that cleared it, and are absent when it resolved without one.
 
 ### Output
 

@@ -1,6 +1,6 @@
 # License
 
-@ehazlett/probe/system Copyright (C) 2026 Evan Hazlett
+@ehazlett/notify/pushover Copyright (C) 2026 Evan Hazlett
 
 This program is licensed under the GNU Affero General Public License, version 3
 only (AGPLv3), matching the license of swamp itself.

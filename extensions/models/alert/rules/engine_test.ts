@@ -899,3 +899,122 @@ Deno.test("the same instant written two ways is one sample", () => {
   assertEquals(outs.flatMap(kinds), []);
   assertEquals(outs[1].state.alerts[0].breaches, 1);
 });
+
+// --- partial samples, retired targets, resolved values -----------------------
+
+const DAYS = rules([{
+  name: "cert-expiring",
+  metric: "tls.cert.days_left",
+  op: "<=",
+  warn: 14,
+  crit: 7,
+}]);
+const days = (v: number) => ({
+  name: "tls.cert.days_left",
+  value: v,
+  unit: "d",
+});
+
+Deno.test("a newer sample with errors and no series holds the alert", () => {
+  const [a, b] = run(DAYS, [
+    { now: min(0), samples: [sample(min(0), [days(5)])] },
+    {
+      now: min(5),
+      samples: [sample(min(5), [], { errors: ["connection refused"] })],
+    },
+  ]);
+  assertEquals(kinds(a), ["firing"]);
+  assertEquals(kinds(b), []);
+  assertEquals(b.state.alerts.map((x) => x.state), ["firing"]);
+});
+
+Deno.test("once the series returns clean, the held alert resolves normally", () => {
+  const outs = run(DAYS, [
+    { now: min(0), samples: [sample(min(0), [days(5)])] },
+    { now: min(5), samples: [sample(min(5), [], { errors: ["timeout"] })] },
+    { now: min(10), samples: [sample(min(10), [days(89)])] },
+  ]);
+  assertEquals(outs.map(kinds), [["firing"], [], ["resolved"]]);
+});
+
+Deno.test("a newer sample without errors that drops the series still resolves", () => {
+  const outs = run(DAYS, [
+    { now: min(0), samples: [sample(min(0), [days(5)])] },
+    { now: min(5), samples: [sample(min(5), [])] },
+  ]);
+  assertEquals(kinds(outs[1]), ["resolved"]);
+});
+
+Deno.test("a retired target's persisted sample is forgotten after forgetAfter", () => {
+  const stale = rules([{ name: "probe-stale", staleAfter: "15m" }]);
+  const both = [...DISK, ...stale];
+  const old = sample(min(0), [disk(0.97)]); // web-01: never updated again
+  const ev = (m: number, previous: State | null) =>
+    evaluate({
+      rules: both,
+      routes: [],
+      samples: [old, sample(min(m), [disk(0.1)], { target: "web-02" })],
+      previous,
+      now: min(m),
+      forgetAfterMs: 60 * 60_000,
+    });
+  const first = ev(0, null);
+  const quiet = ev(30, first.state); // stale fires for web-01
+  assertEquals(kinds(quiet), ["firing"]);
+  const gone = ev(61, quiet.state);
+  assertEquals(kinds(gone), ["resolved", "resolved"]);
+  assert(gone.transitions.every((t) => t.summary.includes("no data for")));
+  assertEquals(gone.state.alerts, []);
+});
+
+Deno.test("when every sample is older than forgetAfter, alerts are held", () => {
+  const first = evaluate({
+    rules: DISK,
+    routes: [],
+    samples: [sample(min(0), [disk(0.97)])],
+    previous: null,
+    now: min(0),
+  });
+  const later = evaluate({
+    rules: DISK,
+    routes: [],
+    samples: [sample(min(0), [disk(0.97)])],
+    previous: first.state,
+    now: min(120),
+    forgetAfterMs: 60 * 60_000,
+  });
+  assertEquals(kinds(later), []);
+  assertEquals(later.state.alerts.length, 1);
+});
+
+Deno.test("a resolve carries the clearing value, not the breaching one", () => {
+  const outs = run(DAYS, [
+    { now: min(0), samples: [sample(min(0), [days(5)])] },
+    { now: min(5), samples: [sample(min(5), [days(89)])] },
+  ]);
+  const r = outs[1].transitions[0];
+  assertEquals(r.kind, "resolved");
+  assertEquals(r.value, 89);
+});
+
+Deno.test("a resolve with no current measurement carries no value", () => {
+  const outs = run(DAYS, [
+    { now: min(0), samples: [sample(min(0), [days(5)])] },
+    { now: min(5), samples: [sample(min(5), [])] },
+  ]);
+  assertEquals(outs[1].transitions[0].value, undefined);
+  assertEquals(outs[1].transitions[0].threshold, undefined);
+});
+
+Deno.test("a value exactly at the threshold: <= and >= breach, < and > do not", () => {
+  const at = (op: string, v: number, warn: number) =>
+    kinds(
+      run(rules([{ name: "r", metric: "tls.cert.days_left", op, warn }]), [
+        { now: min(0), samples: [sample(min(0), [days(v)])] },
+      ])[0],
+    );
+  assertEquals(at("<=", 14, 14), ["firing"]);
+  assertEquals(at("<", 14, 14), []);
+  assertEquals(at(">=", 14, 14), ["firing"]);
+  assertEquals(at(">", 14, 14), []);
+});

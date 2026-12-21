@@ -255,3 +255,20 @@ Deno.test("evaluate logs each transition and a summary at info", async () => {
   // entry, two transitions, summary
   assertEquals(getLogsByLevel("info").length, 4);
 });
+
+Deno.test("a misspelt global argument is refused, not silently dropped", () => {
+  assertEquals(
+    model.globalArguments.safeParse({ sources: ["host-probe"], rule: [] })
+      .success,
+    false,
+  );
+});
+
+Deno.test("evaluate refuses to run when stored state cannot be read", async () => {
+  const { context } = ctx(() => [], globalArgs, { readResource: undefined });
+  await assertRejects(
+    () => model.methods.evaluate.execute({ _now: at(1) }, context),
+    Error,
+    "readResource",
+  );
+});

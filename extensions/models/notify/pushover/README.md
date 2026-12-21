@@ -6,11 +6,12 @@ critical one.**
 ## Overview
 
 `notify/pushover` is the last step of a monitoring pipeline. A probe such as
-[`@ehazlett/probe/system`](../../probe/system/README.md) samples a host,
-[`@ehazlett/alert/rules`](../../alert/rules/README.md) turns the samples into
-alert changes (_transitions_) and routes each one to named notifiers, and this
-package delivers the ones routed to it as [Pushover](https://pushover.net)
-messages:
+[`@ehazlett/probe/system`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/probe/system/README.md)
+samples a host,
+[`@ehazlett/alert/rules`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/alert/rules/README.md)
+turns the samples into alert changes (_transitions_) and routes each one to
+named notifiers, and this package delivers the ones routed to it as
+[Pushover](https://pushover.net) messages:
 
 ```text
 probe/system ──sample──▶ alert/rules ──transitions──▶ notify/pushover ──▶ your phone
@@ -20,11 +21,13 @@ Its one method, `send`, reads the latest transitions of an `alert/rules`
 behavior and sends one message per transition routed to this notifier. Severity
 sets the priority. By default a critical alert is an **emergency**, which
 repeats until someone acknowledges it, and that emergency is **cancelled
-automatically** when the alert resolves or drops to a warning. A ledger of what
-was delivered means running `send` again never repeats a page.
+automatically** when the alert resolves or drops to a warning. A ledger, written
+after every message, means running `send` again doesn't repeat a delivered
+message. The one exception: a request that times out after Pushover accepted it
+is sent again.
 
 For chat, ntfy or your own service, use the sibling
-[`@ehazlett/notify/webhook`](../webhook/README.md).
+[`@ehazlett/notify/webhook`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/notify/webhook/README.md).
 
 ## Before you start
 
@@ -34,8 +37,8 @@ For chat, ntfy or your own service, use the sibling
   repositories have a `default` vault; check with `swamp vault search`, or
   create one with `swamp vault create local_encryption default`.
 - An `alert/rules` behavior (named `alerts` here; see its
-  [quick start](../../alert/rules/README.md#quick-start)) whose routes name this
-  notifier.
+  [quick start](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/alert/rules/README.md#quick-start))
+  whose routes name this notifier.
 
 ## Quick start
 
@@ -73,7 +76,7 @@ Route critical alerts here in the `alerts` behavior:
 Then add a guarded step after `evaluate` in your workflow. A true guard skips
 the step, so this one runs only when something is routed to `pushover-oncall`.
 The
-[`alert/rules` README](../../alert/rules/README.md#run-the-whole-pipeline-on-a-schedule)
+[`alert/rules` README](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/alert/rules/README.md#run-the-whole-pipeline-on-a-schedule)
 has the full probe → evaluate → notify workflow:
 
 ```yaml
@@ -128,7 +131,7 @@ swamp behavior create @ehazlett/notify/pushover pushover-phone \
 | ------------- | ---------------------------------- | ----------------------------------------------------------- |
 | `token`       |                                    | Application API token. Required. Vault only                 |
 | `user`        |                                    | User or group key. Required. Vault only                     |
-| `priorities`  | `{warn: 0, crit: 2, resolved: -1}` | Pushover priority, -2 to 2, per severity and for resolved   |
+| `priorities`  | `{warn: 0, crit: 2, resolved: -1}` | Pushover priority per severity, -2 to 2 (resolved: up to 1) |
 | `retry`       | `300`                              | Seconds between emergency repeats (30–10800)                |
 | `expire`      | `3600`                             | Seconds before an unacknowledged emergency stops (30–10800) |
 | `device`      | all devices                        | Comma-separated device names                                |

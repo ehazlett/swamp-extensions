@@ -588,14 +588,98 @@ Deno.test("each emergency's receipt is saved as soon as it is sent", async () =>
     routed({ key: "b" }),
   ]);
   await model.methods.send.execute({ _fetch: api.fetch, _now: NOW }, context);
-  // One receipts write per emergency, in send order, then the ledger: a run
-  // that died after the first send would still have recorded it.
+  // Each emergency's receipt, then the ledger, after every send: a run that
+  // died after the first send would still have recorded it, and not resend it.
   const w = getWrittenResources();
-  assertEquals(w.map((x) => x.specName), ["receipts", "receipts", "delivery"]);
+  assertEquals(w.map((x) => x.specName), [
+    "receipts",
+    "delivery",
+    "receipts",
+    "delivery",
+  ]);
+  assertEquals(
+    w.filter((x) => x.specName === "delivery").map((x) =>
+      (x.data as { results: { key: string }[] }).results.map((r) => r.key)
+    ),
+    [["a"], ["a", "b"]],
+  );
   assertEquals(
     w.filter((x) => x.specName === "receipts").map((x) =>
       (x.data as Stored).receipts.map((r) => r.key)
     ),
     [["a"], ["a", "b"]],
   );
+});
+
+Deno.test("resolved may not be an emergency", () => {
+  assertEquals(
+    model.globalArguments.safeParse({
+      token: TOKEN,
+      user: USER,
+      priorities: { warn: 0, crit: 2, resolved: 2 },
+    }).success,
+    false,
+  );
+  assertEquals(
+    g({ priorities: { warn: 0, crit: 1, resolved: 1 } }).priorities
+      .resolved,
+    1,
+  );
+});
+
+Deno.test("an emergency accepted without a receipt is warned about", async () => {
+  const api = pushover(() =>
+    new Response(JSON.stringify({ status: 1, request: "req" }))
+  );
+  const { context, getLogsByLevel, getWrittenResources } = ctx([routed()]);
+  await model.methods.send.execute({ _fetch: api.fetch, _now: NOW }, context);
+  const warnings = getLogsByLevel("warning");
+  assertEquals(warnings.length, 1);
+  assert(warnings[0].message.includes("without a receipt"));
+  assertEquals(
+    getWrittenResources().map((x) => x.specName),
+    ["delivery"],
+  );
+});
+
+Deno.test("nothing routed means no request and no write", async () => {
+  const api = pushover((p, f) => api.ok(p, f));
+  const { context, getWrittenResources } = ctx([
+    routed({ notify: ["someone-else"] }),
+  ]);
+  const out = await model.methods.send.execute(
+    { _fetch: api.fetch, _now: NOW },
+    context,
+  );
+  assertEquals(api.calls.length, 0);
+  assertEquals(getWrittenResources().length, 0);
+  assertEquals(out.dataHandles, []);
+});
+
+Deno.test("a re-run after a mid-batch failure sends only what was not delivered", async () => {
+  let n = 0;
+  const api = pushover((p, f) =>
+    ++n === 2
+      ? new Response(JSON.stringify({ status: 0, errors: ["x"] }), {
+        status: 400,
+      })
+      : api.ok(p, f)
+  );
+  const first = ctx([routed({ key: "a" }), routed({ key: "b" })]);
+  await assertRejects(() =>
+    model.methods.send.execute({ _fetch: api.fetch, _now: NOW }, first.context)
+  );
+  // Carry the stored data into the next run.
+  const stored: Record<string, Record<string, unknown>> = {};
+  for (const w of first.getWrittenResources()) {
+    stored[w.name] = w.data as Record<string, unknown>;
+  }
+  const again = pushover((p, f) => again.ok(p, f));
+  const second = ctx([routed({ key: "a" }), routed({ key: "b" })], {}, stored);
+  await model.methods.send.execute(
+    { _fetch: again.fetch, _now: NOW },
+    second.context,
+  );
+  const sent = again.calls.filter((c) => c.path === "/messages.json");
+  assertEquals(sent.length, 1);
 });

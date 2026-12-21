@@ -40,9 +40,14 @@ const GlobalArgsSchema = z.object({
   priorities: z.strictObject({
     warn: Priority.default(0),
     crit: Priority.default(2),
-    resolved: Priority.default(-1),
+    // An emergency for a resolve would page about a cleared alert, and no
+    // later transition would ever cancel it.
+    resolved: Priority.max(1, {
+      message:
+        "at most 1: an emergency for a resolved alert could never be cancelled",
+    }).default(-1),
   }).default({ warn: 0, crit: 2, resolved: -1 }).describe(
-    "Pushover priority (-2..2) for warn, crit, and resolved transitions; 2 is emergency",
+    "Pushover priority for warn and crit (-2..2; 2 is emergency) and resolved (-2..1) transitions",
   ),
   retry: z.number().int().min(30).max(10_800).default(300).describe(
     "Emergency messages repeat every this many seconds until acknowledged",
@@ -287,6 +292,7 @@ export const model = {
           },
         );
         const results: DeliveryResult[] = [];
+        let ledger: { name: string } | undefined;
         for (const t of each) {
           const m = messageFor(t, g);
           // Send first: cancelling the old emergency before a failed re-send
@@ -295,6 +301,12 @@ export const model = {
           const receipt = r.ok && m.priority === 2
             ? parseReceipt(r.body)
             : undefined;
+          if (r.ok && m.priority === 2 && !receipt) {
+            context.logger.warning(
+              "Pushover accepted the emergency for {rule} on {target} without a receipt; it cannot be cancelled and repeats until acknowledged or expired",
+              { rule: t.rule, target: t.target },
+            );
+          }
           if (receipt) {
             receipts.push({
               key: t.key,
@@ -308,6 +320,10 @@ export const model = {
           // is unwanted anyway once the alert is no longer critical.
           if (r.ok || m.priority < 2) await cancelFor(t, receipt);
           results.push(result(t, r));
+          // Record each delivery as it happens, so a run killed midway does
+          // not send what it already delivered again (receipts first).
+          await saveReceipts();
+          ledger = await recordDelivery(context, work, results, now);
         }
         if (rest.length) {
           const r = await send(summaryFor(rest, g));
@@ -323,7 +339,10 @@ export const model = {
         // writes, the worst case is a re-sent message, not an emergency that
         // can no longer be cancelled.
         await saveReceipts();
-        handles.push(await recordDelivery(context, work, results, now));
+        if (rest.length || !ledger) {
+          ledger = await recordDelivery(context, work, results, now);
+        }
+        handles.push(ledger);
         const failed = results.filter((r) => !r.ok);
         if (failed.length) {
           throw new Error(

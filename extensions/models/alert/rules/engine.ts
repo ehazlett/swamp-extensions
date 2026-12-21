@@ -424,6 +424,7 @@ const EnvelopeSchema = z.object({
   collectedAt: z.string(),
   metrics: z.array(z.unknown()),
   status: z.array(z.unknown()).optional(),
+  errors: z.array(z.unknown()).optional(),
 });
 
 /**
@@ -444,8 +445,11 @@ export function latestSamples(
   samples: Sample[];
   problems: string[];
   dropped: Map<string, DroppedEntry[]>;
+  /** (probe, target) keys whose newest sample reports collection errors. */
+  partial: Set<string>;
 } {
   const problems: string[] = [];
+  const partial = new Set<string>();
   const latest = new Map<string, Sample>();
   const droppedBy = new Map<string, DroppedEntry[]>();
   const seen = new Map<string, number>();
@@ -501,6 +505,8 @@ export function latestSamples(
     if (!prev || t > Date.parse(prev.collectedAt)) {
       latest.set(k, s);
       droppedBy.set(k, lost);
+      if ((env.data.errors ?? []).length > 0) partial.add(k);
+      else partial.delete(k);
     }
   }
   for (const [k, n] of seen) {
@@ -511,7 +517,12 @@ export function latestSamples(
       );
     }
   }
-  return { samples: [...latest.values()], problems, dropped: droppedBy };
+  return {
+    samples: [...latest.values()],
+    problems,
+    dropped: droppedBy,
+    partial,
+  };
 }
 
 /** What can be told about a metric or status entry that was dropped. */
@@ -579,8 +590,19 @@ export function routeFor(
 export function evaluate(input: EvaluateInput): EvaluateOutput {
   const { rules, routes, now } = input;
   const at = now.toISOString();
-  const { samples, problems, dropped } = latestSamples(input.samples, now);
+  const { samples: read, problems, dropped, partial } = latestSamples(
+    input.samples,
+    now,
+  );
   const forgetAfter = input.forgetAfterMs ?? DEFAULT_FORGET_AFTER_MS;
+  const age = (s: Sample) => now.getTime() - Date.parse(s.collectedAt);
+  // Probes keep their last sample forever, so a retired target's sample is
+  // read on every run. Once it is older than forgetAfter it is not evaluated,
+  // and its alerts resolve below as "no data" -- but only while some other
+  // sample is recent: when every sample is that old, the probe is broken,
+  // not the targets, and everything is held.
+  const anyRecent = read.some((s) => age(s) <= forgetAfter);
+  const samples = anyRecent ? read.filter((s) => age(s) <= forgetAfter) : read;
   if (samples.length === 0 && (input.previous?.alerts.length ?? 0) > 0) {
     problems.push(
       `no usable samples were read; holding ${
@@ -593,7 +615,7 @@ export function evaluate(input: EvaluateInput): EvaluateOutput {
   );
   const rulesByName = new Map(rules.map((r) => [r.name, r]));
   const sampleFor = new Map(
-    samples.map((s) => [JSON.stringify([s.probe, s.target]), s]),
+    read.map((s) => [JSON.stringify([s.probe, s.target]), s]),
   );
 
   const next: Alert[] = [];
@@ -635,7 +657,14 @@ export function evaluate(input: EvaluateInput): EvaluateOutput {
         }
         if (o.severity === null) {
           if (prev?.state === "firing") {
-            emit("resolved", { ...prev, summary: o.summary });
+            // The clearing observation's numbers, not the breaching ones.
+            const { value: _v, threshold: _t, ...rest } = prev;
+            emit("resolved", {
+              ...rest,
+              ...(o.value !== undefined ? { value: o.value } : {}),
+              ...(o.threshold !== undefined ? { threshold: o.threshold } : {}),
+              summary: o.summary,
+            });
           }
           continue;
         }
@@ -713,11 +742,14 @@ export function evaluate(input: EvaluateInput): EvaluateOutput {
     // nothing about the series: hold rather than resolve.
     const unreadable = newer &&
       (dropped.get(k) ?? []).some((e) => couldBe(e, rule, prev));
-    // When nothing at all was read, the source is broken, not the targets.
-    const forget = samples.length > 0 && silentFor > forgetAfter;
+    // A newer sample that reports collection errors is partial: a series it
+    // leaves out may simply have failed to collect. Hold rather than resolve.
+    const incomplete = newer && partial.has(k);
+    // When nothing recent was read, the source is broken, not the targets.
+    const forget = anyRecent && silentFor > forgetAfter;
     const reason = !rule
       ? "rule removed"
-      : newer && !unreadable
+      : newer && !unreadable && !incomplete
       ? "series no longer reported"
       : forget
       ? `no data for ${fmtAge(silentFor)}`
@@ -725,7 +757,9 @@ export function evaluate(input: EvaluateInput): EvaluateOutput {
     if (reason === undefined) {
       next.push(prev);
     } else if (prev.state === "firing") {
-      emit("resolved", { ...prev, summary: `${prev.summary} — ${reason}` });
+      // Nothing current was measured: carry no value or threshold.
+      const { value: _v, threshold: _t, ...rest } = prev;
+      emit("resolved", { ...rest, summary: `${prev.summary} — ${reason}` });
     }
   }
 

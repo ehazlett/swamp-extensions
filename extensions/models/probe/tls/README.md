@@ -24,9 +24,11 @@ LibreSSL.
 
 Samples use the shared `ehazlett.probe.sample/v1` format, so the usual pipeline
 applies: probe, check the samples with
-[`@ehazlett/alert/rules`](../../alert/rules/README.md), and deliver alerts with
-[`@ehazlett/notify/pushover`](../../notify/pushover/README.md) or
-[`@ehazlett/notify/webhook`](../../notify/webhook/README.md).
+[`@ehazlett/alert/rules`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/alert/rules/README.md),
+and deliver alerts with
+[`@ehazlett/notify/pushover`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/notify/pushover/README.md)
+or
+[`@ehazlett/notify/webhook`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/notify/webhook/README.md).
 
 ## Quick start
 
@@ -66,7 +68,7 @@ swamp behavior create @ehazlett/alert/rules cert-alerts \
 
 Then run `certs sample`, `cert-alerts evaluate` and the notifier from a daily
 scheduled workflow; the
-[`alert/rules` README](../../alert/rules/README.md#run-the-whole-pipeline-on-a-schedule)
+[`alert/rules` README](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/alert/rules/README.md#run-the-whole-pipeline-on-a-schedule)
 has the full probe → evaluate → notify workflow.
 
 ### Check one backend behind a load balancer

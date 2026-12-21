@@ -24,7 +24,7 @@ import {
   TransitionsSchema,
 } from "./engine.ts";
 
-const GlobalArgsSchema = z.object({
+const GlobalArgsSchema = z.strictObject({
   rules: RulesSchema.default([
     { name: "probe-stale", staleAfter: "15m", severity: "crit" },
   ])
@@ -103,7 +103,12 @@ async function readSamples(ctx: Context): Promise<unknown[]> {
 }
 
 async function readState(ctx: Context): Promise<State | null> {
-  const raw = await ctx.readResource?.(STATE_INSTANCE) ?? null;
+  if (!ctx.readResource) {
+    // Reading nothing would look like a first run every time and re-notify
+    // every firing alert.
+    throw new Error("This swamp cannot read stored data (readResource)");
+  }
+  const raw = await ctx.readResource(STATE_INSTANCE);
   if (raw === null) return null;
   const parsed = StateSchema.safeParse(raw);
   if (!parsed.success) {
