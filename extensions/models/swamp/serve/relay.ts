@@ -31,6 +31,13 @@ export type Next = { call: Call } | { stop: true };
 
 /** Calls one relay run serves. Under swamp's limit of 100. */
 export const RELAY_CALLS = 90;
+/**
+ * How long one relay run takes new calls. A run is a swamp process its
+ * caller may bound (check_member.ts kills any after 5 min): an older run is
+ * ended between calls and the next call starts a new one, however few
+ * calls it served. On a slow machine a check's waits alone can outlast it.
+ */
+export const RELAY_AGE_MS = 240000;
 
 interface Pending {
   call: Call;
@@ -46,6 +53,7 @@ export class Relay {
   #current: Pending | null = null;
   #waiting: ((next: Next) => void) | null = null;
   #left = 0;
+  #born = 0;
   #child: Promise<void> | null = null;
   #output: string[] = [];
   #server: Deno.HttpServer<Deno.NetAddr>;
@@ -89,6 +97,13 @@ export class Relay {
       return;
     }
     if (!this.#waiting || this.#current || !this.#queue.length) return;
+    if (performance.now() - this.#born > RELAY_AGE_MS) {
+      // Too old for another call: end it, and the next run takes the queue.
+      this.#left = 0;
+      this.#waiting({ stop: true });
+      this.#waiting = null;
+      return;
+    }
     this.#current = this.#queue.shift()!;
     this.#left--;
     this.calls++;
@@ -97,6 +112,7 @@ export class Relay {
   }
   #spawn() {
     this.#left = RELAY_CALLS;
+    this.#born = performance.now();
     this.runs++;
     const url = "http://127.0.0.1:" + this.#server.addr.port;
     this.#child = this.run(url).then((output) => {
@@ -121,7 +137,10 @@ export class Relay {
    * calls do not wait for swamp to start. For scenarios with a short deadline.
    */
   async reserve(calls: number) {
-    if (this.#child && this.#left < calls) await this.stop(false);
+    // A young run too: one recycled for its age mid-scenario would start
+    // swamp inside the scenario's deadline.
+    const old = performance.now() - this.#born > RELAY_AGE_MS / 2;
+    if (this.#child && (this.#left < calls || old)) await this.stop(false);
     if (!this.#child) this.#spawn();
     while (!this.#waiting) await new Promise((r) => setTimeout(r, 20));
   }

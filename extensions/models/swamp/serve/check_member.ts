@@ -119,12 +119,17 @@ const trace: string[] = [];
 async function run(
   command: string,
   args: string[],
-  options: { cwd?: string; stdin?: string; keep?: boolean } = {},
+  options: {
+    cwd?: string;
+    stdin?: string;
+    keep?: boolean;
+    timeoutMs?: number;
+  } = {},
 ) {
   const child = new Deno.Command(command, {
     cwd: options.cwd,
     args,
-    signal: AbortSignal.timeout(300000),
+    signal: AbortSignal.timeout(options.timeoutMs ?? 300000),
     stdin: options.stdin === undefined ? "null" : "piped",
     stdout: "piped",
     stderr: "piped",
@@ -462,7 +467,8 @@ async function check(
           "--input",
           "url=" + url,
           "--json",
-        ], { cwd: repo.dir });
+          // A run takes calls for RELAY_AGE_MS; its last may be a long copy.
+        ], { cwd: repo.dir, timeoutMs: 900000 });
         printed.push(r.out, r.err);
         return r.out;
       });

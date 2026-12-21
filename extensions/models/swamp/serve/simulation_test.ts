@@ -14,8 +14,8 @@ import { select } from "../test_plan.ts";
 
 /** The fast run's: a bootstrap scenario and a delivery, both cheap. */
 const fastSet = [
-  "uncertain issuance without a file cannot remint",
-  "deliver the output of a command on the Hub",
+  "claim lost between writes, checkpoint binding and input validation",
+  "replace a file atomically and leave nothing beside it",
 ];
 const names = select(allNames, "SERVE_SCENARIOS", fastSet);
 let started: ReturnType<typeof runScenarios> | undefined;

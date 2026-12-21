@@ -3,6 +3,7 @@ import { cost, enabled, liveCost, mode, select, shard } from "./test_plan.ts";
 import { allNames as controllerNames } from "./cluster/check_controller.ts";
 import { allNames as acceptanceNames } from "./cluster/check_acceptance.ts";
 import { liveNames } from "./cluster/check_live.ts";
+import { allNames as serveNames } from "./serve/check_serve.ts";
 
 /** Run fn with the given variables set (undefined: unset), then restore. */
 function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
@@ -80,7 +81,7 @@ Deno.test("test plan: shards hold every name once, balanced by cost, in order", 
 
 Deno.test("test plan: every sandboxed scenario has a recorded cost", () => {
   const bare = (name: string) => name.replace(/^\w+: /, "");
-  for (const name of [...controllerNames, ...acceptanceNames]) {
+  for (const name of [...controllerNames, ...acceptanceNames, ...serveNames]) {
     assert(bare(name) in cost, "no cost for " + name);
   }
   for (const name of liveNames) {
