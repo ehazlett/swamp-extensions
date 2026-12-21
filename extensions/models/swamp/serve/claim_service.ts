@@ -209,20 +209,26 @@ def commit(attempt, user):
             attempt.state = "lost"
             attempt.stop()
             return
+        # The lock appears whole or not at all: written aside, then linked,
+        # which fails when a lock exists (the one decision of the claim).
+        record = {"attempt": attempt.id, "user": user,
+                  "session": attempt.session, "address": attempt.address,
+                  "at": int(now()), "windowId": CFG["windowId"]}
+        tmp = LOCK + "." + attempt.id
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(record))
+            f.flush()
+            os.fsync(f.fileno())
         try:
-            fd = os.open(LOCK, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.link(tmp, LOCK)
         except FileExistsError:
             attempt.state = "lost"
             attempt.stop()
             log("attempt-lost", attempt=attempt.id)
             return
-        record = {"attempt": attempt.id, "user": user,
-                  "session": attempt.session, "address": attempt.address,
-                  "at": int(now()), "windowId": CFG["windowId"]}
-        with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(record))
-            f.flush()
-            os.fsync(f.fileno())
+        finally:
+            os.unlink(tmp)
         attempt.state = "won"
         for other in list(attempts.values()):
             if other is not attempt and other.state in ("starting", "waiting"):
@@ -242,6 +248,8 @@ def finish():
     config = ROOT + "/config"
     if os.path.isdir(src):
         for name in os.listdir(src):
+            if os.path.isdir(config + "/" + name) and not os.path.islink(config + "/" + name):
+                shutil.rmtree(config + "/" + name)
             os.replace(src + "/" + name, config + "/" + name)
         shutil.rmtree(src, ignore_errors=True)
     if not os.path.exists(config + "/auth.json"):

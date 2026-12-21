@@ -441,7 +441,6 @@ export function proxyConfig(s: HubSettings) {
         // Until the serve is ready (unclaimed, or waiting for its sign-in),
         // everything goes to the claim page.
         "  acl serve_up nbsrv(serve) gt 0",
-        "  use_backend claim if !serve_up",
       ]
       : []),
     ...(s.serve.dashboard
@@ -458,6 +457,7 @@ export function proxyConfig(s: HubSettings) {
         (s.serve.oauth.claim ? " serve_up" : "") + " or dashboard" +
         (s.serve.oauth.claim ? " serve_up" : ""),
       ]),
+    ...(s.serve.oauth.claim ? ["  use_backend claim if !serve_up"] : []),
     "  default_backend serve",
     "",
     "backend serve",

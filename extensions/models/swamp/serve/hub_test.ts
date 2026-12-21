@@ -212,7 +212,7 @@ Deno.test("serve-hub: claim mode, its units and proxy", () => {
   const cfg = proxyConfig(s);
   assertMatch(
     cfg,
-    /\n {2}acl serve_up nbsrv\(serve\) gt 0\n {2}use_backend claim if !serve_up\n/,
+    /\n {2}acl serve_up nbsrv\(serve\) gt 0\n[^]*\n {2}use_backend claim if !serve_up\n {2}default_backend serve\n/,
   );
   assertMatch(
     cfg,
