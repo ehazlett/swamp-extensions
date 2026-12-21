@@ -60,6 +60,12 @@ export function targetName(t: Target): string {
   return t.port === 443 ? sni : `${sni}:${t.port}`;
 }
 
+/** `s_client`'s `-connect` value: an IPv6 address goes in brackets. */
+export function connectArg(t: Target): string {
+  const addr = t.connect ?? t.host;
+  return addr.includes(":") ? `[${addr}]:${t.port}` : `${addr}:${t.port}`;
+}
+
 /** The first certificate in `s_client` output: the leaf the server presented. */
 export function leafPem(out: string): string | undefined {
   const m = out.match(
@@ -182,7 +188,7 @@ export async function collectTarget(
     hello = await run("openssl", [
       "s_client",
       "-connect",
-      `${t.connect ?? t.host}:${t.port}`,
+      connectArg(t),
       "-servername",
       sni,
     ], { timeoutMs: opts.timeoutMs, stdin: "" });
@@ -194,7 +200,7 @@ export async function collectTarget(
     const why = (hello.stderr.trim().split("\n").pop() ?? "").slice(0, 300) ||
       `openssl s_client exited ${hello.code}`;
     return failed(
-      `no certificate from ${t.connect ?? t.host}:${t.port}: ${why}`,
+      `no certificate from ${connectArg(t)}: ${why}`,
     );
   }
 

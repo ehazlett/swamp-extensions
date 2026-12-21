@@ -1,7 +1,7 @@
 # @ehazlett/probe/tls
 
-**Check your TLS certificates: how many days each has left, and whether it
-still verifies.**
+**Check your TLS certificates: how many days each has left, and whether it still
+verifies.**
 
 ## Overview
 
@@ -71,8 +71,8 @@ has the full probe → evaluate → notify workflow.
 
 ### Check one backend behind a load balancer
 
-`connect` sends the connection to a specific address while still asking for,
-and checking, the public name:
+`connect` sends the connection to a specific address while still asking for, and
+checking, the public name:
 
 ```sh
 swamp behavior create @ehazlett/probe/tls backend-certs \
@@ -93,21 +93,21 @@ swamp behavior create @ehazlett/probe/tls internal-certs \
 
 ### Arguments
 
-| Argument      | Default | Meaning                                                |
-| ------------- | ------- | ------------------------------------------------------ |
-| `targets`     |         | Endpoints to check; at least one. Fields below         |
-| `timeoutMs`   | `10000` | Longest each `openssl` call may take, per endpoint     |
-| `concurrency` | `4`     | Endpoints checked at once (1–16)                       |
+| Argument      | Default | Meaning                                            |
+| ------------- | ------- | -------------------------------------------------- |
+| `targets`     |         | Endpoints to check; at least one. Fields below     |
+| `timeoutMs`   | `10000` | Longest each `openssl` call may take, per endpoint |
+| `concurrency` | `4`     | Endpoints checked at once (1–16)                   |
 
 Each target:
 
-| Field        | Default        | Meaning                                                                |
-| ------------ | -------------- | ---------------------------------------------------------------------- |
+| Field        | Default        | Meaning                                                                 |
+| ------------ | -------------- | ----------------------------------------------------------------------- |
 | `host`       |                | DNS name of the endpoint; also the SNI and the name the cert must carry |
-| `port`       | `443`          | TCP port                                                               |
-| `servername` | `host`         | SNI and expected certificate name, when they differ from `host`        |
-| `connect`    | resolve `host` | Address to connect to instead, e.g. one backend behind a VIP           |
-| `name`       | server name    | The sample's target name (`:port` is appended when the port isn't 443) |
+| `port`       | `443`          | TCP port                                                                |
+| `servername` | `host`         | SNI and expected certificate name, when they differ from `host`         |
+| `connect`    | resolve `host` | Address to connect to instead (name, IPv4 or IPv6), e.g. one backend    |
+| `name`       | server name    | The sample's target name (`:port` is appended when the port isn't 443)  |
 
 `sample` takes no inputs. Two targets that would be stored under the same name
 are refused before anything is probed; give one a distinct `name`.
@@ -132,7 +132,11 @@ One sample per endpoint, stored as a `sample` instance named after the target
     }
   ],
   "status": [
-    { "name": "tls.handshake", "state": "ok", "labels": { "servername": "r.example.com", "port": "443" } },
+    {
+      "name": "tls.handshake",
+      "state": "ok",
+      "labels": { "servername": "r.example.com", "port": "443" }
+    },
     {
       "name": "tls.cert.verify",
       "state": "ok",
@@ -143,15 +147,15 @@ One sample per endpoint, stored as a `sample` instance named after the target
 }
 ```
 
-| Name                 | Kind   | Meaning                                                                                       |
-| -------------------- | ------ | --------------------------------------------------------------------------------------------- |
-| `tls.cert.days_left` | metric | Days until `notAfter`, to two decimals; negative once expired                                 |
-| `tls.handshake`      | status | `ok`, or `crit` when no certificate came back (refused, timed out, not TLS)                   |
-| `tls.cert.verify`    | status | `ok`; `crit` when the chain fails or the name isn't covered; `unknown` with no certificate    |
+| Name                 | Kind   | Meaning                                                                                    |
+| -------------------- | ------ | ------------------------------------------------------------------------------------------ |
+| `tls.cert.days_left` | metric | Days until `notAfter`, to two decimals; negative once expired                              |
+| `tls.handshake`      | status | `ok`, or `crit` when no certificate came back (refused, timed out, not TLS)                |
+| `tls.cert.verify`    | status | `ok`; `crit` when the chain fails or the name isn't covered; `unknown` with no certificate |
 
-When an endpoint can't be reached, its sample has no metrics, `tls.handshake`
-is `crit`, and `errors` says why. That is a result, not a failure: `sample`
-fails only for bad arguments or a write error.
+When an endpoint can't be reached, its sample has no metrics, `tls.handshake` is
+`crit`, and `errors` says why. That is a result, not a failure: `sample` fails
+only for bad arguments or a write error.
 
 ### Commands run
 

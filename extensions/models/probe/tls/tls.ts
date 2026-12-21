@@ -31,9 +31,10 @@ const TargetSchema = z.object({
   servername: HostName.optional().describe(
     "SNI and expected certificate name, when they differ from host",
   ),
-  connect: z.string().regex(/^[A-Za-z0-9.:-]+$/, {
-    message: "a host name or IPv4 address",
-  }).optional().describe(
+  connect: z.string().regex(
+    /^([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f]*:[0-9A-Fa-f:.]+)$/,
+    { message: "a host name, IPv4 address or IPv6 address (no brackets)" },
+  ).optional().describe(
     "Address to connect to instead of resolving host, e.g. one backend behind a load balancer",
   ),
   name: z.string().min(1).max(200).optional().describe(
@@ -155,6 +156,9 @@ export const model = {
             ),
           );
         }
+        context.logger.info("Wrote {count} TLS sample(s)", {
+          count: handles.length,
+        });
         return { dataHandles: handles };
       },
     },

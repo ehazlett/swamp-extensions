@@ -57,6 +57,21 @@ Deno.test("arguments refuse no targets, a bad host name, and a bad port", () => 
     }).success,
     false,
   );
+  assertEquals(
+    model.globalArguments.safeParse({
+      targets: [{ host: "a.test", connect: "-proxy" }],
+    }).success,
+    false,
+  );
+  for (const ok of ["192.0.2.7", "2001:db8::5", "::1", "lb-1.example.test"]) {
+    assertEquals(
+      model.globalArguments.safeParse({
+        targets: [{ host: "a.test", connect: ok }],
+      }).success,
+      true,
+      ok,
+    );
+  }
 });
 
 Deno.test("sample writes one validated instance per endpoint", async () => {

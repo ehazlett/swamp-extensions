@@ -26,12 +26,12 @@ function sClient(verify = "0 (ok)"): string {
   return `CONNECTED(00000003)
 ---
 Certificate chain
- 0 s:CN = example.net
+ 0 s:CN = example.com
    i:C = US, O = Let's Encrypt, CN = YE1
 ---
 Server certificate
 ${LEAF}
-subject=CN = example.net
+subject=CN = example.com
 issuer=C = US, O = Let's Encrypt, CN = YE1
 ---
 ${INTERMEDIATE}
@@ -46,7 +46,7 @@ Verification: OK
 
 function x509(
   end = "Mar 21 18:17:22 2027 GMT",
-  sans = "DNS:*.example.net, DNS:example.net",
+  sans = "DNS:*.example.com, DNS:example.com",
 ): string {
   return `notAfter=${end}
 issuer=C = US, O = Let's Encrypt, CN = YE1
@@ -80,7 +80,7 @@ function runner(
 }
 
 const NOW = new Date("2026-12-21T18:17:22Z");
-const target = { host: "r.example.net", port: 443 };
+const target = { host: "r.example.com", port: 443 };
 
 Deno.test("leafPem returns the first certificate only", () => {
   assertEquals(leafPem(sClient()), LEAF + "\n");
@@ -109,7 +109,7 @@ Deno.test("notAfter parses OpenSSL and LibreSSL dates, single-digit days include
 });
 
 Deno.test("dnsNames reads only DNS entries, lowercased", () => {
-  assertEquals(dnsNames(x509()), ["*.example.net", "example.net"]);
+  assertEquals(dnsNames(x509()), ["*.example.com", "example.com"]);
   assertEquals(
     dnsNames(x509(undefined, "DNS:Example.Test, IP Address:10.0.0.1")),
     ["example.test"],
@@ -124,12 +124,12 @@ Deno.test("issuerName prefers the CN", () => {
 });
 
 Deno.test("nameMatches: exact, one-label wildcard, case and trailing dot", () => {
-  const names = ["*.example.net", "example.net"];
-  assert(nameMatches("r.example.net", names));
-  assert(nameMatches("R.Underland.IO.", names));
-  assert(nameMatches("example.net", names));
-  assert(!nameMatches("a.b.example.net", names));
-  assert(!nameMatches("example.net.evil.test", names));
+  const names = ["*.example.com", "example.com"];
+  assert(nameMatches("r.example.com", names));
+  assert(nameMatches("R.Example.COM.", names));
+  assert(nameMatches("example.com", names));
+  assert(!nameMatches("a.b.example.com", names));
+  assert(!nameMatches("example.com.evil.test", names));
   assert(!nameMatches("example.test", names));
 });
 
@@ -147,12 +147,12 @@ Deno.test("healthy endpoint: days left, handshake ok, verify ok", async () => {
   const run = runner(ok(sClient()));
   const s = await collectTarget(target, run, { timeoutMs: 5000, now: NOW });
   SampleSchema.parse(s);
-  assertEquals(s.target, "r.example.net");
+  assertEquals(s.target, "r.example.com");
   assertEquals(s.metrics, [{
     name: "tls.cert.days_left",
     value: 90,
     unit: "d",
-    labels: { servername: "r.example.net", port: "443" },
+    labels: { servername: "r.example.com", port: "443" },
   }]);
   assertEquals(s.status?.map((x) => [x.name, x.state]), [
     ["tls.handshake", "ok"],
@@ -163,9 +163,9 @@ Deno.test("healthy endpoint: days left, handshake ok, verify ok", async () => {
   assertEquals(run.calls[0].args, [
     "s_client",
     "-connect",
-    "r.example.net:443",
+    "r.example.com:443",
     "-servername",
-    "r.example.net",
+    "r.example.com",
   ]);
   assertEquals(run.calls[0].stdin, "");
   assertEquals(run.calls[1].stdin, LEAF + "\n");
@@ -174,16 +174,26 @@ Deno.test("healthy endpoint: days left, handshake ok, verify ok", async () => {
 Deno.test("connect address and servername are used separately", async () => {
   const run = runner(ok(sClient()));
   await collectTarget(
-    { host: "r.example.net", port: 8443, connect: "10.10.20.60" },
+    { host: "r.example.com", port: 8443, connect: "192.0.2.60" },
     run,
     { timeoutMs: 5000, now: NOW },
   );
   assertEquals(run.calls[0].args.slice(1), [
     "-connect",
-    "10.10.20.60:8443",
+    "192.0.2.60:8443",
     "-servername",
-    "r.example.net",
+    "r.example.com",
   ]);
+});
+
+Deno.test("an IPv6 connect address is bracketed", async () => {
+  const run = runner(ok(sClient()));
+  await collectTarget(
+    { host: "r.example.com", port: 443, connect: "2001:db8::5" },
+    run,
+    { timeoutMs: 5000, now: NOW },
+  );
+  assertEquals(run.calls[0].args[2], "[2001:db8::5]:443");
 });
 
 Deno.test("expired certificate: negative days and verify crit", async () => {
