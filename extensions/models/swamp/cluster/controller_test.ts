@@ -30,9 +30,15 @@ import {
   smokeWorkflow,
 } from "../serve/state.ts";
 
-/** The fast run's: the cheapest scenario that applies, on both providers. */
+/**
+ * The fast run's: a cheap scenario that still logs in over SSH (the scan
+ * at the end of each sandbox expects a login), on both providers.
+ */
 const fastSet = kinds.map((kind) =>
-  caseName(kind, "standalone plan is read only and stale inputs cannot apply")
+  caseName(
+    kind,
+    "a login user that cannot own the serve refuses before initialization",
+  )
 );
 const names = select(allNames, "CLUSTER_SCENARIOS", fastSet);
 let started: ReturnType<typeof runCases> | undefined;
