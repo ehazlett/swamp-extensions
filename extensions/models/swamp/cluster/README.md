@@ -313,10 +313,10 @@ through its serve), before the first live apply:
 6. **The federation behavior**: `@ehazlett/swamp/federation`, named in
    `federation.behavior`, with `server` the Hub serve's own address. In the
    tests the serve runs token auth, and the behavior has `tokenFile` (an admin
-   server token) and `caCert`. hub-01's serve runs OAuth: without
-   `tokenFile`, the commands use the account's own sign-in to that serve (its
-   loopback `swamp auth server-login` to `http://127.0.0.1:9091`). The live run
-   confirms that one before its first apply.
+   server token) and `caCert`. hub-01's serve runs OAuth: without `tokenFile`,
+   the commands use the account's own sign-in to that serve (its loopback
+   `swamp auth server-login` to `http://127.0.0.1:9091`). The live run confirms
+   that one before its first apply.
 7. **The shared member token**: the person runs
    `swamp auth token create --collective <collective> --scopes <scopes> --name aster-members --json`
    once and puts `key` into `aster/member-club` and `signinToken` into

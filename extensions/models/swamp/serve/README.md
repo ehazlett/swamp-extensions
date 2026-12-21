@@ -282,9 +282,9 @@ serve ready.
 **First-run claim.** Instead of `oauth.admins`, set `oauth.claim`
 (`{"code":{"vault":"aster-hub","key":"claim-code"},"windowMinutes":60,"port":9093}`;
 `windowMinutes` 5 to 1440, default 60). The Hub then belongs to whoever claims
-it first at its own address. Design and safety rules: `docs/aster-claim.md`.
-Claim mode needs `proxy`, and allows no other `allowedUsers` or
-`allowedCollectives`: the claimer is the only admin and admitted user.
+it first at its own address. Claim mode needs `proxy`, and allows no other
+`allowedUsers` or `allowedCollectives`: the claimer is the only admin and
+admitted user.
 
 - `install` on an unclaimed Hub skips `repo` and `check`, which need the
   account's own sign-in (the claim provides it). It writes the serve's config as

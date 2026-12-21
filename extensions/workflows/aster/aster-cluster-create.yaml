@@ -23,7 +23,7 @@ inputs:
       pattern: "^[a-z][a-z0-9-]{0,40}$"
     spec:
       type: object
-      description: The cluster spec (docs/aster-revisions.md), as propose takes it.
+      description: The cluster spec (aster README, "The spec"), as propose takes it.
 jobs:
   - name: main
     steps:

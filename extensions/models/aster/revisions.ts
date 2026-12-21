@@ -4,7 +4,7 @@
  * `aster-revisions`, holds every cluster's; every record names its cluster
  * (the `@ehazlett/swamp/cluster` behavior). Observations are records of
  * their own, so a refresh never touches desired state. The records are the
- * Aster app's contract: docs/aster-revisions.md.
+ * Aster app's contract (aster README, "Desired revisions").
  *
  * - `propose` checks a spec (revision.ts) against the Aster size classes and
  *   the provider's `capabilities` record and records a new revision, which

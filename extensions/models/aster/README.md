@@ -11,8 +11,7 @@ swamp into a cluster manager; each cluster's desired revisions, with the
 `aster-cluster-create`, `-plan`, `-apply`, `-refresh`, `-destroy-plan` and
 `-destroy` workflows that act on them (see
 [Desired revisions](#desired-revisions)); and the Hub-wide
-[cluster template](#cluster-template) the wizard creates clusters from. The plan
-is in `docs/aster-plan.md` of the source repository.
+[cluster template](#cluster-template) the wizard creates clusters from.
 
 ## What it depends on
 

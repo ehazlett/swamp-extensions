@@ -159,10 +159,9 @@ Each machine gets its own Ed25519 key, made in memory.
 The SSH target pins the guest's own Ed25519 host key, as Nox read it from the
 guest's `/etc/ssh/ssh_host_*_key.pub` through its agent (`Vm.sshHostKeys`, shown
 once two reads 10 s apart agree). Nothing is trusted on first use and nothing is
-injected (open decision 2 of `docs/aster-plan.md`). Until Nox has the keys the
-machine is handed over without `ssh`, and the caller reads it again. A listed
-Ed25519 key whose fingerprint does not match it is `invalid SSH host key`; a
-guest with none is `VM has no Ed25519 host key`.
+injected. Until Nox has the keys the machine is handed over without `ssh`, and
+the caller reads it again. A listed Ed25519 key whose fingerprint does not match
+it is `invalid SSH host key`; a guest with none is `VM has no Ed25519 host key`.
 
 With `jumpIdentityFile`, the target goes through Nox's edge jump host: its
 `jump` is the host, port, user and host key of `GET /api/v1/ssh`, with that

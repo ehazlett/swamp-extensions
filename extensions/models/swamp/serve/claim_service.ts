@@ -1,6 +1,6 @@
 /**
  * swamp-hub-claim: the first-run claim page of a fresh swamp Hub
- * (docs/aster-claim.md). A stdlib-only Python 3 HTTP service, copied to the
+ * (see "First-run claim" in the serve README). A stdlib-only Python 3 HTTP service, copied to the
  * Hub by `@ehazlett/swamp/serve-hub` in claim mode and run as the service
  * account on loopback, behind the Hub's HAProxy, while the serve cannot run
  * (an OAuth serve needs an admin, and an unclaimed Hub has none).

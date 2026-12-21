@@ -3,7 +3,7 @@
  * Aster size classes and the provider's `capabilities` catalog, what a
  * revision becomes in the cluster's spelling, and the schemas of every record
  * `@ehazlett/aster/revisions` writes. No I/O here. The records are the Aster
- * app's contract: see docs/aster-revisions.md.
+ * app's contract: see "Records (the app's contract)" in the aster README.
  */
 import { z } from "npm:zod@4";
 import { sizeBehavior, sizeClassSettings } from "./settings.ts";

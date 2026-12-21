@@ -1,6 +1,5 @@
 /**
- * The eight first-milestone acceptance scenarios (the table in Aster's
- * `docs/first-milestone.md`). `check_acceptance.ts` runs each of them in the
+ * The eight first-milestone acceptance scenarios. `check_acceptance.ts` runs each of them in the
  * harness sandbox, through the swamp CLI and the shipped `cluster-apply`
  * workflow, once for every provider rig.
  *

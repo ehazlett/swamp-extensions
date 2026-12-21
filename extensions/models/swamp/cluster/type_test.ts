@@ -16,7 +16,7 @@ Deno.test("cluster: every earlier version has an upgrade that keeps stateDir", (
   for (let i = 1; i < versions.length; i++) {
     assert(after(versions[i], versions[i - 1]), versions[i]);
   }
-  // demo-lab on the hub-01 Hub was made by 2026.12.18.6.
+  // demo-lab on a Hub was made by 2026.12.18.6.
   for (const from of ["2026.12.16.1", "2026.12.18.6", "2026.12.20.2"]) {
     const steps = model.upgrades.filter((u) => after(u.toVersion, from));
     assert(steps.length > 0, from);

@@ -14,8 +14,6 @@
  * - `SWAMP_TEST_SANDBOXES` (default: the CPU count): the sandboxes that run
  *   at once, over every test file of the run (file locks in
  *   ~/.cache/swamp-test-slots).
- *
- * docs/swamp-test-speed.md has the profile these numbers come from.
  */
 import { sandbox } from "../provider/contract/ssh_harness.ts";
 

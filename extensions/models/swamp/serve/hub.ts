@@ -87,7 +87,7 @@ export const hubProxy = z.strictObject({
 });
 
 /**
- * First-run claim (docs/aster-claim.md): instead of naming admins, the Hub
+ * First-run claim (serve README): instead of naming admins, the Hub
  * waits for its first owner. A claim page in front of the serve asks for the
  * one-time code in `code` (made by install when the key is empty, never on
  * the Hub or in a record) and a Swamp Club sign-in; that account becomes the

@@ -73,7 +73,7 @@ directly). Every `swamp model …` spelling remains supported.
     provider);
   - switches, `0` off or `1` on in either task: `SERVE_MEMBER`,
     `WORKER_SANDBOX`, `ACCEPTANCE_LIVE`, `HUB_SERVE`.
-- `extensions/models/swamp/test_plan.ts` holds these rules and the cost table;
-  `docs/swamp-test-speed.md` the profile behind them. The sandboxed suites need
+- `extensions/models/swamp/test_plan.ts` holds these rules and the cost table.
+  The sandboxed suites need
   bubblewrap (with the AppArmor userns profile on Ubuntu 24.04), sshd, the
   pinned swamp and `@swamp/ssh`, and a cached swamp sign-in.

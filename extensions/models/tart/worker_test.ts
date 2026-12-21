@@ -874,7 +874,9 @@ Deno.test("a Linux guest's project worker is a unit with its own User=", async (
   const mac = await runningVm(g, LINUX);
   const c = ctx();
   await run("connectWorker", A, mac, c);
-  const unit = g.files.get("/etc/systemd/system/swamp-worker-vmac.service")!;
+  const unit = g.files.get(
+    "/etc/systemd/system/swamp-worker-vmac.service",
+  )!;
   assertStringIncludes(unit.text, "User=vmac\n");
   assertStringIncludes(unit.text, "Description=swamp worker vmac in");
   assertStringIncludes(
@@ -1139,7 +1141,10 @@ Deno.test("a user cut off part way is finished, keeping its uid, or removed", as
   const mac = await runningVm(g);
   const c = ctx();
   await run("connectWorker", A, mac, c);
-  assertEquals([g.st.creates, g.users.get("vmac")?.partial], [1, undefined]);
+  assertEquals([g.st.creates, g.users.get("vmac")?.partial], [
+    1,
+    undefined,
+  ]);
   assertEquals(c.workers[0].connected, true);
   // A user with its uid but no home keeps that uid.
   g.users.set("swamp-ext", {

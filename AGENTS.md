@@ -148,9 +148,9 @@ split from it re-runs them. To run them:
 The standalone suites (`@ehazlett/e2e/vm`,
 `@ehazlett/e2e/volume-strata-standalone`, `@ehazlett/e2e/lb-standalone`) need a
 host that can't reach nox: pass the nox UIs the test hosts could reach as
-`noxUrls` with `isolate: true` (e2e-host-01 is a VM on Nox and reaches its
-UI). With two `e2e: vm` workers, `hostB` adds the live and offline migrations;
-the suite first upgrades both hosts to the newest cloud-hypervisor their kernels
+`noxUrls` with `isolate: true` (e2e-host-01 is a VM on Nox and reaches its UI).
+With two `e2e: vm` workers, `hostB` adds the live and offline migrations; the
+suite first upgrades both hosts to the newest cloud-hypervisor their kernels
 run, since migration needs matched versions. On a small disk, lower each suite's
 `minDiskGb` (default 20). The in-place upgrade (`@ehazlett/e2e/upgrade-setup`,
 then `@ehazlett/e2e/upgrade`) needs the serve's repo switched between two
@@ -200,7 +200,7 @@ prefix removes them.
     provider);
   - switches, `0` off or `1` on in either task: `SERVE_MEMBER`,
     `WORKER_SANDBOX`, `ACCEPTANCE_LIVE`, `HUB_SERVE`.
-- `extensions/models/swamp/test_plan.ts` holds these rules and the cost table;
-  `docs/swamp-test-speed.md` the profile behind them. The sandboxed suites need
-  bubblewrap (with the AppArmor userns profile on Ubuntu 24.04), sshd, the
-  pinned swamp and `@swamp/ssh`, and a cached swamp sign-in.
+- `extensions/models/swamp/test_plan.ts` holds these rules and the cost table.
+  The sandboxed suites need bubblewrap (with the AppArmor userns profile on
+  Ubuntu 24.04), sshd, the pinned swamp and `@swamp/ssh`, and a cached swamp
+  sign-in.

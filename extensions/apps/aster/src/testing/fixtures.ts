@@ -1,5 +1,5 @@
 // Records and a mock dashboard for the tests: shaped as the cluster and
-// aster-revisions write them (docs/aster-revisions.md).
+// aster-revisions write them (aster README, "Records (the app's contract)").
 import {
   connectApp,
   createMockHost,
