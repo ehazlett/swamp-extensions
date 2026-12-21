@@ -168,7 +168,7 @@ Deno.test("serve-hub: the remote script is valid sh", async () => {
 
 Deno.test("contract: the jump ProxyCommand pins the jump host's key", () => {
   const command = jumpProxyCommand({
-    address: "a.example.net",
+    address: "jump.example.test",
     port: 22,
     user: "ehazlett",
     hostKey: key,
@@ -183,5 +183,5 @@ Deno.test("contract: the jump ProxyCommand pins the jump host's key", () => {
   assertMatch(command, / -o StrictHostKeyChecking=yes /);
   assertMatch(command, / -o IdentityAgent=none /);
   assertMatch(command, / -o IdentityFile=\/home\/op\/\.ssh\/jump /);
-  assertMatch(command, / -W %h:%p a\.underland\.io$/);
+  assertMatch(command, / -W %h:%p jump\.example\.test$/);
 });

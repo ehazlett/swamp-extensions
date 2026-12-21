@@ -62,8 +62,8 @@ function ctx(
 }
 
 Deno.test("testhost: URLs to host and port", () => {
-  assertEquals(hostPort("https://cosmos.int:7444/x"), {
-    host: "cosmos.int",
+  assertEquals(hostPort("https://nox.example.test:7444/x"), {
+    host: "nox.example.test",
     port: 7444,
   });
   assertEquals(hostPort("https://nox.example"), {
@@ -92,11 +92,11 @@ Deno.test("testhost: the same VMM processes, and only with every VM running", ()
 });
 
 Deno.test("testhost: the isolate ruleset replaces its own table whole", () => {
-  const r = isolateRuleset(["10.10.20.60", "10.10.20.61"]);
+  const r = isolateRuleset(["192.0.2.60", "192.0.2.61"]);
   assert(
     r.startsWith("table inet e2e_nonox {}\ndelete table inet e2e_nonox\n"),
   );
-  assert(r.includes("ip daddr { 10.10.20.60, 10.10.20.61 } reject"));
+  assert(r.includes("ip daddr { 192.0.2.60, 192.0.2.61 } reject"));
   assert(r.includes("hook output"));
 });
 
@@ -107,19 +107,19 @@ Deno.test({
   fn: async () => {
     const root = await Deno.makeTempDir();
     const r = new FakeRunner(() => ({ code: 1, stdout: "" }));
-    const reach = new Set(["cosmos.int"]);
+    const reach = new Set(["nox.example.test"]);
     const { c, store } = ctx(root, r, {
       _connect: (h: string) =>
         Promise.resolve(reach.has(h) ? null : "connection refused"),
     });
     await behavior.methods.noxCheck.execute(
-      { urls: ["https://cosmos.int:7444"] },
+      { urls: ["https://nox.example.test:7444"] },
       c,
     );
     assertEquals(store.get("nox")?.noxFree, false);
     reach.clear();
     await behavior.methods.noxCheck.execute(
-      { urls: ["https://cosmos.int:7444"] },
+      { urls: ["https://nox.example.test:7444"] },
       c,
     );
     assertEquals(store.get("nox")?.noxFree, true);
@@ -138,14 +138,14 @@ Deno.test({
   fn: async () => {
     const r = new FakeRunner();
     const { c, store } = ctx("", r, {
-      _resolve: () => Promise.resolve(["10.10.20.60"]),
+      _resolve: () => Promise.resolve(["192.0.2.60"]),
     });
     await behavior.methods.isolate.execute(
-      { urls: ["https://cosmos.int:7444"] },
+      { urls: ["https://nox.example.test:7444"] },
       c,
     );
     assert(r.calls[0].startsWith("nft -f - <<"));
-    assert(r.calls[0].includes("10.10.20.60"));
+    assert(r.calls[0].includes("192.0.2.60"));
     assertEquals(store.get("isolate")?.active, true);
     await behavior.methods.release.execute({}, c);
     assert(r.calls.includes("nft delete table inet e2e_nonox"));

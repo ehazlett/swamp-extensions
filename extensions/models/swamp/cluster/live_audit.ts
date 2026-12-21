@@ -1,5 +1,5 @@
 /**
- * The secret audit of a live run (docs/aster-cluster-live.md, S8). It runs
+ * The secret audit of a live run (step S8 of the live-run checklist). It runs
  * where the secrets are, on the Hub as root, reads every value of every vault
  * of the Hub repo and the secret files it is told about in its own process,
  * and scans directories for them with the forms of audit.ts. It prints one
