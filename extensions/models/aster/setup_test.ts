@@ -451,3 +451,8 @@ Deno.test("the setup type names its report and its four methods", () => {
     "report",
   ]);
 });
+
+Deno.test("an aster-setup made by the first version is upgradable", () => {
+  assert.equal(model.upgrades.at(-1)!.toVersion, model.version);
+  assert.deepEqual(model.upgrades[0].upgradeAttributes({}), {});
+});

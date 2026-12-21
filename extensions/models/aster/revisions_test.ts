@@ -480,6 +480,45 @@ Deno.test("revisions: environment, name and provider are fixed", async () => {
   assert.equal(store.of("aster-revisions", "revision").length, 1);
 });
 
+Deno.test("revisions: a first revision of a cluster that planned keeps its identity", async () => {
+  const store = bench();
+  const ctx = store.context();
+  const { vmName } = await planCluster(
+    desiredOf(
+      parseSpec({ ...standalone, serve: LAB }),
+      resolve(parseSpec({ ...standalone, serve: LAB }), new Map()),
+    ),
+    {
+      profiles: { stable: "20261213.225510.0-sha.9320de7f" },
+      providers: {
+        "lab-vms": {
+          behavior: "lab-vms",
+          baseUrl: "https://vms.example.test",
+          project: "aster",
+          network: "lab",
+          image: "debian-13",
+          credentialRef: "vault:aster/lab-api",
+          limits: LAB,
+        },
+      },
+    },
+  );
+  store.put("ci", "plan", "proposal", { vmName });
+  for (const field of ["environment", "name"]) {
+    await refused(
+      () =>
+        propose(
+          { cluster: "ci", spec: { ...standalone, [field]: "other" } },
+          ctx,
+        ),
+      /are not cluster ci's: its serve is machine development-ci-serve-/,
+    );
+  }
+  assert.equal(store.of("aster-revisions").length, 0);
+  await propose({ cluster: "ci", spec: standalone }, ctx);
+  assert.equal(store.of("aster-revisions", "revision").length, 1);
+});
+
 Deno.test("desired: the cluster's revise reads it as the operator's own spec", async () => {
   const operator = {
     profiles: { stable: "20261213.225510.0-sha.9320de7f" },
