@@ -12,7 +12,8 @@
  * - `SWAMP_TEST_SHARDS` (default 3): the sandboxes each rig's scenarios are
  *   spread over, by recorded cost. 1 is one sandbox per rig.
  * - `SWAMP_TEST_SANDBOXES` (default: the CPU count): the sandboxes that run
- *   at once, over every test file of the run (file locks in TMPDIR).
+ *   at once, over every test file of the run (file locks in
+ *   ~/.cache/swamp-test-slots).
  *
  * docs/swamp-test-speed.md has the profile these numbers come from.
  */
@@ -211,12 +212,12 @@ function slotLimit(): number {
 
 /**
  * Hold one of the run's sandbox slots: an exclusive lock on a file in
- * TMPDIR, shared by every test file of the run (and any other run of the
- * same user). The lock goes when the process does.
+ * ~/.cache/swamp-test-slots, shared by every test file of the run (and any
+ * other run of the same user). The lock goes when the process does.
  */
 async function slot(): Promise<Deno.FsFile> {
-  const dir = (Deno.env.get("TMPDIR") ?? "/tmp") + "/swamp-test-slots-" +
-    Deno.uid();
+  const dir = (Deno.env.get("XDG_CACHE_HOME") ??
+    Deno.env.get("HOME") + "/.cache") + "/swamp-test-slots";
   await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
   const limit = slotLimit();
   for (;;) {
