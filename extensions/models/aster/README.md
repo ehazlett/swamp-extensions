@@ -5,9 +5,12 @@ serves, and later their workers, through `@ehazlett/swamp/cluster`, and lists
 them in the Aster app.
 
 This build ships the app with one read-only view, the list of clusters this
-swamp manages, and the `@ehazlett/aster/aster-setup` workflow that turns a swamp
-into a cluster manager. The app starts no workflow and runs no method. The plan
-is in `docs/aster-plan.md` of the source repository.
+swamp manages; the `@ehazlett/aster/aster-setup` workflow that turns a swamp
+into a cluster manager; and each cluster's desired revisions, with the
+`aster-cluster-plan`, `aster-cluster-apply` and `aster-cluster-refresh`
+workflows that act on them (see [Desired revisions](#desired-revisions)). The
+app starts no workflow and runs no method yet. The plan is in
+`docs/aster-plan.md` of the source repository.
 
 ## What it depends on
 
@@ -132,6 +135,85 @@ swamp report get @ehazlett/aster/setup-report --model aster-setup
 swamp data query 'model("aster-setup") && name == "missing"' --select content
 ```
 
+## Desired revisions
+
+One behavior, `aster-revisions` (type `@ehazlett/aster/revisions`), holds what
+every cluster should be. Create it once (the plan, apply and refresh workflows
+also create it on their first run):
+
+```sh
+swamp behavior create @ehazlett/aster/revisions aster-revisions
+```
+
+Each cluster (an `@ehazlett/swamp/cluster` behavior, made by its operator as
+that package's README says) has numbered revisions and one authoritative
+revision. Every check of a spec is in `propose`; the app passes inputs through.
+
+```sh
+swamp behavior run aster-revisions propose --input cluster=ci \
+  --input 'spec:json={"environment":"development","name":"ci",
+    "topology":"distributed","provider":"lab-vms","serve":{"sizeClass":"small"},
+    "workerPools":[{"name":"build","replicas":2,"sizeClass":"small",
+    "labels":{"role":"build"}}]}'
+swamp workflow run @ehazlett/aster/aster-cluster-plan --input cluster=ci
+swamp workflow run @ehazlett/aster/aster-cluster-apply --input cluster=ci \
+  --input fingerprint=<the plan record's fingerprint>
+swamp workflow run @ehazlett/aster/aster-cluster-refresh --input cluster=ci
+```
+
+### The spec
+
+| Field         | Rule                                                                                                                                                 |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `environment` | Lowercase name, 1 to 41 characters. Fixed after the cluster's first revision                                                                         |
+| `name`        | The cluster's name in its identity (its machines' names). Same rule, fixed                                                                           |
+| `topology`    | `standalone`: one serve, `local` execution, no pools. `distributed`: 1 to 8 pools; `execution` is `remote-only` unless `local` is given              |
+| `provider`    | A provider behavior. Fixed after the first revision                                                                                                  |
+| `serve`       | `{sizeClass}` or `{cpus, memoryMb, diskGb}`                                                                                                          |
+| `workerPools` | `{name, replicas, labels, sizeClass or sizes}`: names up to 30 characters, unique; 8 replicas in all; 15 labels at most; `pool` is the cluster's own |
+
+**The catalog check.** A `sizeClass` is an Aster size class
+(`aster-size-<name>`, from `aster-setup`). Every size, resolved, is held to the
+provider's newest `capabilities` record: within its `limits`, and covered by one
+of its size classes when it lists any. A refusal is the method's error, one line
+naming the field
+(`catalog: spec.serve needs 8 CPUs, ...; provider lab-vms makes at most
+4 CPUs, ...`),
+and records nothing. The cluster checks the live catalog again on every plan and
+apply. A spec equal to the authoritative revision makes no new revision.
+
+### Records (the app's contract)
+
+On `aster-revisions`; `<cluster>` is the cluster behavior, `<n>` the revision.
+
+| Spec            | Name                      | Holds                                                                                                                                                                 |
+| --------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revision`      | `revision-<cluster>-<n>`  | `cluster, revision, state, spec, resolved, desired, digest, catalog, previous, proposedAt`. Written once                                                              |
+| `authoritative` | `authoritative-<cluster>` | `cluster, revision, digest, state, since`: the revision the workflows act on                                                                                          |
+| `staged`        | `staged-<cluster>`        | `cluster, revision, digest, desired, runId, stagedAt`: what the last workflow handed the cluster                                                                      |
+| `plan`          | `plan-<cluster>-<n>`      | `cluster, revision, digest, runId, status (planned, refused, failed), reason, fingerprint, proposal, plannedAt`                                                       |
+| `run`           | `run-<cluster>-<runId>`   | `cluster, revision, digest, runId, kind, status (running, verified, pending, blocked, refused, failed), phase, reason, fingerprint, simulated, startedAt, finishedAt` |
+| `observation`   | `observation-<cluster>`   | `cluster, revision, observedAt, inspection`: written only by refresh                                                                                                  |
+
+`state` is `present` for every revision this build writes; `absent` is kept for
+a destroy, which no workflow here acts on (plan and apply refuse one).
+`proposal` and `inspection` are the cluster's own `plan` and `inspect` records.
+A run record is written `running` when the apply starts, with the run ID to
+follow, and again with the outcome when it ends.
+
+### The workflows
+
+| Workflow                | Inputs                               | Does                                                                                                                                                                                |
+| ----------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aster-cluster-plan`    | `cluster`, `revision`                | `stage` (the revision must be authoritative; 0 means whichever is), the cluster's `revise` and `plan`, `recordPlan`. Fails unless planned                                           |
+| `aster-cluster-apply`   | `cluster`, `revision`, `fingerprint` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified |
+| `aster-cluster-refresh` | `cluster`                            | View only: the cluster's `inspect`, then `observe`. Writes no desired state                                                                                                         |
+
+The cluster's `revise` refuses what `reconfigure` refuses: a revision that would
+change the serve's size, provider or identity (a resize comes with the lifecycle
+work), pools on a cluster without the `workers` setting, and anything while an
+apply holds the claim. The plan record keeps the reason.
+
 ## The cluster list
 
 The app lists every behavior of type `@ehazlett/swamp/cluster` that has planned
@@ -166,14 +248,24 @@ swamp access grant create --subject group:aster-view --allow read \
   --on 'access:swamp/apps/@ehazlett/aster'
 swamp access grant create --subject group:aster-view --allow read \
   --on 'data:cluster-*'
+swamp access grant create --subject group:aster-view --allow read \
+  --on 'data:aster-revisions'
+# Refresh changes nothing but the observation records.
+swamp access grant create --subject group:aster-view --allow run \
+  --on 'workflow:@ehazlett/aster/aster-cluster-refresh'
 ```
 
-**Apply**: plan and apply clusters. Today that is running the cluster's apply
-workflow; the app's buttons for it come in a later build.
+**Apply**: propose revisions, plan and apply clusters. Today that is the
+revisions' `propose` and the Aster plan and apply workflows; the app's buttons
+for them come in a later build.
 
 ```sh
 swamp access grant create --subject group:aster-apply --allow run \
-  --on 'workflow:@ehazlett/swamp/cluster-apply'
+  --on 'behavior:aster-revisions'
+swamp access grant create --subject group:aster-apply --allow run \
+  --on 'workflow:@ehazlett/aster/aster-cluster-plan'
+swamp access grant create --subject group:aster-apply --allow run \
+  --on 'workflow:@ehazlett/aster/aster-cluster-apply'
 ```
 
 **Destroy**: remove clusters. Keep it apart from apply, for the few people who
@@ -194,15 +286,16 @@ groups. Add `--server <url>` to each command to act on a serve.
 
 The manifest uses swamp's typed directories, so the app stays where swamp loads
 apps from: the behavior types are in `extensions/models/aster`, the report in
-`extensions/reports/aster`, the workflow in `extensions/workflows/aster` and the
-app in `extensions/apps/aster`.
+`extensions/reports/aster`, the workflows in `extensions/workflows/aster` and
+the app in `extensions/apps/aster`.
 
 ## Tests
 
 ```sh
 deno task check:aster
-deno task test:aster:setup    # setup's decisions and methods, swamp faked
+deno task test:aster:setup    # setup's and the revisions' decisions, swamp faked
 deno task acceptance:aster    # builds the app, then the fresh-swamp acceptance
+                              # and the revisions acceptance
 ```
 
 `acceptance:aster` runs `check_setup.ts` in the bubblewrap harness of
@@ -214,6 +307,15 @@ serve; `swamp app approve @ehazlett/aster`; the app's cluster query returns no
 records. A second `aster-setup` then changes no behavior, data or vault and
 finds nothing missing. A secret audit reads every file, the serve log and every
 line printed for the admin token and a vault value.
+
+`acceptance:aster` also runs `check_revisions.ts`
+(`revisions_acceptance_test.ts`) in the cluster package's sandboxes: a
+standalone and a distributed spec on each simulated provider rig and in the
+cluster's live mode (a real Hub serve runs the workflows): the catalog refusal,
+plan and apply recorded by revision, refresh leaving desired state record for
+record as it was, and a second revision (refused at `revise` for a resize,
+planned with every machine reused for a label). `ASTER_SCENARIOS` picks rows,
+such as `nox: standalone`.
 
 ## Building the app
 

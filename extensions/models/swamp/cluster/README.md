@@ -332,6 +332,27 @@ through its serve), before the first live apply:
 9. **Members' outbound access**: HTTPS to the Hub's origin, and to
    `registry.npmjs.org` once (swamp bundles the smoke behavior).
 
+## Desired specs from outside: `revise`
+
+`swamp behavior run <cluster> revise --input 'desired:json={...}'` stages a new
+desired spec on a cluster that exists, as `reconfigure` does, with the cluster's
+own settings, operator configuration and payloads. Aster's `aster-cluster-plan`
+and `aster-cluster-apply` call it with the authoritative revision before the
+cluster's own steps.
+
+- Every refusal of `reconfigure` holds: an apply in flight (`controller busy`),
+  a changed serve identity (size, provider, environment or name), pools without
+  the `workers` setting and the placed smoke, and every validation rule.
+- `provider` may name the provider behavior instead of the operator's entry: the
+  entry of that name, or else the one entry whose `behavior` it is.
+- A pool may give its `sizeClass` and its sizes both. When the operator has that
+  class with the same sizes the class is kept, so the pool record is what the
+  operator's own spec made; otherwise the sizes are.
+- It writes one `revision` record: `status` (`staged` or `refused`), `reason`,
+  `desiredDigest`, `digest` and `workersDigest` of what is staged, `simulated`,
+  `revisedAt`. A refusal is a record, not a failed method, so a workflow can say
+  why.
+
 ## Worker pools
 
 A cluster may have up to 8 pools and 8 replicas in all. Its serve's `execution`

@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/aster"
-version: "2026.12.20.1"
+version: "2026.12.21.1"
 license: AGPL-3.0-only
 description: >-
   Turns a swamp serve into a cluster-manager Hub. Ships the Aster app, a
@@ -8,7 +8,10 @@ description: >-
   swamp, and the aster-setup workflow, which checks the swamp, creates the
   provider, size-class, vault-reference and SSH key policy behaviors, and
   reports what is still missing. Providers are pulled separately and found by
-  type.
+  type. Holds each cluster's desired revisions (propose checks a spec
+  against the Aster size classes and the provider's catalog) and runs the
+  aster-cluster-plan, aster-cluster-apply and aster-cluster-refresh
+  workflows against the authoritative one.
 repository: https://github.com/ehazlett/swamp-extensions
 # Typed directories, not paths.base: manifest, so the app stays in
 # extensions/apps/aster, where swamp loads apps from.
@@ -17,10 +20,14 @@ models:
   - aster/size_class.ts
   - aster/vault_ref.ts
   - aster/ssh_key_policy.ts
+  - aster/revisions.ts
 reports:
   - aster/setup_report.ts
 workflows:
   - aster/aster-setup.yaml
+  - aster/aster-cluster-plan.yaml
+  - aster/aster-cluster-apply.yaml
+  - aster/aster-cluster-refresh.yaml
 apps:
   - aster
 dependencies:

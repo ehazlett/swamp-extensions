@@ -11,7 +11,20 @@ import {
   reason,
   transition,
 } from "./controller.ts";
-import { observation } from "./state.ts";
+import { observation, Refusal } from "./state.ts";
+import { revise, simulatedAt } from "./setup.ts";
+/** What `revise` staged, or why it refused. */
+const revision = z.strictObject({
+  status: z.enum(["staged", "refused"]),
+  reason: z.string().max(160),
+  /** SHA-256 of the spec as staged, after the cluster's spelling. */
+  desiredDigest: hash.nullable(),
+  /** The plan's serve identity and worker digests. */
+  digest: hash.nullable(),
+  workersDigest: hash.nullable(),
+  simulated: z.boolean(),
+  revisedAt: z.string(),
+});
 const globals = z.strictObject({ stateDir: z.string().startsWith("/") });
 // runModel and the vault service exist only where a method runs on the
 // orchestrator. Keep every step of the apply workflow without a placement.
@@ -59,6 +72,7 @@ const upgrades = [
   "2026.12.20.1",
   "2026.12.20.2",
   "2026.12.20.3",
+  "2026.12.21.1",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -66,7 +80,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.20.3",
+  version: "2026.12.21.1",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on the hub-01 Hub, made by 2026.12.18.6) is then
@@ -89,6 +103,13 @@ export const model = {
     inspect: {
       description: "The serve's and every worker's machine and health, now",
       schema: inspection,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    revision: {
+      description:
+        "The last desired spec handed to `revise`: staged or refused",
+      schema: revision,
       lifetime: "infinite",
       garbageCollection: 25,
     },
@@ -130,6 +151,47 @@ export const model = {
         } catch (error) {
           throw new Error(reason(error));
         }
+      },
+    },
+    revise: {
+      description:
+        "Stage a desired spec (Aster's revision) as the cluster's own, as " +
+        "reconfigure does with the cluster's settings. Records a refusal; " +
+        "changes nothing outside the state directory",
+      arguments: z.object({ desired: z.record(z.string(), z.unknown()) }),
+      async execute(input: unknown, ctx: Context) {
+        const { stateDir } = globals.parse(ctx.globalArgs);
+        const { desired } = z.object({
+          desired: z.record(z.string(), z.unknown()),
+        }).parse(input);
+        const simulated = await simulatedAt(stateDir);
+        let record: z.infer<typeof revision>;
+        try {
+          record = {
+            status: "staged",
+            reason: "",
+            ...await revise(stateDir, desired),
+            simulated,
+            revisedAt: new Date().toISOString(),
+          };
+        } catch (error) {
+          record = {
+            status: "refused",
+            reason: error instanceof Refusal
+              ? error.message.slice(0, 160)
+              : reason(error),
+            desiredDigest: null,
+            digest: null,
+            workersDigest: null,
+            simulated,
+            revisedAt: new Date().toISOString(),
+          };
+        }
+        return {
+          dataHandles: [
+            await ctx.writeResource("revision", "revision", record),
+          ],
+        };
       },
     },
     validate: method("validate", run),

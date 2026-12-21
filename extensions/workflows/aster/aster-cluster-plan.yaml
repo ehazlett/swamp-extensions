@@ -1,0 +1,84 @@
+id: 350c2f97-a9bf-4f4a-8eca-2e52fe906bf1
+name: "@ehazlett/aster/aster-cluster-plan"
+description: >-
+  Plan a cluster's authoritative revision: hand it to the cluster (its
+  revise method, which refuses what reconfigure refuses), run the cluster's
+  plan, and record the plan by revision in aster-revisions. Changes nothing
+  outside the cluster's state directory. Every step runs on the
+  orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    revision:
+      type: integer
+      description: >-
+        The revision to act on. It must be the authoritative one; 0 means
+        whichever is.
+      default: 0
+      minimum: 0
+jobs:
+  - name: main
+    steps:
+      - name: stage
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: stage
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: ${{ inputs.revision }}
+            run: ""
+      - name: revise
+        dependsOn:
+          - step: stage
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: revise
+          inputs:
+            desired: ${{ steps.stage.outputs.desired }}
+      - name: plan
+        dependsOn:
+          - step: revise
+            condition: { type: succeeded }
+        guard: ${{ !(has(steps.revise) && has(steps.revise.outputs) && steps.revise.outputs.status == "staged") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: plan
+          inputs: {}
+      - name: record
+        dependsOn:
+          - step: plan
+            condition: { type: always }
+        guard: ${{ !(has(steps.stage) && has(steps.stage.outputs)) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordPlan
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: ${{ steps.stage.outputs.revision }}
+            run: ${{ run.id }}
+            reviseStatus: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.status : "" }}'
+            reviseReason: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.reason : "" }}'
+            fingerprint: '${{ has(steps.plan) && has(steps.plan.outputs) ? steps.plan.outputs.fingerprint : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: record
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.record.outputs.status == "planned"'
+          message: The revision was not planned. Read its plan record in aster-revisions.
+          severity: high
+version: 1

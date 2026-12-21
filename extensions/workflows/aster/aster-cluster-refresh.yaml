@@ -1,0 +1,38 @@
+id: ff07c676-bf5a-4cd6-a1ed-10e2c2b1ff29
+name: "@ehazlett/aster/aster-cluster-refresh"
+description: >-
+  View only: read a cluster's serve and workers through its provider (the
+  cluster's inspect, which changes nothing) and record what it saw as the
+  cluster's observation in aster-revisions. Writes no revision, no
+  authoritative record and nothing staged. Every step runs on the
+  orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+jobs:
+  - name: main
+    steps:
+      - name: inspect
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: inspect
+          inputs: {}
+      - name: observe
+        dependsOn:
+          - step: inspect
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: observe
+          inputs:
+            cluster: ${{ inputs.cluster }}
+version: 1
