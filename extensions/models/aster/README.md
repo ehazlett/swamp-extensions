@@ -4,13 +4,14 @@ Aster turns a swamp serve into a cluster-manager Hub. It provisions swamp
 serves, and later their workers, through `@ehazlett/swamp/cluster`, and lists
 them in the Aster app.
 
-This build ships the app with one read-only view, the list of clusters this
-swamp manages; the `@ehazlett/aster/aster-setup` workflow that turns a swamp
-into a cluster manager; and each cluster's desired revisions, with the
-`aster-cluster-plan`, `aster-cluster-apply` and `aster-cluster-refresh`
-workflows that act on them (see [Desired revisions](#desired-revisions)). The
-app starts no workflow and runs no method yet. The plan is in
-`docs/aster-plan.md` of the source repository.
+This build ships the app with read-only views (the clusters this swamp manages,
+each cluster's details, and its operations followed live); the
+`@ehazlett/aster/aster-setup` workflow that turns a swamp into a cluster
+manager; and each cluster's desired revisions, with the `aster-cluster-plan`,
+`aster-cluster-apply` and `aster-cluster-refresh` workflows that act on them
+(see [Desired revisions](#desired-revisions)). The app starts no workflow and
+runs no method yet. The plan is in `docs/aster-plan.md` of the source
+repository.
 
 ## What it depends on
 
@@ -61,8 +62,9 @@ Nothing in this package names a provider, a Hub or a host.
    swamp app approve @ehazlett/aster
    ```
 
-   Approving shows the app's grant: `data:read` only. Add `--server <url>` to
-   approve it on a serve, where one approval covers every instance.
+   Approving shows the app's grant: `data:read`, `runs:read` and
+   `federation:read`, reads only. Add `--server <url>` to approve it on a serve,
+   where one approval covers every instance.
 
 Run `aster-setup` again at any time. It creates only what is not there, changes
 nothing that is, and reports what is still missing.
@@ -73,7 +75,7 @@ Four steps on one behavior, `aster-setup` of type `@ehazlett/aster/setup`:
 
 | Step     | Does                                                                                                                                                                                                          | Writes    |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `check`  | Reads the swamp build and the configured federation role (`swamp serve fingerprint`) and the app platform this build serves (what `swamp app init` writes, in a throwaway repo). The app needs platform 1.10. | `checks`  |
+| `check`  | Reads the swamp build and the configured federation role (`swamp serve fingerprint`) and the app platform this build serves (what `swamp app init` writes, in a throwaway repo). The app needs platform 1.11. | `checks`  |
 | `ensure` | Finds the installed provider types and creates the behaviors below. A behavior that exists is compared with what setup would create and left as it is.                                                        | `ensure`  |
 | `themes` | Writes Aster's dashboard themes into this repo's `dashboard-themes/` (see [Dashboard themes](#dashboard-themes)). A theme someone else wrote or edited is kept.                                               | `themes`  |
 | `report` | Lists what is still missing, with how to fix each, and the manual steps. The `@ehazlett/aster/setup-report` report prints them after the run.                                                                 | `missing` |
@@ -123,7 +125,7 @@ the next setup run reads them.
 
 The `missing` record and the report list, each with how to fix it:
 
-- a swamp build older than the tested one, or an app platform below 1.10;
+- a swamp build older than the tested one, or an app platform below 1.11;
 - a federation role other than `hub`, with the two manual steps;
 - a behavior that `differs`, is a `conflict` (same name, another type), was
   `skipped`, is `incomplete` or `failed`;
@@ -279,24 +281,50 @@ the committed files are what the converter makes of `theme_sources/`, and (when
 a glyph checkout is at `GLYPH_DIR` or `/data/glyph`) that `theme_sources/` still
 matches glyph.
 
-## The cluster list
+## The app
 
-The app lists every behavior of type `@ehazlett/swamp/cluster` that has planned
-or applied at least once, one row each:
+Read-only views; every link is a dashboard address, so a view survives a reload
+and opens in a new tab.
 
-| Column      | From                                                                                                             |
-| ----------- | ---------------------------------------------------------------------------------------------------------------- |
-| Status      | the newest `apply` record (`progress`, `pending`, `blocked`, `verified`), or `planned` when there is only a plan |
-| Provider    | the provider entry the cluster selected                                                                          |
-| Machine     | the machine name the provider was asked for                                                                      |
-| Serve size  | the plan's CPUs, memory and disk                                                                                 |
-| Swamp build | the pinned build the plan resolved                                                                               |
-| Updated     | the newest of those records                                                                                      |
+**Clusters** (`/`): one row per cluster, from every `@ehazlett/swamp/cluster`
+behavior with records and every cluster `aster-revisions` names.
 
-Records written in simulation carry a `simulated` badge. The list refreshes when
-cluster data changes. With no clusters it says so and names the
-`@ehazlett/swamp/cluster-apply` workflow that creates one. A behavior that
-exists but has never planned is not listed.
+| Column   | From                                                                                                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Desired  | the authoritative revision's state (`present`, `absent`) and number; empty before the first revision                                                                     |
+| Topology | the authoritative spec's; before a revision, the cluster's plan (no workers: standalone)                                                                                 |
+| Status   | the newer of Aster's run record and the cluster's newest `apply` record; else `planned`, a refused or failed plan, or `proposed`. A running apply links to its operation |
+| Serve    | observed/desired serves                                                                                                                                                  |
+| Workers  | observed/desired workers, over every pool                                                                                                                                |
+| Provider | the provider the cluster selected                                                                                                                                        |
+| Updated  | the newest record of the cluster                                                                                                                                         |
+
+**Cluster details** (`/clusters/<name>`):
+
+- Desired against observed for the serve and each pool. Desired is the
+  authoritative revision (`absent`: none), else the cluster's plan. Observed is
+  the newest of Aster's refresh (`observation-<cluster>`) and the cluster's own
+  `inspect` record (a machine counts when `running`, a worker also when not
+  unhealthy), else the newest apply record's checks. The view names its sources.
+- Federation member status from the Hub (`federation.member.list`), matched on
+  the member id the cluster recorded: `online`, `stale`, `offline`, `removed`,
+  `missing` (the Hub lists no such member), `not enrolled`, or `unavailable`
+  with the reason (a swamp that is not a Hub, or a viewer without `read` on
+  `access:swamp/federation`). Last check-in and its age.
+- Placement: each pool's placed smoke (where it ran, its status and reason) and
+  each replica's check, from the newest apply record.
+- Runs: Aster's applies and plans of the cluster, each linking to its operation.
+
+**Operations** (`/operations`, `/runs/<runId>`): every apply Aster recorded, and
+one run followed live. A run's view reads the run's history first: a finished
+run shows as recorded; a running one is followed with `run.attach`. The run ID
+is the one in the data (`run-<cluster>-<runId>`), and the view's address carries
+it, so a reload attaches again. Closing the page stops following only; the
+workflow goes on.
+
+Records written in simulation carry a `simulated` badge. Views refresh when
+cluster or revision data changes. Status colors come from the dashboard theme's
+status tokens, so every theme, light or dark, applies.
 
 ## Grants for operators
 
@@ -304,9 +332,10 @@ Under `swamp serve`, give each operator group only the rights it needs, as three
 separate grants. The examples use a group per right and assume cluster behaviors
 are named `cluster-*`; use your own subjects and naming.
 
-**View** (the only one this build exercises): open the app and read cluster
-data. The app reads nothing a viewer could not read directly: serve drops the
-records of every cluster the viewer has no `read` on.
+**View** (the only one this build exercises): open the app, read cluster data,
+follow runs and see member status. The app reads nothing a viewer could not read
+directly: serve drops the records of every cluster the viewer has no `read` on,
+and refuses runs and members the same way.
 
 ```sh
 swamp access grant create --subject group:aster-view --allow read \
@@ -315,6 +344,12 @@ swamp access grant create --subject group:aster-view --allow read \
   --on 'data:cluster-*'
 swamp access grant create --subject group:aster-view --allow read \
   --on 'data:aster-revisions'
+# Follow applies and plans in the operations view (their runs and history).
+swamp access grant create --subject group:aster-view --allow read \
+  --on 'workflow:@ehazlett/aster/aster-cluster-*'
+# Member status in cluster details.
+swamp access grant create --subject group:aster-view --allow read \
+  --on 'access:swamp/federation'
 # Refresh changes nothing but the observation records.
 swamp access grant create --subject group:aster-view --allow run \
   --on 'workflow:@ehazlett/aster/aster-cluster-refresh'
@@ -391,7 +426,7 @@ The app lives in `extensions/apps/aster` (bun, pinned in its `mise.toml`):
 ```sh
 cd extensions/apps/aster
 bun install
-bun test             # the cluster list against the SDK's mock host
+bun test             # the views' data, members and reattach against the SDK's mock host
 bunx tsc --noEmit
 swamp app build      # writes dist/, which a push ships
 ```

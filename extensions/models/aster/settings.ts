@@ -9,8 +9,11 @@ import type { ThemesRecord } from "./themes.ts";
 /** The swamp build every @ehazlett package here is tested against. */
 export const TESTED_BUILD = "20261213.225510.0-sha.9320de7f";
 
-/** The app platform the Aster app needs: type-wide `methods:` entries. */
-export const REQUIRED_PLATFORM = "1.10";
+/**
+ * The app platform the Aster app needs: `useAppLink` (1.11), above the
+ * type-wide `methods:` entries (1.10) the wizard will use.
+ */
+export const REQUIRED_PLATFORM = "1.11";
 
 /** The methods every provider has. A type with all of them is a provider. */
 export const CONTRACT_METHODS = [
@@ -199,7 +202,7 @@ export function compareBuild(
   return x > y ? "newer" : x < y ? "older" : "unknown";
 }
 
-/** Whether platform `found` ("1.12") is at least `required` ("1.10"). */
+/** Whether platform `found` ("1.12") is at least `required` ("1.11"). */
 export function platformAtLeast(found: string, required = REQUIRED_PLATFORM) {
   const parse = (v: string) => {
     const m = /^(\d+)(?:\.(\d+))?$/.exec(v);

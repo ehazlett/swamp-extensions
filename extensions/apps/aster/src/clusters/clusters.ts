@@ -1,75 +1,275 @@
 import type { DataQueryPayload, DataRecord } from "@swamp-club/app-sdk";
+import {
+  count,
+  type Fields,
+  fields,
+  latestByName,
+  list,
+  newer,
+  object,
+  ofType,
+  text,
+} from "./records.ts";
 
 /** The behavior type whose data the list reads. No provider or host here. */
 export const CLUSTER_TYPE = "@ehazlett/swamp/cluster";
+/** The type of `aster-revisions`, which holds every cluster's desired state. */
+export const REVISIONS_TYPE = "@ehazlett/aster/revisions";
 
 /** Most records one read takes; the list says when it was cut short. */
 export const QUERY_LIMIT = 500;
 
-/**
- * Every cluster behavior's latest records: its `plan/proposal` and one
- * `apply/<phase>-<run>` per apply phase. Deleted items are left out.
- */
-export const clusterQuery: DataQueryPayload = {
-  predicate: `modelType == "${CLUSTER_TYPE}" && lifecycle != "deleted"`,
+const queryOf = (type: string): DataQueryPayload => ({
+  predicate: `modelType == "${type}" && lifecycle != "deleted"`,
   limit: QUERY_LIMIT,
   sort: { field: "createdAt", direction: "desc" },
-};
+});
 
+/**
+ * Every cluster behavior's latest records: its `plan/proposal`, its
+ * `inspect/cluster` and one `apply/<phase>-<run>` per apply phase.
+ */
+export const clusterQuery: DataQueryPayload = queryOf(CLUSTER_TYPE);
+/** Every record of `aster-revisions` (two reads, so neither crowds out the other). */
+export const revisionsQuery: DataQueryPayload = queryOf(REVISIONS_TYPE);
+
+/** The cluster's own apply verdicts, Aster's run verdicts, and what precedes them. */
 export type ClusterStatus =
   | "progress"
   | "pending"
   | "blocked"
   | "verified"
-  | "planned";
+  | "running"
+  | "refused"
+  | "failed"
+  | "planned"
+  | "proposed";
 
-/** One row of the list: one cluster behavior. */
-export interface ClusterRow {
+export type DesiredState = "present" | "absent";
+export type Topology = "standalone" | "distributed";
+export type Size = { cpus: number; memoryMb: number; diskGb: number };
+
+export interface PoolCount {
   name: string;
-  status: ClusterStatus;
-  /** The apply phase the latest apply record reached, when there is one. */
+  /** What the desired state asks for; null when it names no such pool. */
+  desired: number | null;
+  /** Machines up; null when nothing was observed of the pool. */
+  observed: number | null;
+  /** Replicas observed at all, up or not. */
+  seen: number;
+}
+
+export interface Desired {
+  /** `revision`: the authoritative revision. `plan`: the cluster's plan. */
+  source: "revision" | "plan" | null;
+  state: DesiredState | null;
+  revision: number | null;
+  topology: Topology | null;
+  serve: number | null;
+  pools: { name: string; replicas: number }[];
+}
+
+export interface Observed {
+  /** `observation`: Aster's refresh. `inspect`: the cluster's own. `apply`: the newest apply record's checks. */
+  source: "observation" | "inspect" | "apply" | null;
+  at: string | null;
+  serve: number | null;
+  serveState: string | null;
+  pools: Map<string, { up: number; seen: number }>;
+}
+
+export interface RunEntry {
+  runId: string;
+  revision: number | null;
+  status: string;
   phase: string | null;
   reason: string;
-  provider: string | null;
-  machine: string | null;
-  version: string | null;
-  size: { cpus: number; memoryMb: number; diskGb: number } | null;
-  action: string | null;
-  simulated: boolean;
-  applyRunId: string | null;
+  simulated: boolean | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface PlanEntry {
+  revision: number | null;
+  status: string;
+  reason: string;
+  runId: string | null;
+  plannedAt: string | null;
+}
+
+/** Everything the app knows of one cluster. */
+export interface ClusterModel {
+  name: string;
+  plan: Fields | null;
+  apply: Fields | null;
+  applyAt: string | null;
+  inspect: { at: string; body: Fields } | null;
+  observation: { at: string; body: Fields } | null;
+  authoritative: Fields | null;
+  revision: Fields | null;
+  /** The newest present revision, for the topology of an absent one. */
+  presentRevision: Fields | null;
+  runs: RunEntry[];
+  plans: PlanEntry[];
   updatedAt: string;
 }
 
-type Fields = Record<string, unknown>;
+const APPLY_STATUSES = new Set(["progress", "pending", "blocked", "verified"]);
+const RUN_STATUSES = new Set([
+  "running",
+  "verified",
+  "pending",
+  "blocked",
+  "refused",
+  "failed",
+]);
 
-function fields(record: DataRecord): Fields {
-  const content = record.content;
-  if (content && typeof content === "object" && !Array.isArray(content)) {
-    return content as Fields;
-  }
-  if (typeof content === "string") {
-    try {
-      const parsed: unknown = JSON.parse(content);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Fields;
-      }
-    } catch {
-      // not JSON: fall back to the attributes swamp parsed
-    }
-  }
-  return record.attributes ?? {};
+function blank(name: string): ClusterModel {
+  return {
+    name,
+    plan: null,
+    apply: null,
+    applyAt: null,
+    inspect: null,
+    observation: null,
+    authoritative: null,
+    revision: null,
+    presentRevision: null,
+    runs: [],
+    plans: [],
+    updatedAt: "",
+  };
 }
 
-const text = (v: unknown): string | null =>
-  typeof v === "string" && v.length > 0 ? v : null;
-const count = (v: unknown): number | null =>
-  typeof v === "number" && Number.isFinite(v) ? v : null;
+const later = (a: string, b: string | null | undefined) => b && b > a ? b : a;
 
-const STATUSES = new Set(["progress", "pending", "blocked", "verified"]);
+/**
+ * Folds both reads into one model per cluster, keyed by the cluster behavior's
+ * name. Records of another type, or without the shape their writer gives them
+ * (an older or newer build), are skipped rather than trusted.
+ */
+export function clusterModels(
+  clusterRecords: readonly DataRecord[],
+  revisionRecords: readonly DataRecord[] = [],
+): Map<string, ClusterModel> {
+  const models = new Map<string, ClusterModel>();
+  const model = (name: string) => {
+    let m = models.get(name);
+    if (!m) models.set(name, m = blank(name));
+    return m;
+  };
 
-function size(serve: unknown): ClusterRow["size"] {
-  if (!serve || typeof serve !== "object") return null;
-  const s = serve as Fields;
+  const plans = new Map<string, DataRecord>();
+  const applies = new Map<string, DataRecord>();
+  const inspects = new Map<string, DataRecord>();
+  for (const r of ofType(clusterRecords, CLUSTER_TYPE)) {
+    const name = r.modelName;
+    if (r.specName === "plan") {
+      if (newer(r, plans.get(name))) plans.set(name, r);
+    } else if (r.specName === "apply") {
+      const status = fields(r).status;
+      if (typeof status !== "string" || !APPLY_STATUSES.has(status)) continue;
+      if (newer(r, applies.get(name))) applies.set(name, r);
+    } else if (r.specName === "inspect") {
+      if (object(fields(r).serve) && newer(r, inspects.get(name))) {
+        inspects.set(name, r);
+      }
+    }
+  }
+  for (const [name, r] of plans) {
+    const m = model(name);
+    m.plan = fields(r);
+    m.updatedAt = later(m.updatedAt, r.createdAt);
+  }
+  for (const [name, r] of applies) {
+    const m = model(name);
+    m.apply = fields(r);
+    m.applyAt = r.createdAt;
+    m.updatedAt = later(m.updatedAt, r.createdAt);
+  }
+  for (const [name, r] of inspects) {
+    const m = model(name);
+    m.inspect = { at: r.createdAt, body: fields(r) };
+    m.updatedAt = later(m.updatedAt, r.createdAt);
+  }
+
+  const revisions = new Map<string, Fields[]>();
+  for (
+    const r of latestByName(ofType(revisionRecords, REVISIONS_TYPE)).values()
+  ) {
+    const f = fields(r);
+    const cluster = text(f.cluster);
+    if (!cluster) continue;
+    const m = model(cluster);
+    m.updatedAt = later(m.updatedAt, r.createdAt);
+    switch (r.specName) {
+      case "authoritative":
+        if (count(f.revision) !== null) m.authoritative = f;
+        break;
+      case "revision":
+        if (count(f.revision) !== null) {
+          revisions.set(cluster, [...revisions.get(cluster) ?? [], f]);
+        }
+        break;
+      case "observation": {
+        const inspection = object(f.inspection);
+        if (inspection && object(inspection.serve)) {
+          m.observation = {
+            at: text(f.observedAt) ?? r.createdAt,
+            body: inspection,
+          };
+        }
+        break;
+      }
+      case "run": {
+        const runId = text(f.runId);
+        const status = text(f.status);
+        if (!runId || !status || !RUN_STATUSES.has(status)) break;
+        m.runs.push({
+          runId,
+          revision: count(f.revision),
+          status,
+          phase: text(f.phase),
+          reason: text(f.reason) ?? "",
+          simulated: typeof f.simulated === "boolean" ? f.simulated : null,
+          startedAt: text(f.startedAt) ?? r.createdAt,
+          finishedAt: text(f.finishedAt),
+        });
+        break;
+      }
+      case "plan":
+        if (text(f.status)) {
+          m.plans.push({
+            revision: count(f.revision),
+            status: f.status as string,
+            reason: text(f.reason) ?? "",
+            runId: text(f.runId),
+            plannedAt: text(f.plannedAt) ?? r.createdAt,
+          });
+        }
+        break;
+    }
+  }
+  for (const m of models.values()) {
+    const all = (revisions.get(m.name) ?? [])
+      .sort((a, b) => (b.revision as number) - (a.revision as number));
+    const wanted = count(m.authoritative?.revision);
+    m.revision = all.find((r) => r.revision === wanted) ?? all[0] ?? null;
+    m.presentRevision = all.find((r) =>
+      r.state === "present" &&
+      (wanted === null || (r.revision as number) <= wanted)
+    ) ?? null;
+    m.runs.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
+    m.plans.sort((a, b) =>
+      (b.plannedAt ?? "").localeCompare(a.plannedAt ?? "")
+    );
+  }
+  return models;
+}
+
+function sizeOf(serve: unknown): Size | null {
+  const s = object(serve);
+  if (!s) return null;
   const cpus = count(s.cpus);
   const memoryMb = count(s.memoryMb);
   const diskGb = count(s.diskGb);
@@ -78,74 +278,381 @@ function size(serve: unknown): ClusterRow["size"] {
     : { cpus, memoryMb, diskGb };
 }
 
-const newer = (a: DataRecord, b: DataRecord | undefined) =>
-  !b || a.createdAt > b.createdAt;
+/** What the cluster should be: its authoritative revision, else its plan. */
+export function desiredOf(m: ClusterModel): Desired {
+  const rev = m.revision;
+  if (rev) {
+    const state = rev.state === "absent" ? "absent" : "present";
+    const source = state === "present" ? rev : m.presentRevision;
+    const topology = text(object(source?.spec)?.topology);
+    const pools = state === "absent"
+      ? []
+      : list(object(rev.resolved)?.workerPools).flatMap((p) => {
+        const name = text(p.name);
+        const replicas = count(p.replicas);
+        return name && replicas !== null ? [{ name, replicas }] : [];
+      });
+    return {
+      source: "revision",
+      state,
+      revision: count(rev.revision),
+      topology: topology === "standalone" || topology === "distributed"
+        ? topology
+        : null,
+      serve: state === "absent" ? 0 : 1,
+      pools,
+    };
+  }
+  if (m.plan) {
+    const byPool = new Map<string, number>();
+    for (const w of list(m.plan.workers)) {
+      const pool = text(w.pool);
+      if (pool) byPool.set(pool, (byPool.get(pool) ?? 0) + 1);
+    }
+    return {
+      source: "plan",
+      state: null,
+      revision: null,
+      topology: byPool.size > 0 ? "distributed" : "standalone",
+      serve: 1,
+      pools: [...byPool].map(([name, replicas]) => ({ name, replicas })),
+    };
+  }
+  return {
+    source: null,
+    state: null,
+    revision: null,
+    topology: null,
+    serve: null,
+    pools: [],
+  };
+}
+
+function fromInspection(
+  source: "observation" | "inspect",
+  at: string,
+  body: Fields,
+): Observed {
+  const serveState = text(object(body.serve)?.state);
+  const pools = new Map<string, { up: number; seen: number }>();
+  for (const w of list(body.workers)) {
+    const pool = text(w.pool);
+    if (!pool) continue;
+    const p = pools.get(pool) ?? { up: 0, seen: 0 };
+    p.seen++;
+    if (w.state === "running" && w.healthy !== false) p.up++;
+    pools.set(pool, p);
+  }
+  return {
+    source,
+    at,
+    serve: serveState === "running" ? 1 : 0,
+    serveState,
+    pools,
+  };
+}
 
 /**
- * Folds the query's records into one row per cluster behavior, sorted by
- * name. Records of another type, or that do not have the shape the cluster
- * writes (an older or newer build), are skipped rather than trusted.
+ * What the cluster is: the newest of Aster's observation and the cluster's
+ * own inspection; with neither, the newest apply record's checks.
  */
-export function clusterRows(records: readonly DataRecord[]): ClusterRow[] {
-  const plans = new Map<string, DataRecord>();
-  const applies = new Map<string, DataRecord>();
-  for (const r of records) {
-    if (r.modelType !== CLUSTER_TYPE || r.lifecycle === "deleted") continue;
-    if (!r.modelName) continue;
-    if (r.specName === "plan") {
-      if (newer(r, plans.get(r.modelName))) plans.set(r.modelName, r);
-    } else if (r.specName === "apply") {
-      const status = fields(r).status;
-      if (typeof status !== "string" || !STATUSES.has(status)) continue;
-      if (newer(r, applies.get(r.modelName))) applies.set(r.modelName, r);
-    }
+export function observedOf(m: ClusterModel): Observed {
+  const obs = m.observation;
+  const ins = m.inspect;
+  if (obs && (!ins || obs.at >= ins.at)) {
+    return fromInspection("observation", obs.at, obs.body);
   }
-  const names = new Set([...plans.keys(), ...applies.keys()]);
-  return [...names].sort().map((name) => {
-    const plan = plans.get(name);
-    const apply = applies.get(name);
-    const p = plan ? fields(plan) : {};
-    const a = apply ? fields(apply) : {};
-    const latest = [plan, apply].filter((r): r is DataRecord => !!r)
-      .map((r) => r.createdAt).sort().at(-1) ?? "";
+  if (ins) return fromInspection("inspect", ins.at, ins.body);
+  if (m.apply) {
+    const pools = new Map<string, { up: number; seen: number }>();
+    for (const w of list(m.apply.workers)) {
+      const pool = text(w.pool);
+      if (!pool) continue;
+      const p = pools.get(pool) ?? { up: 0, seen: 0 };
+      p.seen++;
+      if (w.status === "verified") p.up++;
+      pools.set(pool, p);
+    }
+    const serve = text(m.apply.serve);
     return {
-      name,
-      status: apply ? (a.status as ClusterStatus) : "planned",
-      phase: text(a.phase),
-      reason: text(a.reason) ?? "",
-      provider: text(a.provider) ?? text(p.provider),
-      machine: text(a.vmName) ?? text(p.vmName),
-      version: text(a.resolvedVersion) ?? text(p.resolvedVersion),
-      size: size(p.serve),
-      action: text(p.action),
-      simulated: a.simulated === true || p.simulated === true,
-      applyRunId: text(a.applyRunId),
-      updatedAt: latest,
+      source: "apply",
+      at: m.applyAt,
+      serve: serve === "verified" ? 1 : 0,
+      serveState: serve,
+      pools,
     };
+  }
+  return {
+    source: null,
+    at: null,
+    serve: null,
+    serveState: null,
+    pools: new Map(),
+  };
+}
+
+/** Desired and observed side by side, desired pools first. */
+export function poolCounts(desired: Desired, observed: Observed): PoolCount[] {
+  const rows: PoolCount[] = desired.pools.map((p) => {
+    const o = observed.pools.get(p.name);
+    return {
+      name: p.name,
+      desired: p.replicas,
+      observed: o ? o.up : observed.source ? 0 : null,
+      seen: o?.seen ?? 0,
+    };
+  });
+  for (
+    const [name, o] of [...observed.pools].sort(([a], [b]) =>
+      a.localeCompare(b)
+    )
+  ) {
+    if (desired.pools.some((p) => p.name === name)) continue;
+    rows.push({ name, desired: null, observed: o.up, seen: o.seen });
+  }
+  return rows;
+}
+
+/** The member id the cluster recorded: the newest apply's, else the inspection's. */
+export function memberIdOf(m: ClusterModel): string | null {
+  return text(m.apply?.memberId) ?? text(m.observation?.body.memberId) ??
+    text(m.inspect?.body.memberId);
+}
+
+export interface Placement {
+  pool: string;
+  status: string;
+  worker: string | null;
+  /** The placed smoke's run, on the member. */
+  runId: string | null;
+  reason: string;
+}
+
+/** Each pool's placed smoke, from the newest apply record. */
+export function placementsOf(m: ClusterModel): Placement[] {
+  return list(m.apply?.placements).flatMap((p) => {
+    const pool = text(p.pool);
+    const status = text(p.status);
+    return pool && status
+      ? [{
+        pool,
+        status,
+        worker: text(p.worker),
+        runId: text(p.runId),
+        reason: text(p.reason) ?? "",
+      }]
+      : [];
   });
 }
 
-/** Badge tone for a status: verified is good, blocked is bad. */
-export function statusTone(
-  status: ClusterStatus,
-): "success" | "danger" | "running" | "info" {
+export interface Replica {
+  name: string;
+  pool: string;
+  vmName: string;
+  status: string;
+  reason: string;
+}
+
+/** Each worker replica's check, from the newest apply record. */
+export function replicasOf(m: ClusterModel): Replica[] {
+  return list(m.apply?.workers).flatMap((w) => {
+    const name = text(w.name);
+    const pool = text(w.pool);
+    const status = text(w.status);
+    return name && pool && status
+      ? [{
+        name,
+        pool,
+        vmName: text(w.vmName) ?? "–",
+        status,
+        reason: text(w.reason) ?? "",
+      }]
+      : [];
+  });
+}
+
+/** The run to follow: the newest run record still `running`. */
+export function activeRunOf(m: ClusterModel): RunEntry | null {
+  return m.runs.find((r) => r.status === "running") ?? null;
+}
+
+/** One row of the list: one cluster. */
+export interface ClusterRow {
+  name: string;
+  status: ClusterStatus;
+  /** The apply phase the latest record reached, when there is one. */
+  phase: string | null;
+  reason: string;
+  desiredState: DesiredState | null;
+  topology: Topology | null;
+  revision: number | null;
+  provider: string | null;
+  machine: string | null;
+  version: string | null;
+  size: Size | null;
+  action: string | null;
+  simulated: boolean;
+  applyRunId: string | null;
+  /** The apply still running, to follow. */
+  activeRunId: string | null;
+  serve: { desired: number | null; observed: number | null };
+  workers: { desired: number | null; observed: number | null };
+  updatedAt: string;
+}
+
+function statusOf(m: ClusterModel): {
+  status: ClusterStatus;
+  phase: string | null;
+  reason: string;
+} {
+  const run = m.runs[0];
+  const applyNewer = m.applyAt !== null &&
+    (!run || (run.startedAt ?? "") < m.applyAt);
+  // the newer says more: a running run's own phase records come after its
+  // start record, and its outcome record after them
+  if (run && !applyNewer) {
+    return {
+      status: run.status as ClusterStatus,
+      phase: run.phase,
+      reason: run.reason,
+    };
+  }
+  if (m.apply) {
+    return {
+      status: m.apply.status as ClusterStatus,
+      phase: text(m.apply.phase),
+      reason: text(m.apply.reason) ?? "",
+    };
+  }
+  const plan = m.plans[0];
+  if (plan && (plan.status === "refused" || plan.status === "failed")) {
+    return { status: plan.status, phase: null, reason: plan.reason };
+  }
+  if (m.plan || plan) return { status: "planned", phase: null, reason: "" };
+  return { status: "proposed", phase: null, reason: "" };
+}
+
+const sum = (xs: (number | null)[]): number | null =>
+  xs.every((x) => x === null)
+    ? null
+    : xs.reduce<number>((a, x) => a + (x ?? 0), 0);
+
+export function clusterRow(m: ClusterModel): ClusterRow {
+  const p = m.plan ?? {};
+  const a = m.apply ?? {};
+  const desired = desiredOf(m);
+  const observed = observedOf(m);
+  const pools = poolCounts(desired, observed);
+  const resolvedServe = object(object(m.revision?.resolved)?.serve);
+  return {
+    name: m.name,
+    ...statusOf(m),
+    desiredState: desired.state,
+    topology: desired.topology,
+    revision: desired.revision,
+    provider: text(a.provider) ?? text(p.provider) ??
+      text(object(m.revision?.spec)?.provider),
+    machine: text(a.vmName) ?? text(p.vmName),
+    version: text(a.resolvedVersion) ?? text(p.resolvedVersion),
+    size: sizeOf(p.serve) ?? sizeOf(resolvedServe),
+    action: text(p.action),
+    simulated: a.simulated === true || p.simulated === true,
+    applyRunId: text(a.applyRunId),
+    activeRunId: activeRunOf(m)?.runId ?? null,
+    serve: { desired: desired.serve, observed: observed.serve },
+    workers: {
+      desired: sum(pools.map((x) => x.desired)),
+      observed: observed.source ? sum(pools.map((x) => x.observed)) : null,
+    },
+    updatedAt: m.updatedAt,
+  };
+}
+
+/** One row per cluster, sorted by name. */
+export function clusterRows(
+  clusterRecords: readonly DataRecord[],
+  revisionRecords: readonly DataRecord[] = [],
+): ClusterRow[] {
+  return [...clusterModels(clusterRecords, revisionRecords).values()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(clusterRow);
+}
+
+export type Tone =
+  | "success"
+  | "danger"
+  | "warning"
+  | "running"
+  | "info"
+  | "cancelled";
+
+/** Status token for a status: verified is good, blocked and failed are bad. */
+export function statusTone(status: string): Tone {
   switch (status) {
     case "verified":
+    case "succeeded":
+    case "online":
       return "success";
     case "blocked":
+    case "failed":
+    case "interrupted":
+    case "offline":
+    case "missing":
       return "danger";
+    case "refused":
+    case "stale":
+    case "unavailable":
+      return "warning";
     case "progress":
     case "pending":
+    case "running":
+    case "suspended":
       return "running";
+    case "cancelled":
+    case "removed":
+    case "skipped":
+      return "cancelled";
     default:
       return "info";
   }
 }
 
-export function formatSize(s: ClusterRow["size"]): string {
+export function formatSize(s: Size | null): string {
   if (!s) return "–";
   const mem = s.memoryMb >= 1024 && s.memoryMb % 1024 === 0
     ? `${s.memoryMb / 1024} GiB`
     : `${s.memoryMb} MiB`;
   return `${s.cpus} CPU · ${mem} · ${s.diskGb} GB`;
+}
+
+/** `observed/desired`, with a dash for what is not known. */
+export function formatCount(
+  observed: number | null,
+  desired: number | null,
+): string {
+  return `${observed ?? "–"}/${desired ?? "–"}`;
+}
+
+/** Every run Aster recorded, newest first, with its cluster. */
+export function operations(
+  models: Map<string, ClusterModel>,
+): (RunEntry & { cluster: string })[] {
+  return [...models.values()]
+    .flatMap((m) => m.runs.map((r) => ({ ...r, cluster: m.name })))
+    .sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
+}
+
+/** The cluster a run ID belongs to, from the run records. */
+export function clusterOfRun(
+  models: Map<string, ClusterModel>,
+  runId: string,
+): string | null {
+  for (const m of models.values()) {
+    if (
+      m.runs.some((r) => r.runId === runId) ||
+      m.plans.some((p) => p.runId === runId) ||
+      text(m.apply?.applyRunId) === runId
+    ) return m.name;
+  }
+  return null;
 }

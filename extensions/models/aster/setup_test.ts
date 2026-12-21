@@ -43,8 +43,9 @@ Deno.test("compareBuild orders builds by date, time and counter", () => {
 });
 
 Deno.test("platformAtLeast compares minors as numbers", () => {
-  assert(platformAtLeast("1.10"));
+  assert(platformAtLeast("1.11"));
   assert(platformAtLeast("1.12"));
+  assert(!platformAtLeast("1.10"));
   assert(platformAtLeast("2"));
   assert(!platformAtLeast("1.9"));
   assert(!platformAtLeast("1.2"));
@@ -109,7 +110,7 @@ Deno.test("ensure arguments refuse repeats and bad names", () => {
 
 const okChecks: ChecksRecord = {
   build: { found: TESTED_BUILD, tested: TESTED_BUILD, status: "tested" },
-  platform: { found: "1.12", required: "1.10", ok: true },
+  platform: { found: "1.12", required: "1.11", ok: true },
   federation: { role: "hub", ok: true },
   checkedAt: new Date().toISOString(),
 };
@@ -144,7 +145,7 @@ Deno.test("missing: build, platform, items, providers, sizes and vaults", () => 
     {
       ...okChecks,
       build: { ...okChecks.build, found: "old", status: "older" },
-      platform: { found: "1.9", required: "1.10", ok: false },
+      platform: { found: "1.9", required: "1.11", ok: false },
     },
     {
       ...okEnsure,
@@ -311,7 +312,7 @@ Deno.test("checks read the fingerprint and the platform probe", async () => {
   assert.equal(checks.build.status, "tested");
   assert.deepEqual(checks.platform, {
     found: "1.12",
-    required: "1.10",
+    required: "1.11",
     ok: true,
   });
   assert.deepEqual(checks.federation, { role: "none", ok: false });
@@ -320,7 +321,7 @@ Deno.test("checks read the fingerprint and the platform probe", async () => {
   const again = await runChecks(fakeContext(fake).context);
   assert.deepEqual(again.platform, {
     found: null,
-    required: "1.10",
+    required: "1.11",
     ok: false,
   });
   assert.deepEqual(again.federation, { role: "hub", ok: true });
