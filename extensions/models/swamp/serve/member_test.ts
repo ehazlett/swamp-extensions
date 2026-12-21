@@ -2,7 +2,9 @@
 // one bubblewrap sandbox. The pinned release archive is downloaded once from
 // swamp's artifact store into ~/.cache/swamp-serve (checked by digest) when
 // it is not there yet; everything else runs with no network.
-// Set SERVE_MEMBER=0 to skip it.
+// The three real members run side by side, each in a sandbox of its own.
+// SERVE_MEMBER=0 skips them, SERVE_MEMBER=1 runs them in a fast run
+// (SWAMP_TESTS=fast), which otherwise has none; see ../test_plan.ts.
 import { assert } from "jsr:@std/assert@1.0.19";
 import {
   type Evidence,
@@ -11,13 +13,34 @@ import {
   type Step,
 } from "./check_member.ts";
 import { release } from "./state.ts";
+import { enabled } from "../test_plan.ts";
+
+const on = enabled("SERVE_MEMBER");
+type Run = ReturnType<typeof runMemberCheck>;
+let runs: { plain: Run; sudo: Run; remote: Run } | undefined;
+/** All three members, started together the first time one is asked for. */
+const members = () => {
+  if (!runs) {
+    const archive = pinnedArchive();
+    runs = {
+      plain: archive.then((a) => runMemberCheck(a)),
+      sudo: archive.then((a) => runMemberCheck(a, { sudo: true, renew: true })),
+      remote: archive.then((a) =>
+        runMemberCheck(a, { remote: true, sudo: true })
+      ),
+    };
+    // Each test awaits its own; none goes unhandled meanwhile.
+    for (const run of Object.values(runs)) run.catch(() => {});
+  }
+  return runs;
+};
 
 Deno.test({
   name:
     "a real member: helper, pinned release, TLS, token auth, Hub join, smoke",
-  ignore: Deno.env.get("SERVE_MEMBER") === "0",
+  ignore: !on,
   async fn() {
-    const run = await runMemberCheck(await pinnedArchive());
+    const run = await members().plain;
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
@@ -37,12 +60,9 @@ Deno.test({
 Deno.test({
   name:
     "a real member through sudo, and a join token renewed after a Hub outage",
-  ignore: Deno.env.get("SERVE_MEMBER") === "0",
+  ignore: !on,
   async fn() {
-    const run = await runMemberCheck(await pinnedArchive(), {
-      sudo: true,
-      renew: true,
-    });
+    const run = await members().sudo;
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
@@ -128,14 +148,11 @@ Deno.test("the helper leaves the login directory before it runs anything", async
 Deno.test({
   name:
     "a 2026.12.19.1 member switched in place to remote-only: listener, worker, placed smoke",
-  ignore: Deno.env.get("SERVE_MEMBER") === "0",
+  ignore: !on,
   async fn() {
     // Through sudo, as demo-lab-01 is reached: the old helper is replaced
     // by the root shell, after it checked the old one's digest.
-    const run = await runMemberCheck(await pinnedArchive(), {
-      remote: true,
-      sudo: true,
-    });
+    const run = await members().remote;
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);

@@ -1,19 +1,17 @@
 // The offline acceptance suite: the eight first-milestone scenarios and the
-// worker pool rows, each against both providers in simulation, and again
-// over the cluster's live mode (a real Hub serve running cluster-apply, the
-// federation-to-vault join token route, a real member, real workers, the
-// fake Nox API), through the swamp CLI and the shipped cluster-apply
-// workflow, with the secret audit after every one.
-// From the repository root:
+// worker pool rows, each against both providers in simulation, through the
+// swamp CLI and the shipped cluster-apply workflow, with the secret audit
+// after every one. live_acceptance_test.ts runs them again over the
+// cluster's live mode. From the repository root:
 //
 //     deno task acceptance
 //
-// The scenarios run in bubblewrap sandboxes, one for each provider and one
-// for the live rows. See check_acceptance.ts, acceptance.ts, audit.ts,
-// fixture.ts and rigs.ts, and check_live.ts, live_acceptance.ts and
-// live_fixture.ts. Set ACCEPTANCE_SCENARIOS to a comma-separated list of
-// scenario names (with or without the "<rig>: " prefix, "live" for the live
-// rows) to run only those. ACCEPTANCE_LIVE=0 leaves the live rows out.
+// The scenarios run in bubblewrap sandboxes, each provider's spread over
+// SWAMP_TEST_SHARDS of them. See check_acceptance.ts, acceptance.ts,
+// audit.ts, fixture.ts and rigs.ts. Set ACCEPTANCE_SCENARIOS to a
+// comma-separated list of scenario names (with or without the "<rig>: "
+// prefix) to run only those. A fast run (SWAMP_TESTS=fast) runs the fast set
+// below; see ../test_plan.ts.
 import assert from "node:assert/strict";
 import { acceptance } from "./acceptance.ts";
 import { Audit, encodedForms, generateTlsKey, WHOLE_KEY } from "./audit.ts";
@@ -25,88 +23,16 @@ import {
   runCases,
   type Summary,
 } from "./check_acceptance.ts";
-import {
-  type LiveLine,
-  liveNames,
-  type LiveSummary,
-  runLive,
-} from "./check_live.ts";
 import { liveAcceptance } from "./live_acceptance.ts";
+import { select } from "../test_plan.ts";
 
-const only = Deno.env.get("ACCEPTANCE_SCENARIOS")?.split(",").filter(Boolean);
-const names = allNames.filter((name) =>
-  !only || only.includes(name) || only.includes(name.replace(/^\w+: /, ""))
+/** The fast run's: the first row, on both providers. */
+const fastSet = kinds.map((kind) =>
+  caseName(kind, "plan on an empty environment")
 );
+const names = select(allNames, "ACCEPTANCE_SCENARIOS", fastSet);
 let started: ReturnType<typeof runCases> | undefined;
 const sandboxed = () => started ??= runCases(names);
-const liveOn = Deno.env.get("ACCEPTANCE_LIVE") !== "0";
-const live = liveNames.filter((name) =>
-  liveOn &&
-  (!only || only.includes(name) || only.includes(name.replace(/^live: /, "")))
-);
-let liveStarted: ReturnType<typeof runLive> | undefined;
-const liveRun = () => liveStarted ??= runLive(live);
-
-for (const [scenario, { row }] of Object.entries(liveAcceptance)) {
-  const name = "live: " + scenario;
-  Deno.test({
-    name: name + " [" + row + "]",
-    ignore: !live.includes(name),
-    async fn() {
-      const run = await liveRun();
-      const line = run.lines.find((l): l is LiveLine =>
-        "name" in l && l.name === name
-      );
-      assert(line, "the row did not run:\n" + run.stderr.slice(-3000));
-      assert(line.ok, line.error);
-      assert(line.audit && line.audit.files > 100, "no audit after " + name);
-      // Every apply it made says live, with the pinned release.
-      for (const e of line.evidence ?? []) {
-        assert.equal(e.simulated, false);
-        assert.equal(e.synthetic, false);
-      }
-    },
-  });
-}
-
-Deno.test({
-  name: "live: the secret audit is clean, with the Hub's vault, and finds " +
-    "a planted secret",
-  ignore: live.length === 0,
-  async fn() {
-    const run = await liveRun();
-    const summary = run.lines.find((l): l is LiveSummary => "rig" in l);
-    assert(summary, "the audit did not finish:\n" + run.stderr.slice(-3000));
-    assert.deepEqual(summary.interfaces, ["lo"]);
-    for (
-      const secret of [
-        "club",
-        "signin",
-        "key",
-        "hub admin token",
-        "join token 1",
-      ]
-    ) assert(summary.secrets.includes(secret), secret);
-    // Every key of the Hub's vaults is looked for.
-    assert(summary.secrets.some((s) => s.startsWith("vault default/")));
-    // Every worker's enrollment and server token, and the member serve's
-    // admin token, once a pool row ran.
-    if (live.some((n) => n.includes("worker pools"))) {
-      for (const kind of [" token", " server-token"]) {
-        assert(
-          summary.secrets.filter((s) =>
-            s.startsWith("worker ") && s.endsWith(kind)
-          ).length >= 4,
-          "worker" + kind + "s were not looked for",
-        );
-      }
-      assert(summary.secrets.some((s) => s.endsWith(" admin")));
-    }
-    if (live.includes("live: credential handling")) {
-      assert(summary.planted > 15, "no planted secret was looked for");
-    }
-  },
-});
 
 for (const kind of kinds) {
   for (const [scenario, { row }] of Object.entries(acceptance)) {
@@ -146,7 +72,9 @@ Deno.test({
       for (const secret of ["join", "club", "signin", "key", "fleet key"]) {
         assert(summary.secrets.includes(secret), secret);
       }
-      if (names.includes(caseName(summary.rig, "credential handling"))) {
+      if (
+        summary.names.includes(caseName(summary.rig, "credential handling"))
+      ) {
         assert(summary.planted > 20, "no planted secret was looked for");
       }
     }

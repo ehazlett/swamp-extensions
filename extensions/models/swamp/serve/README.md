@@ -289,14 +289,14 @@ The record (`hub`, named `inspect`, `installed` or `sources`) holds each step's
 reply, the files' paths and digests, and the secret files' paths, digests and
 outcomes. It never holds a secret.
 
-Tests (`hub_test.ts`, part of `deno task test:swamp`) put a jump sshd in front
-of the machine's sshd in the sandbox and run the real behavior through the swamp
-CLI: inspect, install, a repeat that restarts nothing, a changed setting that
-restarts the serve, sources, a target whose jump is not the fleet's, a jump host
-with another key, a wrong login user, and the secret scan. The machine's
-systemctl, curl, useradd, apt-get and haproxy are fakes that log, and the
-release is a synthetic archive. Everything else is real: files, modes, digests,
-routes and host keys.
+Tests (`hub_test.ts`, part of `deno task test:swamp:full`; `HUB_SERVE=0` skips
+them) put a jump sshd in front of the machine's sshd in the sandbox and run the
+real behavior through the swamp CLI: inspect, install, a repeat that restarts
+nothing, a changed setting that restarts the serve, sources, a target whose jump
+is not the fleet's, a jump host with another key, a wrong login user, and the
+secret scan. The machine's systemctl, curl, useradd, apt-get and haproxy are
+fakes that log, and the release is a synthetic archive. Everything else is real:
+files, modes, digests, routes and host keys.
 
 ## Names on the member
 
@@ -623,7 +623,7 @@ pkg=extensions/models/swamp/serve
 deno fmt --check "$pkg"
 deno lint "$pkg"
 deno check "$pkg"
-deno task test:swamp
+deno task test:swamp:full
 swamp extension push "$pkg/manifest.yaml" --dry-run
 ```
 
@@ -672,7 +672,8 @@ The tests need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
   of it. The members' private directories and the sshd's key files are the only
   exceptions.
 - `SERVE_SCENARIOS='<name>,<name>' deno task test:swamp` runs only those
-  scenarios.
+  scenarios. The full run spreads them over `SWAMP_TEST_SHARDS` sandboxes; the
+  fast one (`deno task test:swamp`) runs two cheap ones.
 
 The acceptance suite of `@ehazlett/swamp/cluster` (`deno task acceptance`, see
 its README) runs this package through the real `cluster-apply` workflow against
@@ -686,7 +687,8 @@ setting, with nothing simulated on the member but systemd and root:
 - The release is the real pinned archive. The test downloads it once from
   swamp's artifact store into `~/.cache/swamp-serve/` and checks its size and
   digest; everything after that runs with no network. `SERVE_MEMBER=0` skips the
-  test.
+  tests and `SERVE_MEMBER=1` runs them in the fast `deno task test:swamp`, which
+  otherwise leaves them out. The three members run side by side.
 - A real Hub serve (`federation.role: hub`, token auth) listens on
   `https://localhost:18471` with a CA of the test's own. The Hub side of the
   bootstrap is the live route: the federation package's own methods

@@ -164,7 +164,7 @@ and the pinned `@swamp/ssh` pulled once: see
 `../../provider/contract/README.md`), `openssl`, and the pinned release archive,
 downloaded once into `~/.cache/swamp-serve` and checked by digest. They take
 about a minute and a half. `WORKER_SANDBOX=0` runs only the tests without the
-sandbox.
+sandbox, as the fast `deno task test:swamp` does unless `WORKER_SANDBOX=1`.
 
 | File               | Holds                                                                                   |
 | ------------------ | --------------------------------------------------------------------------------------- |

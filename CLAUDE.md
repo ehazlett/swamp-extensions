@@ -50,3 +50,30 @@ Behaviors (formerly models) are managed with `swamp behavior` — e.g.
 `swamp behavior run @<type> <method> <name>` to run against a type
 directly). Every `swamp model …` spelling remains supported.
 <!-- END swamp managed section -->
+
+## Swamp package tests (extensions/models/swamp)
+
+- `deno task test:swamp` is the dev loop: every unit and offline test, plus a
+  fast set of one cheap sandboxed scenario per suite (controller, acceptance,
+  serve simulation). It leaves out the live acceptance rows, the real members,
+  the worker sandbox and the real Hub serve checks.
+- `deno task test:swamp:full` runs everything, before merge (`test:all` and
+  `acceptance` use it). Test files run side by side (`--parallel`; `DENO_JOBS`
+  caps them), and each rig's scenarios are spread over `SWAMP_TEST_SHARDS`
+  sandboxes (default 3, by recorded cost). `SWAMP_TEST_SANDBOXES` caps the
+  sandboxes running at once across all files (default: the CPU count).
+- While iterating, run only what covers the change:
+  - one file:
+    `SWAMP_TESTS=fast deno test --allow-read --allow-write
+    --allow-env --allow-run --allow-net=127.0.0.1 <file>`
+    (leave out `SWAMP_TESTS=fast` for all of that file's scenarios);
+  - scenario filters, in either task: `CLUSTER_SCENARIOS`,
+    `ACCEPTANCE_SCENARIOS` (offline and `live:` rows), `SERVE_SCENARIOS`,
+    `HUB_SCENARIOS` (comma-separated names, a `nox:`/`ssh:` prefix for one
+    provider);
+  - switches, `0` off or `1` on in either task: `SERVE_MEMBER`,
+    `WORKER_SANDBOX`, `ACCEPTANCE_LIVE`, `HUB_SERVE`.
+- `extensions/models/swamp/test_plan.ts` holds these rules and the cost table;
+  `docs/swamp-test-speed.md` the profile behind them. The sandboxed suites need
+  bubblewrap (with the AppArmor userns profile on Ubuntu 24.04), sshd, the
+  pinned swamp and `@swamp/ssh`, and a cached swamp sign-in.

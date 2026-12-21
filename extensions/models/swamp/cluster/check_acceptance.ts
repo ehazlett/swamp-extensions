@@ -24,8 +24,8 @@ import assert from "node:assert/strict";
 import {
   insideSandbox,
   repoRoot,
-  sandbox,
 } from "../../provider/contract/ssh_harness.ts";
+import { runGroups, shard, shardCount } from "../test_plan.ts";
 import { release } from "../serve/state.ts";
 import {
   acceptance,
@@ -57,6 +57,8 @@ export interface Line {
 export interface Summary {
   audit: true;
   rig: RigKind;
+  /** The cases this sandbox ran. */
+  names: string[];
   /** No interface but the sandbox's own loopback. */
   interfaces: string[];
   files: number;
@@ -525,6 +527,7 @@ async function check(names: string[]) {
       const summary: Summary = {
         audit: true,
         rig: kinds.find((k) => names[0].startsWith(k + ": "))!,
+        names,
         interfaces,
         files: last.files,
         fixtures: last.fixtures,
@@ -540,29 +543,15 @@ async function check(names: string[]) {
 }
 
 /**
- * Run the cases, each rig's in a sandbox of its own, side by side. One line
- * per case, and one audit line per sandbox.
+ * Run the cases: each rig's spread over shards (SWAMP_TEST_SHARDS), each
+ * shard a sandbox of its own, side by side. One line per case, and one audit
+ * line per sandbox.
  */
-export async function runCases(names: string[]) {
-  const groups = kinds
-    .map((kind) => names.filter((name) => name.startsWith(kind + ": ")))
-    .filter((group) => group.length > 0);
-  const results = await Promise.all(
-    groups.map((group) => sandbox(new URL(import.meta.url), group)),
+export function runCases(names: string[]) {
+  const groups = kinds.flatMap((kind) =>
+    shard(names.filter((name) => name.startsWith(kind + ": ")), shardCount())
   );
-  const lines: (Line | Summary)[] = [];
-  for (const line of results.flatMap((r) => r.stdout.split("\n"))) {
-    try {
-      lines.push(JSON.parse(line));
-    } catch { /* not a result line */ }
-  }
-  return {
-    code: Math.max(0, ...results.map((r) => r.code)),
-    stdout: results.map((r) => r.stdout.trim()).join("\n"),
-    stderr: results.map((r) => r.stderr.trim()).join("\n"),
-    lines,
-    sandboxes: groups.length,
-  };
+  return runGroups<Line | Summary>(new URL(import.meta.url), groups);
 }
 
 if (import.meta.main) {

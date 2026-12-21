@@ -24,15 +24,16 @@
  * the sandbox's cached sign-in, the sshd's key files and the test's capture
  * of the join tokens.
  *
- * It prints one JSON line per row and one audit line. acceptance_test.ts
- * runs it.
+ * It prints one JSON line per row and one audit line. live_acceptance_test.ts
+ * runs it, the rows spread over shards (SWAMP_TEST_SHARDS), each with a Hub
+ * of its own.
  */
 import assert from "node:assert/strict";
 import {
   insideSandbox,
   repoRoot,
-  sandbox,
 } from "../../provider/contract/ssh_harness.ts";
+import { liveCost, runGroups, shard, shardCount } from "../test_plan.ts";
 import { pinnedArchive } from "../serve/check_member.ts";
 import { release } from "../serve/state.ts";
 import type { AuditReport } from "./acceptance.ts";
@@ -69,6 +70,8 @@ export interface LiveLine {
 export interface LiveSummary {
   audit: true;
   rig: "live";
+  /** The rows this sandbox ran. */
+  names: string[];
   interfaces: string[];
   files: number;
   fixtures: number;
@@ -435,6 +438,7 @@ async function check(archive: string, names: string[]) {
       const summary: LiveSummary = {
         audit: true,
         rig: "live",
+        names,
         interfaces,
         files: last.files,
         fixtures: last.fixtures,
@@ -502,19 +506,18 @@ function evidence(o: Observation) {
   };
 }
 
-/** Run the live rows in one sandbox. One line per row, one audit line. */
+/**
+ * Run the live rows, spread over shards (SWAMP_TEST_SHARDS), each a sandbox
+ * with a Hub of its own, side by side. One line per row, one audit line per
+ * sandbox.
+ */
 export async function runLive(names: string[]) {
-  const result = await sandbox(new URL(import.meta.url), [
-    await pinnedArchive(),
-    ...names,
-  ]);
-  const lines: (LiveLine | LiveSummary)[] = [];
-  for (const line of result.stdout.split("\n")) {
-    try {
-      lines.push(JSON.parse(line));
-    } catch { /* not a result line */ }
-  }
-  return { ...result, lines };
+  const archive = await pinnedArchive();
+  const groups = shard(names, shardCount(), liveCost);
+  return await runGroups<LiveLine | LiveSummary>(
+    new URL(import.meta.url),
+    groups.map((group) => [archive, ...group]),
+  );
 }
 
 if (import.meta.main) {

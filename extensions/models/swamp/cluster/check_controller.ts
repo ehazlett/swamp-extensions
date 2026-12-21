@@ -13,7 +13,8 @@
  * It prints one JSON line per scenario and rig. controller_test.ts runs it.
  */
 import assert from "node:assert/strict";
-import { insideSandbox, sandbox } from "../../provider/contract/ssh_harness.ts";
+import { insideSandbox } from "../../provider/contract/ssh_harness.ts";
+import { runGroups, shard, shardCount } from "../test_plan.ts";
 import { Fixture, openBench } from "./fixture.ts";
 import { Relay } from "./relay.ts";
 import { type RigKind } from "./rigs.ts";
@@ -175,29 +176,15 @@ async function check(names: string[]) {
 }
 
 /**
- * Run the cases, each rig's in a sandbox of its own, side by side. One line
- * per case, and one scan line per sandbox.
+ * Run the cases: each rig's spread over shards (SWAMP_TEST_SHARDS), each
+ * shard a sandbox of its own, side by side. One line per case, and one scan
+ * line per sandbox.
  */
-export async function runCases(names: string[]) {
-  const groups = kinds
-    .map((kind) => names.filter((name) => name.startsWith(kind + ": ")))
-    .filter((group) => group.length > 0);
-  const results = await Promise.all(
-    groups.map((group) => sandbox(new URL(import.meta.url), group)),
+export function runCases(names: string[]) {
+  const groups = kinds.flatMap((kind) =>
+    shard(names.filter((name) => name.startsWith(kind + ": ")), shardCount())
   );
-  const lines: (Line | { scan: true })[] = [];
-  for (const text of results.flatMap((r) => r.stdout.split("\n"))) {
-    try {
-      lines.push(JSON.parse(text));
-    } catch { /* not a result line */ }
-  }
-  return {
-    code: Math.max(0, ...results.map((r) => r.code)),
-    stdout: results.map((r) => r.stdout.trim()).join("\n"),
-    stderr: results.map((r) => r.stderr.trim()).join("\n"),
-    lines,
-    sandboxes: groups.length,
-  };
+  return runGroups<Line | { scan: true }>(new URL(import.meta.url), groups);
 }
 
 if (import.meta.main) {

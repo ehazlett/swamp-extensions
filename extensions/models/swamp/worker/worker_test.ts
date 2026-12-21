@@ -3,9 +3,12 @@
 // connect`, the real behavior through the swamp CLI and the pinned
 // @swamp/ssh. The pinned release archive is downloaded once into
 // ~/.cache/swamp-serve (checked by digest) when it is not there yet.
-// WORKER_SANDBOX=0 skips the sandbox; the other tests need nothing.
+// WORKER_SANDBOX=0 skips the sandbox, WORKER_SANDBOX=1 runs it in a fast run
+// (SWAMP_TESTS=fast), which otherwise leaves it out; see ../test_plan.ts.
+// The other tests need nothing.
 import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1.0.19";
 import { pinnedArchive } from "../serve/check_member.ts";
+import { enabled } from "../test_plan.ts";
 import { allNames, type Line, runWorkerChecks } from "./check_worker.ts";
 import {
   memberScript,
@@ -23,7 +26,7 @@ import {
   workerUnit,
 } from "./worker.ts";
 
-const sandboxed = Deno.env.get("WORKER_SANDBOX") !== "0";
+const sandboxed = enabled("WORKER_SANDBOX");
 let started: ReturnType<typeof runWorkerChecks> | undefined;
 const once = async () =>
   await (started ??= runWorkerChecks(await pinnedArchive(), allNames));

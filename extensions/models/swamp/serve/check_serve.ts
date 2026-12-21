@@ -19,9 +19,9 @@ import {
   generateKey,
   insideSandbox,
   Repo,
-  sandbox,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
+import { runGroups, shard, shardCount } from "../test_plan.ts";
 import { deliveries, type DeliveryBench } from "./deliver_scenarios.ts";
 import type { Bench } from "./lab.ts";
 import { Relay } from "./relay.ts";
@@ -308,16 +308,16 @@ async function check(names: string[]) {
   }
 }
 
-/** Run the scenarios in one sandbox. One line per scenario. */
-export async function runScenarios(names: string[]) {
-  const result = await sandbox(here(import.meta.url), names);
-  const lines: (Line | { scan: true })[] = [];
-  for (const text of result.stdout.split("\n")) {
-    try {
-      lines.push(JSON.parse(text));
-    } catch { /* not a result line */ }
-  }
-  return { ...result, lines };
+/**
+ * Run the scenarios, spread over shards (SWAMP_TEST_SHARDS), each a sandbox
+ * of its own, side by side. One line per scenario, one scan line per
+ * sandbox.
+ */
+export function runScenarios(names: string[]) {
+  return runGroups<Line | { scan: true }>(
+    here(import.meta.url),
+    shard(names, shardCount()),
+  );
 }
 
 if (import.meta.main) {

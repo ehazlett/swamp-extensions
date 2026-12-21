@@ -1,16 +1,23 @@
 // The serve scenarios, offline. They run in one bubblewrap sandbox against the
 // harness sshd, through the pinned @swamp/ssh inside a scratch swamp repo:
 // see check_serve.ts, scenarios.ts and deliver_scenarios.ts (deliverSecret).
-// Each scenario has its own test here.
-// Set SERVE_SCENARIOS to a comma-separated list of names to run only those.
+// Each scenario has its own test here. They are spread over SWAMP_TEST_SHARDS
+// sandboxes. Set SERVE_SCENARIOS to a comma-separated list of names to run
+// only those. A fast run (SWAMP_TESTS=fast) runs the fast set below; see
+// ../test_plan.ts.
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
 import { allNames, type Line, runScenarios } from "./check_serve.ts";
 import { pieces } from "./install.ts";
 import { release } from "./serve.ts";
 import { scenarios } from "./scenarios.ts";
+import { select } from "../test_plan.ts";
 
-const only = Deno.env.get("SERVE_SCENARIOS")?.split(",").filter(Boolean);
-const names = allNames.filter((name) => !only || only.includes(name));
+/** The fast run's: a bootstrap scenario and a delivery, both cheap. */
+const fastSet = [
+  "uncertain issuance without a file cannot remint",
+  "deliver the output of a command on the Hub",
+];
+const names = select(allNames, "SERVE_SCENARIOS", fastSet);
 let started: ReturnType<typeof runScenarios> | undefined;
 const sandboxed = () => started ??= runScenarios(names);
 
@@ -34,10 +41,11 @@ Deno.test({
   ignore: names.length === 0,
   async fn() {
     const run = await sandboxed();
-    // The scan is the last thing the sandbox does, after every scenario.
-    assert(
-      run.lines.some((l) => "scan" in l),
-      "the secret scan did not finish:\n" + run.stderr.slice(-3000),
+    // The scan is the last thing each sandbox does, after every scenario.
+    assertEquals(
+      run.lines.filter((l) => "scan" in l).length,
+      run.sandboxes,
+      "a secret scan did not finish:\n" + run.stderr.slice(-3000),
     );
   },
 });

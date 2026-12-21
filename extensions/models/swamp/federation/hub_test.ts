@@ -1,9 +1,11 @@
 // @ehazlett/swamp/federation against a real loopback Hub serve of the pinned
 // swamp build, in a bubblewrap sandbox with no network, with the secret
 // audit. See check_hub.ts. It needs what the harness needs: bubblewrap, the
-// exact swamp build and a cached swamp sign-in.
+// exact swamp build and a cached swamp sign-in. HUB_SERVE=0 skips it,
+// HUB_SERVE=1 runs it in a fast run (SWAMP_TESTS=fast), which otherwise
+// leaves it out; see ../test_plan.ts.
 import assert from "node:assert/strict";
-import { sandbox } from "../../provider/contract/ssh_harness.ts";
+import { enabled, inSlot } from "../test_plan.ts";
 import type { Step, Summary } from "./check_hub.ts";
 
 const expected = [
@@ -21,15 +23,16 @@ const expected = [
   "secret audit: no token in anything stored or printed",
 ];
 
-let started: ReturnType<typeof sandbox> | undefined;
+const on = enabled("HUB_SERVE");
+let started: ReturnType<typeof inSlot> | undefined;
 const run = () =>
-  started ??= sandbox(new URL("./check_hub.ts", import.meta.url));
+  started ??= inSlot(new URL("./check_hub.ts", import.meta.url), []);
 const lines = async () =>
   (await run()).stdout.split("\n").filter((l) => l.startsWith("{"))
     .map((l) => JSON.parse(l) as Step | Summary);
 
 for (const name of expected) {
-  Deno.test("hub: " + name, async () => {
+  Deno.test({ name: "hub: " + name, ignore: !on }, async () => {
     const result = await run();
     const step = (await lines()).find((l): l is Step =>
       "step" in l && l.step === name
@@ -43,7 +46,11 @@ for (const name of expected) {
   });
 }
 
-Deno.test("hub: the audit looked for every token, offline, and found a planted one", async () => {
+Deno.test({
+  name:
+    "hub: the audit looked for every token, offline, and found a planted one",
+  ignore: !on,
+}, async () => {
   const summary = (await lines()).find((l): l is Summary => "summary" in l);
   assert(summary, "no audit summary:\n" + (await run()).stderr.slice(-3000));
   assert.deepEqual(summary.interfaces, ["lo"]);

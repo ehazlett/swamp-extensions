@@ -32,9 +32,9 @@ import { sshTarget } from "../../provider/contract/contract.ts";
 import {
   insideSandbox,
   Repo,
-  sandbox,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
+import { inSlot } from "../test_plan.ts";
 import { Audit, walk } from "../cluster/audit.ts";
 import { certificates, waitReady } from "../serve/check_member.ts";
 import { release } from "../serve/state.ts";
@@ -854,7 +854,7 @@ export const allNames = Object.keys(scenarios);
 
 /** Run the check in a new sandbox and return its lines. */
 export async function runWorkerChecks(archive: string, names: string[]) {
-  const r = await sandbox(here("check_worker.ts"), [archive, ...names]);
+  const r = await inSlot(here("check_worker.ts"), [archive, ...names]);
   const lines = r.stdout.split("\n").filter((l) => l.startsWith("{")).map(
     (l) => JSON.parse(l) as Line | { scan: true; files: number },
   );

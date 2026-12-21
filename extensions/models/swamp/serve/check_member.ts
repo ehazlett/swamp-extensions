@@ -42,9 +42,9 @@ import { sshTarget } from "../../provider/contract/contract.ts";
 import {
   insideSandbox,
   Repo,
-  sandbox,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
+import { inSlot } from "../test_plan.ts";
 import { Audit, walk } from "../cluster/audit.ts";
 import { executeSmoke } from "../cluster/smoke.ts";
 import { harnessDelivery } from "./lab.ts";
@@ -1440,7 +1440,7 @@ export async function runMemberCheck(
   archive: string,
   options: { sudo?: boolean; renew?: boolean; remote?: boolean } = {},
 ) {
-  const result = await sandbox(here(import.meta.url), [
+  const result = await inSlot(here(import.meta.url), [
     archive,
     options.sudo ? "sudo" : "",
     options.renew ? "renew" : "",
@@ -1480,14 +1480,16 @@ export async function pinnedArchive() {
   };
   if (await ok()) return path;
   await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+  // Test files run side by side: each download goes to a file of its own.
+  const part = path + "." + crypto.randomUUID() + ".part";
   const url = "https://artifacts.swamp-club.com/swamp/" + release.version +
     "/binary/linux/x86_64/swamp-" + release.version +
     "-binary-linux-x86_64.tar.gz";
   const r = await new Deno.Command("curl", {
-    args: ["-fsSL", "--proto", "=https", "-o", path + ".part", url],
+    args: ["-fsSL", "--proto", "=https", "-o", part, url],
   }).output();
   if (!r.success) throw new Error("cannot download the pinned release");
-  await Deno.rename(path + ".part", path);
+  await Deno.rename(part, path);
   if (!(await ok())) {
     await Deno.remove(path);
     throw new Error("the downloaded release is not the pinned one");

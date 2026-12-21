@@ -178,8 +178,11 @@ From the repository root:
 
 ```sh
 deno task check:swamp
-deno task test:swamp
+deno task test:swamp:full
 ```
+
+(`deno task test:swamp`, the fast loop, leaves out `hub_test.ts` below;
+`HUB_SERVE=1` puts it back.)
 
 - `federation_test.ts`: unit tests with a fake `swamp`. They cover the exact
   commands, the vault write that fails (and the revoke after it), output that is

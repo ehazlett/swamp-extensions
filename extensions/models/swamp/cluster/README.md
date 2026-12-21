@@ -575,9 +575,14 @@ helper output or transport callbacks are workflow inputs.
 From the extension root, with the bundled Deno and dependencies cached, run:
 
 ```sh
-deno task test:swamp
+deno task test:swamp:full
 bash extensions/models/swamp/cluster/check_cli.sh
 ```
+
+`deno task test:swamp` is the dev loop: the unit tests and a fast set of one
+cheap scenario per suite. `test:swamp:full` runs everything, test files side by
+side, each rig's scenarios spread over `SWAMP_TEST_SHARDS` sandboxes (default
+3). The repository's AGENTS.md lists every knob.
 
 Both need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 `ssh-add`, the pinned `@swamp/ssh` pulled once: see
@@ -626,7 +631,8 @@ Both need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
   for a sentinel or a private key. The members' private directories and the
   sshd's key files are the only exceptions.
 - `CLUSTER_SCENARIOS='<name>,<name>' deno task test:swamp` runs only those
-  scenarios, for both providers, or one with its `nox:` or `ssh:` prefix.
+  scenarios, for both providers, or one with its `nox:` or `ssh:` prefix (in
+  either task).
 
 ## Acceptance suite
 
@@ -637,19 +643,20 @@ each against both providers, in one command from the repository root:
 deno task acceptance
 ```
 
-It needs what the two checks above need, and takes about 40 minutes with the
-live rows (about 12 without). It is also part of `deno task test:swamp`, and so
-of `deno task test:all`.
+It needs what the two checks above need. The offline and live rows run side by
+side, each spread over `SWAMP_TEST_SHARDS` sandboxes. It is also part of
+`deno task test:swamp:full`, and so of `deno task test:all`.
 `ACCEPTANCE_SCENARIOS='<name>,<name>' deno task acceptance` runs only those
 rows, for both providers, or one with its `nox:` or `ssh:` prefix.
 
-| File                    | Holds                                                                   |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `acceptance_test.ts`    | One test per row and provider, and the audit. It runs the check once    |
-| `check_acceptance.ts`   | Inside the sandbox: the rows against one provider, the audit after each |
-| `acceptance.ts`         | The thirteen rows. One body each, with no provider in it                |
-| `audit.ts`              | The secret scan                                                         |
-| `fixture.ts`, `rigs.ts` | The same sshd, repo, Hub, member and providers as the checks above      |
+| File                      | Holds                                                                   |
+| ------------------------- | ----------------------------------------------------------------------- |
+| `acceptance_test.ts`      | One test per row and provider, and the audit. It runs the check once    |
+| `live_acceptance_test.ts` | The live rows and their audit (below)                                   |
+| `check_acceptance.ts`     | Inside the sandbox: the rows against one provider, the audit after each |
+| `acceptance.ts`           | The thirteen rows. One body each, with no provider in it                |
+| `audit.ts`                | The secret scan                                                         |
+| `fixture.ts`, `rigs.ts`   | The same sshd, repo, Hub, member and providers as the checks above      |
 
 Every apply is one `swamp workflow run @ehazlett/swamp/cluster-apply` of the
 real swamp CLI, in a bubblewrap sandbox per provider: no network but the
@@ -737,8 +744,9 @@ of the places above.
 ### The live rows
 
 `deno task acceptance` also runs the eight rows and two worker pool rows over
-live mode (`live_acceptance.ts`, `check_live.ts`, `live_fixture.ts`), one
-sandbox for all of them. `ACCEPTANCE_LIVE=0` leaves them out;
+live mode (`live_acceptance_test.ts`, `live_acceptance.ts`, `check_live.ts`,
+`live_fixture.ts`), spread over `SWAMP_TEST_SHARDS` sandboxes, each with a Hub
+of its own. `ACCEPTANCE_LIVE=0` leaves them out;
 `ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
 
 - **The Hub** is a real swamp serve of the pinned build

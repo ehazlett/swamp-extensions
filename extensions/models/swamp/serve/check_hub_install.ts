@@ -27,9 +27,9 @@ import {
   generateKey,
   insideSandbox,
   Repo,
-  sandbox,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
+import { inSlot } from "../test_plan.ts";
 import {
   type HubSettingsInput,
   proxyConfig,
@@ -653,7 +653,7 @@ export const allNames = Object.keys(scenarios);
 
 /** Run the check in a new sandbox and return its lines. */
 export async function runHubChecks(names: string[]) {
-  const run = await sandbox(here("check_hub_install.ts"), names);
+  const run = await inSlot(here("check_hub_install.ts"), names);
   const lines = run.stdout.split("\n").filter((l) => l.startsWith("{")).map(
     (l) => JSON.parse(l) as Line | { scan: true; files: number },
   );

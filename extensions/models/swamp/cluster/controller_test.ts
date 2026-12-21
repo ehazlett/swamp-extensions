@@ -3,7 +3,8 @@
 // API for one, the harness sshd and an @swamp/ssh fleet for the other. See
 // check_controller.ts, scenarios.ts, fixture.ts and rigs.ts.
 // Set CLUSTER_SCENARIOS to a comma-separated list of scenario names (with or
-// without the "<rig>: " prefix) to run only those.
+// without the "<rig>: " prefix) to run only those. A fast run
+// (SWAMP_TESTS=fast) runs the fast set below; see ../test_plan.ts.
 import assert from "node:assert/strict";
 import {
   allNames,
@@ -17,6 +18,7 @@ import { transition } from "./controller.ts";
 import { shipped } from "./fixture.ts";
 import { noOperation } from "./rigs.ts";
 import { scenarios } from "./scenarios.ts";
+import { select } from "../test_plan.ts";
 import { initializeSimulation } from "./setup.ts";
 import { verifyHistory } from "./smoke.ts";
 import { model } from "../serve/measure.ts";
@@ -28,10 +30,11 @@ import {
   smokeWorkflow,
 } from "../serve/state.ts";
 
-const only = Deno.env.get("CLUSTER_SCENARIOS")?.split(",").filter(Boolean);
-const names = allNames.filter((name) =>
-  !only || only.includes(name) || only.includes(name.replace(/^\w+: /, ""))
+/** The fast run's: the cheapest scenario that applies, on both providers. */
+const fastSet = kinds.map((kind) =>
+  caseName(kind, "standalone plan is read only and stale inputs cannot apply")
 );
+const names = select(allNames, "CLUSTER_SCENARIOS", fastSet);
 let started: ReturnType<typeof runCases> | undefined;
 const sandboxed = () => started ??= runCases(names);
 

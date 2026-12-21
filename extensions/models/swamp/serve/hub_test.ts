@@ -1,6 +1,8 @@
 // The serve-hub scenarios, offline: one bubblewrap sandbox, a jump sshd in
 // front of a machine sshd, the real behavior through the swamp CLI and the
 // pinned @swamp/ssh. See check_hub_install.ts. HUB_SCENARIOS selects some.
+// HUB_SERVE=0 skips the sandbox, HUB_SERVE=1 runs it in a fast run
+// (SWAMP_TESTS=fast), which otherwise has none; see ../test_plan.ts.
 import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1.0.19";
 import { allNames, type Line, runHubChecks } from "./check_hub_install.ts";
 import {
@@ -13,9 +15,14 @@ import {
 } from "./hub.ts";
 import { hubScript } from "./hub_script.ts";
 import { jumpProxyCommand } from "../../provider/contract/contract.ts";
+import { enabled, filter } from "../test_plan.ts";
 
-const only = Deno.env.get("HUB_SCENARIOS")?.split(",").filter(Boolean);
-const names = allNames.filter((name) => !only || only.includes(name));
+const only = filter("HUB_SCENARIOS");
+const names = only
+  ? allNames.filter((name) => only.includes(name))
+  : enabled("HUB_SERVE")
+  ? allNames
+  : [];
 let started: ReturnType<typeof runHubChecks> | undefined;
 const sandboxed = () => started ??= runHubChecks(names);
 
