@@ -392,6 +392,8 @@ behavior with records and every cluster `aster-revisions` names.
 - Runs: Aster's applies, destroys and plans of the cluster, each linking to its
   operation.
 - New desired spec: the wizard for this cluster.
+- Refresh: runs `aster-cluster-refresh` (the cluster's inspect and Aster's
+  observation); the view updates when the observation is written.
 - Destroy: **Plan destroy** runs `aster-cluster-destroy-plan` and shows what the
   plan would delete, leave and keep. **Destroy** opens only once the cluster's
   name is typed, and starts `aster-cluster-destroy` with that plan's

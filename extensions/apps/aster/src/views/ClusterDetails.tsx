@@ -28,6 +28,7 @@ import {
 import { formatAge, type MemberStatus } from "../clusters/members.ts";
 import { newPath, runPath } from "../routes.ts";
 import { Destroy } from "./Destroy.tsx";
+import { Refresh } from "./Refresh.tsx";
 import { Count, DesiredBadge, Link, Status, when } from "../ui.tsx";
 
 const SOURCES = {
@@ -331,6 +332,7 @@ export function ClusterDetails(
           ? <Link to={runPath(row.activeRunId)}>follow the running apply</Link>
           : null}
         <Link to={newPath(model.name)}>new desired spec</Link>
+        <Refresh cluster={model.name} />
       </div>
       {row.reason
         ? (

@@ -414,6 +414,26 @@ describe("wizard: create, plan preview, apply, through the mock host", () => {
     );
   });
 
+  test("refresh: the one view workflow on cluster details, its refusal as written", async () => {
+    const started: unknown[] = [];
+    const c = await client({
+      streams: {
+        "workflow.run": (payload: unknown) => {
+          started.push(payload);
+          return played(RUN, WORKFLOWS.refresh, [
+            step("step_failed", "inspect", { error: "provider: unreachable" }),
+          ], "failed");
+        },
+      },
+    });
+    const run = await runWorkflow(c, WORKFLOWS.refresh, { cluster: "alpha" });
+    expect(run.error).toBe("provider: unreachable");
+    expect(started).toEqual([{
+      workflowIdOrName: WORKFLOWS.refresh,
+      inputs: { cluster: "alpha" },
+    }]);
+  });
+
   test("the grant: exactly the workflows and the method the wizard and destroy use", () => {
     expect([...manifest.run ?? []].sort()).toEqual(
       Object.values(WORKFLOWS).sort(),
