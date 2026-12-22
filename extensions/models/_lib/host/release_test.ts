@@ -43,7 +43,7 @@ Deno.test("gatewayDownload: the public release by default, with its pin", () => 
   assertEquals(d.version, LATEST_HELPER_VERSION);
   assertEquals(
     d.url,
-    `https://git.nytra.io/ehazlett/swamp-extensions/releases/download/vm-helpers-${LATEST_HELPER_VERSION}/nox-gateway-linux-x86_64`,
+    `https://github.com/ehazlett/swamp-extensions/releases/download/vm-helpers-${LATEST_HELPER_VERSION}/nox-gateway-linux-x86_64`,
   );
   assertEquals(
     d.sha256,

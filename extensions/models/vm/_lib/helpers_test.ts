@@ -101,7 +101,7 @@ Deno.test("helpers: the plan fills the template and pins each file", () => {
   assertEquals(plan.map((d) => d.helper), [...HELPERS]);
   assertEquals(
     plan[0].url,
-    `https://git.nytra.io/ehazlett/swamp-extensions/releases/download/vm-helpers-${LATEST_HELPER_VERSION}/nox-host-linux-x86_64`,
+    `https://github.com/ehazlett/swamp-extensions/releases/download/vm-helpers-${LATEST_HELPER_VERSION}/nox-host-linux-x86_64`,
   );
   assertEquals(
     plan[0].sha256,

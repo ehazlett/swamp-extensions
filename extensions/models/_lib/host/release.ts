@@ -46,7 +46,7 @@ export function releaseFile(binary: ReleaseBinary, arch: Arch): string {
  * (host / migrate / guest / gateway), `{arch}` x86_64 / aarch64.
  */
 export const DEFAULT_HELPER_SOURCE =
-  "https://git.nytra.io/ehazlett/swamp-extensions/releases/download/vm-helpers-{version}/{helper}-linux-{arch}";
+  "https://github.com/ehazlett/swamp-extensions/releases/download/vm-helpers-{version}/{helper}-linux-{arch}";
 
 /** Optional, where nox is in use: `nox:<ui url>` stands for this template with the UI's URL in front. */
 export const NOX_MIRROR_PATH = "/api/v1/agent/download/{kind}/{arch}";
