@@ -181,6 +181,8 @@ export const costs: Record<Suite, Record<string, number>> = {
     "an unknown provider behavior is refused before any write": 3,
     "worker pools: a failed worker method blocks the apply and the next resumes it without minting again":
       212,
+    "worker pools: clusters over one worker behavior each read their own worker's result":
+      150,
     "worker pools: a standalone member gains pools and remote-only in place":
       239,
     "destroy: a reviewed plan removes only owned machines and revokes the member and worker tokens; a repeat changes nothing":
@@ -201,6 +203,7 @@ export const costs: Record<Suite, Record<string, number>> = {
     "first apply with worker pools": 231,
     "repeat apply reuses every worker": 351,
     "step placed on the wrong pool": 200,
+    "two clusters in parallel over shared behaviors": 400,
     "credential handling with worker tokens": 333,
   },
   /** serve/scenarios.ts and serve/deliver_scenarios.ts */

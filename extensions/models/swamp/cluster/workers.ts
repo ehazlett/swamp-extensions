@@ -9,10 +9,12 @@
  */
 import { z } from "npm:zod@4";
 import {
+  callShared,
   type Machine,
   type MachineIdentity,
   type SshTarget,
   sshTarget,
+  writtenRecords,
 } from "../../provider/contract/contract.ts";
 import { sshRemote } from "../serve/serve.ts";
 import { digest as sha256, hash } from "../serve/state.ts";
@@ -231,6 +233,7 @@ async function reach(
 // What the cluster reads of a worker record. Nothing in it is secret.
 const workerRecord = z.object({
   worker: z.string(),
+  host: z.string(),
   phase: z.string(),
   ok: z.boolean(),
   reason: z.string().optional(),
@@ -283,7 +286,7 @@ export async function runWorker(
     "worker calls need the orchestrator: run this step without a placement",
   );
   const behavior = c.workers.behavior;
-  const result = await context.runModel({
+  const result = await callShared(context.runModel, {
     definition: behavior,
     method,
     arguments: settings as unknown as Record<string, unknown>,
@@ -294,14 +297,19 @@ export async function runWorker(
         diagnostic(result.error.message),
     );
   }
-  const names = new Set(result.resources.map((r) => r.name));
-  const written = (await context.readModelData(behavior, "worker")).filter((
-    r,
-  ) => names.has(r.name));
+  const written = await writtenRecords(
+    context,
+    behavior,
+    "worker",
+    result.resources,
+  );
   const parsed = workerRecord.safeParse(written[0]?.attributes);
   requireApply(
     written.length === 1 && parsed.success &&
-      parsed.data.worker === settings.name,
+      // Worker names repeat across the clusters of one worker behavior; the
+      // machine is this cluster's own.
+      parsed.data.worker === settings.name &&
+      parsed.data.host === settings.target.host,
     "worker broke the contract: " + method,
   );
   requireApply(

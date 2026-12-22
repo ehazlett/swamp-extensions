@@ -71,7 +71,14 @@ export interface Acceptance {
   row: string;
   /** Worker pools for this row's cluster (Fixture.open). */
   workers?: Parameters<typeof Fixture.open>[4];
-  run(bed: Bed): Promise<void>;
+  /**
+   * The names of several clusters that share one provider behavior, one fleet
+   * and one worker behavior, each with the pools of `workers`
+   * (Fixture.openShared). Unset: one cluster.
+   */
+  clusters?: string[];
+  /** `bed` is the first cluster's; `beds` has every cluster's, in order. */
+  run(bed: Bed, beds: Bed[]): Promise<void>;
 }
 
 /** The distributed example's pools, at the size this harness can hold. */
@@ -525,6 +532,61 @@ export const acceptance: Record<string, Acceptance> = {
     },
   },
 
+  "two clusters in parallel over shared behaviors": {
+    row: "Each verifies with its own machines and records, whatever the " +
+      "other's workers are called",
+    workers: {
+      execution: "remote-only",
+      pools: [
+        { name: "general", replicas: 1, labels: {} },
+        { name: "build", replicas: 1, labels: { role: "build" } },
+      ],
+    },
+    clusters: ["alpha", "beta"],
+    async run({ f }, beds) {
+      const names = ["general-0", "build-0"];
+      // Two workflow runs at once, each a swamp process of its own.
+      const applied = await Promise.all(beds.map((b) => b.apply()));
+      const checkOwn = async (o: Observation, b: Bed) => {
+        const at = b.f.environment.cluster + " ";
+        verified(o, at + "apply");
+        equal(o.vmName, b.f.vmName);
+        equal(o.providerId, await b.f.rig.owned());
+        assert.deepEqual(o.workers.map((w) => w.name), names);
+        for (const w of o.workers) {
+          equal(w.status, "verified", at + w.name + ": " + w.reason);
+          equal(w.providerId, await b.f.rig.owned(w.vmName), at + w.name);
+          // The machine id is the one this cluster's own worker keeps.
+          const state = await b.f.workerState(w.name);
+          equal(w.machineId, state.machineId, at + w.name + "'s machine id");
+          equal(state.starts, 1, at + w.name);
+        }
+        for (const p of o.placements) {
+          const w = o.workers.find((x) => x.name === p.worker);
+          equal(p.status, "verified", at + p.pool + ": " + p.reason);
+          equal(p.digest, w?.digest, at + p.pool);
+        }
+      };
+      for (const [i, o] of applied.entries()) await checkOwn(o, beds[i]);
+      // No machine, provider id or measurement of one is the other's.
+      const every = applied.flatMap((o) => [
+        o.providerId,
+        ...o.workers.flatMap((w) => [w.providerId, w.machineId, w.digest]),
+      ]);
+      assert(every.every(Boolean));
+      equal(new Set(every).size, every.length, "a machine in two clusters");
+      equal((await f.rig.creates()).length, 3 * beds.length);
+      // At once again: everything is found and nothing is made.
+      const creates = await f.rig.creates();
+      const again = await Promise.all(beds.map((b) => b.apply()));
+      for (const [i, o] of again.entries()) {
+        await checkOwn(o, beds[i]);
+        for (const w of o.workers) equal(w.start, "unchanged", w.name);
+      }
+      assert.deepEqual(await f.rig.creates(), creates);
+    },
+  },
+
   "credential handling with worker tokens": {
     row: "Worker enrollment and server tokens delivered, and nowhere else",
     workers: distributed,
@@ -533,9 +595,9 @@ export const acceptance: Record<string, Acceptance> = {
       verified(await apply(), "repeat apply");
       const tokens = await f.workerTokens();
       equal(Object.keys(tokens).length, 2 * WORKERS.length);
-      for (const name of WORKERS) {
+      for (const key of Object.values(await f.workerKeys())) {
         for (const t of ["token", "server-token"]) {
-          const path = f.workersDir + "/secrets/" + name + "/" + t;
+          const path = f.workersDir + "/secrets/" + key + "/" + t;
           equal((await Deno.stat(path)).mode! & 0o777, 0o600, path);
         }
       }

@@ -124,32 +124,43 @@ async function check(names: string[]) {
       const scenario = scenarios[name.slice(kind.length + 2)];
       const started = performance.now();
       const line: Line = { name, ok: true, ms: 0 };
-      let f: Fixture | undefined;
+      let all: Fixture[] = [];
       try {
-        f = await Fixture.open(
-          bench,
-          kind,
-          scenario.entry,
-          scenario.owner,
-          scenario.workers,
-        );
-        cost = f.rig.cost;
-        await scenario.run(f);
-        line.budget = f.budget;
+        all = scenario.clusters
+          ? await Fixture.openShared(
+            bench,
+            kind,
+            scenario.clusters,
+            scenario.workers!,
+          )
+          : [
+            await Fixture.open(
+              bench,
+              kind,
+              scenario.entry,
+              scenario.owner,
+              scenario.workers,
+            ),
+          ];
+        cost = all[0].rig.cost;
+        await scenario.run(all[0], all);
+        line.budget = Math.max(...all.map((f) => f.budget));
         assert(
-          f.budget <= CALL_BUDGET,
-          "one method caused " + f.budget + " runModel calls",
+          line.budget <= CALL_BUDGET,
+          "one method caused " + line.budget + " runModel calls",
         );
       } catch (error) {
         line.ok = false;
         line.error = String((error as Error).stack ?? error).slice(0, 3000) +
-          "\ncalls: " + (f?.calls.slice(-12).join(", ") ?? "");
+          all.map((f) => "\ncalls: " + f.calls.slice(-12).join(", ")).join("");
       }
-      try {
-        await f?.close();
-      } catch (error) {
-        line.ok = false;
-        line.error ??= String((error as Error).stack ?? error).slice(0, 3000);
+      for (const f of all) {
+        try {
+          await f.close();
+        } catch (error) {
+          line.ok = false;
+          line.error ??= String((error as Error).stack ?? error).slice(0, 3000);
+        }
       }
       line.ms = Math.round(performance.now() - started);
       if (leaked(JSON.stringify(line))) {

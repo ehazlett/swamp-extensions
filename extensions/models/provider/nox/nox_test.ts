@@ -1204,6 +1204,19 @@ Deno.test("delete removes an owned machine, its library key, its host record and
     assert.equal(f.count("DELETE /vms/"), 2);
   }));
 
+Deno.test("delete removes the host record before its vault key, and names a key the vault keeps", () =>
+  scenario(async (_f, p) => {
+    const made = await p.make();
+    const key = "conformance/" + made.ssh!.key.key;
+    const deleting = await p.remove();
+    p.vault.fail.add("delete");
+    const done = await p.converge(deleting);
+    // No fleet is left with a host whose key is gone.
+    assert.equal(p.host(), undefined);
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.diagnostic, "left in the vault: " + key);
+  }));
+
 Deno.test("delete survives a lost reply and a machine that is already gone, and says what a worker leaves in the vault", () =>
   scenario(async (f, p) => {
     await p.make();

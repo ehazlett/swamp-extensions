@@ -52,8 +52,11 @@ export interface ProviderRig {
    * other. A plan and a repeated apply leave it as it was.
    */
   creates(): Promise<string[]>;
-  /** The provider's own id of the machine it holds for the cluster, or null. */
-  owned(): Promise<string | null>;
+  /**
+   * The provider's own id of the machine it holds for the cluster's serve
+   * (or for the machine of that name), or null.
+   */
+  owned(vmName?: string): Promise<string | null>;
   /**
    * The ways the answer to the one create or claim gets lost, each for one
    * apply, in this order, and how the cluster ends up after them.
@@ -98,6 +101,8 @@ interface Case {
   memberDir: string;
   /** Worker machines by machine name: an sshd each. */
   workers?: Map<string, Sshd>;
+  /** The serve machines of the other clusters that share the provider. */
+  serves?: Map<string, Sshd>;
 }
 
 async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
@@ -114,10 +119,11 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
   fake.guestKey = sshd.hostKey;
   // A VM gets the key the provider registered for it.
   fake.keyHook = (publicKey) => bench.authorize(publicKey);
-  // A worker's VM is its machine's sshd: its address, user and host key.
-  fake.multi = (c.workers?.size ?? 0) > 0;
+  // Every other VM is its machine's sshd: its address, user and host key.
+  const machines = new Map([...c.serves ?? [], ...c.workers ?? []]);
+  fake.multi = machines.size > 0;
   fake.onPeer = (peer) => {
-    const m = c.workers?.get(peer.name);
+    const m = machines.get(peer.name);
     if (!m) return;
     peer.vm.overlay.ip = m.address;
     peer.vm.keys.loginUser = m.user;
@@ -165,8 +171,10 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
           [...f.kept.values()].map((k) => "create " + k.id)
         ),
       ),
-    owned: () =>
-      Promise.resolve(fake.visible && fake.completed ? fake.vm.id : null),
+    owned(vmName = c.vmName) {
+      const vm = vmName === c.vmName ? fake : fake.peers.get(vmName);
+      return Promise.resolve(vm?.visible && vm.completed ? vm.vm.id : null);
+    },
     lostCreate: {
       faults: [{
         held: 1,
@@ -262,6 +270,13 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
         attrs: { hostKeyPath: sshd.dir + "/host_key.pub" },
         transport: { hostKeys: [hostKey] },
       },
+      ...[...c.serves?.values() ?? []].map((m, i) => ({
+        name: "box-" + (i + 2),
+        address: m.address,
+        tags: ["small"],
+        attrs: { hostKeyPath: m.dir + "/host_key.pub" },
+        transport: { hostKeys: [m.hostKey] },
+      })),
       ...[...c.workers?.values() ?? []].map((m, i) => ({
         name: "worker-" + i,
         address: m.address,
@@ -353,10 +368,8 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
         claim.machine + " on " + claim.host + " at " + claim.claimedAt
       );
     },
-    async owned() {
-      const mine = (await claimed()).find((claim) =>
-        claim.machine === c.vmName
-      );
+    async owned(vmName = c.vmName) {
+      const mine = (await claimed()).find((claim) => claim.machine === vmName);
       return mine ? fleet + "/" + mine.host : null;
     },
     lostCreate: {

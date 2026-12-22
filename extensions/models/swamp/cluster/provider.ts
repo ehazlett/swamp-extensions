@@ -3,13 +3,16 @@
  * provider behavior the operator's configuration names, run through
  * `context.runModel`. Nothing here knows which provider that is.
  *
- * `runModel` exists only where the method runs on the orchestrator, takes the
- * provider behavior's lock for each call, and counts towards swamp's limit of
- * 100 calls in one method execution, with every call the provider makes
- * itself. Callers bound their loops.
+ * `runModel` exists only where the method runs on the orchestrator, and counts
+ * towards swamp's limit of 100 calls in one method execution, with every call
+ * the provider makes itself. Callers bound their loops. It takes the provider
+ * behavior's lock for each call, so clusters that share one wait for each other
+ * (`callShared`), and lets go of it before the result is read, so results are
+ * read by the version each call wrote (`writtenRecords`).
  */
 import { z } from "npm:zod@4";
 import {
+  callShared,
   capabilities,
   KEY_MATERIAL,
   machine,
@@ -19,6 +22,7 @@ import {
   methodRecords,
   operation,
   type OperationHandle,
+  writtenRecords,
 } from "../../provider/contract/contract.ts";
 import { Refusal, requireApply } from "./state.ts";
 
@@ -28,13 +32,24 @@ export interface Context {
     method: string;
     arguments?: Record<string, unknown>;
   }) => Promise<
-    | { ok: true; resources: { name: string; tags?: Record<string, string> }[] }
+    | {
+      ok: true;
+      resources: {
+        name: string;
+        version?: number;
+        tags?: Record<string, string>;
+      }[];
+    }
     | { ok: false; error: { message: string } }
   >;
   readModelData: (
     behavior: string,
     spec?: string,
-  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+  ) => Promise<
+    { name: string; version?: number; attributes: Record<string, unknown> }[]
+  >;
+  /** swamp's data query, for a record's exact version. */
+  queryData?: (predicate: string) => Promise<unknown[]>;
   /** swamp's vaults. Serve reads from them. This package never does. */
   vaultService?: { get(vault: string, key: string): Promise<string> };
 }
@@ -59,7 +74,7 @@ export function provider(context: Context, behavior: string) {
       "provider calls need the orchestrator: run this step without a placement",
     );
     const args = methodArguments[method].parse(input);
-    const result = await context.runModel({
+    const result = await callShared(context.runModel, {
       definition: behavior,
       method,
       arguments: args,
@@ -70,9 +85,11 @@ export function provider(context: Context, behavior: string) {
       throw new Refusal("provider: " + diagnostic(result.error.message));
     }
     const spec = methodRecords[method];
-    const names = new Set(result.resources.map((r) => r.name));
-    const written = (await context.readModelData(behavior, spec)).filter((r) =>
-      names.has(r.name)
+    const written = await writtenRecords(
+      context,
+      behavior,
+      spec,
+      result.resources,
     );
     const parsed = schema.safeParse(written[0]?.attributes);
     requireApply(

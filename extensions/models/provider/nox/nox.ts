@@ -302,18 +302,23 @@ async function sshFor(
   return { ssh, handles: [handle] };
 }
 
-/** Remove the host record of a machine that is gone, and its vault key. */
+/**
+ * Remove the host record of a machine that is gone, and then its vault key.
+ * In this order: the fleet is made of every machine's host record, so a
+ * record whose key is gone fails every use of the fleet, by any cluster.
+ */
 async function forgetHost(c: Call) {
   const existing = await hostRecord(c);
   if (!existing) return [];
-  const left = await deleteSecret(
-    c.context.vaultService,
-    existing.key.vault,
-    existing.key.key,
-  );
   requireSafe(c.context.deleteResource, "host record cannot be deleted");
   await c.context.deleteResource(sshHostRecord(c.name));
-  return left;
+  const { vault, key } = existing.key;
+  try {
+    return await deleteSecret(c.context.vaultService, vault, key);
+  } catch {
+    // Nothing names the key any more, so a retry would not find it: say so.
+    return [vault + "/" + key];
+  }
 }
 
 function handle(

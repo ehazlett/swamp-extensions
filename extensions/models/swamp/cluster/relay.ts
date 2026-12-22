@@ -13,6 +13,7 @@ type RunOptions = Parameters<NonNullable<Context["runModel"]>>[0];
 export type Call =
   | { op: "runModel"; options: RunOptions }
   | { op: "readModelData"; behavior: string; spec?: string }
+  | { op: "queryData"; predicate: string }
   | { op: "vault"; vault: string; key: string };
 export type Reply = { ok: boolean; value?: unknown; message?: string };
 /** What the relay run is told next: a call, or to end. */
@@ -133,6 +134,11 @@ export class Relay {
       const reply = await this.#call({ op: "readModelData", behavior, spec });
       if (!reply.ok) throw new Error("relay: " + reply.message);
       return reply.value as Awaited<ReturnType<Context["readModelData"]>>;
+    },
+    queryData: async (predicate) => {
+      const reply = await this.#call({ op: "queryData", predicate });
+      if (!reply.ok) throw new Error("relay: " + reply.message);
+      return reply.value as unknown[];
     },
     vaultService: {
       get: async (vault, key) => {

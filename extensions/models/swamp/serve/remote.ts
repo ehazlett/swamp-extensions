@@ -16,9 +16,11 @@ import {
   fingerprint,
   jumpProxyCommand,
   proxyCommandDigest,
+  type RecordHandle,
   sshRun,
   type SshTarget,
   sshTarget,
+  writtenRecords,
 } from "../../provider/contract/contract.ts";
 import { type Binding, check, Foreign, type Settings } from "./state.ts";
 
@@ -136,7 +138,10 @@ interface SshContext {
   readModelData: (
     behavior: string,
     spec?: string,
-  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+  ) => Promise<
+    { name: string; version?: number; attributes: Record<string, unknown> }[]
+  >;
+  queryData?: (predicate: string) => Promise<unknown[]>;
 }
 
 const seconds = (ms: number) => {
@@ -155,10 +160,8 @@ const ran = z.object({
 
 /** `@swamp/ssh`, on the target's fleet and host, through `context.runModel`. */
 export function sshRemote(context: SshContext): Remote {
-  async function record(target: SshTarget, spec: string, name: string) {
-    const found = (await context.readModelData(target.fleet, spec)).filter((
-      r,
-    ) => r.name === name);
+  async function record(target: SshTarget, spec: string, handle: RecordHandle) {
+    const found = await writtenRecords(context, target.fleet, spec, [handle]);
     check(found.length === 1);
     return found[0].attributes;
   }
@@ -197,7 +200,7 @@ export function sshRemote(context: SshContext): Remote {
           proxyDigest: proxy.optional(),
         })]),
       });
-      const seen = selection.parse(await record(t, "selection", handle.name));
+      const seen = selection.parse(await record(t, "selection", handle));
       check((seen.hosts[0].proxyDigest === undefined) === !t.jump);
     },
     async exec(target, argv, timeoutMs, options = {}) {
@@ -211,7 +214,7 @@ export function sshRemote(context: SshContext): Remote {
       });
       check(handle.tags?.exitCode === "0");
       const result = ran.parse(
-        await record(target, "runResult", handle.name),
+        await record(target, "runResult", handle),
       );
       check(JSON.stringify(result.args.argv) === JSON.stringify(argv));
       check(result.args.sudo === sudo);

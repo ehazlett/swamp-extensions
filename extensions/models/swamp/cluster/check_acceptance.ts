@@ -205,7 +205,9 @@ async function check(names: string[]) {
     // A worker machine's host key, and the files a worker's tokens are
     // delivered to.
     /\/machine-[0-9.]+\/host_key$/.test(path) ||
-    /\/workers\/secrets\/[a-z0-9-]+\/(token|server-token)$/.test(path) ||
+    /\/workers\/secrets\/[a-z0-9-]+@[0-9.]+\/(token|server-token)$/.test(
+      path,
+    ) ||
     /\/members\/[^/]+\/root\/(club|signin|key|cert|ca|access|join)$/.test(path);
   const fixtures = ["extensions/models/provider", "extensions/models/swamp"]
     .map((dir) => repoRoot() + dir);
@@ -228,16 +230,15 @@ async function check(names: string[]) {
    * private key files and the files a secret is delivered to on the member.
    * It also fails on any whole private key, whoever made it.
    */
-  /** The fixture of the row that runs now, for its worker tokens. */
-  let current: Fixture | undefined;
+  /** The clusters of the row that runs now, for their worker tokens. */
+  let current: Fixture[] = [];
   async function scan(vault = true): Promise<AuditReport> {
     if (vault) await vaultSecrets();
     // The tokens the worker double delivered are secrets too.
-    for (
-      const [name, value] of Object.entries(await current?.workerTokens() ?? {})
-    ) {
-      if (!audit.names.includes("worker " + name)) {
-        audit.add("worker " + name, value);
+    for (const [i, f] of current.entries()) {
+      for (const [name, value] of Object.entries(await f.workerTokens())) {
+        const as = "worker " + (i ? f.environment.cluster + " " : "") + name;
+        if (!audit.names.includes(as)) audit.add(as, value);
       }
     }
     const all = printed.join("\n");
@@ -328,6 +329,137 @@ async function check(names: string[]) {
     return found;
   }
 
+  /** One cluster of a row: its behavior and its member's own repo. */
+  async function open(fixture: Fixture): Promise<Bed> {
+    // The scenario's whole parameter: a cluster behavior over one
+    // provider behavior, named in the operator's entry.
+    const cluster = "cluster-" + fixture.n;
+    await cli([
+      "behavior",
+      "create",
+      "@ehazlett/swamp/cluster",
+      cluster,
+      "--global-arg",
+      "stateDir=" + fixture.root,
+    ]);
+    // The member's own repo, where its CLI runs the delivered payloads.
+    const memberRepo = base + "/member-" + fixture.n;
+    await swamp(base, [
+      "repo",
+      "init",
+      "member-" + fixture.n,
+      "--tool",
+      "none",
+      "--no-vault",
+    ]);
+    const env = Object.fromEntries(
+      [
+        "HOME",
+        "PATH",
+        "TMPDIR",
+        "SWAMP_CONFIG_DIR",
+        "SWAMP_HOME",
+        "DENO_DIR",
+        "SWAMP_NO_TELEMETRY",
+        "SWAMP_NO_INBOX_NOTICE",
+      ].map((key) => [key, Deno.env.get(key)!]),
+    );
+    await fixture.editSmoke((control) => {
+      control.mode = "cli";
+      control.repo = memberRepo;
+      control.swamp = which;
+      control.env = env;
+    });
+    const run = (fingerprint?: string) => [
+      "workflow",
+      "run",
+      WORKFLOW,
+      "--input",
+      "cluster=" + cluster,
+      ...fingerprint ? ["--input", "fingerprint=" + fingerprint] : [],
+    ];
+    return {
+      f: fixture,
+      async plan() {
+        const result = await cli(["behavior", "run", cluster, "plan"]);
+        return result.dataArtifacts[0].attributes as Proposal;
+      },
+      async proposals() {
+        const found = await cli([
+          "data",
+          "query",
+          'model("' + cluster + '") && specName == "plan"',
+          "--select",
+          "content",
+        ]);
+        return found.results as Proposal[];
+      },
+      async apply(fingerprint) {
+        const validation = await cli(["workflow", "validate", WORKFLOW]);
+        assert(validation.passed, "the workflow is not valid");
+        // The workflow fails unless the apply is verified.
+        const result = await cli(run(fingerprint), "any");
+        assert(result?.id, "the workflow run printed no result");
+        const history = await cli([
+          "workflow",
+          "history",
+          "get",
+          result.id,
+        ]);
+        const final =
+          history.jobs[0].steps.find((s: { name: string }) =>
+            s.name === "finalize"
+          ).outputs;
+        const o = observation.parse(final);
+        assert.equal(o.applyRunId, result.id);
+        assert.equal(
+          history.status,
+          o.status === "verified" ? "succeeded" : "failed",
+        );
+        return o as Observation;
+      },
+      async interrupt(op) {
+        const stalled = await fixture.stallAt(op);
+        const child = new Deno.Command("swamp", {
+          cwd: repo.dir,
+          args: [...run(), "--json"],
+          stdin: "null",
+          stdout: "piped",
+          stderr: "piped",
+        }).spawn();
+        const output = child.output();
+        await stalled();
+        child.kill("SIGKILL");
+        const result = await output;
+        printed.push(text(result.stdout), text(result.stderr));
+        assert(!result.success, "the interrupted apply finished");
+        // What it left running on the member goes with it.
+        await new Deno.Command("pkill", { args: ["-x", "sleep"] }).output();
+      },
+      logins: async () => (await sshd.accepted()).length,
+      async memberRun(id) {
+        const result = await new Deno.Command(which, {
+          cwd: memberRepo,
+          args: ["workflow", "history", "get", id, "--json"],
+          clearEnv: true,
+          env,
+          stdin: "null",
+        }).output();
+        printed.push(text(result.stdout), text(result.stderr));
+        assert(result.success, "the member has no such run");
+        return JSON.parse(text(result.stdout));
+      },
+      audit: async () => {
+        await fixture.rig.flush();
+        return await scan();
+      },
+      async planted() {
+        plantedCount = await planted(fixture);
+        return plantedCount;
+      },
+    };
+  }
+
   let last: AuditReport | undefined;
   let plantedCount = 0;
   let failed = false;
@@ -341,151 +473,35 @@ async function check(names: string[]) {
       const scenario = acceptance[name.slice(kind.length + 2)];
       const started = performance.now();
       const line: Line = { name, ok: true, ms: 0 };
-      let f: Fixture | undefined;
+      let opened: Fixture[] = [];
+      current = [];
       try {
-        f = current = await Fixture.open(
-          bench,
-          kind,
-          undefined,
-          undefined,
-          scenario.workers,
-        );
-        const fixture = f;
-        // The scenario's whole parameter: a cluster behavior over one
-        // provider behavior, named in the operator's entry.
-        const cluster = "cluster-" + f.n;
-        await cli([
-          "behavior",
-          "create",
-          "@ehazlett/swamp/cluster",
-          cluster,
-          "--global-arg",
-          "stateDir=" + f.root,
-        ]);
-        // The member's own repo, where its CLI runs the delivered payloads.
-        const memberRepo = base + "/member-" + f.n;
-        await swamp(base, [
-          "repo",
-          "init",
-          "member-" + f.n,
-          "--tool",
-          "none",
-          "--no-vault",
-        ]);
-        const env = Object.fromEntries(
-          [
-            "HOME",
-            "PATH",
-            "TMPDIR",
-            "SWAMP_CONFIG_DIR",
-            "SWAMP_HOME",
-            "DENO_DIR",
-            "SWAMP_NO_TELEMETRY",
-            "SWAMP_NO_INBOX_NOTICE",
-          ].map((key) => [key, Deno.env.get(key)!]),
-        );
-        await f.editSmoke((control) => {
-          control.mode = "cli";
-          control.repo = memberRepo;
-          control.swamp = which;
-          control.env = env;
-        });
-        const run = (fingerprint?: string) => [
-          "workflow",
-          "run",
-          WORKFLOW,
-          "--input",
-          "cluster=" + cluster,
-          ...fingerprint ? ["--input", "fingerprint=" + fingerprint] : [],
-        ];
-        const bed: Bed = {
-          f,
-          async plan() {
-            const result = await cli(["behavior", "run", cluster, "plan"]);
-            return result.dataArtifacts[0].attributes as Proposal;
-          },
-          async proposals() {
-            const found = await cli([
-              "data",
-              "query",
-              'model("' + cluster + '") && specName == "plan"',
-              "--select",
-              "content",
-            ]);
-            return found.results as Proposal[];
-          },
-          async apply(fingerprint) {
-            const validation = await cli(["workflow", "validate", WORKFLOW]);
-            assert(validation.passed, "the workflow is not valid");
-            // The workflow fails unless the apply is verified.
-            const result = await cli(run(fingerprint), "any");
-            assert(result?.id, "the workflow run printed no result");
-            const history = await cli([
-              "workflow",
-              "history",
-              "get",
-              result.id,
-            ]);
-            const final = history.jobs[0].steps.find((s: { name: string }) =>
-              s.name === "finalize"
-            ).outputs;
-            const o = observation.parse(final);
-            assert.equal(o.applyRunId, result.id);
-            assert.equal(
-              history.status,
-              o.status === "verified" ? "succeeded" : "failed",
-            );
-            return o as Observation;
-          },
-          async interrupt(op) {
-            const stalled = await fixture.stallAt(op);
-            const child = new Deno.Command("swamp", {
-              cwd: repo.dir,
-              args: [...run(), "--json"],
-              stdin: "null",
-              stdout: "piped",
-              stderr: "piped",
-            }).spawn();
-            const output = child.output();
-            await stalled();
-            child.kill("SIGKILL");
-            const result = await output;
-            printed.push(text(result.stdout), text(result.stderr));
-            assert(!result.success, "the interrupted apply finished");
-            // What it left running on the member goes with it.
-            await new Deno.Command("pkill", { args: ["-x", "sleep"] }).output();
-          },
-          logins: async () =>
-            (await sshd.accepted()).length,
-          async memberRun(id) {
-            const result = await new Deno.Command(which, {
-              cwd: memberRepo,
-              args: ["workflow", "history", "get", id, "--json"],
-              clearEnv: true,
-              env,
-              stdin: "null",
-            }).output();
-            printed.push(text(result.stdout), text(result.stderr));
-            assert(result.success, "the member has no such run");
-            return JSON.parse(text(result.stdout));
-          },
-          audit: async () => {
-            await fixture.rig.flush();
-            return await scan();
-          },
-          async planted() {
-            plantedCount = await planted(fixture);
-            return plantedCount;
-          },
-        };
-        await scenario.run(bed);
+        opened = current = scenario.clusters
+          ? await Fixture.openShared(
+            bench,
+            kind,
+            scenario.clusters,
+            scenario.workers!,
+          )
+          : [
+            await Fixture.open(
+              bench,
+              kind,
+              undefined,
+              undefined,
+              scenario.workers,
+            ),
+          ];
+        const beds: Bed[] = [];
+        for (const fixture of opened) beds.push(await open(fixture));
+        await scenario.run(beds[0], beds);
       } catch (error) {
         line.ok = false;
         line.error = String((error as Error).stack ?? error).slice(0, 3000);
       }
       // The audit runs after every row, whatever the row did.
       try {
-        if (f) {
+        if (opened.length) {
           // What an operator would read about the runs is output too.
           await cli(
             [
@@ -497,14 +513,16 @@ async function check(names: string[]) {
             ],
             "any",
           );
-          await cli([
-            "report",
-            "get",
-            "@swamp/method-summary",
-            "--model",
-            "cluster-" + f.n,
-          ], "any");
-          await f.rig.flush();
+          for (const f of opened) {
+            await cli([
+              "report",
+              "get",
+              "@swamp/method-summary",
+              "--model",
+              "cluster-" + f.n,
+            ], "any");
+          }
+          await opened[0].rig.flush();
         }
         last = line.audit = await scan();
       } catch (error) {
@@ -512,11 +530,13 @@ async function check(names: string[]) {
         const message = String((error as Error).message ?? error).slice(0, 500);
         line.error = line.error ? message + "\n" + line.error : message;
       }
-      try {
-        await f?.close();
-      } catch (error) {
-        line.ok = false;
-        line.error ??= String((error as Error).stack ?? error).slice(0, 3000);
+      for (const f of opened) {
+        try {
+          await f.close();
+        } catch (error) {
+          line.ok = false;
+          line.error ??= String((error as Error).stack ?? error).slice(0, 3000);
+        }
       }
       line.ms = Math.round(performance.now() - started);
       if (audit.find(JSON.stringify(line))) {

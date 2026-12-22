@@ -976,6 +976,7 @@ interface HubContext {
   definition: { name: string };
   runModel?: Parameters<typeof sshRemote>[0]["runModel"];
   readModelData: Parameters<typeof sshRemote>[0]["readModelData"];
+  queryData?: Parameters<typeof sshRemote>[0]["queryData"];
   vaultService?: {
     get(vault: string, key: string): Promise<string>;
     put?(vault: string, key: string, value: string): Promise<void>;
