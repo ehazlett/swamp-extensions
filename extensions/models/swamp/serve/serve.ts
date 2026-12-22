@@ -33,7 +33,7 @@ import {
   type Sources,
 } from "./install.ts";
 import { helperPayload } from "./member_helper.ts";
-import { previousHelperDigest } from "./member_helper_previous.ts";
+import { previousHelperDigests } from "./member_helper_previous.ts";
 import {
   deliverArguments,
   type DeliverContext,
@@ -270,10 +270,11 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       out.phase = "guest";
       // Live: the real helper, this package's own, before its first command.
       if (!config.simulated) {
-        // A member set up by 2026.12.19.1 gets the current helper.
-        await c.ensureHelper(await helperPayload(config.layout), [
-          await previousHelperDigest(config.layout),
-        ]);
+        // A member set up by an earlier release gets the current helper.
+        await c.ensureHelper(
+          await helperPayload(config.layout),
+          await previousHelperDigests(config.layout),
+        );
       }
       let g = await observe(c);
       out.guest = "verified";
@@ -514,7 +515,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.21.1",
+    version: "2026.12.22.1",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

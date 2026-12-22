@@ -5,7 +5,7 @@
 // The three real members run side by side, each in a sandbox of its own.
 // SERVE_MEMBER=0 skips them, SERVE_MEMBER=1 runs them in a fast run
 // (SWAMP_TESTS=fast), which otherwise has none; see ../test_plan.ts.
-import { assert } from "jsr:@std/assert@1.0.19";
+import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
 import {
   type Evidence,
   pinnedArchive,
@@ -112,6 +112,27 @@ Deno.test("the helper is valid sh, with the layout written in, quoted", async ()
   assert(refused, "a layout with quotes is refused");
 });
 
+Deno.test("the helpers earlier releases shipped are frozen, and none is the current one", async () => {
+  const { helperPayload } = await import("./member_helper.ts");
+  const { previousHelperDigests } = await import(
+    "./member_helper_previous.ts"
+  );
+  const layout = {
+    root: "/var/lib/swamp-serve",
+    owner: "swamp",
+    helper: "/usr/local/libexec/swamp-serve-helper",
+  };
+  const digests = await previousHelperDigests(layout);
+  // 2026.12.19.1, and 2026.12.20.1 to 2026.12.21.2.
+  assertEquals(digests, [
+    "b4f883154065fe46487aeffcddbedfbad6fda281ae8949c5b9f7fdeffa51ef65",
+    "38e6288bd404068e0217786473b0e6ff66862c11557afdfefba82316639855fd",
+  ]);
+  // A changed helper needs the one it replaces added there, or no member
+  // that runs it can be reached again.
+  assert(!digests.includes((await helperPayload(layout)).sha256));
+});
+
 Deno.test("the helper leaves the login directory before it runs anything", async () => {
   // Under sudo (or a root login) the working directory is the login user's,
   // 0700: the service account's swamp cannot read it.
@@ -129,7 +150,8 @@ Deno.test("the helper leaves the login directory before it runs anything", async
     // A swamp that answers only when started in /.
     await Deno.writeTextFile(
       root + "/swamp.new",
-      '#!/bin/sh\n[ "$(pwd)" = / ] && echo "swamp 1.2.3"\n',
+      '#!/bin/sh\n[ "$(pwd) $*" = "/ version --json" ] &&\n' +
+        'printf \'{\\n  "version": "1.2.3"\\n}\\n\'\n',
       { mode: 0o755 },
     );
     const helper = dir + "/helper";

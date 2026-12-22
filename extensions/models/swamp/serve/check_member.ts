@@ -973,12 +973,15 @@ async function check(
       await step(
         "the member as 2026.12.19.1 left it: its helper and its smoke",
         async () => {
-          const { previousHelper, previousHelperDigest } = await import(
+          const { previousHelpers, previousHelperDigests } = await import(
             "./member_helper_previous.ts"
           );
           // The frozen helper's bytes, written where the old release put it.
-          const old = bytes(previousHelper(layout));
-          assert.equal(await digest(old), await previousHelperDigest(layout));
+          const old = bytes(previousHelpers(layout)[0]);
+          assert.equal(
+            await digest(old),
+            (await previousHelperDigests(layout))[0],
+          );
           await Deno.writeFile(layout.helper, old, { mode: 0o700 });
           const installed = await Deno.readFile(
             layout.root + "/repo/workflows/workflow-" +
