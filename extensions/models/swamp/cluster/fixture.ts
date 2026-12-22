@@ -503,7 +503,7 @@ export class Fixture {
       });
     }
     const { name: poolClass, ...poolSize } = this.rig.poolClass;
-    const settings = async (pooled: boolean) => ({
+    const settings = async (pooled: boolean, size = poolSize) => ({
       desired: {
         name: environment.environment,
         provider: this.rig.key,
@@ -523,7 +523,7 @@ export class Fixture {
       operator: {
         profiles: { stable: release.version },
         providers: { [this.rig.key]: entry(this.rig.entry) },
-        ...pooled ? { sizeClasses: { [poolClass]: poolSize } } : {},
+        ...pooled ? { sizeClasses: { [poolClass]: size } } : {},
       },
       ...pooled
         ? {
@@ -555,8 +555,8 @@ export class Fixture {
       { workflow, behavior, ...pooled ? { placedWorkflow } : {} },
     );
     if (workers?.later) {
-      this.addPools = async () =>
-        await reconfigure(this.root, await settings(true), {
+      this.addPools = async (size) =>
+        await reconfigure(this.root, await settings(true, size), {
           workflow,
           behavior,
           placedWorkflow,
@@ -567,10 +567,12 @@ export class Fixture {
   /**
    * For a fixture opened with `workers.later`: give the cluster its pools,
    * remote-only and the worker settings, as an operator's `reconfigure`.
+   * `size` replaces the size of the rig's pool class.
    */
-  addPools: () => Promise<void> = () => {
-    throw new Error("the fixture has no later pools");
-  };
+  addPools: (size?: Omit<ProviderRig["poolClass"], "name">) => Promise<void> =
+    () => {
+      throw new Error("the fixture has no later pools");
+    };
 
   /** A worker double's state, by worker name. */
   async workerState(name: string) {

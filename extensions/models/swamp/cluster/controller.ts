@@ -2,6 +2,7 @@ import { z } from "npm:zod@4";
 import {
   type Capabilities,
   type Machine,
+  machineResources,
   sshTarget,
 } from "../../provider/contract/contract.ts";
 import {
@@ -45,6 +46,7 @@ import {
   replicas,
   runWorker,
   workerBinding,
+  workerRequest,
   workerSettings,
 } from "./workers.ts";
 import { serveIdentity } from "./validation.ts";
@@ -94,6 +96,8 @@ export const proposal = z.strictObject({
     ordinal: z.int().min(0),
     vmName: name,
     action: z.enum(["create", "resume", "reuse"]),
+    /** The size the pool asks for. Plans of earlier versions have none. */
+    size: machineResources.optional(),
   })).default([]),
   fingerprint: hash,
 });
@@ -256,12 +260,22 @@ async function propose(c: Controller, s: State, context: Context) {
   for (const w of replicas(c)) {
     const m = await p.inspectMachine(w.identity);
     const act = await observeWorker(c, s.workers?.[w.name], m, w.vmName);
+    const { size } = workerRequest(c, request, w.identity);
+    // An apply resizes no machine: say so here, not halfway through it. A
+    // provider may give more than was asked for, so only less is refused.
+    const { resources } = m;
+    requireApply(
+      act !== "reuse" || !resources ||
+        dimensions.every((d) => resources[d] >= size[d]),
+      "machine below the requested size: " + w.name,
+    );
     workers.push({
       name: w.name,
       pool: w.pool,
       ordinal: w.ordinal,
       vmName: w.vmName,
       action: act,
+      size,
     });
     seen.push({
       state: m.state,
@@ -277,7 +291,8 @@ async function propose(c: Controller, s: State, context: Context) {
     s.binding,
     s.memberId,
     s.initialization,
-    ...workers.length ? [seen, s.workers ?? {}] : [],
+    // The pools as staged: another size or label is another plan.
+    ...workers.length ? [c.plan.workersDigest, seen, s.workers ?? {}] : [],
   ]);
   return {
     request,
@@ -1006,7 +1021,7 @@ export async function transition(
           case "propose": {
             const { proposal: p } = await propose(c, s, context);
             o.fingerprint = p.fingerprint;
-            o.workers = p.workers.map((w) => ({
+            o.workers = p.workers.map(({ size: _, ...w }) => ({
               ...w,
               providerId: s.workers?.[w.name]?.providerId ?? null,
               machineId: null,

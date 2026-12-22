@@ -389,7 +389,23 @@ export interface Preview {
   serve:
     | { cpus: number; memoryMb: number; diskGb: number; action: string }
     | null;
-  workers: { name: string; pool: string; action: string }[];
+  workers: {
+    name: string;
+    pool: string;
+    action: string;
+    /** Null in a plan of an earlier swamp/cluster, which had none. */
+    size: { cpus: number; memoryMb: number; diskGb: number } | null;
+  }[];
+}
+
+function recordedSize(value: unknown) {
+  const size = object(value);
+  const cpus = count(size?.cpus);
+  const memoryMb = count(size?.memoryMb);
+  const diskGb = count(size?.diskGb);
+  return cpus !== null && memoryMb !== null && diskGb !== null
+    ? { cpus, memoryMb, diskGb }
+    : null;
 }
 
 export function previewOf(
@@ -401,23 +417,19 @@ export function previewOf(
   if (!p || p.revision === null) return null;
   const status = p.status as Preview["status"];
   const proposal = p.proposal;
-  const serve = object(proposal?.serve);
-  const cpus = count(serve?.cpus);
-  const memoryMb = count(serve?.memoryMb);
-  const diskGb = count(serve?.diskGb);
+  const serve = recordedSize(proposal?.serve);
   return {
     cluster: model.name,
     revision: p.revision,
     status,
     reason: p.reason,
     fingerprint: p.fingerprint,
-    serve: cpus !== null && memoryMb !== null && diskGb !== null
-      ? { cpus, memoryMb, diskGb, action: text(proposal?.action) ?? "" }
-      : null,
+    serve: serve ? { ...serve, action: text(proposal?.action) ?? "" } : null,
     workers: list(proposal?.workers).map((w) => ({
       name: text(w.name) ?? "",
       pool: text(w.pool) ?? "",
       action: text(w.action) ?? "",
+      size: recordedSize(w.size),
     })),
   };
 }
