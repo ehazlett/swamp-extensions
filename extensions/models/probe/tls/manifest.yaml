@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/probe/tls"
-version: "2026.12.21.1"
+version: "2026.12.22.1"
 license: AGPL-3.0-only
 description: >-
   Read-only TLS certificate probe: connects to each endpoint with SNI and

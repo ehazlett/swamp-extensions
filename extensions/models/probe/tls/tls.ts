@@ -9,14 +9,8 @@
  */
 import { z } from "npm:zod@4";
 import { SampleSchema } from "../../_lib/sample.ts";
-import {
-  collectTarget,
-  liveRunner,
-  mapLimit,
-  type Runner,
-  type Target,
-  targetName,
-} from "./collect.ts";
+import { collectTarget, mapLimit, type Target, targetName } from "./collect.ts";
+import { type Connector, liveConnector } from "./connect.ts";
 
 const HostName = z.string().regex(
   /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?$/,
@@ -45,7 +39,7 @@ const TargetSchema = z.object({
 const GlobalArgsSchema = z.object({
   targets: z.array(TargetSchema).min(1).describe("Endpoints to check"),
   timeoutMs: z.number().int().min(1000).max(60_000).default(10_000).describe(
-    "Upper bound on each openssl invocation per endpoint",
+    "Upper bound per endpoint on the name lookup, connect and TLS handshake together",
   ),
   concurrency: z.number().int().min(1).max(16).default(4).describe(
     "Endpoints checked at once",
@@ -65,7 +59,12 @@ export function instanceName(target: string): string {
 /** The `@ehazlett/probe/tls` model. */
 export const model = {
   type: "@ehazlett/probe/tls",
-  version: "2026.12.21.1",
+  version: "2026.12.22.1",
+  upgrades: [{
+    toVersion: "2026.12.22.1",
+    description: "Certificates are read in process; arguments are unchanged",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     sample: {
@@ -82,7 +81,7 @@ export const model = {
         "Check every configured endpoint's certificate: days until expiry, chain and name verification",
       arguments: z.object({}),
       execute: async (
-        args: { _run?: Runner; _now?: Date },
+        args: { _connect?: Connector; _now?: Date },
         context: {
           globalArgs: GlobalArgs;
           logger: {
@@ -120,7 +119,7 @@ export const model = {
           targets,
           g.concurrency,
           (t) =>
-            collectTarget(t, args._run ?? liveRunner, {
+            collectTarget(t, args._connect ?? liveConnector, {
               timeoutMs: g.timeoutMs,
               now,
             }),

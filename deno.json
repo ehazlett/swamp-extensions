@@ -1,7 +1,7 @@
 {
   "tasks": {
     "check": "deno check extensions/models/_lib extensions/models/probe extensions/models/alert extensions/models/notify extensions/models/node",
-    "test": "deno test --allow-run=sh,cat,lscpu,/usr/bin/sw_vers,/usr/sbin/sysctl,/usr/sbin/scutil --allow-sys=hostname,osRelease,systemMemoryInfo --allow-read --allow-write extensions/models/_lib extensions/models/probe extensions/models/alert extensions/models/notify extensions/models/node",
+    "test": "deno test --allow-run=sh,cat,lscpu,/usr/bin/sw_vers,/usr/sbin/sysctl,/usr/sbin/scutil --allow-net=127.0.0.1 --allow-sys=hostname,osRelease,systemMemoryInfo --allow-read --allow-write extensions/models/_lib extensions/models/probe extensions/models/alert extensions/models/notify extensions/models/node",
     "verify": "deno fmt --check extensions/ && deno lint extensions/ && deno task check && deno task test",
     "check:provider": "deno check extensions/models/provider/",
     "test:provider": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net=127.0.0.1 extensions/models/provider/",

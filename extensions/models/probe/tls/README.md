@@ -14,13 +14,12 @@ endpoint it records:
   expired);
 - **whether the handshake worked** (`tls.handshake`);
 - **whether the certificate verifies** (`tls.cert.verify`): the chain must
-  validate against the system's trusted CAs, and the name you asked for must be
-  one of the certificate's names.
+  validate against the trusted CAs (see [Trusted CAs](#trusted-cas)), and the
+  name you asked for must be one of the certificate's names.
 
-The probe is read-only: it opens a TLS connection and changes nothing. It runs
-the local `openssl` (`s_client`, then `x509`), without a shell, because Deno
-cannot read a peer certificate's details. It works with OpenSSL and with macOS's
-LibreSSL.
+The probe is read-only: it opens a TLS connection, reads the certificate from
+the handshake and closes it again. It runs entirely inside swamp, so there is
+nothing else to install: no `openssl`, no subprocess.
 
 Samples use the shared `ehazlett.probe.sample/v1` format, so the usual pipeline
 applies: probe, check the samples with
@@ -95,11 +94,11 @@ swamp behavior create @ehazlett/probe/tls internal-certs \
 
 ### Arguments
 
-| Argument      | Default | Meaning                                            |
-| ------------- | ------- | -------------------------------------------------- |
-| `targets`     |         | Endpoints to check; at least one. Fields below     |
-| `timeoutMs`   | `10000` | Longest each `openssl` call may take, per endpoint |
-| `concurrency` | `4`     | Endpoints checked at once (1–16)                   |
+| Argument      | Default | Meaning                                                                   |
+| ------------- | ------- | ------------------------------------------------------------------------- |
+| `targets`     |         | Endpoints to check; at least one. Fields below                            |
+| `timeoutMs`   | `10000` | Longest the lookup, connect and handshake may take together, per endpoint |
+| `concurrency` | `4`     | Endpoints checked at once (1–16)                                          |
 
 Each target:
 
@@ -159,11 +158,19 @@ When an endpoint can't be reached, its sample has no metrics, `tls.handshake` is
 `crit`, and `errors` says why. That is a result, not a failure: `sample` fails
 only for bad arguments or a write error.
 
-### Commands run
+### Trusted CAs
 
-`openssl s_client -connect <connect or host>:<port> -servername <name>` with an
-empty standard input, then `openssl x509 -noout -enddate -issuer -text` with the
-leaf certificate on standard input. Nothing is written to disk.
+Chains are checked against the Mozilla root certificates bundled with swamp's
+Deno runtime, not the operating system's store. Publicly trusted certificates
+need no setup. An endpoint using a private CA reports `tls.cert.verify` as
+`crit`, though its days until expiry are still recorded. To trust the operating
+system's CAs instead, set `DENO_TLS_CA_STORE=system` in the environment swamp
+(or `swamp serve`) runs in.
+
+### Protocol support
+
+The endpoint must speak TLS 1.2 or 1.3. One that only offers TLS 1.0 or 1.1
+reports `tls.handshake` as `crit`.
 
 ## License
 
