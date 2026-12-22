@@ -4,6 +4,7 @@
 // context is an in-memory data store. revisions_acceptance_test.ts runs the
 // real thing through swamp.
 import assert from "node:assert/strict";
+import { bench, LAB } from "./revisions_fixture.ts";
 import {
   canonical,
   checkCatalog,
@@ -13,7 +14,6 @@ import {
   SpecError,
 } from "./revision.ts";
 import {
-  type Context,
   model,
   observe,
   propose,
@@ -23,92 +23,6 @@ import {
 } from "./revisions.ts";
 import { spelled } from "../swamp/cluster/setup.ts";
 import { planCluster } from "../swamp/cluster/validation.ts";
-
-type Row = {
-  behavior: string;
-  spec: string;
-  name: string;
-  version: number;
-  createdAt: string;
-  attributes: Record<string, unknown>;
-};
-
-/** An in-memory datastore with the method context over it. */
-class Store {
-  rows: Row[] = [];
-  #clock = 0;
-  put(behavior: string, spec: string, name: string, attributes: unknown) {
-    const version =
-      this.rows.filter((r) => r.behavior === behavior && r.name === name)
-        .length + 1;
-    this.rows.push({
-      behavior,
-      spec,
-      name,
-      version,
-      createdAt: new Date(Date.UTC(2026, 11, 21) + ++this.#clock * 1000)
-        .toISOString(),
-      attributes: structuredClone(attributes) as Record<string, unknown>,
-    });
-    return { name };
-  }
-  context(name = "aster-revisions"): Context {
-    return {
-      definition: { name },
-      writeResource: (spec, n, data) =>
-        Promise.resolve(this.put(name, spec, n, data)),
-      readModelData: (behavior, spec) =>
-        Promise.resolve(
-          this.rows.filter((r) =>
-            r.behavior === behavior && (!spec || r.spec === spec)
-          ),
-        ),
-    };
-  }
-  of(behavior: string, spec?: string) {
-    return this.rows.filter((r) =>
-      r.behavior === behavior && (!spec || r.spec === spec)
-    );
-  }
-  latest(behavior: string, name: string) {
-    return this.rows.filter((r) => r.behavior === behavior && r.name === name)
-      .at(-1)?.attributes;
-  }
-}
-
-const LAB = { cpus: 4, memoryMb: 8192, diskGb: 64 };
-/** A bench: Aster size classes, and two providers' catalogs. */
-function bench() {
-  const store = new Store();
-  for (
-    const c of [
-      { name: "small", cpus: 2, memoryMb: 4096, diskGb: 40 },
-      { name: "large", cpus: 8, memoryMb: 16384, diskGb: 160 },
-    ]
-  ) {
-    store.put("aster-size-" + c.name, "sizeClass", "sizeClass", c);
-  }
-  // A provider that makes machines: limits only.
-  store.put("lab-vms", "capabilities", "capabilities", {
-    images: ["debian-13"],
-    sizeClasses: [],
-    limits: LAB,
-    networks: ["lab"],
-    features: ["stop"],
-  });
-  // Hosts that exist: size classes.
-  store.put("racks", "capabilities", "capabilities", {
-    images: ["existing"],
-    sizeClasses: [
-      { name: "box", cpus: 2, memoryMb: 4096, diskGb: 40 },
-      { name: "worker", cpus: 1, memoryMb: 2048, diskGb: 20 },
-    ],
-    limits: { cpus: 2, memoryMb: 4096, diskGb: 40 },
-    networks: [],
-    features: [],
-  });
-  return store;
-}
 
 const standalone = {
   environment: "development",
@@ -922,16 +836,44 @@ Deno.test("refresh: an observation, and desired state as it was", async () => {
   );
 });
 
+Deno.test("propose: an environment and name are one cluster's", async () => {
+  const store = bench();
+  const ctx = store.context();
+  await propose({ cluster: "ci", spec: standalone }, ctx);
+  const before = store.rows.length;
+  await refused(
+    () => propose({ cluster: "other", spec: standalone }, ctx),
+    /are cluster ci's: two clusters of one name would claim the same machines/,
+  );
+  assert.equal(store.rows.length, before);
+  // The cluster itself, another name and another environment are fine.
+  await propose({ cluster: "ci", spec: standalone }, ctx);
+  await propose({ cluster: "b", spec: { ...standalone, name: "b" } }, ctx);
+  await propose({
+    cluster: "c",
+    spec: { ...standalone, environment: "staging" },
+  }, ctx);
+  // A cluster that is absent holds no name.
+  store.put("aster-revisions", "authoritative", "authoritative-ci", {
+    ...store.latest("aster-revisions", "authoritative-ci"),
+    state: "absent",
+  });
+  await propose({ cluster: "other", spec: standalone }, ctx);
+});
+
 Deno.test("model: methods, records and the shapes refusal messages take", () => {
   assert.deepEqual(Object.keys(model.methods).toSorted(), [
     "certify",
     "observe",
     "propose",
+    "proposeEnvironment",
     "recordApply",
     "recordDestroy",
     "recordDestroyPlan",
     "recordPlan",
     "retire",
+    "selectEnvironment",
+    "settleEnvironment",
     "stage",
     "summary",
   ]);
@@ -939,6 +881,9 @@ Deno.test("model: methods, records and the shapes refusal messages take", () => 
     "authoritative",
     "certify",
     "destroyPlan",
+    "environmentPlan",
+    "environmentProposal",
+    "environmentRun",
     "observation",
     "plan",
     "revision",

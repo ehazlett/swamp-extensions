@@ -1,0 +1,125 @@
+id: d1f92f16-5f60-459a-b94c-70956544c09e
+name: "@ehazlett/aster/aster-environment-create"
+description: >-
+  Create an environment's clusters from their specs and plan it: propose every
+  spec in one call (all are checked before any is recorded), make each
+  @ehazlett/swamp/cluster behavior with the cluster template, then the steps
+  of aster-environment-plan over the whole environment. A cluster the template
+  refuses is left out of the plan with the reason, and the others are planned.
+  The same specs again change nothing but a new plan. Every step runs on the
+  orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [environment, clusters]
+  properties:
+    environment:
+      type: string
+      description: The environment, as its clusters' specs name it.
+      pattern: "^[a-z][a-z0-9-]{0,40}$"
+    clusters:
+      type: array
+      description: >-
+        One {cluster, spec} per cluster: the name of its behavior (and of its
+        member at the Hub), and its spec as propose takes it (aster README,
+        "The spec"); spec.environment may be left out.
+      minItems: 1
+      maxItems: 16
+      items:
+        type: object
+        additionalProperties: false
+        required: [cluster, spec]
+        properties:
+          cluster:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,40}$"
+          spec:
+            type: object
+jobs:
+  - name: create
+    steps:
+      - name: propose
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: proposeEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            clusters: ${{ inputs.clusters }}
+      - name: create
+        dependsOn:
+          - step: propose
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: aster-cluster-template
+          methodName: createEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            clusters: ${{ steps.propose.outputs.clusters.map(c, c.cluster) }}
+  - name: select
+    dependsOn:
+      - job: create
+        condition: { type: succeeded }
+    steps:
+      - name: select
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: selectEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            run: ${{ run.id }}
+            kind: plan
+            refused: ${{ steps.create.outputs.refused }}
+  # A job of its own: forEach.in resolves when its job starts, so the clusters
+  # must be selected by then. At most 3 at once (a step's concurrency must be a
+  # literal). allowFailure: one cluster's failure stops no other, and settle
+  # reads every outcome from the cluster's own record.
+  - name: plan
+    dependsOn:
+      - job: select
+        condition: { type: succeeded }
+    steps:
+      - name: plan-${{ self.item.cluster }}
+        forEach:
+          item: item
+          in: '${{ steps.select.outputs.clusters.filter(c, c.status == "waiting") }}'
+        concurrency: 3
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/aster/aster-cluster-plan"
+          inputs:
+            cluster: ${{ self.item.cluster }}
+            revision: ${{ self.item.revision }}
+            environmentRun: ${{ run.id }}
+  - name: settle
+    dependsOn:
+      - job: select
+        condition: { type: succeeded }
+      - job: plan
+        condition: { type: always }
+    steps:
+      - name: settle
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: settleEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            run: ${{ run.id }}
+            kind: plan
+      - name: verdict
+        dependsOn:
+          - step: settle
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.settle.outputs.status == "planned"'
+          message: Not every cluster was planned. Read the environment's plan record in aster-revisions.
+          severity: high
+version: 1
