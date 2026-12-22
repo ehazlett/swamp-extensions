@@ -42,17 +42,37 @@ function binary(name: string) {
   throw new Error(name + " is not installed");
 }
 
-/**
- * Run a Deno script in a new user, network and PID namespace. Its loopback is
- * its own, the host file system is read-only, and its one writable directory
- * is removed when it ends. Every process it started ends with it.
- */
 /** The loopback addresses a sandboxed script may reach. */
 export const LOOPBACK = Array.from(
   { length: 63 },
   (_, i) => "127.0.0." + (i + 1),
 );
 
+/**
+ * The sandbox's writable directory: a tmpfs of its own. swamp syncs every
+ * write to disk, which a directory that is thrown away has no use for, and
+ * on a VM's network disk those syncs are most of a test's time (100 to 200 ms
+ * each). It costs memory: some 20 MB a sandbox, and 0.3 GB for each swamp
+ * release a scenario installs. `SSH_HARNESS_DISK=1` keeps it on disk instead.
+ */
+function storage(dir: string) {
+  return Deno.env.get("SSH_HARNESS_DISK") === "1" ? ["--bind", dir, dir] : [
+    "--perms",
+    "0700",
+    "--tmpfs",
+    dir,
+    "--dir",
+    dir + "/home",
+    "--dir",
+    dir + "/config",
+  ];
+}
+
+/**
+ * Run a Deno script in a new user, network and PID namespace. Its loopback is
+ * its own, the host file system is read-only, and its one writable directory
+ * is gone when it ends. Every process it started ends with it.
+ */
 export async function sandbox(
   script: string | URL,
   args: string[] = [],
@@ -88,9 +108,7 @@ export async function sandbox(
         "/run",
         "--dir",
         "/run/sshd",
-        "--bind",
-        dir,
-        dir,
+        ...storage(dir),
         ...auth,
         "--clearenv",
         "--setenv",
@@ -548,7 +566,10 @@ export class Repo {
    * ssh itself. The vault's own store is encrypted, so it is read too.
    * `except` names directories that hold the harness's own key files.
    */
-  async audit(root = this.dir, except: string[] = []) {
+  audit(root = this.dir, except: string[] = []) {
+    return settled(() => this.#audit(root, except));
+  }
+  async #audit(root: string, except: string[]) {
     let files = 0;
     for await (const path of walk(root)) {
       if (except.some((dir) => path.startsWith(dir + "/"))) continue;
@@ -560,6 +581,25 @@ export class Repo {
       }
     }
     return files;
+  }
+}
+
+/**
+ * Run a scan of files that running programs may still change. When a file
+ * goes away between being listed and being read (as a database's write-ahead
+ * log does when its program ends), what it held may have moved to a file read
+ * before it: the whole scan starts again. After ten tries the error stands.
+ */
+export async function settled<T>(scan: () => Promise<T>): Promise<T> {
+  for (let attempt = 1;; attempt++) {
+    try {
+      return await scan();
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound) || attempt >= 10) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
   }
 }
 

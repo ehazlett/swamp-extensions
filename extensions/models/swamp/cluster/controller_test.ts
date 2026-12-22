@@ -18,7 +18,7 @@ import { transition } from "./controller.ts";
 import { shipped } from "./fixture.ts";
 import { noOperation } from "./rigs.ts";
 import { scenarios } from "./scenarios.ts";
-import { select } from "../test_plan.ts";
+import { mine, select } from "../test_plan.ts";
 import { initializeSimulation } from "./setup.ts";
 import { verifyHistory } from "./smoke.ts";
 import { model } from "../serve/measure.ts";
@@ -40,7 +40,10 @@ const fastSet = kinds.map((kind) =>
     "a login user that cannot own the serve refuses before initialization",
   )
 );
-const names = select(allNames, "CLUSTER_SCENARIOS", fastSet);
+const names = mine(
+  "controller",
+  select(allNames, "CLUSTER_SCENARIOS", fastSet),
+);
 let started: ReturnType<typeof runCases> | undefined;
 const sandboxed = () => started ??= runCases(names);
 
@@ -79,11 +82,13 @@ Deno.test({
   async fn() {
     const run = await sandboxed();
     // The scan is the last thing each sandbox does, after every scenario.
+    const scans = run.lines.filter((l) => "scan" in l);
     assert.equal(
-      run.lines.filter((l) => "scan" in l).length,
+      scans.length,
       run.sandboxes,
       "a secret scan did not finish:\n" + run.stderr.slice(-3000),
     );
+    assert(scans.some((s) => s.logins > 0), "nothing logged in over SSH");
   },
 });
 

@@ -10,14 +10,14 @@ import { allNames, type Line, runScenarios } from "./check_serve.ts";
 import { pieces } from "./install.ts";
 import { release } from "./serve.ts";
 import { scenarios } from "./scenarios.ts";
-import { select } from "../test_plan.ts";
+import { mine, select } from "../test_plan.ts";
 
 /** The fast run's: a bootstrap scenario and a delivery, both cheap. */
 const fastSet = [
   "claim lost between writes, checkpoint binding and input validation",
   "replace a file atomically and leave nothing beside it",
 ];
-const names = select(allNames, "SERVE_SCENARIOS", fastSet);
+const names = mine("serve", select(allNames, "SERVE_SCENARIOS", fastSet));
 let started: ReturnType<typeof runScenarios> | undefined;
 const sandboxed = () => started ??= runScenarios(names);
 
@@ -42,11 +42,13 @@ Deno.test({
   async fn() {
     const run = await sandboxed();
     // The scan is the last thing each sandbox does, after every scenario.
+    const scans = run.lines.filter((l) => "scan" in l);
     assertEquals(
-      run.lines.filter((l) => "scan" in l).length,
+      scans.length,
       run.sandboxes,
       "a secret scan did not finish:\n" + run.stderr.slice(-3000),
     );
+    assert(scans.some((s) => s.logins > 0), "nothing logged in over SSH");
   },
 });
 

@@ -8,7 +8,7 @@
 // The other tests need nothing.
 import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1.0.19";
 import { pinnedArchive } from "../serve/check_member.ts";
-import { enabled } from "../test_plan.ts";
+import { enabled, has } from "../test_plan.ts";
 import { allNames, type Line, runWorkerChecks } from "./check_worker.ts";
 import {
   memberScript,
@@ -26,7 +26,7 @@ import {
   workerUnit,
 } from "./worker.ts";
 
-const sandboxed = enabled("WORKER_SANDBOX");
+const sandboxed = enabled("WORKER_SANDBOX") && has("worker");
 let started: ReturnType<typeof runWorkerChecks> | undefined;
 const once = async () =>
   await (started ??= runWorkerChecks(await pinnedArchive(), allNames));

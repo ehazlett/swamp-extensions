@@ -5,7 +5,7 @@
 // The three real members run side by side, each in a sandbox of its own.
 // SERVE_MEMBER=0 skips them, SERVE_MEMBER=1 runs them in a fast run
 // (SWAMP_TESTS=fast), which otherwise has none; see ../test_plan.ts.
-import { assert } from "jsr:@std/assert@1.0.19";
+import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
 import {
   type Evidence,
   pinnedArchive,
@@ -13,34 +13,45 @@ import {
   type Step,
 } from "./check_member.ts";
 import { release } from "./state.ts";
-import { enabled } from "../test_plan.ts";
+import { enabled, has } from "../test_plan.ts";
 
 const on = enabled("SERVE_MEMBER");
-type Run = ReturnType<typeof runMemberCheck>;
-let runs: { plain: Run; sudo: Run; remote: Run } | undefined;
-/** All three members, started together the first time one is asked for. */
-const members = () => {
-  if (!runs) {
-    const archive = pinnedArchive();
-    runs = {
-      plain: archive.then((a) => runMemberCheck(a)),
-      sudo: archive.then((a) => runMemberCheck(a, { sudo: true, renew: true })),
-      remote: archive.then((a) =>
-        runMemberCheck(a, { remote: true, sudo: true })
-      ),
-    };
-    // Each test awaits its own; none goes unhandled meanwhile.
-    for (const run of Object.values(runs)) run.catch(() => {});
-  }
-  return runs;
+/** Each member's options, and whether this part of the run has it. */
+const checks = {
+  plain: { on: on && has("member"), options: {} },
+  sudo: {
+    on: on && has("member through sudo"),
+    options: { sudo: true, renew: true },
+  },
+  remote: {
+    on: on && has("member switched to remote-only"),
+    options: { sudo: true, remote: true },
+  },
 };
+type Run = ReturnType<typeof runMemberCheck>;
+let runs: Partial<Record<keyof typeof checks, Run>> | undefined;
+/** This part's members, started together the first time one is asked for. */
+function member(name: keyof typeof checks): Run {
+  if (!runs) {
+    runs = {};
+    const archive = pinnedArchive();
+    for (const [key, check] of Object.entries(checks)) {
+      if (!check.on) continue;
+      const run = archive.then((a) => runMemberCheck(a, check.options));
+      // Each test awaits its own; none goes unhandled meanwhile.
+      run.catch(() => {});
+      runs[key as keyof typeof checks] = run;
+    }
+  }
+  return runs[name]!;
+}
 
 Deno.test({
   name:
     "a real member: helper, pinned release, TLS, token auth, Hub join, smoke",
-  ignore: !on,
+  ignore: !checks.plain.on,
   async fn() {
-    const run = await members().plain;
+    const run = await member("plain");
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
@@ -60,9 +71,9 @@ Deno.test({
 Deno.test({
   name:
     "a real member through sudo, and a join token renewed after a Hub outage",
-  ignore: !on,
+  ignore: !checks.sudo.on,
   async fn() {
-    const run = await members().sudo;
+    const run = await member("sudo");
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
@@ -101,6 +112,27 @@ Deno.test("the helper is valid sh, with the layout written in, quoted", async ()
   assert(refused, "a layout with quotes is refused");
 });
 
+Deno.test("the helpers earlier releases shipped are frozen, and none is the current one", async () => {
+  const { helperPayload } = await import("./member_helper.ts");
+  const { previousHelperDigests } = await import(
+    "./member_helper_previous.ts"
+  );
+  const layout = {
+    root: "/var/lib/swamp-serve",
+    owner: "swamp",
+    helper: "/usr/local/libexec/swamp-serve-helper",
+  };
+  const digests = await previousHelperDigests(layout);
+  // 2026.12.19.1, and 2026.12.20.1 to 2026.12.21.2.
+  assertEquals(digests, [
+    "b4f883154065fe46487aeffcddbedfbad6fda281ae8949c5b9f7fdeffa51ef65",
+    "38e6288bd404068e0217786473b0e6ff66862c11557afdfefba82316639855fd",
+  ]);
+  // A changed helper needs the one it replaces added there, or no member
+  // that runs it can be reached again.
+  assert(!digests.includes((await helperPayload(layout)).sha256));
+});
+
 Deno.test("the helper leaves the login directory before it runs anything", async () => {
   // Under sudo (or a root login) the working directory is the login user's,
   // 0700: the service account's swamp cannot read it.
@@ -118,7 +150,8 @@ Deno.test("the helper leaves the login directory before it runs anything", async
     // A swamp that answers only when started in /.
     await Deno.writeTextFile(
       root + "/swamp.new",
-      '#!/bin/sh\n[ "$(pwd)" = / ] && echo "swamp 1.2.3"\n',
+      '#!/bin/sh\n[ "$(pwd) $*" = "/ version --json" ] &&\n' +
+        'printf \'{\\n  "version": "1.2.3"\\n}\\n\'\n',
       { mode: 0o755 },
     );
     const helper = dir + "/helper";
@@ -148,11 +181,11 @@ Deno.test("the helper leaves the login directory before it runs anything", async
 Deno.test({
   name:
     "a 2026.12.19.1 member switched in place to remote-only: listener, worker, placed smoke",
-  ignore: !on,
+  ignore: !checks.remote.on,
   async fn() {
     // Through sudo, as demo-lab-01 is reached: the old helper is replaced
     // by the root shell, after it checked the old one's digest.
-    const run = await members().remote;
+    const run = await member("remote");
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);

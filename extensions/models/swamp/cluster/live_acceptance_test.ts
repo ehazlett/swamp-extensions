@@ -21,14 +21,20 @@ import {
   runLive,
 } from "./check_live.ts";
 import { liveAcceptance } from "./live_acceptance.ts";
-import { enabled, filter } from "../test_plan.ts";
+import { enabled, filter, mine } from "../test_plan.ts";
 
+/** The one row that applies nothing, so has no join token. */
+const planRow = "plan on an empty environment";
 const only = filter("ACCEPTANCE_SCENARIOS");
-const live = Deno.env.get("ACCEPTANCE_LIVE") === "0" ? [] : liveNames.filter(
-  (name) =>
-    only
-      ? only.includes(name) || only.includes(name.replace(/^live: /, ""))
-      : enabled("ACCEPTANCE_LIVE"),
+const live = mine(
+  "live",
+  Deno.env.get("ACCEPTANCE_LIVE") === "0"
+    ? []
+    : liveNames.filter((name) =>
+      only
+        ? only.includes(name) || only.includes(name.replace(/^live: /, ""))
+        : enabled("ACCEPTANCE_LIVE")
+    ),
 );
 let liveStarted: ReturnType<typeof runLive> | undefined;
 const liveRun = () => liveStarted ??= runLive(live);
@@ -75,7 +81,10 @@ Deno.test({
           "signin",
           "key",
           "hub admin token",
-          "join token 1",
+          // Every row but the plan's joins a member.
+          ...summary.names.some((n) => n !== "live: " + planRow)
+            ? ["join token 1"]
+            : [],
         ]
       ) assert(summary.secrets.includes(secret), secret);
       // Every key of the Hub's vaults is looked for.

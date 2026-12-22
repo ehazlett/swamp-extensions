@@ -196,8 +196,17 @@ prefix removes them.
 - `deno task test:swamp:full` runs everything, before merge (`test:all` and
   `acceptance` use it). Test files run side by side (`--parallel`; `DENO_JOBS`
   caps them), and each rig's scenarios are spread over `SWAMP_TEST_SHARDS`
-  sandboxes (default 3, by recorded cost). `SWAMP_TEST_SANDBOXES` caps the
-  sandboxes running at once across all files (default: the CPU count).
+  sandboxes (default 4, by recorded cost). `SWAMP_TEST_SANDBOXES` caps the
+  sandboxes running at once across all files (default: 1.5 times the CPU count).
+- Each sandbox keeps its files on a tmpfs of its own: on disk, the syncs of
+  swamp's writes took most of the suite's time. `SSH_HARNESS_DISK=1` puts them
+  on disk again, for a host with little memory (a live row with worker pools
+  takes over 1 GB).
+- `scripts/swamp-test-hosts.sh run USER@HOST...` runs the full suite over
+  several test hosts, each with its part (`SWAMP_TEST_PART=<i>/<n>`), and puts
+  the results together: the fastest full run. Its header says what a host needs;
+  `setup` makes one like a host that is ready. The hosts are shared with the VM
+  e2e suites, so check that none are running or about to.
 - While iterating, run only what covers the change:
   - one file:
     `SWAMP_TESTS=fast deno test --allow-read --allow-write
@@ -209,7 +218,7 @@ prefix removes them.
     provider);
   - switches, `0` off or `1` on in either task: `SERVE_MEMBER`,
     `WORKER_SANDBOX`, `ACCEPTANCE_LIVE`, `HUB_SERVE`.
-- `extensions/models/swamp/test_plan.ts` holds these rules and the cost table.
-  The sandboxed suites need bubblewrap (with the AppArmor userns profile on
-  Ubuntu 24.04), sshd, the pinned swamp and `@swamp/ssh`, and a cached swamp
-  sign-in.
+- `extensions/models/swamp/test_plan.ts` holds these rules and the cost table
+  (`SWAMP_TEST_TIMES=<file>` records what each scenario takes). The sandboxed
+  suites need bubblewrap (with the AppArmor userns profile on Ubuntu 24.04),
+  sshd, the pinned swamp and `@swamp/ssh`, and a cached swamp sign-in.

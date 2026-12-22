@@ -85,10 +85,14 @@ sw() {
     /bin/sh -c 'set -a; . "$1" || exit 1; set +a; cd "$2" || exit 1; shift 2; exec "$@"' \
     swamp "$ROOT/signin" "$d" "$ROOT/swamp" "$@" </dev/null
 }
+# "swamp <version>", from "version --json": the pinned swamp takes some four
+# times as long, all of it processor time, to answer "--version".
 version() {
   v=$(as env -i HOME="$ROOT" SWAMP_HOME="$ROOT/home" \
     SWAMP_CONFIG_DIR="$ROOT/config" TMPDIR="$ROOT/tmp" SWAMP_NO_TELEMETRY=1 \
-    "$1" --version </dev/null) || return 1
+    "$1" version --json </dev/null) || return 1
+  v="swamp $(printf '%s\n' "$v" | json1 |
+    sed -n 's/^  "version": "\([^"]*\)",\{0,1\}$/\1/p' | head -n 1)"
   case $v in "swamp "[0-9]*) ;; *) return 1 ;; esac
   case $v in *[!A-Za-z0-9.\ -]*) return 1 ;; esac
   printf %s "$v"

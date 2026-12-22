@@ -588,9 +588,11 @@ there is none). A missing helper is copied there, 0700, owned by the login user
 (with `sudo`, root's, through a root shell that checks its SHA-256 before the
 rename), and read again. A helper with any other content is someone else's: the
 run ends `foreign-installation` and nothing is written over it, with one
-exception: the helper 2026.12.19.1 shipped for this layout
-(`member_helper_previous.ts`, frozen byte for byte) is ours and is replaced
-(with `sudo`, only after the root shell has checked the old file's SHA-256).
+exception: the helpers earlier releases shipped for this layout (2026.12.19.1,
+and 2026.12.20.1 to 2026.12.21.2; `member_helper_previous.ts`, frozen byte for
+byte) are ours and are replaced (with `sudo`, only after the root shell has
+checked the old file's SHA-256). A change to `member_helper.ts` adds the helper
+it replaces there.
 
 `member_fixture.ts` is a test double of the same contract. The simulation
 scenarios use it for faults a real member cannot make on demand (lost replies,
@@ -601,7 +603,7 @@ patched probes, foreign owners).
 | `inspect`                                              | The installation, without a secret and without writing: scope, binary and version, repo, smoke payloads, unit, client, join file, configured Hub, running, link state, the unit's listener address, the admin file |
 | `prepare <owner> 0700`                                 | Only where nothing is: the account (as root, `useradd --system`), the private directory, `home`, `config`, `tmp`, the scope                                                                                        |
 | `stat <file>`                                          | Owner, mode, links of one file directly in the private directory, and of the directory                                                                                                                             |
-| `assemble`, `extract`, `version`, `activate`           | The archive from its pieces in order; only `swamp` out of it (the archive must hold nothing else); `--version`; the checked binary into place                                                                      |
+| `assemble`, `extract`, `version`, `activate`           | The archive from its pieces in order; only `swamp` out of it (the archive must hold nothing else); its version; the checked binary into place                                                                      |
 | `repo`                                                 | `swamp repo init` as the account. Without a Swamp Club sign-in: `not-signed-in`                                                                                                                                    |
 | `install workflow\|behavior <sha>`                     | The smoke workflow as `workflows/workflow-<id>.yaml`, `measure.ts` as a local extension and the `serve-measure` definition                                                                                         |
 | `configure "version: 2" swamp-serve.service <sha>`     | `serve.yaml` version 2 (`schedule: false`, `dispatch-env-allow: []`), then the unit: read as the account, checked against the digest, put into the unit directory, `daemon-reload`                                 |

@@ -5,7 +5,7 @@
 // HUB_SERVE=1 runs it in a fast run (SWAMP_TESTS=fast), which otherwise
 // leaves it out; see ../test_plan.ts.
 import assert from "node:assert/strict";
-import { enabled, inSlot } from "../test_plan.ts";
+import { enabled, has, inSlot } from "../test_plan.ts";
 import type { Step, Summary } from "./check_hub.ts";
 
 const expected = [
@@ -23,7 +23,7 @@ const expected = [
   "secret audit: no token in anything stored or printed",
 ];
 
-const on = enabled("HUB_SERVE");
+const on = enabled("HUB_SERVE") && has("federation hub");
 let started: ReturnType<typeof inSlot> | undefined;
 const run = () =>
   started ??= inSlot(new URL("./check_hub.ts", import.meta.url), []);

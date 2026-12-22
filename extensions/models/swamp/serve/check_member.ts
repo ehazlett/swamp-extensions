@@ -42,6 +42,7 @@ import { sshTarget } from "../../provider/contract/contract.ts";
 import {
   insideSandbox,
   Repo,
+  settled,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
 import { inSlot } from "../test_plan.ts";
@@ -973,12 +974,15 @@ async function check(
       await step(
         "the member as 2026.12.19.1 left it: its helper and its smoke",
         async () => {
-          const { previousHelper, previousHelperDigest } = await import(
+          const { previousHelpers, previousHelperDigests } = await import(
             "./member_helper_previous.ts"
           );
           // The frozen helper's bytes, written where the old release put it.
-          const old = bytes(previousHelper(layout));
-          assert.equal(await digest(old), await previousHelperDigest(layout));
+          const old = bytes(previousHelpers(layout)[0]);
+          assert.equal(
+            await digest(old),
+            (await previousHelperDigests(layout))[0],
+          );
           await Deno.writeFile(layout.helper, old, { mode: 0o700 });
           const installed = await Deno.readFile(
             layout.root + "/repo/workflows/workflow-" +
@@ -1390,15 +1394,20 @@ async function check(
           p === base + "/worker/token" || p === base + "/worker/server-token" ||
           // The sandbox's cached sign-in: where the test took it from.
           p.startsWith(config + "/");
-        for await (const path of walk(base)) {
-          if (skip(path)) continue;
-          files++;
-          try {
-            await audit.checkFile(path);
-          } catch (error) {
-            hits.push((error as Error).message);
+        await settled(async () => {
+          files = 0;
+          hits.length = 0;
+          for await (const path of walk(base)) {
+            if (skip(path)) continue;
+            files++;
+            try {
+              await audit.checkFile(path);
+            } catch (error) {
+              if (error instanceof Deno.errors.NotFound) throw error;
+              hits.push((error as Error).message);
+            }
           }
-        }
+        });
         for (const chunk of [...transcript, ...printed]) {
           const hit = audit.find(chunk);
           if (hit) hits.push("printed: " + hit.secret + " (" + hit.form + ")");
