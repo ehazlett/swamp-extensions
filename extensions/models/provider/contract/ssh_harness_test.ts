@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { insideSandbox, keyLines, Repo, sandbox, Sshd } from "./ssh_harness.ts";
+import {
+  insideSandbox,
+  keyLines,
+  Repo,
+  sandbox,
+  settled,
+  Sshd,
+} from "./ssh_harness.ts";
 
 Deno.test("the sshd and the repo refuse to run outside the sandbox", async () => {
   assert(!insideSandbox());
@@ -25,6 +32,21 @@ Deno.test("a key is recognized by its body lines", () => {
     "",
   ].join("\n");
   assert.deepEqual(keyLines(key), [body[0]]);
+});
+
+Deno.test("a scan starts again when a file goes away under it, and only then", async () => {
+  let runs = 0;
+  const gone = () => {
+    if (++runs < 3) throw new Deno.errors.NotFound("db-wal");
+    return Promise.resolve(runs);
+  };
+  assert.equal(await settled(gone), 3);
+  // Any other error, a found secret among them, stands at once.
+  runs = 0;
+  await assert.rejects(
+    () => settled(() => Promise.reject(new Error("found " + ++runs))),
+    /found 1/,
+  );
 });
 
 Deno.test("the sandbox has no network and leaves nothing behind", async () => {

@@ -388,7 +388,7 @@ export async function inSlot(
 export async function runGroups<L>(
   script: string | URL,
   groups: string[][],
-  costs: Record<string, number>,
+  costs: Record<string, number> = {},
 ) {
   const results = await Promise.all(
     groups.map((group) =>

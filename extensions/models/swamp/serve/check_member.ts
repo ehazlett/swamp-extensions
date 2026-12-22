@@ -42,6 +42,7 @@ import { sshTarget } from "../../provider/contract/contract.ts";
 import {
   insideSandbox,
   Repo,
+  settled,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
 import { inSlot } from "../test_plan.ts";
@@ -1393,15 +1394,20 @@ async function check(
           p === base + "/worker/token" || p === base + "/worker/server-token" ||
           // The sandbox's cached sign-in: where the test took it from.
           p.startsWith(config + "/");
-        for await (const path of walk(base)) {
-          if (skip(path)) continue;
-          files++;
-          try {
-            await audit.checkFile(path);
-          } catch (error) {
-            hits.push((error as Error).message);
+        await settled(async () => {
+          files = 0;
+          hits.length = 0;
+          for await (const path of walk(base)) {
+            if (skip(path)) continue;
+            files++;
+            try {
+              await audit.checkFile(path);
+            } catch (error) {
+              if (error instanceof Deno.errors.NotFound) throw error;
+              hits.push((error as Error).message);
+            }
           }
-        }
+        });
         for (const chunk of [...transcript, ...printed]) {
           const hit = audit.find(chunk);
           if (hit) hits.push("printed: " + hit.secret + " (" + hit.form + ")");

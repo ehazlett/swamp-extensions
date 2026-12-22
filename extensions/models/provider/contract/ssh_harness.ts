@@ -566,7 +566,10 @@ export class Repo {
    * ssh itself. The vault's own store is encrypted, so it is read too.
    * `except` names directories that hold the harness's own key files.
    */
-  async audit(root = this.dir, except: string[] = []) {
+  audit(root = this.dir, except: string[] = []) {
+    return settled(() => this.#audit(root, except));
+  }
+  async #audit(root: string, except: string[]) {
     let files = 0;
     for await (const path of walk(root)) {
       if (except.some((dir) => path.startsWith(dir + "/"))) continue;
@@ -578,6 +581,25 @@ export class Repo {
       }
     }
     return files;
+  }
+}
+
+/**
+ * Run a scan of files that running programs may still change. When a file
+ * goes away between being listed and being read (as a database's write-ahead
+ * log does when its program ends), what it held may have moved to a file read
+ * before it: the whole scan starts again. After ten tries the error stands.
+ */
+export async function settled<T>(scan: () => Promise<T>): Promise<T> {
+  for (let attempt = 1;; attempt++) {
+    try {
+      return await scan();
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound) || attempt >= 10) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
   }
 }
 

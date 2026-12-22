@@ -32,6 +32,7 @@ import { sshTarget } from "../../provider/contract/contract.ts";
 import {
   insideSandbox,
   Repo,
+  settled,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
 import { inSlot } from "../test_plan.ts";
@@ -819,11 +820,14 @@ async function check(archive: string, names: string[]) {
       p.startsWith(base + "/config/") || p.startsWith(root + "/home/config/") ||
       p.endsWith(".tar.gz");
     let files = 0;
-    for await (const p of walk(base)) {
-      if (skip(p)) continue;
-      await audit.checkFile(p);
-      files++;
-    }
+    await settled(async () => {
+      files = 0;
+      for await (const p of walk(base)) {
+        if (skip(p)) continue;
+        await audit.checkFile(p);
+        files++;
+      }
+    });
     // The key pattern scan, but for the harness's own keys and the swamp
     // and deno executables, whose code holds PEM markers.
     await repo.audit(base, [

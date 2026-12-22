@@ -32,6 +32,7 @@ import assert from "node:assert/strict";
 import {
   insideSandbox,
   repoRoot,
+  settled,
 } from "../../provider/contract/ssh_harness.ts";
 import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { pinnedArchive } from "../serve/check_member.ts";
@@ -207,16 +208,20 @@ async function check(archive: string, names: string[]) {
       assert(!WHOLE_KEY.test(all), "a private key is in what swamp printed");
       let files = 0;
       let fixed = 0;
-      for (const root of [base, ...fixtures]) {
-        for await (const path of walk(root)) {
-          if (kept(path)) continue;
-          const content = latin1.decode(await Deno.readFile(path));
-          audit.check(content, path);
-          assert(!WHOLE_KEY.test(content), "a private key is in " + path);
-          if (root === base) files++;
-          else fixed++;
+      // The Hub and the members run on.
+      await settled(async () => {
+        files = fixed = 0;
+        for (const root of [base, ...fixtures]) {
+          for await (const path of walk(root)) {
+            if (kept(path)) continue;
+            const content = latin1.decode(await Deno.readFile(path));
+            audit.check(content, path);
+            assert(!WHOLE_KEY.test(content), "a private key is in " + path);
+            if (root === base) files++;
+            else fixed++;
+          }
         }
-      }
+      });
       return {
         files,
         fixtures: fixed,

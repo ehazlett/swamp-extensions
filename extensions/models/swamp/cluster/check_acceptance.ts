@@ -24,6 +24,7 @@ import assert from "node:assert/strict";
 import {
   insideSandbox,
   repoRoot,
+  settled,
 } from "../../provider/contract/ssh_harness.ts";
 import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { release } from "../serve/state.ts";
@@ -244,17 +245,20 @@ async function check(names: string[]) {
     assert(!WHOLE_KEY.test(all), "a private key is in what swamp printed");
     let files = 0;
     let fixed = 0;
-    for (const root of [base, ...fixtures]) {
-      for await (const path of walk(root)) {
-        if (kept(path)) continue;
-        const content = latin1.decode(await Deno.readFile(path));
-        audit.check(content, path);
-        // audit.ts and the harness name the armour line. No key follows it.
-        assert(!WHOLE_KEY.test(content), "a private key is in " + path);
-        if (root === base) files++;
-        else fixed++;
+    await settled(async () => {
+      files = fixed = 0;
+      for (const root of [base, ...fixtures]) {
+        for await (const path of walk(root)) {
+          if (kept(path)) continue;
+          const content = latin1.decode(await Deno.readFile(path));
+          audit.check(content, path);
+          // audit.ts and the harness name the armour line. No key follows it.
+          assert(!WHOLE_KEY.test(content), "a private key is in " + path);
+          if (root === base) files++;
+          else fixed++;
+        }
       }
-    }
+    });
     return {
       files,
       fixtures: fixed,
