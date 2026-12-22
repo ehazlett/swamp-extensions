@@ -16,6 +16,7 @@
  *   `plan`, apply phases and `inspect` wrote, by revision.
  */
 import { z } from "npm:zod@4";
+import { machineName } from "../provider/contract/contract.ts";
 import {
   type AuthoritativeRecord,
   authoritativeRecord,
@@ -118,6 +119,37 @@ async function revisionOf(context: Context, cluster: string, n: number) {
   return found;
 }
 
+const plannedCluster = z.object({ vmName: z.string().min(1) });
+
+/**
+ * The first revision of a cluster that already planned (one its operator
+ * made): its environment and name are then fixed, so a wrong one would never
+ * be right again. The serve machine's name says what they are.
+ */
+async function sameCluster(
+  context: Context,
+  cluster: string,
+  s: { environment: string; name: string },
+) {
+  const plan = plannedCluster.safeParse(
+    (await newestOf(context, cluster, "plan", "proposal"))?.attributes,
+  );
+  if (!plan.success) return;
+  const vmName = await machineName({
+    environment: s.environment,
+    cluster: s.name,
+    role: "serve",
+    pool: "serve",
+    ordinal: 0,
+  });
+  if (vmName !== plan.data.vmName) {
+    throw new SpecError(
+      `spec.environment and spec.name are not cluster ${cluster}'s: its ` +
+        `serve is machine ${plan.data.vmName}`,
+    );
+  }
+}
+
 /** The Aster size classes a spec names, from their `sizeClass` records. */
 async function sizeClasses(context: Context, wanted: string[]) {
   const classes = new Map<string, Sizes>();
@@ -182,6 +214,7 @@ export async function propose(
       }
     }
   }
+  if (!first) await sameCluster(context, cluster, s);
   const digest = await digestOf({ state: "present", spec: s });
   const current = await authoritative(context, cluster);
   const at = now();

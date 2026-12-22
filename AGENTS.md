@@ -117,6 +117,15 @@ Every `swamp model …` spelling remains supported.
 
 <!-- END swamp managed section -->
 
+## Design docs and live-run notes
+
+This repository is public. Design docs, plans, decisions and live-run evidence
+go on the project tracker, never in a commit on any branch: a later commit does
+not take them out of the history. What users of a package need goes in its
+README. In code, tests, examples and commit messages use generic names and
+documentation values (`example.com`, `192.0.2.x`), never a real host, address,
+VM or member ID. Read the staged diff for them before each commit.
+
 ## End-to-end tests (nox and its future packages)
 
 The e2e suites are swamp workflows in `extensions/models/e2e/workflows/`, all

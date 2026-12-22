@@ -192,6 +192,11 @@ naming the field
 and records nothing. The cluster checks the live catalog again on every plan and
 apply. A spec equal to the authoritative revision makes no new revision.
 
+A cluster its operator made before its first revision has its environment and
+name already. When it has a `plan` record, the first `propose` refuses a spec
+whose environment and name do not give the serve machine's name in it: a wrong
+first revision could never be corrected.
+
 ### Records (the app's contract)
 
 On `aster-revisions`; `<cluster>` is the cluster behavior, `<n>` the revision.

@@ -1130,4 +1130,14 @@ export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
   version: "2026.12.21.1",
+  // Every version so far: the global arguments have not changed, so a
+  // definition made by an earlier version (2026.12.20.2 on a
+  // live Hub) is upgradable, not stranded.
+  upgrades: ["2026.12.20.1", "2026.12.20.2", "2026.12.21.1"].map((
+    toVersion,
+  ) => ({
+    toVersion,
+    description: "Global arguments unchanged",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  })),
 };

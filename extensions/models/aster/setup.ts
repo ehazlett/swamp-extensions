@@ -327,6 +327,13 @@ async function latest<T>(
 export const model = {
   type: "@ehazlett/aster/setup",
   version: "2026.12.21.1",
+  // No global arguments to carry: an aster-setup made by an earlier version
+  // (2026.12.18.1 on a live Hub) stays usable, not stranded.
+  upgrades: [{
+    toVersion: "2026.12.21.1",
+    description: "No global arguments",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: z.object({}),
   reports: ["@ehazlett/aster/setup-report"],
   resources: {

@@ -79,6 +79,7 @@ export function proposal(
       ordinal: w.ordinal,
       vmName: `${cluster}-${w.pool}-${w.ordinal}`,
       action: "create",
+      size: { cpus: 2, memoryMb: 2048, diskGb: 20 },
     })),
     fingerprint: "0".repeat(64),
   };

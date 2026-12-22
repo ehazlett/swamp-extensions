@@ -491,6 +491,28 @@ export const scenarios: Record<string, Scenario> = {
         ["deploy-0", true, true],
       ]);
       assert.deepEqual(seen.extra, []);
+      // Another size for the pools: another plan, though the machines are the
+      // same. More than a machine has is refused by the plan, not by an apply.
+      const { name: _, ...size } = f.rig.poolClass;
+      const settled = await plan(f.root, f.context);
+      for (const w of settled.workers) assert.deepEqual(w.size, size, w.name);
+      await f.addPools({ ...size, memoryMb: size.memoryMb / 2 });
+      const smaller = await plan(f.root, f.context);
+      assert.notEqual(smaller.fingerprint, settled.fingerprint);
+      const larger = { ...size, memoryMb: size.memoryMb * 2 };
+      if (f.rig.kind === "nox") {
+        await f.addPools(larger);
+        await assert.rejects(() => plan(f.root, f.context), {
+          message: "machine below the requested size: general-0",
+        });
+      } else {
+        // The operator's limit there is the worker hosts' own size.
+        await assert.rejects(() => f.addPools(larger), {
+          message: "workerPools[0].memoryMb exceeds provider limit",
+        });
+      }
+      await f.addPools();
+      equal((await plan(f.root, f.context)).fingerprint, settled.fingerprint);
     },
   },
 

@@ -473,7 +473,11 @@ export function Wizard(
                           <TableCell>
                             <Badge variant="outline">{w.action}</Badge>
                           </TableCell>
-                          <TableCell>pool {w.pool}</TableCell>
+                          <TableCell>
+                            {w.size
+                              ? `${w.size.cpus} CPU, ${w.size.memoryMb} MB, ${w.size.diskGb} GB (pool ${w.pool})`
+                              : `pool ${w.pool}, size not in this plan`}
+                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>

@@ -267,6 +267,28 @@ describe("wizard: create, plan preview, apply, through the mock host", () => {
       workers: [],
     });
 
+    // a worker's size is shown, and is null in a plan made without one
+    const pooled = planRecord("beta", 1, RUN, "planned", [
+      { pool: "build", ordinal: 0 },
+    ]);
+    const workersOf = (r: typeof pooled) =>
+      previewOf(
+        clusterModels([], [
+          revision("beta", 1, "standalone"),
+          authoritative("beta", 1),
+          r,
+        ]).get("beta"),
+        RUN,
+      )!.workers;
+    const worker = { name: "build-0", pool: "build", action: "create" };
+    expect(workersOf(pooled)).toEqual([
+      { ...worker, size: { cpus: 2, memoryMb: 2048, diskGb: 20 } },
+    ]);
+    const older = JSON.parse(
+      JSON.stringify(pooled).replaceAll(/,\\?"size\\?":\{[^}]*\}/g, ""),
+    );
+    expect(workersOf(older)).toEqual([{ ...worker, size: null }]);
+
     // apply names the previewed revision and fingerprint, and returns the run to follow
     const apply = await startRun(c, WORKFLOWS.apply, applyInputs(preview));
     expect(apply).toEqual({ runId: APPLY_RUN });
