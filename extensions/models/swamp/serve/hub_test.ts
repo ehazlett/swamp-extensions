@@ -21,10 +21,12 @@ import {
 import { claimService } from "./claim_service.ts";
 import { hubScript } from "./hub_script.ts";
 import { jumpProxyCommand } from "../../provider/contract/contract.ts";
-import { enabled, filter } from "../test_plan.ts";
+import { enabled, filter, has } from "../test_plan.ts";
 
 const only = filter("HUB_SCENARIOS");
-const names = only
+const names = !has("serve-hub")
+  ? []
+  : only
   ? allNames.filter((name) => only.includes(name))
   : enabled("HUB_SERVE")
   ? allNames

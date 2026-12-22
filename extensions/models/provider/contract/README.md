@@ -194,8 +194,10 @@ lets a fake backend advance between polls.
 ## The offline SSH harness
 
 `sandbox(script)` runs a Deno script under bubblewrap with no network, its own
-PID namespace, a read-only host and one writable directory that is removed
-afterwards. Nothing runs as root. Inside it:
+PID namespace, a read-only host and one writable directory that is gone
+afterwards. The directory is a tmpfs, because swamp syncs every write and those
+syncs are slow on most disks; `SSH_HARNESS_DISK=1` keeps it on disk, for a host
+with little memory. Nothing runs as root. Inside it:
 
 - `Sshd.start(dir)` starts an sshd on the sandbox's `127.0.0.1` with a throwaway
   host key. `authorize()` makes a key pair that may log in. `accepted()` lists

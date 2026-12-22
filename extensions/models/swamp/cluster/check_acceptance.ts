@@ -25,7 +25,7 @@ import {
   insideSandbox,
   repoRoot,
 } from "../../provider/contract/ssh_harness.ts";
-import { runGroups, shard, shardCount } from "../test_plan.ts";
+import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { release } from "../serve/state.ts";
 import {
   acceptance,
@@ -549,7 +549,11 @@ async function check(names: string[]) {
  */
 export function runCases(names: string[]) {
   const groups = kinds.flatMap((kind) =>
-    shard(names.filter((name) => name.startsWith(kind + ": ")), shardCount())
+    shard(
+      names.filter((name) => name.startsWith(kind + ": ")),
+      shardCount(),
+      costs.acceptance,
+    )
   );
   return runGroups<Line | Summary>(new URL(import.meta.url), groups);
 }

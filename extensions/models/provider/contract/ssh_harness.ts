@@ -42,17 +42,37 @@ function binary(name: string) {
   throw new Error(name + " is not installed");
 }
 
-/**
- * Run a Deno script in a new user, network and PID namespace. Its loopback is
- * its own, the host file system is read-only, and its one writable directory
- * is removed when it ends. Every process it started ends with it.
- */
 /** The loopback addresses a sandboxed script may reach. */
 export const LOOPBACK = Array.from(
   { length: 63 },
   (_, i) => "127.0.0." + (i + 1),
 );
 
+/**
+ * The sandbox's writable directory: a tmpfs of its own. swamp syncs every
+ * write to disk, which a directory that is thrown away has no use for, and
+ * on a VM's network disk those syncs are most of a test's time (100 to 200 ms
+ * each). It costs memory: some 20 MB a sandbox, and 0.3 GB for each swamp
+ * release a scenario installs. `SSH_HARNESS_DISK=1` keeps it on disk instead.
+ */
+function storage(dir: string) {
+  return Deno.env.get("SSH_HARNESS_DISK") === "1" ? ["--bind", dir, dir] : [
+    "--perms",
+    "0700",
+    "--tmpfs",
+    dir,
+    "--dir",
+    dir + "/home",
+    "--dir",
+    dir + "/config",
+  ];
+}
+
+/**
+ * Run a Deno script in a new user, network and PID namespace. Its loopback is
+ * its own, the host file system is read-only, and its one writable directory
+ * is gone when it ends. Every process it started ends with it.
+ */
 export async function sandbox(
   script: string | URL,
   args: string[] = [],
@@ -88,9 +108,7 @@ export async function sandbox(
         "/run",
         "--dir",
         "/run/sshd",
-        "--bind",
-        dir,
-        dir,
+        ...storage(dir),
         ...auth,
         "--clearenv",
         "--setenv",

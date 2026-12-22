@@ -21,7 +21,7 @@ import {
   Repo,
   Sshd,
 } from "../../provider/contract/ssh_harness.ts";
-import { runGroups, shard, shardCount } from "../test_plan.ts";
+import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { deliveries, type DeliveryBench } from "./deliver_scenarios.ts";
 import type { Bench } from "./lab.ts";
 import { Relay } from "./relay.ts";
@@ -293,10 +293,13 @@ async function check(names: string[]) {
     await Deno.writeTextFile(leak, "x" + secrets.join + "x");
     assert(leaked(await Deno.readTextFile(leak)));
     await Deno.remove(leak);
-    assert.match(await sshd.log(), /Accepted publickey/);
+    // Whether the harness sshd was used: some scenarios need no login, and
+    // a sandbox may hold only those. The test wants one that has.
+    const logins = (await sshd.accepted()).length;
     console.log(
       JSON.stringify({
         scan: true,
+        logins,
         files,
         sshCalls: relay.calls,
         relayRuns: relay.runs,
@@ -314,9 +317,9 @@ async function check(names: string[]) {
  * sandbox.
  */
 export function runScenarios(names: string[]) {
-  return runGroups<Line | { scan: true }>(
+  return runGroups<Line | { scan: true; logins: number }>(
     here(import.meta.url),
-    shard(names, shardCount()),
+    shard(names, shardCount(), costs.serve),
   );
 }
 

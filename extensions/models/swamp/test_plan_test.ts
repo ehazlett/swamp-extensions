@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
-import { cost, enabled, liveCost, mode, select, shard } from "./test_plan.ts";
+import {
+  costs,
+  enabled,
+  has,
+  mine,
+  mode,
+  part,
+  select,
+  shard,
+  units,
+  wholeCost,
+} from "./test_plan.ts";
 import { allNames as controllerNames } from "./cluster/check_controller.ts";
 import { allNames as acceptanceNames } from "./cluster/check_acceptance.ts";
 import { liveNames } from "./cluster/check_live.ts";
 import { allNames as serveNames } from "./serve/check_serve.ts";
 
 /** Run fn with the given variables set (undefined: unset), then restore. */
-function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
   const before = Object.fromEntries(
     Object.keys(vars).map((k) => [k, Deno.env.get(k)]),
   );
@@ -18,7 +29,7 @@ function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
   };
   set(vars);
   try {
-    fn();
+    return fn();
   } finally {
     set(before);
   }
@@ -64,9 +75,9 @@ Deno.test("test plan: a switch is on in a full run, off in a fast one, unless se
 });
 
 Deno.test("test plan: shards hold every name once, balanced by cost, in order", () => {
-  const costs = { a: 10, b: 9, c: 5, d: 4, e: 1 };
+  const five = { a: 10, b: 9, c: 5, d: 4, e: 1 };
   const names = ["nox: a", "nox: b", "nox: c", "nox: d", "nox: e"];
-  const shards = shard(names, 2, costs);
+  const shards = shard(names, 2, five);
   assert.deepEqual(shards.flat().sort(), names);
   // Longest first, onto the lightest: a+d+e = 15, b+c = 14.
   assert.deepEqual(shards, [["nox: a", "nox: d", "nox: e"], [
@@ -74,17 +85,60 @@ Deno.test("test plan: shards hold every name once, balanced by cost, in order", 
     "nox: c",
   ]]);
   // No empty shard, and one shard is today's layout.
-  assert.deepEqual(shard(["nox: a"], 3, costs), [["nox: a"]]);
-  assert.deepEqual(shard(names, 1, costs), [names]);
-  assert.deepEqual(shard([], 3, costs), []);
+  assert.deepEqual(shard(["nox: a"], 3, five), [["nox: a"]]);
+  assert.deepEqual(shard(names, 1, five), [names]);
+  assert.deepEqual(shard([], 3, five), []);
 });
 
-Deno.test("test plan: every sandboxed scenario has a recorded cost", () => {
+const suites = {
+  controller: controllerNames,
+  acceptance: acceptanceNames,
+  serve: serveNames,
+  live: liveNames,
+};
+
+Deno.test("test plan: every sandboxed scenario has a recorded cost, and no other has", () => {
   const bare = (name: string) => name.replace(/^\w+: /, "");
-  for (const name of [...controllerNames, ...acceptanceNames, ...serveNames]) {
-    assert(bare(name) in cost, "no cost for " + name);
+  for (const [suite, names] of Object.entries(suites)) {
+    assert.deepEqual(
+      Object.keys(costs[suite as keyof typeof suites]).sort(),
+      [...new Set(names.map(bare))].sort(),
+      suite,
+    );
   }
-  for (const name of liveNames) {
-    assert(bare(name) in liveCost, "no live cost for " + name);
+});
+
+Deno.test("test plan: every check is in exactly one part of a run over hosts", () => {
+  const run = () => [
+    ...Object.entries(suites).flatMap(([suite, names]) =>
+      mine(suite as keyof typeof suites, names).map((n) => suite + "/" + n)
+    ),
+    ...(Object.keys(wholeCost) as (keyof typeof wholeCost)[]).filter(has),
+  ];
+  const all = withEnv({ SWAMP_TEST_PART: undefined }, run);
+  for (const count of [1, 2, 3, 5]) {
+    const parts = Array.from(
+      { length: count },
+      (_, i) => withEnv({ SWAMP_TEST_PART: i + 1 + "/" + count }, run),
+    );
+    assert.deepEqual(parts.flat().sort(), [...all].sort(), count + " parts");
+    assert(parts.every((p) => p.length > 0), count + " parts");
+  }
+  // Even: no part has over a tenth more than its share.
+  const cost = units();
+  const total = Object.values(cost).reduce((a, b) => a + b);
+  for (const names of shard(Object.keys(cost), 3, cost)) {
+    const sum = names.reduce((a, n) => a + cost[n], 0);
+    assert(sum < total / 3 * 1.1, String(sum));
+  }
+  // A check nobody dealt would be in no part: refused instead.
+  withEnv({ SWAMP_TEST_PART: "1/3" }, () => {
+    assert.throws(() => mine("serve", ["new"]), /no cost for serve\/new/);
+  });
+  for (const bad of ["0/3", "4/3", "2", "a/b"]) {
+    withEnv(
+      { SWAMP_TEST_PART: bad },
+      () => assert.throws(() => part(), /<part>\/<parts>/),
+    );
   }
 });

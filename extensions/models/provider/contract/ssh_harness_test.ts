@@ -31,7 +31,10 @@ Deno.test("the sandbox has no network and leaves nothing behind", async () => {
   const before = new Set<string>();
   const tmp = Deno.env.get("TMPDIR") ?? "/tmp";
   for await (const entry of Deno.readDir(tmp)) before.add(entry.name);
-  const result = await sandbox(new URL("./check_sandbox.ts", import.meta.url));
+  const result = await sandbox(
+    new URL("./check_sandbox.ts", import.meta.url),
+    Deno.env.get("SSH_HARNESS_DISK") === "1" ? ["disk"] : [],
+  );
   assert.equal(result.code, 0, result.stdout + result.stderr);
   for await (const entry of Deno.readDir(tmp)) {
     assert(

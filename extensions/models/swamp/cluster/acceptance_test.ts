@@ -24,13 +24,16 @@ import {
   type Summary,
 } from "./check_acceptance.ts";
 import { liveAcceptance } from "./live_acceptance.ts";
-import { select } from "../test_plan.ts";
+import { mine, select } from "../test_plan.ts";
 
 /** The fast run's: the first row, on both providers. */
 const fastSet = kinds.map((kind) =>
   caseName(kind, "plan on an empty environment")
 );
-const names = select(allNames, "ACCEPTANCE_SCENARIOS", fastSet);
+const names = mine(
+  "acceptance",
+  select(allNames, "ACCEPTANCE_SCENARIOS", fastSet),
+);
 let started: ReturnType<typeof runCases> | undefined;
 const sandboxed = () => started ??= runCases(names);
 

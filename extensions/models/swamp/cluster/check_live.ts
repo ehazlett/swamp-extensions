@@ -33,7 +33,7 @@ import {
   insideSandbox,
   repoRoot,
 } from "../../provider/contract/ssh_harness.ts";
-import { liveCost, runGroups, shard, shardCount } from "../test_plan.ts";
+import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { pinnedArchive } from "../serve/check_member.ts";
 import { release } from "../serve/state.ts";
 import type { AuditReport } from "./acceptance.ts";
@@ -513,7 +513,7 @@ function evidence(o: Observation) {
  */
 export async function runLive(names: string[]) {
   const archive = await pinnedArchive();
-  const groups = shard(names, shardCount(), liveCost);
+  const groups = shard(names, shardCount(), costs.live);
   return await runGroups<LiveLine | LiveSummary>(
     new URL(import.meta.url),
     groups.map((group) => [archive, ...group]),

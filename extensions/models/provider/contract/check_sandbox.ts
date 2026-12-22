@@ -28,6 +28,14 @@ for (const path of ["/var/tmp/ssh-harness-probe", "/run/sshd/probe"]) {
   if (path.startsWith("/run/")) assert(made.success, "/run is the sandbox's");
   else assert(!made.success, "the host is read-only");
 }
+// It is a tmpfs, unless the caller asked for the disk.
+const kind = await new Deno.Command("stat", {
+  args: ["-f", "-c", "%T", Deno.env.get("TMPDIR")!],
+}).output();
+assert.equal(
+  new TextDecoder().decode(kind.stdout).trim() === "tmpfs",
+  Deno.args[0] !== "disk",
+);
 const sshd = await Sshd.start(Deno.env.get("TMPDIR")!);
 try {
   const key = await sshd.authorize();

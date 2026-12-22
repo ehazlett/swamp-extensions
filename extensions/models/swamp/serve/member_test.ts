@@ -13,34 +13,45 @@ import {
   type Step,
 } from "./check_member.ts";
 import { release } from "./state.ts";
-import { enabled } from "../test_plan.ts";
+import { enabled, has } from "../test_plan.ts";
 
 const on = enabled("SERVE_MEMBER");
-type Run = ReturnType<typeof runMemberCheck>;
-let runs: { plain: Run; sudo: Run; remote: Run } | undefined;
-/** All three members, started together the first time one is asked for. */
-const members = () => {
-  if (!runs) {
-    const archive = pinnedArchive();
-    runs = {
-      plain: archive.then((a) => runMemberCheck(a)),
-      sudo: archive.then((a) => runMemberCheck(a, { sudo: true, renew: true })),
-      remote: archive.then((a) =>
-        runMemberCheck(a, { remote: true, sudo: true })
-      ),
-    };
-    // Each test awaits its own; none goes unhandled meanwhile.
-    for (const run of Object.values(runs)) run.catch(() => {});
-  }
-  return runs;
+/** Each member's options, and whether this part of the run has it. */
+const checks = {
+  plain: { on: on && has("member"), options: {} },
+  sudo: {
+    on: on && has("member through sudo"),
+    options: { sudo: true, renew: true },
+  },
+  remote: {
+    on: on && has("member switched to remote-only"),
+    options: { sudo: true, remote: true },
+  },
 };
+type Run = ReturnType<typeof runMemberCheck>;
+let runs: Partial<Record<keyof typeof checks, Run>> | undefined;
+/** This part's members, started together the first time one is asked for. */
+function member(name: keyof typeof checks): Run {
+  if (!runs) {
+    runs = {};
+    const archive = pinnedArchive();
+    for (const [key, check] of Object.entries(checks)) {
+      if (!check.on) continue;
+      const run = archive.then((a) => runMemberCheck(a, check.options));
+      // Each test awaits its own; none goes unhandled meanwhile.
+      run.catch(() => {});
+      runs[key as keyof typeof checks] = run;
+    }
+  }
+  return runs[name]!;
+}
 
 Deno.test({
   name:
     "a real member: helper, pinned release, TLS, token auth, Hub join, smoke",
-  ignore: !on,
+  ignore: !checks.plain.on,
   async fn() {
-    const run = await members().plain;
+    const run = await member("plain");
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
@@ -60,9 +71,9 @@ Deno.test({
 Deno.test({
   name:
     "a real member through sudo, and a join token renewed after a Hub outage",
-  ignore: !on,
+  ignore: !checks.sudo.on,
   async fn() {
-    const run = await members().sudo;
+    const run = await member("sudo");
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);
@@ -148,11 +159,11 @@ Deno.test("the helper leaves the login directory before it runs anything", async
 Deno.test({
   name:
     "a 2026.12.19.1 member switched in place to remote-only: listener, worker, placed smoke",
-  ignore: !on,
+  ignore: !checks.remote.on,
   async fn() {
     // Through sudo, as demo-lab-01 is reached: the old helper is replaced
     // by the root shell, after it checked the old one's digest.
-    const run = await members().remote;
+    const run = await member("remote");
     const steps = run.lines.filter((l): l is Step => "step" in l);
     for (const s of steps) assert(s.ok, s.step + ": " + s.error);
     const evidence = run.lines.find((l): l is Evidence => "evidence" in l);

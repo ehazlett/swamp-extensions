@@ -14,7 +14,7 @@
  */
 import assert from "node:assert/strict";
 import { insideSandbox } from "../../provider/contract/ssh_harness.ts";
-import { runGroups, shard, shardCount } from "../test_plan.ts";
+import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { Fixture, openBench } from "./fixture.ts";
 import { Relay } from "./relay.ts";
 import { type RigKind } from "./rigs.ts";
@@ -167,8 +167,12 @@ async function check(names: string[]) {
     await Deno.writeTextFile(leak, "x" + secrets.join + "x");
     assert(leaked(await Deno.readTextFile(leak)));
     await Deno.remove(leak);
-    assert.match(await sshd.log(), /Accepted publickey/);
-    console.log(JSON.stringify({ scan: true, files, relayRuns: relay.runs }));
+    // Whether the harness sshd was used: some scenarios need no login, and
+    // a sandbox may hold only those. The test wants one that has.
+    const logins = (await sshd.accepted()).length;
+    console.log(
+      JSON.stringify({ scan: true, logins, files, relayRuns: relay.runs }),
+    );
     if (failed) Deno.exit(1);
   } finally {
     await sshd.stop();
@@ -182,9 +186,16 @@ async function check(names: string[]) {
  */
 export function runCases(names: string[]) {
   const groups = kinds.flatMap((kind) =>
-    shard(names.filter((name) => name.startsWith(kind + ": ")), shardCount())
+    shard(
+      names.filter((name) => name.startsWith(kind + ": ")),
+      shardCount(),
+      costs.controller,
+    )
   );
-  return runGroups<Line | { scan: true }>(new URL(import.meta.url), groups);
+  return runGroups<Line | { scan: true; logins: number }>(
+    new URL(import.meta.url),
+    groups,
+  );
 }
 
 if (import.meta.main) {
