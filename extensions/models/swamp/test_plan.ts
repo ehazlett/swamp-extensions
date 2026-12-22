@@ -9,9 +9,9 @@
  *   SERVE_SCENARIOS, HUB_SCENARIOS) picks its scenarios in either mode.
  * - A switch (SERVE_MEMBER, WORKER_SANDBOX, ACCEPTANCE_LIVE, HUB_SERVE) set
  *   to `0` or `1` turns its checks off or on in either mode.
- * - `SWAMP_TEST_SHARDS` (default 3): the sandboxes each rig's scenarios are
+ * - `SWAMP_TEST_SHARDS` (default 4): the sandboxes each rig's scenarios are
  *   spread over, by recorded cost. 1 is one sandbox per rig.
- * - `SWAMP_TEST_SANDBOXES` (default: the CPU count): the sandboxes that run
+ * - `SWAMP_TEST_SANDBOXES` (default: one and a half times the CPU count): the sandboxes that run
  *   at once, over every test file of the run (file locks in
  *   ~/.cache/swamp-test-slots).
  * - `SWAMP_TEST_PART=2/3`: this run is the second of three that share the
@@ -116,14 +116,27 @@ export function units(): Record<string, number> {
   return all;
 }
 
+/**
+ * The checks of each part. The longest one is a single chain of commands that
+ * decides when the run ends, and it is slower the more runs beside it: it is
+ * dealt at three times its cost, so its host gets less of the rest.
+ */
+export function deal(parts: number): string[][] {
+  const all = units();
+  const [longest] = Object.keys(all).sort((a, b) => all[b] - all[a]);
+  return shard(Object.keys(all), parts, {
+    ...all,
+    [longest]: 3 * all[longest],
+  });
+}
+
 function inPart(unit: string): boolean {
   const p = part();
   if (!p) return true;
-  const all = units();
   // Every part has to deal the same way: a check nobody dealt would be left
   // out of all of them.
-  if (!(unit in all)) throw new Error("no cost for " + unit);
-  return shard(Object.keys(all), p.of, all)[p.index]?.includes(unit) ?? false;
+  if (!(unit in units())) throw new Error("no cost for " + unit);
+  return deal(p.of)[p.index]?.includes(unit) ?? false;
 }
 
 /** Of a suite's selected scenarios, those this part of the run has. */
@@ -138,7 +151,7 @@ export function has(check: keyof typeof wholeCost): boolean {
 
 export function shardCount(): number {
   const value = Deno.env.get("SWAMP_TEST_SHARDS");
-  if (!value) return 3;
+  if (!value) return 4;
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) {
     throw new Error("SWAMP_TEST_SHARDS is a whole number from 1");
@@ -155,96 +168,96 @@ export const costs: Record<Suite, Record<string, number>> = {
   /** cluster/scenarios.ts */
   controller: {
     "standalone plan is read only and stale inputs cannot apply": 10,
-    "operation saved before polling and one enrollment on repeat": 108,
-    "claim exclusion, stale generation for same run and stale release": 9,
+    "operation saved before polling and one enrollment on repeat": 122,
+    "claim exclusion, stale generation for same run and stale release": 10,
     "create failed stops the member and never creates twice": 14,
     "create missing stops the member and never creates twice": 6,
     "create cancelled stops the member and never creates twice": 11,
     "create with a lost reply recovers the machine and never creates twice": 90,
     "Hub outage before creation and after interrupted join": 150,
-    "late check-in delay prevents smoke submission": 68,
-    "Hub outage after submission preserves the pending smoke run": 79,
+    "late check-in delay prevents smoke submission": 72,
+    "Hub outage after submission preserves the pending smoke run": 80,
     "collision and tampered payloads stop before dispatch": 11,
     "refuse unknown initialization, corrupt or missing journals": 12,
     "independent measurement mismatch and validation refusal": 109,
     "operator recovery releases only the reconciled generation and preserves the machine":
       91,
     "SSH readiness timeout keeps the known machine and never starts bootstrap":
-      84,
+      92,
     "a login user that cannot own the serve refuses before initialization": 17,
     "edited and duplicate operator input fail closed": 2,
     "an unknown provider behavior is refused before any write": 3,
     "worker pools: a failed worker method blocks the apply and the next resumes it without minting again":
       212,
     "worker pools: a standalone member gains pools and remote-only in place":
-      213,
+      239,
     "destroy: a reviewed plan removes only owned machines and revokes the member and worker tokens; a repeat changes nothing":
       189,
-    "destroy: refused while an apply holds the claim": 76,
+    "destroy: refused while an apply holds the claim": 82,
   },
   /** cluster/acceptance.ts, over the offline rigs */
   acceptance: {
-    "plan on an empty environment": 42,
+    "plan on an empty environment": 49,
     "first apply": 130,
     "repeat apply": 186,
-    "lost create response": 127,
+    "lost create response": 166,
     "interrupted bootstrap": 175,
-    "unowned machine with the same name": 227,
+    "unowned machine with the same name": 231,
     "Hub unavailable": 240,
     "credential handling": 209,
     "plan with worker pools": 40,
-    "first apply with worker pools": 218,
-    "repeat apply reuses every worker": 311,
+    "first apply with worker pools": 231,
+    "repeat apply reuses every worker": 351,
     "step placed on the wrong pool": 200,
-    "credential handling with worker tokens": 307,
+    "credential handling with worker tokens": 333,
   },
   /** serve/scenarios.ts and serve/deliver_scenarios.ts */
   serve: {
     "first apply, repeat and guarded member capability": 42,
-    "remote-only switched in place with a listener and a placed smoke": 74,
-    "reopen after lost acknowledgement of each guest effect": 272,
-    "accepted exchange with lost reply reuses native join on restart": 31,
+    "remote-only switched in place with a listener and a placed smoke": 81,
+    "reopen after lost acknowledgement of each guest effect": 312,
+    "accepted exchange with lost reply reuses native join on restart": 37,
     "ADV-1-2 Hub visibility before local success preserves the token": 33,
     "ADV-1-1 a remote file with the wrong owner or mode blocks use": 97,
-    "pending before, during and after enrollment": 42,
+    "pending before, during and after enrollment": 44,
     "uncertain issuance without a file cannot remint": 29,
-    "expired stage, refused link and collisions fail closed": 52,
+    "expired stage, refused link and collisions fail closed": 56,
     "reject stale, historical or inconsistent identity and runtime": 123,
-    "claim lost between writes, checkpoint binding and input validation": 8,
+    "claim lost between writes, checkpoint binding and input validation": 10,
     "concurrent controllers cannot interleave effects": 28,
-    "reject wrong artifacts, guest architecture, grants and client": 34,
-    "reject failed copies, exec failures and a wrong or unpinned host key": 24,
+    "reject wrong artifacts, guest architecture, grants and client": 43,
+    "reject failed copies, exec failures and a wrong or unpinned host key": 32,
     "absolute deadline includes a stalled command": 3,
-    "fresh inspect and final claim check on each dispatch": 21,
+    "fresh inspect and final claim check on each dispatch": 27,
     "behavior writes a sanitized observation only under composition": 37,
     "guest digest, extraction and version failures never activate": 15,
     "a Hub read consuming the entire deadline still leaves enrollment pending":
-      7,
+      8,
     "runtime-only credential source failure is never forwarded": 3,
-    "refuse unexpected origin, peer or grant on retry": 39,
-    "deliver a vault value into a 0600 file in the owner's 0700 directory": 5,
+    "refuse unexpected origin, peer or grant on retry": 41,
+    "deliver a vault value into a 0600 file in the owner's 0700 directory": 8,
     "deliver the output of a command on the Hub": 8,
     "deliver the output of a command on another member over SSH": 8,
     "replace a file atomically and leave nothing beside it": 2,
-    "refuse a symlink, a wide mode and a foreign owner": 14,
+    "refuse a symlink, a wide mode and a foreign owner": 15,
     "refuse a wrong host key before any byte is sent": 17,
     "a digest mismatch replaces nothing": 2,
-    "a deadline ends a stalled source and a stalled delivery": 11,
+    "a deadline ends a stalled source and a stalled delivery": 13,
     "a failing source command delivers nothing": 36,
     "ssh is given no secret, no key and no ssh_config": 2,
   },
   /** cluster/live_acceptance.ts */
   live: {
-    "plan on an empty environment": 35,
+    "plan on an empty environment": 44,
     "first apply": 217,
     "repeat apply": 288,
     "lost create response": 226,
-    "interrupted bootstrap": 405,
-    "unowned machine with the same name": 221,
-    "Hub unavailable": 290,
-    "credential handling": 380,
-    "first apply with worker pools": 607,
-    "repeat apply reuses every worker": 898,
+    "interrupted bootstrap": 415,
+    "unowned machine with the same name": 226,
+    "Hub unavailable": 317,
+    "credential handling": 401,
+    "first apply with worker pools": 635,
+    "repeat apply reuses every worker": 974,
   },
 };
 
@@ -287,7 +300,7 @@ export function shard(
 
 function slotLimit(): number {
   const value = Deno.env.get("SWAMP_TEST_SANDBOXES");
-  if (!value) return navigator.hardwareConcurrency || 4;
+  if (!value) return Math.ceil((navigator.hardwareConcurrency || 4) * 1.5);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) {
     throw new Error("SWAMP_TEST_SANDBOXES is a whole number from 1");

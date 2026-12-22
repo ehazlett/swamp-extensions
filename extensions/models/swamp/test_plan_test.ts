@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   costs,
+  deal,
   enabled,
   has,
   mine,
@@ -124,13 +125,13 @@ Deno.test("test plan: every check is in exactly one part of a run over hosts", (
     assert.deepEqual(parts.flat().sort(), [...all].sort(), count + " parts");
     assert(parts.every((p) => p.length > 0), count + " parts");
   }
-  // Even: no part has over a tenth more than its share.
+  // The part with the longest check gets less of the rest; the others get
+  // the same within a tenth.
   const cost = units();
-  const total = Object.values(cost).reduce((a, b) => a + b);
-  for (const names of shard(Object.keys(cost), 3, cost)) {
-    const sum = names.reduce((a, n) => a + cost[n], 0);
-    assert(sum < total / 3 * 1.1, String(sum));
-  }
+  const sums = deal(3).map((names) =>
+    names.reduce((sum, name) => sum + cost[name], 0)
+  ).sort((a, b) => a - b);
+  assert(sums[0] < sums[1] && sums[2] < sums[1] * 1.1, sums.join());
   // A check nobody dealt would be in no part: refused instead.
   withEnv({ SWAMP_TEST_PART: "1/3" }, () => {
     assert.throws(() => mine("serve", ["new"]), /no cost for serve\/new/);

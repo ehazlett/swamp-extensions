@@ -69,8 +69,8 @@ VM or member ID. Read the staged diff for them before each commit.
 - `deno task test:swamp:full` runs everything, before merge (`test:all` and
   `acceptance` use it). Test files run side by side (`--parallel`; `DENO_JOBS`
   caps them), and each rig's scenarios are spread over `SWAMP_TEST_SHARDS`
-  sandboxes (default 3, by recorded cost). `SWAMP_TEST_SANDBOXES` caps the
-  sandboxes running at once across all files (default: the CPU count).
+  sandboxes (default 4, by recorded cost). `SWAMP_TEST_SANDBOXES` caps the
+  sandboxes running at once across all files (default: 1.5 times the CPU count).
 - Each sandbox keeps its files on a tmpfs of its own: on disk, the syncs of
   swamp's writes took most of the suite's time. `SSH_HARNESS_DISK=1` puts them
   on disk again, for a host with little memory (a live row with worker pools
