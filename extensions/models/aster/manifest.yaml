@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/aster"
-version: "2026.12.22.1"
+version: "2026.12.22.2"
 license: AGPL-3.0-only
 description: >-
   Turns a swamp serve into a cluster-manager Hub. Ships the Aster app (the
@@ -14,7 +14,10 @@ description: >-
   Providers are pulled separately and found by type. Holds each cluster's
   desired revisions (propose checks a spec against the Aster size classes and
   the provider's catalog) and runs the aster-cluster-create, -plan, -apply,
-  -refresh, -destroy-plan and -destroy workflows, each its own grant.
+  -refresh, -destroy-plan and -destroy workflows, each its own grant. An
+  environment's clusters are created, planned and applied together, at most
+  three at once, by aster-environment-create, -plan and -apply, with the
+  outcome of each cluster in one record.
 repository: https://github.com/ehazlett/swamp-extensions
 # Typed directories, not paths.base: manifest, so the app stays in
 # extensions/apps/aster, where swamp loads apps from.
@@ -35,6 +38,9 @@ workflows:
   - aster/aster-cluster-create.yaml
   - aster/aster-cluster-destroy-plan.yaml
   - aster/aster-cluster-destroy.yaml
+  - aster/aster-environment-create.yaml
+  - aster/aster-environment-plan.yaml
+  - aster/aster-environment-apply.yaml
 apps:
   - aster
 dependencies:
@@ -44,6 +50,7 @@ dependencies:
   - "@ehazlett/swamp/federation"
 additionalFiles:
   - README.md
+  - examples/environment.yaml
   - LICENSE.md
   - COPYING.txt
   - dashboard-themes/aster-2099/theme.yaml

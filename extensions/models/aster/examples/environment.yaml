@@ -1,0 +1,45 @@
+# Three independent clusters of one environment, each a serve with 2 workers:
+# 9 machines. The input of aster-environment-create:
+#
+#   swamp workflow run @ehazlett/aster/aster-environment-create \
+#     --input-file environment.yaml
+#
+# `lab-vms` is a provider behavior and `small` an Aster size class
+# (aster-size-small): use your own. Each cluster has its own serve, its own
+# queue and its own member at the Hub; none takes over for another.
+environment: demo
+clusters:
+  - cluster: demo-build
+    spec:
+      name: build
+      topology: distributed
+      provider: lab-vms
+      serve: { sizeClass: small }
+      workerPools:
+        - {
+            name: build,
+            replicas: 2,
+            sizeClass: small,
+            labels: { role: build },
+          }
+  - cluster: demo-deploy
+    spec:
+      name: deploy
+      topology: distributed
+      provider: lab-vms
+      serve: { sizeClass: small }
+      workerPools:
+        - {
+            name: deploy,
+            replicas: 2,
+            sizeClass: small,
+            labels: { role: deploy },
+          }
+  - cluster: demo-general
+    spec:
+      name: general
+      topology: distributed
+      provider: lab-vms
+      serve: { sizeClass: small }
+      workerPools:
+        - { name: general, replicas: 2, sizeClass: small }

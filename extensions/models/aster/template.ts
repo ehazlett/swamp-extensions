@@ -440,6 +440,65 @@ export async function certify(
   }
 }
 
+/** `environment-<environment>`: what `createEnvironment` did, by cluster. */
+export const environmentMadeRecord = z.strictObject({
+  environment: behaviorName,
+  clusters: z.array(z.strictObject({
+    cluster: behaviorName,
+    status: z.enum(["created", "exists", "refused"]),
+    reason: z.string().max(200),
+  })),
+  /** The refused ones, as `selectEnvironment` takes them. */
+  refused: z.array(z.strictObject({
+    cluster: behaviorName,
+    reason: z.string().max(200),
+  })),
+  createdAt: z.string(),
+});
+
+/**
+ * `create` for several clusters in one call. One that is refused says why
+ * and stops no other. Writes each made cluster's record as `create` does.
+ */
+export async function createEnvironment(
+  input: { environment: string; clusters: string[] },
+  context: Context,
+) {
+  const handles: unknown[] = [];
+  const clusters: z.infer<typeof environmentMadeRecord>["clusters"] = [];
+  for (const cluster of new Set(input.clusters)) {
+    try {
+      const made = await create({ cluster }, context);
+      handles.push(
+        await context.writeResource("cluster", "cluster-" + cluster, made),
+      );
+      clusters.push({ cluster, status: made.status, reason: "" });
+    } catch (error) {
+      clusters.push({
+        cluster,
+        status: "refused",
+        reason: (error instanceof Error ? error.message : "failed")
+          .split("\n")[0].slice(0, 200),
+      });
+    }
+  }
+  const record = environmentMadeRecord.parse({
+    environment: input.environment,
+    clusters,
+    refused: clusters.filter((c) => c.status === "refused")
+      .map(({ cluster, reason }) => ({ cluster, reason })),
+    createdAt: now(),
+  });
+  handles.push(
+    await context.writeResource(
+      "environment",
+      "environment-" + input.environment,
+      record,
+    ),
+  );
+  return handles;
+}
+
 const clusterArg = z.object({ cluster: behaviorName });
 
 /** `check`: what the template refers to, and whether it is there. */
@@ -492,7 +551,12 @@ export async function check(context: Context) {
 
 export const model = {
   type: "@ehazlett/aster/cluster-template",
-  version: "2026.12.21.1",
+  version: "2026.12.22.1",
+  upgrades: [{
+    toVersion: "2026.12.22.1",
+    description: "Global arguments unchanged (createEnvironment)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: templateSettings,
   resources: {
     check: {
@@ -504,6 +568,12 @@ export const model = {
     cluster: {
       description: "A cluster the template made, and its TLS files",
       schema: madeRecord,
+      lifetime: "infinite" as const,
+      garbageCollection: 25,
+    },
+    environment: {
+      description: "What createEnvironment did with each cluster",
+      schema: environmentMadeRecord,
       lifetime: "infinite" as const,
       garbageCollection: 25,
     },
@@ -539,6 +609,21 @@ export const model = {
             ),
           ],
         };
+      },
+    },
+    createEnvironment: {
+      description:
+        "create for several clusters of an environment in one call: one that " +
+        "is refused says why in the record and stops no other",
+      arguments: z.object({
+        environment: behaviorName,
+        clusters: z.array(behaviorName).min(1),
+      }),
+      async execute(
+        args: { environment: string; clusters: string[] },
+        context: Context,
+      ) {
+        return { dataHandles: await createEnvironment(args, context) };
       },
     },
   },

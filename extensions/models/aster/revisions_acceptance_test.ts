@@ -1,7 +1,8 @@
 // The revisions acceptance (check_revisions.ts): a standalone and a
 // distributed spec through aster-revisions and the shipped Aster workflows,
 // on each simulated provider rig and in the cluster's live mode, in the
-// cluster package's sandboxes. From the repository root:
+// cluster package's sandboxes; and two clusters through the environment
+// workflows ("nox: environment"). From the repository root:
 //
 //     deno task acceptance:aster
 //
@@ -23,7 +24,7 @@ const sandboxed = () => started ??= runRows(names);
 
 for (const name of rowNames) {
   Deno.test({
-    name: "revisions: " + name + " [" + rowTitle + "]",
+    name: "revisions: " + name + " [" + rowTitle(name) + "]",
     ignore: !names.includes(name),
     async fn() {
       const run = await sandboxed();

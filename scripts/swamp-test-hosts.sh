@@ -121,6 +121,7 @@ mkdir -p "$out"; out=$(cd "$out" && pwd)
 settings=''
 for v in SWAMP_TESTS SWAMP_TEST_SHARDS SWAMP_TEST_SANDBOXES SSH_HARNESS_DISK \
   CLUSTER_SCENARIOS ACCEPTANCE_SCENARIOS SERVE_SCENARIOS HUB_SCENARIOS \
+  ASTER_SCENARIOS \
   SERVE_MEMBER WORKER_SANDBOX ACCEPTANCE_LIVE HUB_SERVE; do
   [[ -n "${!v:-}" ]] && settings+="export $v=$(printf %q "${!v}")"$'\n'
 done

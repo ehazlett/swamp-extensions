@@ -10,7 +10,8 @@ and a reviewed destroy); the `@ehazlett/aster/aster-setup` workflow that turns a
 swamp into a cluster manager; each cluster's desired revisions, with the
 `aster-cluster-create`, `-plan`, `-apply`, `-refresh`, `-destroy-plan` and
 `-destroy` workflows that act on them (see
-[Desired revisions](#desired-revisions)); and the Hub-wide
+[Desired revisions](#desired-revisions)); the same for every cluster of an
+environment at once (see [Environments](#environments)); and the Hub-wide
 [cluster template](#cluster-template) the wizard creates clusters from.
 
 ## What it depends on
@@ -197,38 +198,45 @@ name already. When it has a `plan` record, the first `propose` refuses a spec
 whose environment and name do not give the serve machine's name in it: a wrong
 first revision could never be corrected.
 
+Two clusters may not share an `environment` and `name`: their machines would
+have the same names. `propose` refuses a spec whose pair is another present
+cluster's.
+
 ### Records (the app's contract)
 
 On `aster-revisions`; `<cluster>` is the cluster behavior, `<n>` the revision.
 
-| Spec            | Name                      | Holds                                                                                                                                                                 |
-| --------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revision`      | `revision-<cluster>-<n>`  | `cluster, revision, state, spec, resolved, desired, digest, catalog, previous, proposedAt`. Written once                                                              |
-| `authoritative` | `authoritative-<cluster>` | `cluster, revision, digest, state, since`: the revision the workflows act on                                                                                          |
-| `staged`        | `staged-<cluster>`        | `cluster, revision, digest, desired, runId, stagedAt`: what the last workflow handed the cluster                                                                      |
-| `plan`          | `plan-<cluster>-<n>`      | `cluster, revision, digest, runId, status (planned, refused, failed), reason, fingerprint, proposal, plannedAt`                                                       |
-| `run`           | `run-<cluster>-<runId>`   | `cluster, revision, digest, runId, kind, status (running, verified, pending, blocked, refused, failed), phase, reason, fingerprint, simulated, startedAt, finishedAt` |
-| `observation`   | `observation-<cluster>`   | `cluster, revision, observedAt, inspection`: written only by refresh                                                                                                  |
-| `destroyPlan`   | `destroy-plan-<cluster>`  | `cluster, runId, status (planned, nothing), fingerprint, plan, plannedAt`: the newest reviewed destroy plan; `plan` is the cluster's own `destroyPlan` record         |
-| `certify`       | `certify-<cluster>`       | `cluster, status (issued, kept, waiting, skipped, failed), address, reason, at`: what the apply's `certify` step did with the member certificate                      |
-| `summary`       | `summary`                 | `clusters, at`: how many clusters have revisions. Written by `summary`, which setup runs to create the behavior                                                       |
+| Spec            | Name                      | Holds                                                                                                                                                                                   |
+| --------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revision`      | `revision-<cluster>-<n>`  | `cluster, revision, state, spec, resolved, desired, digest, catalog, previous, proposedAt`. Written once                                                                                |
+| `authoritative` | `authoritative-<cluster>` | `cluster, revision, digest, state, since`: the revision the workflows act on                                                                                                            |
+| `staged`        | `staged-<cluster>`        | `cluster, revision, digest, desired, runId, stagedAt`: what the last workflow handed the cluster                                                                                        |
+| `plan`          | `plan-<cluster>-<n>`      | `cluster, revision, digest, runId, environmentRunId, status (planned, refused, failed), reason, fingerprint, proposal, plannedAt`                                                       |
+| `run`           | `run-<cluster>-<runId>`   | `cluster, revision, digest, runId, environmentRunId, kind, status (running, verified, pending, blocked, refused, failed), phase, reason, fingerprint, simulated, startedAt, finishedAt` |
+| `observation`   | `observation-<cluster>`   | `cluster, revision, observedAt, inspection`: written only by refresh                                                                                                                    |
+| `destroyPlan`   | `destroy-plan-<cluster>`  | `cluster, runId, status (planned, nothing), fingerprint, plan, plannedAt`: the newest reviewed destroy plan; `plan` is the cluster's own `destroyPlan` record                           |
+| `certify`       | `certify-<cluster>`       | `cluster, status (issued, kept, waiting, skipped, failed), address, reason, at`: what the apply's `certify` step did with the member certificate                                        |
+| `summary`       | `summary`                 | `clusters, at`: how many clusters have revisions. Written by `summary`, which setup runs to create the behavior                                                                         |
 
 `state` is `absent` for a revision `retire` writes from a reviewed destroy plan
 (its `spec` and `resolved` are null); plan and apply refuse one. `proposal` and
 `inspection` are the cluster's own `plan` and `inspect` records. A run record is
 written `running` when the apply starts, with the run ID to follow, and again
-with the outcome when it ends.
+with the outcome when it ends. `environmentRunId` is the environment run a plan
+or apply was part of, or null (records from before environments have none).
 
 ### The workflows
 
-| Workflow                     | Inputs                               | Does                                                                                                                                                                                    |
-| ---------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aster-cluster-plan`         | `cluster`, `revision`                | `stage` (the revision must be authoritative; 0 means whichever is), the cluster's `revise` and `plan`, `recordPlan`. Fails unless planned                                               |
-| `aster-cluster-apply`        | `cluster`, `revision`, `fingerprint` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified     |
-| `aster-cluster-refresh`      | `cluster`                            | View only: the cluster's `inspect`, then `observe`. Writes no desired state                                                                                                             |
-| `aster-cluster-create`       | `cluster`, `spec`                    | `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                         |
-| `aster-cluster-destroy-plan` | `cluster`                            | View only: the cluster's `destroyPlan`, then `recordDestroyPlan`. Removes nothing                                                                                                       |
-| `aster-cluster-destroy`      | `cluster`, `fingerprint`             | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified |
+| Workflow                     | Inputs                                                 | Does                                                                                                                                                                                    |
+| ---------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aster-cluster-plan`         | `cluster`, `revision`, `environmentRun`                | `stage` (the revision must be authoritative; 0 means whichever is), the cluster's `revise` and `plan`, `recordPlan`. Fails unless planned                                               |
+| `aster-cluster-apply`        | `cluster`, `revision`, `fingerprint`, `environmentRun` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified     |
+| `aster-cluster-refresh`      | `cluster`                                              | View only: the cluster's `inspect`, then `observe`. Writes no desired state                                                                                                             |
+| `aster-cluster-create`       | `cluster`, `spec`                                      | `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                         |
+| `aster-cluster-destroy-plan` | `cluster`                                              | View only: the cluster's `destroyPlan`, then `recordDestroyPlan`. Removes nothing                                                                                                       |
+| `aster-cluster-destroy`      | `cluster`, `fingerprint`                               | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified |
+
+`environmentRun` is set only by the environment workflows.
 
 `aster-cluster-apply` runs one more step than the cluster's own apply: `certify`
 on `aster-revisions`, after `ensure` and before `bootstrap`. For a cluster the
@@ -251,6 +259,97 @@ The cluster's `revise` refuses what `reconfigure` refuses: a revision that would
 change the serve's size, provider or identity (a resize comes with the lifecycle
 work), pools on a cluster without the `workers` setting, and anything while an
 apply holds the claim. The plan record keeps the reason.
+
+## Environments
+
+An environment is several independent clusters planned and applied together. It
+is derived, not kept in a list of its own: it is every cluster whose
+authoritative revision names it in `spec.environment` and is `present`. Each
+cluster keeps its own serve, queue, member at the Hub, claim and runs. None
+takes over for another.
+
+```sh
+# Three clusters, each a serve with 2 workers: 9 machines.
+swamp workflow run @ehazlett/aster/aster-environment-create \
+  --input-file examples/environment.yaml
+swamp workflow run @ehazlett/aster/aster-environment-apply \
+  --input environment=demo \
+  --input fingerprint=<the environment plan record's fingerprint>
+# Some clusters did not verify: run it again.
+swamp workflow run @ehazlett/aster/aster-environment-apply \
+  --input environment=demo
+```
+
+[`examples/environment.yaml`](examples/environment.yaml) names a provider
+behavior `lab-vms` and the size class `small`; use your own.
+
+| Workflow                   | Inputs                       | Does                                                                                                                                                                                       |
+| -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `aster-environment-create` | `environment`, `clusters`    | `proposeEnvironment`, the template's `createEnvironment`, then the jobs of `aster-environment-plan` over the whole environment. Fails unless every cluster is planned                      |
+| `aster-environment-plan`   | `environment`                | View only: `selectEnvironment`, one `aster-cluster-plan` run per cluster, `settleEnvironment`. Fails unless every cluster is planned                                                       |
+| `aster-environment-apply`  | `environment`, `fingerprint` | `selectEnvironment` (pins each cluster's revision), one `aster-cluster-apply` run per cluster, `settleEnvironment`. Fails unless every cluster is verified, once every outcome is recorded |
+
+- `clusters` is a list of 1 to 16 `{cluster, spec}`: the cluster's behavior
+  name, and [its spec](#the-spec), where `environment` may be left out. Every
+  spec is checked before any revision is written; a refusal lists each cluster
+  refused.
+- At most 3 clusters run at once; the others wait their turn.
+- A cluster that fails stops, changes and rolls back no other.
+- **Retry is the same command.** Every cluster is applied again; a machine that
+  is there and is the cluster's own is reused.
+- **A reviewed plan.** With `fingerprint`, each cluster is held to the revision
+  and the cluster fingerprint of that environment plan. One that changed since,
+  was not planned, joined later or is no longer present is `refused` alone; the
+  others go on. A fingerprint no plan of the environment has starts nothing.
+- Two applies of one environment at once are safe: a cluster takes one apply at
+  a time, and the other run records it as `refused` or `blocked`.
+- A cluster the template refuses to create (such as one its operator made) is
+  `refused` in the plan with the reason. Propose a new spec for an operator-made
+  cluster with `propose`.
+
+### Environment records (the app's contract)
+
+On `aster-revisions`; `<runId>` is the environment workflow's run.
+
+| Spec                  | Name                                     | Holds                                                                                                                                                          |
+| --------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `environmentProposal` | `environment-proposal-<environment>`     | `environment, clusters[] {cluster, revision, changed}, proposedAt`: what the last `proposeEnvironment` took                                                    |
+| `environmentPlan`     | `environment-plan-<environment>-<runId>` | `environment, runId, status (planning, planned, partial, failed), fingerprint, clusters[], startedAt, finishedAt`                                              |
+| `environmentRun`      | `environment-run-<environment>-<runId>`  | `environment, runId, status (running, verified, partial, failed), fingerprint, clusters[], startedAt, finishedAt`. `fingerprint`: the reviewed plan's, or null |
+
+Both are written when the clusters are selected and again when the run settles.
+`verified` (or `planned`) is every cluster, `partial` some, `failed` none. A
+workflow that is cancelled does not settle: its record stays `running` (or
+`planning`), and the workflow run says how it ended.
+
+Each of `clusters[]`, in both:
+`cluster, revision, digest, runId, status,
+reason`. `runId` is the cluster's own
+run (`run-<cluster>-<runId>`, its history and logs), null when none started.
+Until the run settles, follow a cluster by its `run` record whose
+`environmentRunId` is this run.
+
+| `status` of a cluster                      | Means                                                                                                        |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `waiting`                                  | Selected; the environment run has not settled                                                                |
+| `planned`                                  | Plan only: planned, with `fingerprint` (the cluster's own) and `machines[] {name, vmName, action}`           |
+| `verified`, `pending`, `blocked`, `failed` | As the cluster's own record says. `failed` also when its run ended without recording an outcome              |
+| `refused`                                  | Nothing was applied: a changed plan, a revision no longer authoritative, or the cluster refused the revision |
+| `not_started`                              | It was selected and has no run: read the environment's run                                                   |
+
+A cluster in `environmentRun` also has `phase` (the last one it recorded),
+`planFingerprint`, `simulated` and
+`machines[] {name, vmName, providerIdBefore, providerId, result}`, the serve
+(`serve`) and each worker (`<pool>-<ordinal>`) its revision asks for:
+
+| `result`  | Means                                                                      |
+| --------- | -------------------------------------------------------------------------- |
+| `reused`  | It was there before the run (or being made by an earlier one) and still is |
+| `created` | This run made it                                                           |
+| `missing` | The provider has none, or one that is not the machine this cluster had     |
+
+The provider IDs are what the provider last recorded, not a fresh look: refresh
+a cluster for that.
 
 ## Dashboard themes
 
@@ -356,6 +455,8 @@ replaced. The apply's `certify` adds the serve machine's address later. A
 cluster behavior of that name the template did not make (another type, or
 another state directory) is refused. A repeat with the same revision changes
 nothing; `create` records `cluster-<name>` with what it made.
+`createEnvironment` does the same for several clusters in one call: one that is
+refused says why in `environment-<environment>` and stops no other.
 
 `check` (setup's create method) checks that each named provider has a
 capabilities record, that the vaults exist, and that live mode names a
@@ -458,12 +559,15 @@ swamp access grant create --subject group:aster-view --allow read \
 # Follow runs in the operations view (their runs and history).
 swamp access grant create --subject group:aster-view --allow read \
   --on 'workflow:@ehazlett/aster/aster-cluster-*'
+swamp access grant create --subject group:aster-view --allow read \
+  --on 'workflow:@ehazlett/aster/aster-environment-*'
 # Member status in cluster details.
 swamp access grant create --subject group:aster-view --allow read \
   --on 'access:swamp/federation'
-# Plans of the authoritative revision, refresh and the destroy plan write
-# records only.
-for w in aster-cluster-plan aster-cluster-refresh aster-cluster-destroy-plan; do
+# Plans of the authoritative revision (of one cluster or an environment),
+# refresh and the destroy plan write records only.
+for w in aster-cluster-plan aster-cluster-refresh aster-cluster-destroy-plan \
+  aster-environment-plan; do
   swamp access grant create --subject group:aster-view --allow run \
     --on "workflow:@ehazlett/aster/$w"
 done
@@ -477,7 +581,8 @@ should offer.
 ```sh
 swamp access grant create --subject group:aster-apply --allow run \
   --on 'behavior:aster-revisions'
-for w in aster-cluster-create aster-cluster-apply; do
+for w in aster-cluster-create aster-cluster-apply \
+  aster-environment-create aster-environment-apply; do
   swamp access grant create --subject group:aster-apply --allow run \
     --on "workflow:@ehazlett/aster/$w"
 done
@@ -492,7 +597,8 @@ swamp access grant create --subject group:aster-destroy --allow run \
   --on 'workflow:@ehazlett/aster/aster-cluster-destroy'
 ```
 
-A workflow `run` grant covers the whole run by default. If the serve runs with
+A workflow `run` grant covers the whole run by default, the cluster runs under
+an environment's included. If the serve runs with
 `--steps-require-explicit-grant`, also grant `run` on the behaviors each
 workflow calls (`behavior:aster-revisions`, `behavior:cluster-*`, the provider
 behaviors, and for create `behavior:aster-cluster-template`) to the groups that
@@ -532,8 +638,9 @@ standalone and a distributed spec on each simulated provider rig and in the
 cluster's live mode (a real Hub serve runs the workflows): the catalog refusal,
 plan and apply recorded by revision, refresh leaving desired state record for
 record as it was, and a second revision (refused at `revise` for a resize,
-planned with every machine reused for a label). `ASTER_SCENARIOS` picks rows,
-such as `nox: standalone`.
+planned with every machine reused for a label). `nox: environment` runs the
+environment workflows over two clusters, one of which cannot reach its Hub.
+`ASTER_SCENARIOS` picks rows, such as `nox: standalone`.
 
 ## Building the app
 

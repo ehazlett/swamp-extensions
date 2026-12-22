@@ -20,6 +20,7 @@ import {
   check,
   type Context,
   create,
+  createEnvironment,
   io,
   madeRecord,
   memberAddress,
@@ -286,6 +287,50 @@ Deno.test("create: refusals come back from the behavior that makes them", async 
       (e) => e instanceof SpecError && /replaces none/.test(e.message),
     );
     await Deno.remove(other.dir, { recursive: true });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("createEnvironment: one refused cluster stops no other", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    for (const name of ["a", "b", "c"]) {
+      await propose(
+        { cluster: name, spec: { ...spec, name } },
+        store.revisions(),
+      );
+    }
+    store.behaviors.set("b", {
+      type: "@ehazlett/swamp/cluster",
+      globalArguments: { stateDir: "/elsewhere/b" },
+    });
+    const input = { environment: "development", clusters: ["a", "b", "c"] };
+    await createEnvironment(input, store.template(t));
+    const made = () =>
+      store.latest("aster-cluster-template", "environment-development") as {
+        clusters: { cluster: string; status: string }[];
+        refused: { cluster: string; reason: string }[];
+      };
+    assert.deepEqual(made().clusters.map((c) => [c.cluster, c.status]), [
+      ["a", "created"],
+      ["b", "refused"],
+      ["c", "created"],
+    ]);
+    assert.deepEqual(made().refused.map((c) => c.cluster), ["b"]);
+    assert.match(made().refused[0].reason, /the template did not make it/);
+    // Each made cluster has its own record, as create's: certify reads it.
+    assert(store.latest("aster-cluster-template", "cluster-a"));
+    assert.equal(
+      store.latest("aster-cluster-template", "cluster-b"),
+      undefined,
+    );
+    await createEnvironment(input, store.template(t));
+    assert.deepEqual(made().clusters.map((c) => c.status), [
+      "exists",
+      "refused",
+      "exists",
+    ]);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

@@ -14,7 +14,7 @@ export const REVISIONS_BEHAVIOR = "aster-revisions";
 export const MAX_POOLS = 8;
 export const MAX_WORKERS = 8;
 
-const lowerName = z.string().regex(
+export const lowerName = z.string().regex(
   /^[a-z][a-z0-9-]{0,40}$/,
   "must be a lowercase name of 1 to 41 characters",
 );
@@ -22,8 +22,8 @@ export const behaviorName = z.string().regex(
   /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
   "must be a behavior name",
 );
-const hash = z.string().regex(/^[0-9a-f]{64}$/);
-const runId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
+export const hash = z.string().regex(/^[0-9a-f]{64}$/);
+export const runId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const labelKey = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$/;
 const labelValue = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
@@ -353,7 +353,7 @@ export const stagedRecord = z.strictObject({
 });
 export type StagedRecord = z.infer<typeof stagedRecord>;
 
-const reasonText = z.string().max(200);
+export const reasonText = z.string().max(200);
 
 /** `plan-<cluster>-<n>`: a new version per plan of revision n. */
 export const planRecord = z.strictObject({
@@ -361,6 +361,8 @@ export const planRecord = z.strictObject({
   revision: z.int().positive(),
   digest: hash,
   runId: runId.nullable(),
+  /** The environment plan it was part of. */
+  environmentRunId: runId.nullable().default(null),
   /**
    * `planned`: the cluster planned this revision. `refused`: the cluster's
    * `revise` refused it (reason). `failed`: its plan failed (read the run).
@@ -380,6 +382,8 @@ export const runRecord = z.strictObject({
   revision: z.int().positive(),
   digest: hash,
   runId,
+  /** The environment apply it was part of. */
+  environmentRunId: runId.nullable().default(null),
   /** `destroy`: the narrow destroy of an `absent` revision (swamp-extens-61). */
   kind: z.enum(["apply", "destroy"]),
   /**
@@ -440,4 +444,10 @@ export const names = {
   run: (cluster: string, id: string) => `run-${cluster}-${id}`,
   observation: (cluster: string) => `observation-${cluster}`,
   destroyPlan: (cluster: string) => `destroy-plan-${cluster}`,
+  environmentProposal: (environment: string) =>
+    `environment-proposal-${environment}`,
+  environmentPlan: (environment: string, id: string) =>
+    `environment-plan-${environment}-${id}`,
+  environmentRun: (environment: string, id: string) =>
+    `environment-run-${environment}-${id}`,
 };
