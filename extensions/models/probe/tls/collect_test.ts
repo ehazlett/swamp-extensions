@@ -1,126 +1,94 @@
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
 import {
+  certTime,
+  chainError,
   collectTarget,
-  type CommandResult,
   dnsNames,
   issuerName,
-  leafPem,
   mapLimit,
   nameMatches,
-  notAfter,
-  type Runner,
+  type Target,
   targetName,
-  verifyResult,
 } from "./collect.ts";
+import type { Connector, ConnectRequest, PeerCertificate } from "./connect.ts";
 import { SampleSchema } from "../../_lib/sample.ts";
 
-// Shapes taken from OpenSSL 3.0 output (s_client, then x509 -enddate -issuer -text).
-const LEAF = `-----BEGIN CERTIFICATE-----
-MIIDtTCCAzugAwIBAgISBdummyleafcertificatebodyAAAAAAAAAAAAAAAAAAA
------END CERTIFICATE-----`;
-const INTERMEDIATE = `-----BEGIN CERTIFICATE-----
-MIIEintermediatebodyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
------END CERTIFICATE-----`;
+// Shaped as node:tls reports a publicly trusted certificate.
+const GOOD: PeerCertificate = {
+  authorized: true,
+  validFrom: "Dec 21 18:17:23 2026 GMT",
+  validTo: "Mar 21 18:17:22 2027 GMT",
+  subjectAltName: "DNS:*.example.com, DNS:example.com",
+  issuer: { C: "US", O: "Let's Encrypt", CN: "YE1" },
+};
 
-function sClient(verify = "0 (ok)"): string {
-  return `CONNECTED(00000003)
----
-Certificate chain
- 0 s:CN = example.com
-   i:C = US, O = Let's Encrypt, CN = YE1
----
-Server certificate
-${LEAF}
-subject=CN = example.com
-issuer=C = US, O = Let's Encrypt, CN = YE1
----
-${INTERMEDIATE}
----
-SSL handshake has read 2889 bytes and written 393 bytes
-Verification: OK
----
-    Verify return code: ${verify}
----
-`;
-}
-
-function x509(
-  end = "Mar 21 18:17:22 2027 GMT",
-  sans = "DNS:*.example.com, DNS:example.com",
-): string {
-  return `notAfter=${end}
-issuer=C = US, O = Let's Encrypt, CN = YE1
-Certificate:
-    Data:
-        Version: 3 (0x2)
-        X509v3 extensions:
-            X509v3 Key Usage: critical
-                Digital Signature
-            X509v3 Subject Alternative Name:
-                ${sans}
-            X509v3 Certificate Policies:
-                Policy: 2.23.140.1.2.1
-`;
-}
-
-const ok = (stdout: string): CommandResult => ({ code: 0, stdout, stderr: "" });
-
-/** A runner that answers s_client and x509 and records what it was asked. */
-function runner(
-  hello: CommandResult | Error,
-  info: CommandResult | Error = ok(x509()),
-): Runner & { calls: { cmd: string; args: string[]; stdin?: string }[] } {
-  const calls: { cmd: string; args: string[]; stdin?: string }[] = [];
-  const fn: Runner = (cmd, args, opts) => {
-    calls.push({ cmd, args, stdin: opts.stdin });
-    const r = args[0] === "s_client" ? hello : info;
-    return r instanceof Error ? Promise.reject(r) : Promise.resolve(r);
+/** A connector that answers with one result and records what it was asked. */
+function connector(
+  answer: PeerCertificate | Error,
+): Connector & { calls: ConnectRequest[] } {
+  const calls: ConnectRequest[] = [];
+  const fn: Connector = (req) => {
+    calls.push(req);
+    return answer instanceof Error
+      ? Promise.reject(answer)
+      : Promise.resolve(answer);
   };
   return Object.assign(fn, { calls });
 }
 
 const NOW = new Date("2026-12-21T18:17:22Z");
-const target = { host: "r.example.com", port: 443 };
+const LATER = new Date("2026-12-22T18:17:22Z");
+const target: Target = { host: "r.example.com", port: 443 };
 
-Deno.test("leafPem returns the first certificate only", () => {
-  assertEquals(leafPem(sClient()), LEAF + "\n");
+const collect = (answer: PeerCertificate | Error, t = target, now = LATER) =>
+  collectTarget(t, connector(answer), { timeoutMs: 5000, now });
+
+Deno.test("certTime parses strictly, single-digit days included", () => {
   assertEquals(
-    leafPem("CONNECTED\nno peer certificate available\n"),
-    undefined,
+    certTime(GOOD.validTo)?.toISOString(),
+    "2027-03-21T18:17:22.000Z",
   );
-});
-
-Deno.test("verifyResult reads the code and text", () => {
-  assertEquals(verifyResult(sClient()), { code: 0, text: "ok" });
-  assertEquals(verifyResult(sClient("10 (certificate has expired)")), {
-    code: 10,
-    text: "certificate has expired",
-  });
-  assertEquals(verifyResult("nothing"), undefined);
-});
-
-Deno.test("notAfter parses OpenSSL and LibreSSL dates, single-digit days included", () => {
-  assertEquals(notAfter(x509())?.toISOString(), "2027-03-21T18:17:22.000Z");
   assertEquals(
-    notAfter("notAfter=Jan  1 05:18:00 2027 GMT")?.toISOString(),
+    certTime("Jan  1 05:18:00 2027 GMT")?.toISOString(),
     "2027-01-01T05:18:00.000Z",
   );
-  assertEquals(notAfter("notAfter=garbage"), undefined);
+  for (
+    const bad of [
+      undefined,
+      "",
+      "garbage",
+      "2027-01-01T05:18:00Z",
+      "Foo  1 05:18:00 2027 GMT",
+      "Jan  1 05:18:00 2027",
+    ]
+  ) assertEquals(certTime(bad), undefined);
 });
 
 Deno.test("dnsNames reads only DNS entries, lowercased", () => {
-  assertEquals(dnsNames(x509()), ["*.example.com", "example.com"]);
-  assertEquals(
-    dnsNames(x509(undefined, "DNS:Example.Test, IP Address:10.0.0.1")),
-    ["example.test"],
-  );
-  assertEquals(dnsNames("no extensions"), []);
+  assertEquals(dnsNames(GOOD.subjectAltName), ["*.example.com", "example.com"]);
+  assertEquals(dnsNames("DNS:Example.Test, IP Address:192.0.2.1"), [
+    "example.test",
+  ]);
+  assertEquals(dnsNames(undefined), []);
 });
 
 Deno.test("issuerName prefers the CN", () => {
-  assertEquals(issuerName(x509()), "YE1");
-  assertEquals(issuerName("issuer=O = Example\n"), "O = Example");
-  assertEquals(issuerName("nothing"), undefined);
+  assertEquals(issuerName(GOOD.issuer), "YE1");
+  assertEquals(issuerName({ CN: ["first", "second"] }), "first");
+  assertEquals(issuerName({ C: "US", O: "Example" }), "C = US, O = Example");
+  assertEquals(issuerName({}), undefined);
+  assertEquals(issuerName(undefined), undefined);
+});
+
+Deno.test("chainError: readable text, unknown codes as is, never silent", () => {
+  const error = (authorizationError?: string) =>
+    chainError({ ...GOOD, authorized: false, authorizationError }, LATER);
+  assertEquals(chainError(GOOD, LATER), undefined);
+  assertEquals(error("DEPTH_ZERO_SELF_SIGNED_CERT"), "self-signed certificate");
+  assertEquals(error("SOMETHING_NEW"), "SOMETHING_NEW");
+  assertEquals(error(undefined), "no reason given");
+  // A name failure is reported as one, not as a broken chain.
+  assertEquals(error("ERR_TLS_CERT_ALTNAME_INVALID"), undefined);
 });
 
 Deno.test("nameMatches: exact, one-label wildcard, case and trailing dot", () => {
@@ -144,107 +112,122 @@ Deno.test("targetName: server name, port when not 443, explicit name wins", () =
 });
 
 Deno.test("healthy endpoint: days left, handshake ok, verify ok", async () => {
-  const run = runner(ok(sClient()));
-  const s = await collectTarget(target, run, { timeoutMs: 5000, now: NOW });
+  const connect = connector(GOOD);
+  const s = await collectTarget(target, connect, {
+    timeoutMs: 5000,
+    now: LATER,
+  });
   SampleSchema.parse(s);
+  const labels = { servername: "r.example.com", port: "443" };
   assertEquals(s.target, "r.example.com");
   assertEquals(s.metrics, [{
     name: "tls.cert.days_left",
-    value: 90,
+    value: 89,
     unit: "d",
-    labels: { servername: "r.example.com", port: "443" },
+    labels,
   }]);
-  assertEquals(s.status?.map((x) => [x.name, x.state]), [
-    ["tls.handshake", "ok"],
-    ["tls.cert.verify", "ok"],
+  assertEquals(s.status, [
+    { name: "tls.handshake", state: "ok", labels },
+    {
+      name: "tls.cert.verify",
+      state: "ok",
+      detail: "expires 2027-03-21T18:17:22.000Z, issuer YE1",
+      labels,
+    },
   ]);
   assertEquals(s.errors, undefined);
-  // SNI and connect address, and the leaf (not the chain) fed to x509.
-  assertEquals(run.calls[0].args, [
-    "s_client",
-    "-connect",
-    "r.example.com:443",
-    "-servername",
-    "r.example.com",
-  ]);
-  assertEquals(run.calls[0].stdin, "");
-  assertEquals(run.calls[1].stdin, LEAF + "\n");
+  assertEquals(connect.calls, [{
+    address: "r.example.com",
+    port: 443,
+    servername: "r.example.com",
+    timeoutMs: 5000,
+  }]);
 });
 
-Deno.test("connect address and servername are used separately", async () => {
-  const run = runner(ok(sClient()));
-  await collectTarget(
-    { host: "r.example.com", port: 8443, connect: "192.0.2.60" },
-    run,
-    { timeoutMs: 5000, now: NOW },
-  );
-  assertEquals(run.calls[0].args.slice(1), [
-    "-connect",
-    "192.0.2.60:8443",
-    "-servername",
-    "r.example.com",
-  ]);
+Deno.test("connect address and servername are used separately, IPv6 unbracketed", async () => {
+  for (const address of ["192.0.2.60", "2001:db8::5"]) {
+    const connect = connector(GOOD);
+    const s = await collectTarget(
+      { host: "r.example.com", port: 8443, connect: address },
+      connect,
+      { timeoutMs: 5000, now: LATER },
+    );
+    assertEquals(connect.calls[0].address, address);
+    assertEquals(connect.calls[0].servername, "r.example.com");
+    assertEquals(s.metrics[0].labels, {
+      servername: "r.example.com",
+      port: "8443",
+    });
+  }
 });
 
-Deno.test("an IPv6 connect address is bracketed", async () => {
-  const run = runner(ok(sClient()));
-  await collectTarget(
-    { host: "r.example.com", port: 443, connect: "2001:db8::5" },
-    run,
-    { timeoutMs: 5000, now: NOW },
-  );
-  assertEquals(run.calls[0].args[2], "[2001:db8::5]:443");
-});
+/** The verify status of a sample. */
+const verifyOf = (s: Awaited<ReturnType<typeof collect>>) =>
+  s.status?.find((x) => x.name === "tls.cert.verify");
 
-Deno.test("expired certificate: negative days and verify crit", async () => {
-  const s = await collectTarget(
-    target,
-    runner(
-      ok(sClient("10 (certificate has expired)")),
-      ok(x509("Mar  1 02:43:00 2026 GMT")),
-    ),
-    { timeoutMs: 5000, now: NOW },
-  );
+Deno.test("expired certificate: negative days, and the detail says expired", async () => {
+  const s = await collect({
+    ...GOOD,
+    validFrom: "Dec  1 02:43:00 2025 GMT",
+    validTo: "Mar  1 02:43:00 2026 GMT",
+    authorized: false,
+    // What the TLS stack really reports for an expired certificate.
+    authorizationError: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  });
   assert(s.metrics[0].value < -290);
-  const v = s.status?.find((x) => x.name === "tls.cert.verify");
-  assertEquals(v?.state, "crit");
-  assert(v?.detail?.includes("certificate has expired"));
+  assertEquals(verifyOf(s)?.state, "crit");
+  assertEquals(
+    verifyOf(s)?.detail,
+    "chain does not verify: certificate has expired",
+  );
+  assertEquals(s.status?.[0].state, "ok");
 });
 
-Deno.test("name mismatch is crit even when the chain verifies", async () => {
-  const s = await collectTarget(
-    { host: "cloud.example.test", port: 443 },
-    runner(ok(sClient())),
-    { timeoutMs: 5000, now: NOW },
+Deno.test("a certificate from the future is crit as not yet valid", async () => {
+  const s = await collect(
+    { ...GOOD, authorized: false, authorizationError: "CERT_X" },
+    target,
+    NOW,
   );
-  const v = s.status?.find((x) => x.name === "tls.cert.verify");
-  assertEquals(v?.state, "crit");
-  assert(v?.detail?.includes("cloud.example.test is not among"));
+  assertEquals(
+    verifyOf(s)?.detail,
+    "chain does not verify: certificate is not yet valid",
+  );
+});
+
+Deno.test("untrusted chain is crit but still records days left", async () => {
+  const s = await collect({
+    ...GOOD,
+    authorized: false,
+    authorizationError: "SELF_SIGNED_CERT_IN_CHAIN",
+  });
+  assertEquals(verifyOf(s)?.state, "crit");
+  assert(verifyOf(s)?.detail?.includes("self-signed certificate in"));
   assertEquals(s.metrics.length, 1);
 });
 
-Deno.test("no verification line leaves verify unknown", async () => {
-  const s = await collectTarget(
-    target,
-    runner(ok(sClient().replace(/ +Verify return code.*\n/, ""))),
-    { timeoutMs: 5000, now: NOW },
-  );
-  assertEquals(
-    s.status?.find((x) => x.name === "tls.cert.verify")?.state,
-    "unknown",
-  );
+Deno.test("name mismatch is crit, whichever side notices it", async () => {
+  for (
+    const cert of [GOOD, {
+      ...GOOD,
+      authorized: false,
+      authorizationError: "ERR_TLS_CERT_ALTNAME_INVALID",
+    }]
+  ) {
+    const s = await collect(cert, { host: "cloud.example.test", port: 443 });
+    assertEquals(verifyOf(s)?.state, "crit");
+    assertEquals(
+      verifyOf(s)?.detail,
+      "cloud.example.test is not among the certificate's names (*.example.com, example.com)",
+    );
+    assertEquals(s.metrics.length, 1);
+  }
 });
 
-Deno.test("connection refused: handshake crit, verify unknown, no metrics, an error", async () => {
-  const s = await collectTarget(
-    target,
-    runner({
-      code: 1,
-      stdout: "",
-      stderr:
-        "4017D4:error:10000067:BIO routines:BIO_connect:connect error\nconnect:errno=111\n",
-    }),
-    { timeoutMs: 5000, now: NOW },
+Deno.test("no certificate: handshake crit, verify unknown, no metrics, an error", async () => {
+  const s = await collect(
+    new Error("connect ECONNREFUSED 2001:db8::5:443"),
+    { ...target, connect: "2001:db8::5" },
   );
   SampleSchema.parse(s);
   assertEquals(s.metrics, []);
@@ -252,31 +235,19 @@ Deno.test("connection refused: handshake crit, verify unknown, no metrics, an er
     ["tls.handshake", "crit"],
     ["tls.cert.verify", "unknown"],
   ]);
-  assert(s.errors?.[0].includes("errno=111"));
+  assertEquals(
+    s.errors?.[0],
+    "no certificate from [2001:db8::5]:443: connect ECONNREFUSED 2001:db8::5:443",
+  );
 });
 
-Deno.test("a timeout becomes a handshake failure, not a thrown error", async () => {
-  const s = await collectTarget(
-    target,
-    runner(new Error("openssl timed out after 5000ms")),
-    { timeoutMs: 5000, now: NOW },
-  );
-  assertEquals(s.status?.[0].state, "crit");
-  assert(s.errors?.[0].includes("timed out"));
-});
-
-Deno.test("unreadable expiry is a failure", async () => {
-  const s = await collectTarget(
-    target,
-    runner(ok(sClient()), {
-      code: 1,
-      stdout: "",
-      stderr: "unable to load certificate",
-    }),
-    { timeoutMs: 5000, now: NOW },
-  );
-  assertEquals(s.metrics, []);
-  assert(s.errors?.[0].includes("expiry"));
+Deno.test("a missing or unreadable expiry is a failure, not zero days", async () => {
+  for (const validTo of [undefined, "someday"]) {
+    const s = await collect({ ...GOOD, validTo });
+    assertEquals(s.metrics, []);
+    assertEquals(s.status?.[0].state, "crit");
+    assert(s.errors?.[0].includes("expiry"));
+  }
 });
 
 Deno.test("mapLimit keeps order and never exceeds the limit", async () => {

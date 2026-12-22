@@ -1,30 +1,18 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import { createModelTestContext } from "jsr:@swamp-club/swamp-testing@0.20261108.72";
 import { SampleSchema } from "../../_lib/sample.ts";
-import type { Runner } from "./collect.ts";
+import type { Connector } from "./connect.ts";
 import { instanceName, model } from "./tls.ts";
 
-const PEM = `-----BEGIN CERTIFICATE-----
-MIIBdummy
------END CERTIFICATE-----`;
-
 /** Every endpoint answers with the same healthy wildcard certificate. */
-const healthy: Runner = (_cmd, args) =>
-  Promise.resolve(
-    args[0] === "s_client"
-      ? {
-        code: 0,
-        stdout: `${PEM}\n    Verify return code: 0 (ok)\n`,
-        stderr: "",
-      }
-      : {
-        code: 0,
-        stdout:
-          "notAfter=Jan  4 00:00:00 2027 GMT\nissuer=C = US, O = Let's Encrypt, CN = YE1\n" +
-          "            X509v3 Subject Alternative Name: \n                DNS:*.example.test, DNS:example.test\n",
-        stderr: "",
-      },
-  );
+const healthy: Connector = () =>
+  Promise.resolve({
+    authorized: true,
+    validFrom: "Oct  6 00:00:00 2026 GMT",
+    validTo: "Jan  4 00:00:00 2027 GMT",
+    subjectAltName: "DNS:*.example.test, DNS:example.test",
+    issuer: { C: "US", O: "Let's Encrypt", CN: "YE1" },
+  });
 
 function ctx(targets: unknown[]) {
   const globalArgs = model.globalArguments.parse({ targets });
@@ -80,7 +68,7 @@ Deno.test("sample writes one validated instance per endpoint", async () => {
     { host: "b.example.test", port: 8443 },
   ]);
   await model.methods.sample.execute(
-    { _run: healthy, _now: new Date("2026-12-21T00:00:00Z") },
+    { _connect: healthy, _now: new Date("2026-12-21T00:00:00Z") },
     context,
   );
   const written = getWrittenResources();
@@ -97,16 +85,16 @@ Deno.test("sample writes one validated instance per endpoint", async () => {
 
 Deno.test("two endpoints that would share an instance are refused before probing", async () => {
   let probed = 0;
-  const counting: Runner = (cmd, args, opts) => {
+  const counting: Connector = (req) => {
     probed++;
-    return healthy(cmd, args, opts);
+    return healthy(req);
   };
   const { context } = ctx([
     { host: "a.example.test", name: "edge" },
     { host: "b.example.test", name: "edge" },
   ]);
   await assertRejects(
-    () => model.methods.sample.execute({ _run: counting }, context),
+    () => model.methods.sample.execute({ _connect: counting }, context),
     Error,
     "would both be stored as edge",
   );

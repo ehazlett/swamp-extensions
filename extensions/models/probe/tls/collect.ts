@@ -1,27 +1,20 @@
 /**
- * Collect one TLS endpoint into the probe sample contract: connect with SNI
- * through the local `openssl`, read the leaf certificate's expiry, names and
- * issuer, and classify whether the chain verifies and the name matches.
+ * Collect one TLS endpoint into the probe sample contract: connect with SNI,
+ * read the leaf certificate's expiry, names and issuer, and classify whether
+ * the chain verifies and the name matches.
  *
- * Only `openssl s_client` and `openssl x509` are run, without a shell; nothing
- * is written anywhere. Deno exposes no API for a peer certificate's details,
- * which is why the probe uses `openssl` at all.
+ * Everything happens in process over one connection per endpoint; no command
+ * is run and nothing is written anywhere.
  *
  * @module
  */
-import {
-  commandLocale,
-  type CommandResult,
-  runCommand,
-} from "../../_lib/command.ts";
 import {
   type Metric,
   type Sample,
   SAMPLE_SCHEMA,
   type Status,
 } from "../../_lib/sample.ts";
-
-export type { CommandResult };
+import type { Connector, PeerCertificate } from "./connect.ts";
 
 /** The probe type written into every sample. */
 export const PROBE = "@ehazlett/probe/tls";
@@ -40,19 +33,6 @@ export type Target = {
   name?: string;
 };
 
-/** Runs one external command; replaced in tests. */
-export type Runner = (
-  cmd: string,
-  args: string[],
-  opts: { timeoutMs: number; stdin?: string },
-) => Promise<CommandResult>;
-
-/** The live runner: the shared bounded, shell-free command helper. */
-export const liveRunner: Runner = (cmd, args, opts) =>
-  runCommand(cmd, args, opts.timeoutMs, commandLocale(), {
-    stdin: opts.stdin ?? "",
-  });
-
 /** The name a target's sample is stored under. */
 export function targetName(t: Target): string {
   if (t.name) return t.name;
@@ -60,26 +40,10 @@ export function targetName(t: Target): string {
   return t.port === 443 ? sni : `${sni}:${t.port}`;
 }
 
-/** `s_client`'s `-connect` value: an IPv6 address goes in brackets. */
-export function connectArg(t: Target): string {
+/** The endpoint as shown in messages: an IPv6 address goes in brackets. */
+export function endpoint(t: Target): string {
   const addr = t.connect ?? t.host;
   return addr.includes(":") ? `[${addr}]:${t.port}` : `${addr}:${t.port}`;
-}
-
-/** The first certificate in `s_client` output: the leaf the server presented. */
-export function leafPem(out: string): string | undefined {
-  const m = out.match(
-    /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/,
-  );
-  return m ? m[0] + "\n" : undefined;
-}
-
-/** `s_client`'s chain verdict, e.g. `{ code: 10, text: "certificate has expired" }`. */
-export function verifyResult(
-  out: string,
-): { code: number; text: string } | undefined {
-  const m = out.match(/Verify return code: (\d+) \(([^)]*)\)/);
-  return m ? { code: Number(m[1]), text: m[2] } : undefined;
 }
 
 const MONTHS: Record<string, number> = {
@@ -97,13 +61,10 @@ const MONTHS: Record<string, number> = {
   Dec: 11,
 };
 
-/**
- * The `notAfter` time from `openssl x509 -enddate` output, which both OpenSSL
- * and LibreSSL print as `notAfter=Mar 21 18:17:22 2027 GMT`.
- */
-export function notAfter(out: string): Date | undefined {
-  const m = out.match(
-    /notAfter=([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4}) GMT/,
+/** A certificate time such as `Mar 21 18:17:22 2027 GMT`; undefined for anything else. */
+export function certTime(value: string | undefined): Date | undefined {
+  const m = value?.match(
+    /^([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4}) GMT$/,
   );
   if (!m || !(m[1] in MONTHS)) return undefined;
   return new Date(
@@ -118,21 +79,54 @@ export function notAfter(out: string): Date | undefined {
   );
 }
 
-/** DNS names from the certificate's Subject Alternative Name, from `x509 -text`. */
-export function dnsNames(text: string): string[] {
-  const m = text.match(/X509v3 Subject Alternative Name:[^\n]*\n\s*([^\n]+)/);
-  if (!m) return [];
-  return m[1].split(",").map((s) => s.trim()).filter((s) =>
-    s.startsWith("DNS:")
-  )
+/** DNS names from a Subject Alternative Name string, lowercased. */
+export function dnsNames(subjectAltName: string | undefined): string[] {
+  return (subjectAltName ?? "").split(",").map((s) => s.trim())
+    .filter((s) => s.startsWith("DNS:"))
     .map((s) => s.slice(4).toLowerCase());
 }
 
-/** The issuer's common name, or the whole issuer line when it has none. */
-export function issuerName(out: string): string | undefined {
-  const line = out.match(/^issuer=\s*(.+)$/m)?.[1];
-  if (!line) return undefined;
-  return line.match(/CN\s*=\s*([^,/]+)/)?.[1].trim() ?? line.trim();
+/** The issuer's common name, or all its attributes when it has none. */
+export function issuerName(
+  issuer: PeerCertificate["issuer"],
+): string | undefined {
+  const cn = [issuer?.CN].flat()[0];
+  if (cn) return cn;
+  const all = Object.entries(issuer ?? {}).flatMap(([k, v]) =>
+    [v].flat().filter((x) => x !== undefined).map((x) => `${k} = ${x}`)
+  );
+  return all.join(", ") || undefined;
+}
+
+const NAME_MISMATCH = "ERR_TLS_CERT_ALTNAME_INVALID";
+
+/** Readable text for the verification codes an endpoint commonly produces. */
+const VERIFY_TEXT: Record<string, string> = {
+  DEPTH_ZERO_SELF_SIGNED_CERT: "self-signed certificate",
+  SELF_SIGNED_CERT_IN_CHAIN: "self-signed certificate in certificate chain",
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "unable to get local issuer certificate",
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "unable to verify the first certificate",
+};
+
+/**
+ * Why the chain does not verify, or undefined when it does. The validity dates
+ * are checked here because the TLS stack reports an expired certificate only as
+ * an unverifiable signature. A name mismatch is not a chain failure.
+ */
+export function chainError(
+  cert: PeerCertificate,
+  now: Date,
+): string | undefined {
+  const end = certTime(cert.validTo);
+  const start = certTime(cert.validFrom);
+  if (end && end <= now) return "certificate has expired";
+  if (start && start > now) return "certificate is not yet valid";
+  if (cert.authorized || cert.authorizationError === NAME_MISMATCH) {
+    return undefined;
+  }
+  const code = cert.authorizationError;
+  if (!code) return "no reason given";
+  return VERIFY_TEXT[code] ?? code;
 }
 
 /** Whether a certificate name covers `host`: exact, or a wildcard for one label. */
@@ -148,7 +142,7 @@ export function nameMatches(host: string, names: string[]): boolean {
 
 /** How {@link collectTarget} runs. */
 export type CollectOptions = {
-  /** Bound on each `openssl` invocation. */
+  /** Bound on the lookup, connect and handshake together. */
   timeoutMs: number;
   /** The time days are counted from. */
   now: Date;
@@ -157,7 +151,7 @@ export type CollectOptions = {
 /** Probe one endpoint. Never throws: failures become statuses and errors. */
 export async function collectTarget(
   t: Target,
-  run: Runner,
+  connect: Connector,
   opts: CollectOptions,
 ): Promise<Sample> {
   const sni = t.servername ?? t.host;
@@ -183,53 +177,35 @@ export async function collectTarget(
     errors: [why],
   });
 
-  let hello: CommandResult;
+  let cert: PeerCertificate;
   try {
-    hello = await run("openssl", [
-      "s_client",
-      "-connect",
-      connectArg(t),
-      "-servername",
-      sni,
-    ], { timeoutMs: opts.timeoutMs, stdin: "" });
+    cert = await connect({
+      address: t.connect ?? t.host,
+      port: t.port,
+      servername: sni,
+      timeoutMs: opts.timeoutMs,
+    });
   } catch (e) {
-    return failed(`openssl s_client: ${(e as Error).message}`);
+    const why = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+    return failed(`no certificate from ${endpoint(t)}: ${why}`);
   }
-  const pem = leafPem(hello.stdout);
-  if (!pem) {
-    const why = (hello.stderr.trim().split("\n").pop() ?? "").slice(0, 300) ||
-      `openssl s_client exited ${hello.code}`;
-    return failed(
-      `no certificate from ${connectArg(t)}: ${why}`,
-    );
-  }
-
-  let info: CommandResult;
-  try {
-    info = await run("openssl", [
-      "x509",
-      "-noout",
-      "-enddate",
-      "-issuer",
-      "-text",
-    ], { timeoutMs: opts.timeoutMs, stdin: pem });
-  } catch (e) {
-    return failed(`openssl x509: ${(e as Error).message}`);
-  }
-  const end = info.code === 0 ? notAfter(info.stdout) : undefined;
+  const end = certTime(cert.validTo);
   if (!end) {
     return failed(
-      `could not read the certificate's expiry (openssl x509 exited ${info.code})`,
+      `could not read the certificate's expiry (${
+        cert.validTo ? `got "${cert.validTo.slice(0, 100)}"` : "none given"
+      })`,
     );
   }
 
-  const names = dnsNames(info.stdout);
-  const verify = verifyResult(hello.stdout);
-  const matches = nameMatches(sni, names);
+  const names = dnsNames(cert.subjectAltName);
+  const chain = chainError(cert, opts.now);
+  const matches = cert.authorizationError !== NAME_MISMATCH &&
+    nameMatches(sni, names);
   const daysLeft = Math.round(
     ((end.getTime() - opts.now.getTime()) / 86_400_000) * 100,
   ) / 100;
-  const issuer = issuerName(info.stdout);
+  const issuer = issuerName(cert.issuer);
 
   const metrics: Metric[] = [{
     name: "tls.cert.days_left",
@@ -238,18 +214,11 @@ export async function collectTarget(
     labels,
   }];
   let verifyStatus: Status;
-  if (!verify) {
-    verifyStatus = {
-      name: "tls.cert.verify",
-      state: "unknown",
-      detail: "openssl reported no verification result",
-      labels,
-    };
-  } else if (verify.code !== 0) {
+  if (chain) {
     verifyStatus = {
       name: "tls.cert.verify",
       state: "crit",
-      detail: `chain does not verify: ${verify.text}`,
+      detail: `chain does not verify: ${chain}`,
       labels,
     };
   } else if (!matches) {
