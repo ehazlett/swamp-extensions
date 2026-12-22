@@ -28,8 +28,9 @@ async function perform(context: Context, call: Call): Promise<Reply> {
           value: ran.ok
             ? {
               ok: true,
-              resources: ran.resources.map(({ name, tags }) => ({
+              resources: ran.resources.map(({ name, version, tags }) => ({
                 name,
+                version,
                 tags,
               })),
             }
@@ -40,9 +41,11 @@ async function perform(context: Context, call: Call): Promise<Reply> {
         return {
           ok: true,
           value: (await context.readModelData(call.behavior, call.spec)).map((
-            { name, attributes },
-          ) => ({ name, attributes })),
+            { name, version, attributes },
+          ) => ({ name, version, attributes })),
         };
+      case "queryData":
+        return { ok: true, value: await context.queryData!(call.predicate) };
       case "vault":
         return {
           ok: true,

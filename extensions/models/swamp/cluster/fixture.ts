@@ -4,7 +4,11 @@
  * loopback Hub, and one member behind the sshd. No controller decision is made
  * here.
  *
- * A {@link Fixture} is one cluster over one provider (rigs.ts). Its member is
+ * A {@link Fixture} is one cluster over one provider (rigs.ts).
+ * `Fixture.openShared` makes several clusters over one provider behavior, one
+ * `@swamp/ssh` fleet and one worker behavior, as clusters of one Hub are: each
+ * has a serve machine, worker machines, a member and a Hub simulation of its
+ * own. A fixture's member is
  * serve's helper double (`../serve/member_fixture.ts`) plus member_double.ts
  * for the member's CLI and measurement.
  */
@@ -24,7 +28,7 @@ import type { SmokeControl } from "./member_double.ts";
 import type { Context } from "./provider.ts";
 import { type ProviderRig, type RigKind, rigs } from "./rigs.ts";
 import { initializeSimulation, reconfigure } from "./setup.ts";
-import { type Observation } from "./state.ts";
+import { load, type Observation } from "./state.ts";
 import { serveIdentity, workerIdentity } from "./validation.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
@@ -213,12 +217,16 @@ export class Fixture {
   budget = 0;
   rig!: ProviderRig;
   vmName = "";
-  /** Worker machines by machine name, and their machine ids by address. */
+  /** The serve's machine, when it is not the bench's sshd. */
+  serveMachine?: Sshd;
+  /** Worker machines by machine name, and machine ids by address. */
   readonly workerMachines = new Map<string, Sshd>();
   readonly machineIds: Record<string, string> = {};
   /** The worker double's definition and state directory. */
-  readonly workers: string;
-  readonly workersDir: string;
+  workers: string;
+  workersDir: string;
+  /** The cluster's place in the desired spec and in its machines' names. */
+  readonly environment: { environment: string; cluster: string };
   hub = "";
   down = false;
   /** The Hub goes down once the smoke run is submitted. */
@@ -237,7 +245,12 @@ export class Fixture {
   #expires = "";
   #server?: Deno.HttpServer<Deno.NetAddr>;
 
-  private constructor(readonly bench: Bench, readonly n: number) {
+  private constructor(
+    readonly bench: Bench,
+    readonly n: number,
+    cluster = "dev",
+  ) {
+    this.environment = { environment: "sandbox", cluster };
     this.dir = bench.base + "/case-" + n;
     this.root = this.dir + "/controller";
     this.memberDir = bench.base + "/members/case-" + n;
@@ -246,6 +259,12 @@ export class Fixture {
     this.workers = "workers-" + n;
     this.workersDir = this.dir + "/workers";
   }
+
+  /**
+   * Runs between a call's end and the read of its result, when the lock of
+   * the called behavior is gone: with the behavior, and the last call's label.
+   */
+  beforeRead?: (behavior: string, lastCall: string) => Promise<void>;
 
   /**
    * The context the controller gets. Outside the CLI check it is the relay's,
@@ -294,8 +313,11 @@ export class Fixture {
       }
       return result;
     },
-    readModelData: (behavior, spec) =>
-      this.bench.context!.readModelData(behavior, spec),
+    readModelData: async (behavior, spec) => {
+      await this.beforeRead?.(behavior, this.calls.at(-1) ?? "");
+      return await this.bench.context!.readModelData(behavior, spec);
+    },
+    queryData: (predicate) => this.bench.context!.queryData(predicate),
     vaultService: {
       get: (vault, key) => this.bench.context!.vaultService.get(vault, key),
     },
@@ -335,12 +357,77 @@ export class Fixture {
     }
   }
 
+  /**
+   * Several clusters of one environment, by name, over one provider behavior,
+   * one fleet and one worker behavior. Every cluster gets the same pools, so
+   * worker names repeat. Close each of them.
+   */
+  static async openShared(
+    bench: Bench,
+    kind: RigKind,
+    clusters: string[],
+    workers: NonNullable<Parameters<typeof Fixture.open>[4]>,
+  ): Promise<Fixture[]> {
+    const all = clusters.map((name) => new Fixture(bench, ++bench.cases, name));
+    const [first, ...others] = all;
+    try {
+      for (const f of all) {
+        f.workers = first.workers;
+        f.workersDir = first.workersDir;
+        await f.#members();
+        await f.#machines(workers, f !== first);
+      }
+      // A provider over existing hosts gives a cluster any free one: every
+      // fixture knows every machine.
+      const ids = Object.assign({}, ...all.map((f) => f.machineIds));
+      for (const f of all) Object.assign(f.machineIds, ids);
+      // One rig: the first cluster's, with every other machine in it.
+      first.rig = await rigs[kind](bench, {
+        n: first.n,
+        dir: first.dir,
+        vmName: first.vmName,
+        memberDir: first.memberDir,
+        workers: new Map(all.flatMap((f) => [...f.workerMachines])),
+        serves: new Map(others.map((f) => [f.vmName, f.serveMachine!])),
+      });
+      for (const f of others) {
+        f.rig = {
+          ...first.rig,
+          owned: (vmName = f.vmName) => first.rig.owned(vmName),
+          // The first cluster closes the one there is.
+          close: () => Promise.resolve(),
+        };
+      }
+      for (const f of all) {
+        await f.#initialize((e) => e, undefined, workers, f === first);
+      }
+      return all;
+    } catch (error) {
+      for (const f of all) await f.close();
+      throw error;
+    }
+  }
+
   async #setup(
     kind: RigKind,
     entry: (entry: Record<string, unknown>) => Record<string, unknown>,
     layoutOwner?: string,
     workers?: Parameters<typeof Fixture.open>[4],
   ) {
+    await this.#members();
+    await this.#machines(workers);
+    this.rig = await rigs[kind](this.bench, {
+      n: this.n,
+      dir: this.dir,
+      vmName: this.vmName,
+      memberDir: this.memberDir,
+      workers: this.workerMachines,
+    });
+    await this.#initialize(entry, layoutOwner, workers);
+  }
+
+  /** The cluster's directory, its Hub simulation and its member's double. */
+  async #members() {
     const { bench } = this;
     await Deno.mkdir(this.dir, { mode: 0o700 });
     await Deno.mkdir(this.memberDir, { recursive: true, mode: 0o700 });
@@ -451,38 +538,56 @@ export class Fixture {
       this.memberDir + "/smoke.json",
       JSON.stringify(control),
     );
+  }
 
-    const environment = { environment: "sandbox", cluster: "dev" };
-    this.vmName = await machineName(serveIdentity(environment));
-    // Each worker replica's machine: an sshd at a loopback address of its
-    // own, on the bench sshd's port, with a machine id of its own.
+  /** An sshd at a loopback address of its own, with its own machine id. */
+  async #machine() {
+    const { bench } = this;
+    const machineId = crypto.randomUUID().replaceAll("-", "");
+    const address = "127.0.0." + bench.nextAddress++;
+    const m = await Sshd.start(bench.base, {
+      name: "machine-" + address,
+      address,
+      port: bench.sshd.port,
+      machineId,
+    });
+    bench.machines.push(m);
+    bench.machineDirs.push(m.dir);
+    await bench.ssh(true);
+    this.machineIds[address] = machineId;
+    return m;
+  }
+
+  /**
+   * The machines behind the provider. The serve's is the bench's sshd, or
+   * one of its own when several clusters share the bench.
+   */
+  async #machines(
+    workers?: Parameters<typeof Fixture.open>[4],
+    ownServe = false,
+  ) {
+    this.vmName = await machineName(serveIdentity(this.environment));
+    if (ownServe) this.serveMachine = await this.#machine();
     for (const pool of workers?.pools ?? []) {
       for (let ordinal = 0; ordinal < pool.replicas; ordinal++) {
         const vmName = await machineName(
-          workerIdentity(environment, pool.name, ordinal),
+          workerIdentity(this.environment, pool.name, ordinal),
         );
-        const machineId = crypto.randomUUID().replaceAll("-", "");
-        const address = "127.0.0." + bench.nextAddress++;
-        const m = await Sshd.start(bench.base, {
-          name: "machine-" + address,
-          address,
-          port: bench.sshd.port,
-          machineId,
-        });
-        bench.machines.push(m);
-        bench.machineDirs.push(m.dir);
-        await bench.ssh(true);
-        this.workerMachines.set(vmName, m);
-        this.machineIds[address] = machineId;
+        this.workerMachines.set(vmName, await this.#machine());
       }
     }
-    this.rig = await rigs[kind](bench, {
-      n: this.n,
-      dir: this.dir,
-      vmName: this.vmName,
-      memberDir: this.memberDir,
-      workers: this.workerMachines,
-    });
+  }
+
+  /** The cluster's state directory, over the rig. */
+  async #initialize(
+    entry: (entry: Record<string, unknown>) => Record<string, unknown>,
+    layoutOwner?: string,
+    workers?: Parameters<typeof Fixture.open>[4],
+    /** Make the worker double's definition too. */
+    defineWorkers = true,
+  ) {
+    const { bench, environment } = this;
+    const owner = bench.sshd.user;
     const workflow = await Deno.readFile(
       here("../serve/workflows/serve-smoke.yaml"),
     );
@@ -491,10 +596,12 @@ export class Fixture {
       here("../serve/workflows/serve-smoke-placed.yaml"),
     );
     if (workers) {
-      await Deno.mkdir(this.workersDir, { mode: 0o700 });
-      await bench.repo.define("@test/worker-double", this.workers, {
-        stateDir: this.workersDir,
-      });
+      if (defineWorkers) {
+        await Deno.mkdir(this.workersDir, { mode: 0o700 });
+        await bench.repo.define("@test/worker-double", this.workers, {
+          stateDir: this.workersDir,
+        });
+      }
       await this.editSmoke((control) => {
         control.placed = {
           journal: this.root + "/controller.json",
@@ -574,10 +681,25 @@ export class Fixture {
       throw new Error("the fixture has no later pools");
     };
 
+  /** The double's key of each worker this cluster has reached, by name. */
+  async workerKeys(): Promise<Record<string, string>> {
+    const { workers } = await load(this.root);
+    return Object.fromEntries(
+      Object.entries(workers ?? {}).filter(([, w]) => w.target).map((
+        [name, w],
+      ) => [name, name + "@" + w.target!.address]),
+    );
+  }
   /** A worker double's state, by worker name. */
   async workerState(name: string) {
+    // A destroy takes the worker out of the journal: the one there was.
+    const left = [...Deno.readDirSync(this.workersDir)].map((e) => e.name)
+      .filter((e) => e.startsWith(name + "@")).map((e) => e.slice(0, -5));
+    const key = (await this.workerKeys())[name] ??
+      (left.length === 1 ? left[0] : undefined);
+    assert(key, name + " was not reached");
     return JSON.parse(
-      await Deno.readTextFile(this.workersDir + "/" + name + ".json"),
+      await Deno.readTextFile(this.workersDir + "/" + key + ".json"),
     ) as {
       installed: boolean;
       token: boolean;
@@ -591,17 +713,13 @@ export class Fixture {
   /** The tokens the worker double delivered, by worker name. */
   async workerTokens(): Promise<Record<string, string>> {
     const found: Record<string, string> = {};
-    try {
-      for await (const e of Deno.readDir(this.workersDir + "/secrets")) {
-        for (const t of ["token", "server-token"]) {
-          const value = await Deno.readTextFile(
-            this.workersDir + "/secrets/" + e.name + "/" + t,
-          ).catch(() => "");
-          if (value) found[e.name + " " + t] = value;
-        }
+    for (const [name, key] of Object.entries(await this.workerKeys())) {
+      for (const t of ["token", "server-token"]) {
+        const value = await Deno.readTextFile(
+          this.workersDir + "/secrets/" + key + "/" + t,
+        ).catch(() => "");
+        if (value) found[name + " " + t] = value;
       }
-    } catch (error) {
-      if (!(error instanceof Deno.errors.NotFound)) throw error;
     }
     return found;
   }
@@ -758,7 +876,12 @@ export class Fixture {
     await this.bench.ssh(true);
     await this.rig?.close();
     await this.#server?.shutdown();
-    for (const m of this.workerMachines.values()) {
+    for (
+      const m of [
+        ...this.workerMachines.values(),
+        ...this.serveMachine ? [this.serveMachine] : [],
+      ]
+    ) {
       await m.stop();
       this.bench.machines.splice(this.bench.machines.indexOf(m), 1);
     }

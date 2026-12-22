@@ -644,8 +644,9 @@ async function runtime(
     // federation behavior, which returns no token.
     hubAccess: live,
     // A first live bootstrap copies the 100 MB release and waits for the
-    // first check-in.
-    deadlineMs: c.live ? 600000 : undefined,
+    // first check-in. Clusters that share a fleet take turns on it, and the
+    // wait for a turn counts here too.
+    deadlineMs: 600000,
     sources: {
       archive: c.live
         ? () => releaseArchive(root)

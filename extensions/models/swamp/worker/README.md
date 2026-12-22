@@ -84,11 +84,13 @@ HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
 | `remove`       | Drains, disables and deletes the unit and token files, revokes the enrollment token and the server tokens                    | Nothing left: succeeds as is |
 
 Every method writes one `worker` record, named by its phase (`installed`,
-`token`, `connected`, `health`, `drained`, `rotated`, `removed`): each step's
-reply, the files' paths and digests, the delivered tokens' paths, digests and
-how they were made (`minted`, `revealed`, `rotated`), the worker's machine id
-and a summary. A method that ends short of its goal (`not-bound`,
-`still-draining`) writes its record with `ok: false` and the reason, then fails.
+`token`, `connected`, `health`, `drained`, `rotated`, `removed`) and the
+machine's fleet host (`health-<host>`), so workers of one name in different
+clusters can share a definition: each step's reply, the files' paths and
+digests, the delivered tokens' paths, digests and how they were made (`minted`,
+`revealed`, `rotated`), the worker's machine id and a summary. A method that
+ends short of its goal (`not-bound`, `still-draining`) writes its record with
+`ok: false` and the reason, then fails.
 
 - **`deliverToken`.** The enrollment token is
   `swamp worker token create <name> --max-enrollments 1 --label k=v ... --duration <tokenDuration>`,

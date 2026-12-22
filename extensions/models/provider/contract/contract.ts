@@ -438,13 +438,108 @@ export async function writeSshHost(
   return { handle, target };
 }
 
+/** A record handle, as `runModel` returns it: swamp gives its version. */
+export interface RecordHandle {
+  name: string;
+  version?: number;
+}
+interface StoredRecord {
+  name: string;
+  version?: number;
+  attributes: Record<string, unknown>;
+}
+export interface RecordContext {
+  readModelData: (behavior: string, spec?: string) => Promise<StoredRecord[]>;
+  /** swamp's data query. A predicate that names `version` reads history. */
+  queryData?: (predicate: string) => Promise<unknown[]>;
+}
+
+/**
+ * The records a `runModel` call wrote, of one spec, in the order of its
+ * handles: exactly the versions the handles name.
+ *
+ * `runModel` holds the called behavior's lock until the method ends, not until
+ * its caller has read the result, and `readModelData` returns each name's
+ * newest version. When two callers share a behavior that writes one name, the
+ * newest may be the other's by then. So a record is taken as it is only when
+ * its version is the handle's; else that version is read from the history, and
+ * one that is not there is an error, never another's record.
+ */
+export async function writtenRecords(
+  context: RecordContext,
+  behavior: string,
+  spec: string,
+  handles: RecordHandle[],
+): Promise<StoredRecord[]> {
+  const newest = new Map(
+    (await context.readModelData(behavior, spec)).map((r) => [r.name, r]),
+  );
+  const found: StoredRecord[] = [];
+  const seen = new Set<string>();
+  for (const { name, version } of handles) {
+    const record = newest.get(name);
+    // A record of another spec, or one that is gone.
+    if (!record || seen.has(name)) continue;
+    seen.add(name);
+    if (
+      version === undefined || record.version === undefined ||
+      record.version === version
+    ) {
+      found.push(record);
+      continue;
+    }
+    const exact = await context.queryData?.(
+      "modelName == " + JSON.stringify(behavior) + " && name == " +
+        JSON.stringify(name) + " && version == " + version,
+    ) as StoredRecord[] | undefined;
+    if (
+      exact?.length !== 1 || exact[0].name !== name ||
+      exact[0].version !== version
+    ) {
+      throw new Error(
+        "record " + name + " of " + behavior +
+          " was replaced before it was read",
+      );
+    }
+    found.push(exact[0]);
+  }
+  return found;
+}
+
+const LOCK_TIMEOUT = /^Lock ".+" .*timed out after \d+ ?ms/;
+/** How often a call waits for a busy behavior: 60 s each, by default. */
+export const LOCK_TRIES = 5;
+
+/**
+ * `runModel`, for a behavior that others call too. swamp runs one method of a
+ * behavior at a time, and a call that waited 60 seconds
+ * (`SWAMP_LOCK_TIMEOUT_MS`) for its turn ends with an error, before the method
+ * started. That is no answer about the machine, so the call waits again. Each
+ * try counts towards swamp's 100 calls in one execution, so they are few.
+ */
+export async function callShared<
+  O,
+  R extends { ok: true } | { ok: false; error: { message: string } },
+>(runModel: (options: O) => Promise<R>, options: O): Promise<R> {
+  for (let tries = 1;; tries++) {
+    const result = await runModel(options);
+    if (
+      result.ok || tries === LOCK_TRIES ||
+      !LOCK_TIMEOUT.test(String(result.error?.message))
+    ) return result;
+  }
+}
+
 interface RunContext {
   runModel?: (options: {
     definition: string;
     method: string;
     arguments?: Record<string, unknown>;
   }) => Promise<
-    | { ok: true; resources: { name: string; tags?: Record<string, string> }[] }
+    | {
+      ok: true;
+      resources: (RecordHandle & { tags?: Record<string, string> })[];
+    }
     | { ok: false; error: { message: string } }
   >;
 }
@@ -462,7 +557,7 @@ export async function sshRun(
 ) {
   const { fleet, host } = sshTarget.parse(target);
   if (!context.runModel) throw new Error("runModel is not available here");
-  const result = await context.runModel({
+  const result = await callShared(context.runModel, {
     definition: fleet,
     method,
     arguments: { ...args, hosts: "name:" + host },

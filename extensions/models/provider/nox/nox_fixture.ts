@@ -198,6 +198,8 @@ export class Fake {
     | "refuse"
     | "invalid" = "ok";
   postHook = () => {};
+  /** How long a create waits for its answer. */
+  createDelayMs = 0;
   /** Called with each public key the library takes, as a VM would get it. */
   keyHook: (publicKey: string) => void | Promise<void> = () => {};
   listHook = () => {};
@@ -246,6 +248,7 @@ export class Fake {
       peer.network = this.network;
       peer.images = this.images;
       peer.ssh = this.ssh;
+      peer.createDelayMs = this.createDelayMs;
       peer.keyHook = (publicKey) => this.keyHook(publicKey);
       this.onPeer(peer);
       this.peers.set(name, peer);
@@ -422,7 +425,12 @@ export class Fake {
       if (this.gone(this.drop, "DELETE /keys", res)) return;
       return send({ ...shownKeys(), removedFrom: [] });
     }
-    if (route === "POST /vms") return this.create(res, body);
+    if (route === "POST /vms") {
+      if (this.createDelayMs) {
+        await new Promise((r) => setTimeout(r, this.createDelayMs));
+      }
+      return this.create(res, body);
+    }
     const action = /^POST \/vms\/([a-z0-9-]+)\/actions\/([a-z]+)$/.exec(route);
     if (action) {
       if (!this.visible || action[1] !== this.vm.name) {

@@ -33,7 +33,10 @@ export interface Scenario {
   owner?: string;
   /** Worker pools (Fixture.open). */
   workers?: Parameters<typeof Fixture.open>[4];
-  run(f: Fixture): Promise<void>;
+  /** Several clusters over one provider, fleet and worker behavior. */
+  clusters?: string[];
+  /** `f` is the first cluster; `all` has every one, in order. */
+  run(f: Fixture, all: Fixture[]): Promise<void>;
 }
 
 /** Make the worker double fail `method` for `worker`, or clear it. */
@@ -442,6 +445,52 @@ export const scenarios: Record<string, Scenario> = {
         for (const w of again.workers) {
           equal((await f.workerState(w.name)).starts, 1, w.name);
         }
+      },
+    },
+
+  "worker pools: clusters over one worker behavior each read their own worker's result":
+    {
+      workers: {
+        execution: "remote-only",
+        pools: [{ name: "general", replicas: 1, labels: {} }],
+      },
+      clusters: ["alpha", "beta"],
+      async run(f, all) {
+        // Both have a general-0. After each worker method, no cluster reads
+        // its result before the other's method has ended too: the newest
+        // record is then one cluster's, for both.
+        const ended = new Map<string, number>();
+        for (const c of all) {
+          const waited = new Set<string>();
+          c.beforeRead = async (behavior, call) => {
+            if (behavior !== c.workers || waited.has(call)) return;
+            waited.add(call);
+            ended.set(call, (ended.get(call) ?? 0) + 1);
+            for (let i = 0; ended.get(call)! < all.length; i++) {
+              assert(i < 1200, "the other cluster never came to " + call);
+              await new Promise((r) => setTimeout(r, 100));
+            }
+          };
+        }
+        const applied = await Promise.all(all.map((c) => apply(c)));
+        assert(ended.size >= 4, "every worker method was held");
+        for (const [i, o] of applied.entries()) {
+          const c = all[i];
+          const at = c.environment.cluster + ": ";
+          equal(o.status, "verified", at + o.phase + ": " + o.reason);
+          equal(o.providerId, await c.rig.owned());
+          const [w] = o.workers;
+          equal(w.providerId, await c.rig.owned(w.vmName), at + "machine");
+          equal(w.machineId, (await c.workerState(w.name)).machineId, at);
+        }
+        const ids = applied.flatMap((o) => [
+          o.providerId,
+          o.workers[0].providerId,
+          o.workers[0].machineId,
+        ]);
+        assert(ids.every(Boolean));
+        equal(new Set(ids).size, ids.length, "a machine in two clusters");
+        equal((await f.rig.creates()).length, 4);
       },
     },
 

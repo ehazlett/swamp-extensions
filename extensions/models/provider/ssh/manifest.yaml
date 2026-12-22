@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/provider/ssh"
-version: "2026.12.18.2"
+version: "2026.12.22.1"
 license: AGPL-3.0-only
 description: >-
   The machine provider contract over hosts you already have: claims hosts of a @swamp/ssh fleet for logical machines, checks their CPU, memory and disk against size classes, and hands each over as an SSH target.

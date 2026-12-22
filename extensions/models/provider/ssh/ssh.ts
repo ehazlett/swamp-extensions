@@ -5,6 +5,7 @@
  */
 import { z } from "npm:zod@4";
 import {
+  callShared,
   type Capabilities,
   fingerprint,
   type Machine,
@@ -20,6 +21,7 @@ import {
   type SshTarget,
   sshTarget,
   vaultRef,
+  writtenRecords,
 } from "../contract/contract.ts";
 
 /** The one image on offer: whatever the host already runs. */
@@ -100,6 +102,7 @@ interface Handle {
 }
 interface DataRecord {
   name: string;
+  version?: number;
   attributes: Record<string, unknown>;
 }
 interface Context {
@@ -112,6 +115,7 @@ interface Context {
     value: Record<string, unknown>,
   ) => Promise<unknown>;
   readModelData: (behavior: string, spec?: string) => Promise<DataRecord[]>;
+  queryData?: (predicate: string) => Promise<unknown[]>;
   deleteResource?: (name: string) => Promise<void>;
   runModel?: (options: {
     definition: string;
@@ -146,16 +150,13 @@ async function fleetRun(
   if (!context.runModel) {
     throw new ProviderRefusal("fleet", "runModel is not available here");
   }
-  const result = await context.runModel({
+  const result = await callShared(context.runModel, {
     definition: fleet,
     method,
     arguments: args,
   });
   if (!result.ok) return null;
-  const names = new Set(result.resources.map((r) => r.name));
-  return (await context.readModelData(fleet, spec)).filter((r) =>
-    names.has(r.name)
-  );
+  return await writtenRecords(context, fleet, spec, result.resources);
 }
 
 /** The fleet hosts a selector matches. No SSH connection is made. */

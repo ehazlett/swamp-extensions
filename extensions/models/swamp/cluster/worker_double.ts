@@ -2,12 +2,15 @@
  * Test double of `@ehazlett/swamp/worker` for the simulation, where the
  * member is serve's helper double and has no real swamp to make worker
  * tokens with. Same methods and records as the worker package; it keeps
- * each worker's state in `<stateDir>/<name>.json` and "delivers" its two
- * tokens (made up here, at random) into `<stateDir>/secrets/<name>/`, 0600,
- * which the secret audit leaves out as it leaves out a worker's `secrets`.
+ * each worker machine's state in `<stateDir>/<name>@<address>.json` and
+ * "delivers" its two tokens (made up here, at random) into
+ * `<stateDir>/secrets/<name>@<address>/`, 0600, which the secret audit leaves
+ * out as it leaves out a worker's `secrets`. Clusters can share one
+ * definition: two workers of one name are two machines.
  *
  * `<stateDir>/control.json`, when there, makes a method fail:
- * `{"fail": {"<worker>:<method>": "<reason>"}}`.
+ * `{"fail": {"<worker>:<method>": "<reason>"}}`, and takes longer with
+ * `{"hold": {"<worker>:<method>": <ms>}}`.
  *
  * The cluster passes every setting as a global argument of the call; the
  * definition holds only `stateDir`.
@@ -70,6 +73,9 @@ async function sha256(text: string) {
 
 class Failed extends Error {}
 
+/** One worker machine of the double: its worker's name and its address. */
+const machineKey = (s: Settings) => s.name + "@" + s.target!.address;
+
 async function act(
   s: Settings,
   method: string,
@@ -78,10 +84,13 @@ async function act(
     throw new Error("worker double: settings missing");
   }
   const name = s.name;
-  const file = s.stateDir + "/" + name + ".json";
+  const machine = machineKey(s);
+  const file = s.stateDir + "/" + machine + ".json";
   const control = JSON.parse(
     await Deno.readTextFile(s.stateDir + "/control.json").catch(() => "{}"),
-  ) as { fail?: Record<string, string> };
+  ) as { fail?: Record<string, string>; hold?: Record<string, number> };
+  const hold = control.hold?.[name + ":" + method];
+  if (hold) await new Promise((r) => setTimeout(r, hold));
   const w: Worker = JSON.parse(
     await Deno.readTextFile(file).catch(() =>
       JSON.stringify({
@@ -120,7 +129,7 @@ async function act(
     rec.reason = fail;
     return rec;
   }
-  const secrets = s.stateDir + "/secrets/" + name;
+  const secrets = s.stateDir + "/secrets/" + machine;
   const deliver = async (what: "token" | "server-token") => {
     await Deno.mkdir(secrets, { recursive: true, mode: 0o700 });
     const value = name + "." + crypto.randomUUID() + crypto.randomUUID();
@@ -218,7 +227,11 @@ const method = (name: string) => ({
         steps: [],
       };
     }
-    const handle = await ctx.writeResource("worker", rec.phase, rec);
+    const handle = await ctx.writeResource(
+      "worker",
+      rec.phase + "-" + rec.host,
+      rec,
+    );
     if (!rec.ok) throw new Error("worker " + name + " failed: " + rec.reason);
     return { dataHandles: [handle] };
   },

@@ -1,5 +1,9 @@
 import { request as post } from "node:http";
 import { z } from "npm:zod@4";
+import {
+  callShared,
+  writtenRecords,
+} from "../../provider/contract/contract.ts";
 import { Channel } from "./remote.ts";
 import {
   bytes,
@@ -65,13 +69,16 @@ interface HubContext {
     method: string;
     arguments?: Record<string, unknown>;
   }) => Promise<
-    | { ok: true; resources: { name: string }[] }
+    | { ok: true; resources: { name: string; version?: number }[] }
     | { ok: false; error: { message: string } }
   >;
   readModelData: (
     behavior: string,
     spec?: string,
-  ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
+  ) => Promise<
+    { name: string; version?: number; attributes: Record<string, unknown> }[]
+  >;
+  queryData?: (predicate: string) => Promise<unknown[]>;
 }
 
 const fedTime = z.iso.datetime();
@@ -112,7 +119,7 @@ export function federationHub(
     if (!context.runModel) {
       throw new Error("Hub calls need the orchestrator");
     }
-    const result = await context.runModel({
+    const result = await callShared(context.runModel, {
       definition: ref.behavior,
       method,
       arguments: args,
@@ -125,9 +132,13 @@ export function federationHub(
       ) throw new Unavailable();
       throw new Error("the Hub refused " + method);
     }
-    const names = new Set(result.resources.map((r) => r.name));
-    const found = (await context.readModelData(ref.behavior, spec)).filter(
-      (r) => names.has(r.name),
+    // The Hub's lists are one record for every member: another cluster's
+    // newer list is not this call's answer.
+    const found = await writtenRecords(
+      context,
+      ref.behavior,
+      spec,
+      result.resources,
     );
     check(found.length === 1);
     return found[0].attributes;

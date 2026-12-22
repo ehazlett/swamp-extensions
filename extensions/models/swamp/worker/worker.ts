@@ -263,6 +263,9 @@ export const workerRecord = z.strictObject({
   steps: z.array(step),
 });
 export type WorkerRecord = z.infer<typeof workerRecord>;
+/** The data name of a record: what was done, and on which machine. */
+export const recordName = (r: Pick<WorkerRecord, "phase" | "host">) =>
+  r.phase + "-" + r.host;
 
 export interface WorkerRuntime {
   remote: Remote;
@@ -1011,6 +1014,7 @@ interface WorkerContext {
   definition: { name: string };
   runModel?: Parameters<typeof sshRemote>[0]["runModel"];
   readModelData: Parameters<typeof sshRemote>[0]["readModelData"];
+  queryData?: Parameters<typeof sshRemote>[0]["queryData"];
   vaultService?: { get(vault: string, key: string): Promise<string> };
   writeResource: (
     spec: string,
@@ -1059,7 +1063,13 @@ export function workerModel(
       failure = error;
       data = error.record;
     }
-    const handle = await context.writeResource("worker", data.phase, data);
+    // One definition serves the workers of every cluster, and their names
+    // repeat: a record is named by its machine.
+    const handle = await context.writeResource(
+      "worker",
+      recordName(data),
+      data,
+    );
     // The record is written first, so a failure is on record too.
     if (failure) throw failure;
     return { dataHandles: [handle] };
