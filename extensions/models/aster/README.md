@@ -5,9 +5,10 @@ serves, and later their workers, through `@ehazlett/swamp/cluster`, and lists
 them in the Aster app.
 
 This build ships the app (the clusters this swamp manages, each cluster's
-details, its operations followed live, a creation wizard with a plan preview,
-and a reviewed destroy); the `@ehazlett/aster/aster-setup` workflow that turns a
-swamp into a cluster manager; each cluster's desired revisions, with the
+details, its operations followed live, a creation wizard with a plan preview, a
+reviewed destroy, and environments planned and applied with results per
+cluster); the `@ehazlett/aster/aster-setup` workflow that turns a swamp into a
+cluster manager; each cluster's desired revisions, with the
 `aster-cluster-create`, `-plan`, `-apply`, `-refresh`, `-destroy-plan` and
 `-destroy` workflows that act on them (see
 [Desired revisions](#desired-revisions)); the same for every cluster of an
@@ -63,9 +64,10 @@ Nothing in this package names a provider, a Hub or a host.
    swamp app approve @ehazlett/aster
    ```
 
-   Approving shows the app's grant: `data:read`, `runs:read` and
-   `federation:read`, reads only. Add `--server <url>` to approve it on a serve,
-   where one approval covers every instance.
+   Approving shows the app's grant: the reads `data:read`, `runs:read` and
+   `federation:read`, and the workflows and the one method it runs (see
+   [Grants for operators](#grants-for-operators)). Add `--server <url>` to
+   approve it on a serve, where one approval covers every instance.
 
 Run `aster-setup` again at any time. It creates only what is not there, changes
 nothing that is, and reports what is still missing.
@@ -295,8 +297,11 @@ behavior `lab-vms` and the size class `small`; use your own.
   refused.
 - At most 3 clusters run at once; the others wait their turn.
 - A cluster that fails stops, changes and rolls back no other.
-- **Retry is the same command.** Every cluster is applied again; a machine that
-  is there and is the cluster's own is reused.
+- **Retry is the same command, without `fingerprint`.** Every cluster is applied
+  again; a machine that is there and is the cluster's own is reused. A
+  fingerprint covers the machines a cluster had when it was planned, so the
+  reviewed plan is stale (`blocked`, `stale plan`) for each cluster its apply
+  changed. To review again first, plan again.
 - **A reviewed plan.** With `fingerprint`, each cluster is held to the revision
   and the cluster fingerprint of that environment plan. One that changed since,
   was not planned, joined later or is no longer present is `refused` alone; the
@@ -514,12 +519,42 @@ starts `aster-cluster-apply` with the previewed revision and fingerprint (a
 newer plan refuses it) and hands over to the operations view. A refusal from any
 behavior is shown as it came; the wizard repeats none of the rules.
 
-**Operations** (`/operations`, `/runs/<runId>`): every apply Aster recorded, and
-one run followed live. A run's view reads the run's history first: a finished
-run shows as recorded; a running one is followed with `run.attach`. The run ID
-is the one in the data (`run-<cluster>-<runId>`), and the view's address carries
-it, so a reload attaches again. Closing the page stops following only; the
-workflow goes on.
+**Environments** (`/environments`): each environment with its number of
+clusters, its last apply (how many clusters verified) and its last plan.
+
+**Environment details** (`/environments/<environment>`):
+
+- Clusters: how the last apply left each one: its revision (and the one desired
+  now, when that is another), status, reason, machines reused, created and
+  missing, and a link to its own run. A cluster that never started has no run
+  and says so; one that joined since is listed as not in that run.
+- **Plan environment** starts `aster-environment-plan`. The preview is that
+  run's plan record: each cluster's status, reason, own run and what the plan
+  does with each machine. A plan someone else makes meanwhile is offered, never
+  swapped in.
+- **Apply this plan** starts `aster-environment-apply` with the fingerprint of
+  the plan on screen and hands over to the run. A cluster that changed since is
+  refused alone, with the reason as it came.
+- **Apply again**, after an apply that did not verify every cluster: the same
+  workflow without the fingerprint (see [Environments](#environments)). It is
+  offered only while the environment is what that apply tried: the same clusters
+  at the same revisions, none refused. Otherwise the view says what changed, and
+  to plan again.
+
+**An environment's run** (`/environments/<environment>/runs/<runId>`): the same
+table for one apply, and the run's own steps followed live; a reload attaches
+again. Until the run settles, each cluster shows its own run record, and machine
+outcomes are not known. A cancelled run writes no outcome: the view takes its
+end from the workflow run, and marks a cluster whose apply had started and
+recorded none `unrecorded`. That needs `read` on the environment workflows;
+without it the run shows as recorded, `running`.
+
+**Operations** (`/operations`, `/runs/<runId>`): every run Aster recorded, of a
+cluster or an environment, and one run followed live. A run's view reads the
+run's history first: a finished run shows as recorded; a running one is followed
+with `run.attach`. The run ID is the one in the data (`run-<cluster>-<runId>`),
+and the view's address carries it, so a reload attaches again. Closing the page
+stops following only; the workflow goes on.
 
 The local dashboard starts no runs, so the wizard and destroy buttons are off
 there. Records written in simulation carry a `simulated` badge. Views refresh
@@ -528,14 +563,16 @@ theme's status tokens, so every theme, light or dark, applies.
 
 ## Grants for operators
 
-The app asks for no more than it uses. Its `app.yaml` lists in `run:` the six
+The app asks for no more than it uses. Its `app.yaml` lists in `run:` the eight
 workflows it starts (`aster-cluster-create`, `-plan`, `-apply`, `-refresh`,
-`-destroy-plan`, `-destroy`) and in `methods:` one method, `propose` on
+`-destroy-plan`, `-destroy`, and `aster-environment-plan` and `-apply`; it does
+not start `aster-environment-create`) and in `methods:` one method, `propose` on
 `aster-revisions`, pinned to `@ehazlett/aster/revisions`. It never creates a
 behavior: a new cluster comes from the [cluster template](#cluster-template)
 inside `aster-cluster-create`. Each action is its own workflow, so serve's
 grants decide who may do what; the viewer's own grants always apply on top, and
-a refused button shows serve's refusal.
+a refused button shows serve's refusal. An app whose `run:` list grew goes back
+for approval: run `swamp app approve @ehazlett/aster` again after an upgrade.
 
 Under `swamp serve`, give each operator group only the rights it needs, as three
 separate grants. The examples use a group per right and assume cluster behaviors

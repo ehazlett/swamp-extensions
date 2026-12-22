@@ -78,6 +78,8 @@ describe("app.yaml", () => {
       "@ehazlett/aster/aster-cluster-refresh",
       "@ehazlett/aster/aster-cluster-destroy-plan",
       "@ehazlett/aster/aster-cluster-destroy",
+      "@ehazlett/aster/aster-environment-plan",
+      "@ehazlett/aster/aster-environment-apply",
     ]);
     expect(manifest.methods).toEqual([{
       behavior: "aster-revisions",

@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { useSwamp, useWorkflowRun } from "@swamp-club/app-sdk/react";
+import type { ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
@@ -22,20 +21,20 @@ import {
   TableHeader,
   TableRow,
 } from "@swamp-club/ui";
-import type { RunEntry } from "../clusters/clusters.ts";
+import type { OperationRow } from "../environments/environments.ts";
+import type { OperationView } from "../runs/operation.ts";
+import { type FollowedRun, useFollowedRun } from "../runs/useRun.ts";
 import {
-  fromHistory,
-  fromRunState,
-  type Opening,
-  openRun,
-  type OperationView,
-} from "../runs/operation.ts";
-import { clusterPath, runPath } from "../routes.ts";
+  clusterPath,
+  environmentPath,
+  environmentRunPath,
+  runPath,
+} from "../routes.ts";
 import { Link, Status, when } from "../ui.tsx";
 
-/** Every apply Aster recorded, newest first. */
+/** Every run Aster recorded, of a cluster or an environment, newest first. */
 export function OperationsList(
-  { runs }: { runs: (RunEntry & { cluster: string })[] },
+  { runs }: { runs: OperationRow[] },
 ) {
   if (runs.length === 0) {
     return (
@@ -44,7 +43,8 @@ export function OperationsList(
           <EmptyTitle>No operations yet</EmptyTitle>
           <EmptyDescription>
             An apply shows here from the moment
-            @ehazlett/aster/aster-cluster-apply records its run.
+            @ehazlett/aster/aster-cluster-apply or aster-environment-apply
+            records its run.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
@@ -55,7 +55,7 @@ export function OperationsList(
       <TableHeader>
         <TableRow>
           <TableHead>Run</TableHead>
-          <TableHead>Cluster</TableHead>
+          <TableHead>Of</TableHead>
           <TableHead>Revision</TableHead>
           <TableHead>Status</TableHead>
           <TableHead>Started</TableHead>
@@ -64,16 +64,33 @@ export function OperationsList(
       </TableHeader>
       <TableBody>
         {runs.map((r) => (
-          <TableRow key={`${r.cluster}-${r.runId}`}>
+          <TableRow key={`${r.cluster ?? r.environment}-${r.runId}`}>
             <TableCell className="font-mono text-xs">
-              <Link to={runPath(r.runId)}>{r.runId}</Link>
+              <Link
+                to={r.environment
+                  ? environmentRunPath(r.environment, r.runId)
+                  : runPath(r.runId)}
+              >
+                {r.runId}
+              </Link>
             </TableCell>
             <TableCell>
-              <Link to={clusterPath(r.cluster)}>{r.cluster}</Link>
+              {r.cluster
+                ? <Link to={clusterPath(r.cluster)}>{r.cluster}</Link>
+                : r.environment
+                ? (
+                  <>
+                    environment{" "}
+                    <Link to={environmentPath(r.environment)}>
+                      {r.environment}
+                    </Link>
+                  </>
+                )
+                : "–"}
             </TableCell>
             <TableCell className="tabular-nums">{r.revision ?? "–"}</TableCell>
             <TableCell title={r.reason || undefined}>
-              <Status status={r.status} detail={r.phase} />
+              <Status status={r.status} detail={r.detail} />
             </TableCell>
             <TableCell className="text-muted-foreground tabular-nums">
               {when(r.startedAt)}
@@ -129,62 +146,16 @@ function Steps({ view }: { view: OperationView }) {
   );
 }
 
-/**
- * One run, by the ID the path carries (from a run record). Reads its history
- * first: a finished run is shown as recorded, any other is attached to. A
- * reload restores the path and so attaches again. Leaving stops following
- * only; the workflow goes on.
- */
-export function RunView(
-  { runId, cluster }: { runId: string; cluster: string | null },
+/** One run's steps, live or as recorded. */
+export function RunCard(
+  { runId, followed, children }: {
+    runId: string;
+    followed: FollowedRun;
+    /** What the run is of, after its workflow's name. */
+    children?: ReactNode;
+  },
 ) {
-  const { request } = useSwamp();
-  const { run, following, attach, stop } = useWorkflowRun();
-  const [opening, setOpening] = useState<Opening | null>(null);
-  const rechecked = useRef(false);
-
-  useEffect(() => {
-    let current = true;
-    setOpening(null);
-    rechecked.current = false;
-    void openRun((type, payload) => request(type, payload), runId).then(
-      (next) => {
-        if (!current) return;
-        setOpening(next);
-        if (next.kind === "attach") void attach(runId);
-      },
-    );
-    return () => {
-      current = false;
-      stop();
-    };
-  }, [runId, request, attach, stop]);
-
-  // When following ends (the run ended, or the attach failed), read the
-  // history once more: the record is the truth for a finished run.
-  useEffect(() => {
-    if (
-      opening?.kind !== "attach" || following || run.status === "idle" ||
-      rechecked.current
-    ) return;
-    rechecked.current = true;
-    let current = true;
-    void openRun((type, payload) => request(type, payload), runId).then(
-      (next) => {
-        if (current && next.kind === "finished") setOpening(next);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [opening, following, run.status, runId, request]);
-
-  const view = opening === null
-    ? null
-    : opening.kind === "finished"
-    ? fromHistory(opening.history)
-    : fromRunState(runId, run, opening.history?.workflowName ?? null);
-
+  const { view, following, opening } = followed;
   return (
     <Card>
       <CardHeader>
@@ -197,14 +168,7 @@ export function RunView(
         </CardTitle>
         <CardDescription>
           {view?.workflow ?? "Workflow run"}
-          {cluster
-            ? (
-              <>
-                {" "}of <Link to={clusterPath(cluster)}>{cluster}</Link>
-              </>
-            )
-            : null}
-          . Started {when(view?.startedAt)}
+          {children}. Started {when(view?.startedAt)}
           {view?.endedAt ? `, ended ${when(view.endedAt)}` : ""}. Leaving this
           page stops following only; the run goes on.
         </CardDescription>
@@ -237,5 +201,43 @@ export function RunView(
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** One run, by the ID the path carries (from a run record). */
+export function RunView(
+  { runId, cluster, environmentRun }: {
+    runId: string;
+    cluster: string | null;
+    /** The environment run it is, or was part of. */
+    environmentRun: { environment: string; runId: string } | null;
+  },
+) {
+  const followed = useFollowedRun(runId);
+  return (
+    <RunCard runId={runId} followed={followed}>
+      {cluster
+        ? (
+          <>
+            {" "}of <Link to={clusterPath(cluster)}>{cluster}</Link>
+          </>
+        )
+        : null}
+      {environmentRun
+        ? (
+          <>
+            , in the{" "}
+            <Link
+              to={environmentRunPath(
+                environmentRun.environment,
+                environmentRun.runId,
+              )}
+            >
+              apply of environment {environmentRun.environment}
+            </Link>
+          </>
+        )
+        : null}
+    </RunCard>
   );
 }

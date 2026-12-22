@@ -28,6 +28,8 @@ export const WORKFLOWS = {
   refresh: "@ehazlett/aster/aster-cluster-refresh",
   destroyPlan: "@ehazlett/aster/aster-cluster-destroy-plan",
   destroy: "@ehazlett/aster/aster-cluster-destroy",
+  environmentPlan: "@ehazlett/aster/aster-environment-plan",
+  environmentApply: "@ehazlett/aster/aster-environment-apply",
 } as const;
 /** The one method the app runs: a new desired spec for a cluster that exists. */
 export const PROPOSE = {
