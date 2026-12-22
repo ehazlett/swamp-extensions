@@ -12,258 +12,64 @@
  * - `stage` hands the authoritative revision to the workflows (the cluster's
  *   `revise` takes `desired` from its outputs), and for an apply records the
  *   run as `running`.
+ * - `proposeEnvironment`, `selectEnvironment` and `settleEnvironment` do the
+ *   same for every cluster of an environment (environment.ts).
  * - `recordPlan`, `recordApply` and `observe` record what the cluster's
  *   `plan`, apply phases and `inspect` wrote, by revision.
  */
 import { z } from "npm:zod@4";
-import { machineName } from "../provider/contract/contract.ts";
 import {
-  type AuthoritativeRecord,
   authoritativeRecord,
   behaviorName,
-  catalog,
-  checkCatalog,
-  desiredOf,
   type DestroyPlanRecord,
   destroyPlanRecord,
   digestOf,
   names,
   observationRecord,
-  parseSpec,
   planRecord,
-  resolve,
-  type Resolved,
   type RevisionRecord,
   revisionRecord,
   runRecord,
-  type Sizes,
   SpecError,
   stagedRecord,
 } from "./revision.ts";
-import { sizeBehavior, sizeClass } from "./settings.ts";
+import {
+  applyPhases,
+  authoritative,
+  type Context,
+  newest,
+  newestOf,
+  now,
+  one,
+  revisionOf,
+  revisions,
+  self,
+} from "./store.ts";
+import {
+  environmentName,
+  environmentPlanRecord,
+  environmentProposalRecord,
+  environmentRunRecord,
+  leftOut,
+  proposedClusters,
+  proposeEnvironment,
+  selectEnvironment,
+  settleEnvironment,
+} from "./environment.ts";
+import { propose } from "./propose.ts";
+export { propose };
 import { certify, certifyRecord } from "./template.ts";
+export type { Context } from "./store.ts";
 
-interface DataRecord {
-  name: string;
-  version?: number;
-  createdAt?: string;
-  attributes: Record<string, unknown>;
-}
-export interface Context {
-  definition: { name: string };
-  vaultService?: {
-    get(vault: string, key: string): Promise<string>;
-    put(vault: string, key: string, value: string): Promise<void>;
-  };
-  writeResource(spec: string, name: string, data: unknown): Promise<unknown>;
-  readModelData(behavior: string, spec?: string): Promise<DataRecord[]>;
-}
-
-const now = () => new Date().toISOString();
 const runId = z.string().regex(/^([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})?$/);
 
-/** The newest version of each record of a spec, by name. */
-async function newest(context: Context, behavior: string, spec: string) {
-  const found = new Map<string, DataRecord>();
-  for (const r of await context.readModelData(behavior, spec)) {
-    const had = found.get(r.name);
-    if (!had || (r.version ?? 0) > (had.version ?? 0)) found.set(r.name, r);
-  }
-  return found;
-}
-
-async function one<T>(
-  context: Context,
-  behavior: string,
-  spec: string,
-  name: string,
-  schema: z.ZodType<T>,
-): Promise<T | null> {
-  const r = (await newest(context, behavior, spec)).get(name);
-  if (!r) return null;
-  const parsed = schema.safeParse(r.attributes);
-  return parsed.success ? parsed.data : null;
-}
-
-const self = (context: Context) => context.definition.name;
-
-async function revisions(context: Context, cluster: string) {
-  const all: RevisionRecord[] = [];
-  for (const r of (await newest(context, self(context), "revision")).values()) {
-    const parsed = revisionRecord.safeParse(r.attributes);
-    if (parsed.success && parsed.data.cluster === cluster) {
-      all.push(parsed.data);
-    }
-  }
-  return all.toSorted((a, b) => a.revision - b.revision);
-}
-
-const authoritative = (context: Context, cluster: string) =>
-  one(
-    context,
-    self(context),
-    "authoritative",
-    names.authoritative(cluster),
-    authoritativeRecord,
-  );
-
-async function revisionOf(context: Context, cluster: string, n: number) {
-  const found = await one(
-    context,
-    self(context),
-    "revision",
-    names.revision(cluster, n),
-    revisionRecord,
-  );
-  if (!found) throw new SpecError(`cluster ${cluster} has no revision ${n}`);
-  return found;
-}
-
-const plannedCluster = z.object({ vmName: z.string().min(1) });
-
-/**
- * The first revision of a cluster that already planned (one its operator
- * made): its environment and name are then fixed, so a wrong one would never
- * be right again. The serve machine's name says what they are.
- */
-async function sameCluster(
-  context: Context,
-  cluster: string,
-  s: { environment: string; name: string },
-) {
-  const plan = plannedCluster.safeParse(
-    (await newestOf(context, cluster, "plan", "proposal"))?.attributes,
-  );
-  if (!plan.success) return;
-  const vmName = await machineName({
-    environment: s.environment,
-    cluster: s.name,
-    role: "serve",
-    pool: "serve",
-    ordinal: 0,
-  });
-  if (vmName !== plan.data.vmName) {
-    throw new SpecError(
-      `spec.environment and spec.name are not cluster ${cluster}'s: its ` +
-        `serve is machine ${plan.data.vmName}`,
-    );
-  }
-}
-
-/** The Aster size classes a spec names, from their `sizeClass` records. */
-async function sizeClasses(context: Context, wanted: string[]) {
-  const classes = new Map<string, Sizes>();
-  for (const name of new Set(wanted)) {
-    const found = await one(
-      context,
-      sizeBehavior(name),
-      "sizeClass",
-      "sizeClass",
-      sizeClass,
-    );
-    if (found && found.name === name) {
-      classes.set(name, {
-        cpus: found.cpus,
-        memoryMb: found.memoryMb,
-        diskGb: found.diskGb,
-      });
-    }
-  }
-  return classes;
-}
-
-export async function propose(
-  input: { cluster: string; spec: unknown },
-  context: Context,
-) {
-  const s = parseSpec(input.spec);
-  const named = [s.serve, ...s.workerPools].flatMap((x) =>
-    "sizeClass" in x && x.sizeClass ? [x.sizeClass] : []
-  );
-  const resolved: Resolved = resolve(s, await sizeClasses(context, named));
-  const caps = [...(await newest(context, s.provider, "capabilities")).values()]
-    .toSorted((a, b) =>
-      (b.createdAt ?? "").localeCompare(a.createdAt ?? "") ||
-      (b.version ?? 0) - (a.version ?? 0)
-    )[0];
-  if (!caps) {
-    throw new SpecError(
-      `catalog: provider ${s.provider} has no capabilities record (a ` +
-        `provider behavior of that name answers \`swamp behavior run ` +
-        `${s.provider} capabilities\`; aster-setup runs it)`,
-    );
-  }
-  const offer = catalog.safeParse(caps.attributes);
-  if (!offer.success) {
-    throw new SpecError(
-      `catalog: provider ${s.provider}'s capabilities record is not a catalog`,
-    );
-  }
-  checkCatalog(resolved, s.provider, offer.data);
-
-  const cluster = input.cluster;
-  const earlier = await revisions(context, cluster);
-  const first = earlier.find((r) => r.state === "present" && r.spec);
-  if (first?.spec) {
-    for (const field of ["environment", "name", "provider"] as const) {
-      if (first.spec[field] !== s[field]) {
-        throw new SpecError(
-          `spec.${field} cannot change: revision ${first.revision} of ` +
-            `cluster ${cluster} has ${String(first.spec[field])}`,
-        );
-      }
-    }
-  }
-  if (!first) await sameCluster(context, cluster, s);
-  const digest = await digestOf({ state: "present", spec: s });
-  const current = await authoritative(context, cluster);
-  const at = now();
-  if (current && current.digest === digest) {
-    // The same spec: no new revision.
-    return [
-      await context.writeResource(
-        "authoritative",
-        names.authoritative(cluster),
-        current,
-      ),
-    ];
-  }
-  const n = Math.max(0, ...earlier.map((r) => r.revision)) + 1;
-  const record: RevisionRecord = revisionRecord.parse({
-    cluster,
-    revision: n,
-    state: "present",
-    spec: s,
-    resolved,
-    desired: desiredOf(s, resolved),
-    digest,
-    catalog: {
-      provider: s.provider,
-      limits: offer.data.limits,
-      sizeClasses: offer.data.sizeClasses.map((c) => c.name),
-    },
-    previous: current?.revision ?? null,
-    proposedAt: at,
-  });
-  const next: AuthoritativeRecord = {
-    cluster,
-    revision: n,
-    digest,
-    state: "present",
-    since: at,
-  };
-  return [
-    await context.writeResource("revision", names.revision(cluster, n), record),
-    await context.writeResource(
-      "authoritative",
-      names.authoritative(cluster),
-      next,
-    ),
-  ];
-}
-
 export async function stage(
-  input: { cluster: string; revision: number; run: string },
+  input: {
+    cluster: string;
+    revision: number;
+    run: string;
+    environmentRun?: string;
+  },
   context: Context,
 ) {
   const { cluster } = input;
@@ -311,6 +117,7 @@ export async function stage(
           revision: r.revision,
           digest: r.digest,
           runId: input.run,
+          environmentRunId: input.environmentRun || null,
           kind: "apply",
           status: "running",
           phase: null,
@@ -357,6 +164,7 @@ export async function recordPlan(
     cluster: string;
     revision: number;
     run: string;
+    environmentRun?: string;
     fingerprint: string;
   },
   context: Context,
@@ -396,6 +204,7 @@ export async function recordPlan(
     revision: r.revision,
     digest: r.digest,
     runId: input.run || null,
+    environmentRunId: input.environmentRun || null,
     status,
     reason,
     fingerprint: status === "planned" ? input.fingerprint : null,
@@ -442,6 +251,7 @@ export async function recordApply(
     revision: r.revision,
     digest: r.digest,
     runId: run,
+    environmentRunId: started?.environmentRunId ?? null,
     kind: "apply" as const,
     startedAt: started?.startedAt ?? now(),
     finishedAt: now(),
@@ -457,12 +267,7 @@ export async function recordApply(
       simulated: null,
     };
   } else {
-    // This run's phase records: finalize's when there is one, else the last.
-    const phases = [...(await newest(context, cluster, "apply")).values()]
-      .filter((p) => p.attributes.applyRunId === run)
-      .toSorted((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
-    const last = phases.find((p) => p.name === "finalize-" + run) ??
-      phases.at(-1);
+    const { last } = await applyPhases(context, cluster, run);
     const parsed = phaseRecord.safeParse(last?.attributes);
     if (!parsed.success) {
       outcome = {
@@ -524,21 +329,6 @@ const clusterDestroyPlan = z.object({
   status: z.enum(["planned", "nothing"]),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
 });
-
-/** The newest record of one name of a behavior's spec, by time. */
-async function newestOf(
-  context: Context,
-  behavior: string,
-  spec: string,
-  name: string,
-) {
-  return (await context.readModelData(behavior, spec))
-    .filter((r) => r.name === name)
-    .toSorted((a, b) =>
-      (b.createdAt ?? "").localeCompare(a.createdAt ?? "") ||
-      (b.version ?? 0) - (a.version ?? 0)
-    )[0];
-}
 
 /** Record the cluster's newest destroy plan: the one a destroy may act on. */
 export async function recordDestroyPlan(
@@ -771,12 +561,16 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.21.2",
+  version: "2026.12.22.1",
   // No global arguments to carry: an aster-revisions made by an earlier
   // version stays usable.
   upgrades: [{
     toVersion: "2026.12.21.2",
     description: "No global arguments",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.22.1",
+    description: "No global arguments (environments)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
@@ -804,6 +598,18 @@ export const model = {
       "What certify did with a member certificate made by the template",
       certifyRecord,
     ),
+    environmentProposal: kept(
+      "The clusters the last proposeEnvironment took, and their revisions",
+      environmentProposalRecord,
+    ),
+    environmentPlan: kept(
+      "A plan of every cluster of an environment",
+      environmentPlanRecord,
+    ),
+    environmentRun: kept(
+      "An apply of every cluster of an environment, with each one's outcome",
+      environmentRunRecord,
+    ),
     summary: kept(
       "Every cluster with revisions, and its authoritative state",
       summaryRecord,
@@ -829,9 +635,10 @@ export const model = {
       arguments: clusterArg.extend({
         revision: z.int().min(0).default(0),
         run: runId.default(""),
+        environmentRun: runId.default(""),
       }),
       execute: handled((
-        args: { cluster: string; revision: number; run: string },
+        args: Parameters<typeof stage>[0],
         context,
       ) => stage(args, context)),
     },
@@ -840,6 +647,7 @@ export const model = {
       arguments: clusterArg.extend({
         revision: z.int().positive(),
         run: runId.default(""),
+        environmentRun: runId.default(""),
         fingerprint: z.string().regex(/^([0-9a-f]{64})?$/).default(""),
         ...revised.shape,
       }),
@@ -913,6 +721,50 @@ export const model = {
           ],
         };
       },
+    },
+    proposeEnvironment: {
+      description:
+        "Propose the specs of an environment's clusters in one call: every " +
+        "spec is checked before any revision is written",
+      arguments: z.object({
+        environment: environmentName,
+        clusters: proposedClusters,
+      }),
+      execute: handled((
+        args: Parameters<typeof proposeEnvironment>[0],
+        context,
+      ) => proposeEnvironment(args, context)),
+    },
+    selectEnvironment: {
+      description: "Pick an environment's clusters (every present one whose " +
+        "authoritative revision names it) and pin each revision for a plan " +
+        "or an apply; with a reviewed plan's fingerprint, a cluster that " +
+        "changed since is refused alone",
+      arguments: z.object({
+        environment: environmentName,
+        run: runId.min(1),
+        kind: z.enum(["plan", "apply"]),
+        fingerprint: z.string().regex(/^([0-9a-f]{64})?$/).default(""),
+        refused: leftOut.default([]),
+      }),
+      execute: handled((
+        args: Parameters<typeof selectEnvironment>[0],
+        context,
+      ) => selectEnvironment(args, context)),
+    },
+    settleEnvironment: {
+      description:
+        "Record how each cluster of an environment's plan or apply ended, " +
+        "from the record of its own run, one that never started included",
+      arguments: z.object({
+        environment: environmentName,
+        run: runId.min(1),
+        kind: z.enum(["plan", "apply"]),
+      }),
+      execute: handled((
+        args: Parameters<typeof settleEnvironment>[0],
+        context,
+      ) => settleEnvironment(args, context)),
     },
     observe: {
       description:

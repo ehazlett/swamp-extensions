@@ -1,0 +1,89 @@
+id: 4c56175b-b9ec-40a6-a37d-1599a4b9221c
+name: "@ehazlett/aster/aster-environment-apply"
+description: >-
+  Apply every cluster of an environment: pin each cluster's authoritative
+  revision, run aster-cluster-apply for each, at most 3 at once, and record how
+  each one ended in one environment run record. One cluster's failure stops and
+  rolls back no other; the run fails unless every cluster is verified. To
+  retry, run it again: what is there is reused. Every step runs on the
+  orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [environment]
+  properties:
+    environment:
+      type: string
+      description: The environment, as its clusters' specs name it.
+      pattern: "^[a-z][a-z0-9-]{0,40}$"
+    fingerprint:
+      type: string
+      description: >-
+        The fingerprint of a reviewed environment plan. When given, a cluster
+        that changed since is refused alone and the others go on.
+      default: ""
+      pattern: "^([0-9a-f]{64})?$"
+jobs:
+  - name: select
+    steps:
+      - name: select
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: selectEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            run: ${{ run.id }}
+            kind: apply
+            fingerprint: ${{ inputs.fingerprint }}
+  # A job of its own: forEach.in resolves when its job starts, so the clusters
+  # must be selected by then. At most 3 at once (a step's concurrency must be a
+  # literal). allowFailure: one cluster's failure stops no other, and settle
+  # reads every outcome from the cluster's own record.
+  - name: apply
+    dependsOn:
+      - job: select
+        condition: { type: succeeded }
+    steps:
+      - name: apply-${{ self.item.cluster }}
+        forEach:
+          item: item
+          in: '${{ steps.select.outputs.clusters.filter(c, c.status == "waiting") }}'
+        concurrency: 3
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/aster/aster-cluster-apply"
+          inputs:
+            cluster: ${{ self.item.cluster }}
+            revision: ${{ self.item.revision }}
+            fingerprint: '${{ self.item.planFingerprint != null ? self.item.planFingerprint : "" }}'
+            environmentRun: ${{ run.id }}
+  - name: settle
+    dependsOn:
+      - job: select
+        condition: { type: succeeded }
+      - job: apply
+        condition: { type: always }
+    steps:
+      - name: settle
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: settleEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            run: ${{ run.id }}
+            kind: apply
+      - name: verdict
+        dependsOn:
+          - step: settle
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.settle.outputs.status == "verified"'
+          message: Not every cluster is verified. Read the environment's run record in aster-revisions.
+          severity: high
+version: 1

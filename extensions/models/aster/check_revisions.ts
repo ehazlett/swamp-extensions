@@ -6,6 +6,8 @@
  * and its bench, through the swamp CLI:
  *
  * - `nox: …`, `ssh: …`: the simulation (fixture.ts), each provider rig;
+ * - `nox: environment`: two standalone clusters through the environment
+ *   workflows, one of which cannot reach its Hub;
  * - `live: …`: the cluster's live mode (live_fixture.ts): a real Hub serve
  *   runs the workflows, the member is real, the provider is the Nox rig.
  *
@@ -31,7 +33,7 @@ import {
   WHOLE_KEY,
 } from "../swamp/cluster/audit.ts";
 import { offline } from "../swamp/cluster/check_acceptance.ts";
-import { Fixture, openBench } from "../swamp/cluster/fixture.ts";
+import { Fixture, openBench, VAULT } from "../swamp/cluster/fixture.ts";
 import {
   json,
   LiveBench,
@@ -43,16 +45,23 @@ import type { ProviderRig, RigKind } from "../swamp/cluster/rigs.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const TOPOLOGIES = ["standalone", "distributed"] as const;
+/** The row of the environment workflows: {@link environmentRow}. */
+const ENVIRONMENT = "nox: environment";
 type Topology = typeof TOPOLOGIES[number];
 export const simKinds: RigKind[] = ["nox", "ssh"];
 export const rowNames = [
   ...simKinds.flatMap((k) => TOPOLOGIES.map((t) => k + ": " + t)),
   ...TOPOLOGIES.map((t) => "live: " + t),
+  ENVIRONMENT,
 ];
 /** What each row proves, for the test names. */
-export const rowTitle =
-  "catalog refusal, plan and apply by revision, refresh leaves desired " +
-  "state alone, a second revision, the narrow destroy and its repeat";
+export const rowTitle = (name: string) =>
+  name === ENVIRONMENT
+    ? "one cluster verified, then a second created from the template and " +
+      "planned with it; its Hub down, the first still verifies; a stale " +
+      "plan refuses each cluster on its own; the retry reuses"
+    : "catalog refusal, plan and apply by revision, refresh leaves desired " +
+      "state alone, a second revision, the narrow destroy and its repeat";
 
 export interface RowLine {
   name: string;
@@ -69,6 +78,9 @@ export interface RowLine {
 const ASTER_FILES = [
   "revisions.ts",
   "revision.ts",
+  "store.ts",
+  "propose.ts",
+  "environment.ts",
   "settings.ts",
   "size_class.ts",
   "template.ts",
@@ -81,6 +93,9 @@ const WORKFLOWS = [
   "aster-cluster-refresh",
   "aster-cluster-destroy-plan",
   "aster-cluster-destroy",
+  "aster-environment-create",
+  "aster-environment-plan",
+  "aster-environment-apply",
 ];
 const REVISIONS = "aster-revisions";
 
@@ -154,7 +169,7 @@ async function propose(
 async function workflow(
   d: Driver,
   name: string,
-  inputs: Record<string, string | number>,
+  inputs: Record<string, unknown>,
 ) {
   const r = await d.swamp([
     "workflow",
@@ -162,7 +177,7 @@ async function workflow(
     "@ehazlett/aster/" + name,
     ...Object.entries(inputs).flatMap(([k, v]) => [
       "--input",
-      typeof v === "number" ? k + ":json=" + v : k + "=" + v,
+      typeof v === "string" ? k + "=" + v : k + ":json=" + JSON.stringify(v),
     ]),
   ], "any");
   const id = (r.value as { id?: string } | null)?.id;
@@ -503,6 +518,181 @@ async function row(d: Driver, topology: Topology, line: RowLine) {
   }));
 }
 
+/**
+ * A Hub for the environment row's second cluster: it knows no member and no
+ * token, and answers nothing at all while `down`.
+ */
+function emptyHub() {
+  const hub = {
+    down: false,
+    url: "",
+    server: undefined as Deno.HttpServer<Deno.NetAddr> | undefined,
+  };
+  hub.server = Deno.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    onListen: () => {},
+  }, async (req) => {
+    const { op } = await req.json();
+    if (hub.down) return new Response(null, { status: 503 });
+    return Response.json({
+      hub: "test-hub",
+      data: op === "federation.token.list"
+        ? { tokens: [] }
+        : { now: new Date().toISOString(), member: null },
+    });
+  });
+  hub.url = "http://127.0.0.1:" + hub.server.addr.port;
+  return hub;
+}
+
+/**
+ * The environment workflows. The bench's own cluster is one of the
+ * environment; the other is made by aster-environment-create, and its Hub
+ * goes down before it is applied, so it never reaches a machine.
+ */
+async function environmentRow(
+  d: Driver,
+  line: RowLine,
+  hub: ReturnType<typeof emptyHub>,
+) {
+  const equal: typeof assert.equal = assert.equal;
+  const environment = "sandbox";
+  const other = "other";
+  type Machine = { name: string; providerId: string; result: string };
+  type Run = {
+    status: string;
+    fingerprint: string | null;
+    clusters: {
+      cluster: string;
+      status: string;
+      runId: string | null;
+      revision: number;
+      reason: string;
+      simulated: boolean | null;
+      machines: Machine[];
+    }[];
+  };
+  const apply = async (fingerprint = "") => {
+    const run = await workflow(d, "aster-environment-apply", {
+      environment,
+      ...fingerprint ? { fingerprint } : {},
+    });
+    const record = await latest(
+      d,
+      REVISIONS,
+      `environment-run-${environment}-${run.id}`,
+    ) as Run | null;
+    assert(record, "no environment run record of " + run.id);
+    const of = (name: string) =>
+      record.clusters.find((c) => c.cluster === name)!;
+    return { ...run, record, mine: of(d.cluster), other: of(other) };
+  };
+  await d.swamp(["behavior", "run", d.rig.behavior, "capabilities"]);
+  const mine = specOf(d, "standalone");
+  const serve = mine.serve;
+
+  // An environment of one cluster: verified, by the cluster's own run.
+  await propose(d, mine);
+  const first = await apply();
+  equal(first.record.status, "verified", first.mine.reason);
+  equal(first.status, "succeeded");
+  equal(first.mine.machines[0].result, "created");
+  const own = await latest(
+    d,
+    REVISIONS,
+    `run-${d.cluster}-${first.mine.runId}`,
+  );
+  equal(own?.status, "verified");
+  equal(own?.environmentRunId, first.id);
+  const { providerId } = first.mine.machines[0];
+  equal(providerId, await d.rig.owned());
+  const creates = await d.rig.creates();
+
+  // A second cluster from the template, planned with the first.
+  const create = await workflow(d, "aster-environment-create", {
+    environment,
+    clusters: [{
+      cluster: other,
+      spec: {
+        name: other,
+        topology: "standalone",
+        provider: d.rig.behavior,
+        serve,
+      },
+    }],
+  });
+  const planned = await latest(
+    d,
+    REVISIONS,
+    `environment-plan-${environment}-${create.id}`,
+  ) as {
+    status: string;
+    fingerprint: string;
+    clusters: {
+      cluster: string;
+      status: string;
+      reason: string;
+      machines: { action: string }[];
+    }[];
+  };
+  equal(planned?.status, "planned", JSON.stringify(planned?.clusters));
+  equal(create.status, "succeeded");
+  assert.deepEqual(
+    planned.clusters.map((c) => [c.cluster, c.machines[0].action]),
+    [[d.cluster, "reuse"], [other, "create"]],
+  );
+
+  // The reviewed plan applied with the second cluster's Hub down: the first
+  // verifies all the same, and the run says which did not and why.
+  hub.down = true;
+  const partial = await apply(planned.fingerprint);
+  equal(partial.record.status, "partial", JSON.stringify(partial.record));
+  equal(partial.status, "failed");
+  equal(partial.record.fingerprint, planned.fingerprint);
+  equal(partial.mine.status, "verified", partial.mine.reason);
+  equal(partial.mine.machines[0].result, "reused");
+  equal(partial.mine.machines[0].providerId, providerId);
+  equal(partial.other.status, "pending");
+  assert.match(partial.other.reason, /Hub unavailable/);
+  equal(partial.other.machines[0].result, "missing");
+  assert(partial.other.runId && partial.other.runId !== partial.mine.runId);
+
+  // A newer revision of the second cluster: under the old plan it is refused
+  // before it starts, and the first cluster still goes by its own plan.
+  await d.swamp([
+    "behavior",
+    "run",
+    REVISIONS,
+    "propose",
+    "--input",
+    "cluster=" + other,
+    "--input",
+    "spec:json=" + JSON.stringify({
+      environment,
+      name: other,
+      topology: "standalone",
+      provider: d.rig.behavior,
+      serve: { ...d.rig.serve, memoryMb: d.rig.serve.memoryMb / 2 },
+    }),
+  ]);
+  const stale = await apply(planned.fingerprint);
+  equal(stale.status, "failed");
+  equal(stale.other.status, "refused");
+  equal(stale.other.runId, null);
+  assert.match(stale.other.reason, /reviewed plan is of revision 1/);
+  equal(stale.mine.status, "verified", stale.mine.reason);
+
+  // Nothing was made but the first cluster's one machine, ever.
+  assert.deepEqual(await d.rig.creates(), creates);
+  equal(await d.rig.owned(), providerId);
+  line.runs = [first, partial, stale].map((r) => ({
+    revision: r.mine.revision,
+    status: r.mine.status,
+    simulated: r.mine.simulated,
+  }));
+}
+
 /** Install the Aster sources, workflows and behaviors in a repo. */
 async function installAster(
   repo: { dir: string; addFiles(dir: string, files: URL[]): Promise<void> },
@@ -580,7 +770,11 @@ async function simulated(kind: RigKind, names: string[]) {
   let failed = false;
   try {
     for (const name of names) {
-      const topology = name.slice(kind.length + 2) as Topology;
+      const environment = name === ENVIRONMENT;
+      const topology = environment
+        ? "standalone"
+        : name.slice(kind.length + 2) as Topology;
+      const hub = environment ? emptyHub() : undefined;
       const line: RowLine = { name, ok: true, ms: 0 };
       const started = performance.now();
       let f: Fixture | undefined;
@@ -614,18 +808,34 @@ async function simulated(kind: RigKind, names: string[]) {
         const query = async (predicate: string, select = "content") =>
           ((await cli(["data", "query", predicate, "--select", select]))
             .value as { results: unknown[] }).results;
-        await row(
-          {
-            live: false,
-            rig: f.rig,
-            cluster,
-            clusterName: "dev",
-            swamp: cli,
-            query,
-          },
-          topology,
-          line,
-        );
+        const driver: Driver = {
+          live: false,
+          rig: f.rig,
+          cluster,
+          clusterName: "dev",
+          swamp: cli,
+          query,
+        };
+        if (hub) {
+          const { behavior: _, ...entry } = f.rig.entry;
+          await repo.define(
+            "@ehazlett/aster/cluster-template",
+            "aster-cluster-template",
+            {
+              stateRoot: f.dir + "/clusters",
+              hub: hub.url,
+              hubName: "test-hub",
+              memberToken: {
+                club: { vault: VAULT, key: "serve-club" },
+                signin: { vault: VAULT, key: "serve-signin" },
+              },
+              tlsVault: VAULT,
+              profiles: { stable: release.version },
+              providers: { [f.rig.behavior]: entry },
+            },
+          );
+          await environmentRow(driver, line, hub);
+        } else await row(driver, topology, line);
       } catch (error) {
         line.ok = false;
         line.error = String((error as Error).stack ?? error).slice(0, 4000);
@@ -634,7 +844,9 @@ async function simulated(kind: RigKind, names: string[]) {
           "get",
           "@swamp/workflow-summary",
           "--workflow",
-          "@ehazlett/aster/aster-cluster-apply",
+          environment
+            ? "@ehazlett/aster/aster-environment-apply"
+            : "@ehazlett/aster/aster-cluster-apply",
         ], "any").catch(() => null);
         if (report) line.error += "\n" + report.out.slice(-2500);
       }
@@ -651,6 +863,7 @@ async function simulated(kind: RigKind, names: string[]) {
         line.error = String((error as Error).message).slice(0, 500) + "\n" +
           (line.error ?? "");
       }
+      await hub?.server?.shutdown();
       await f?.close().catch(() => {});
       line.ms = Math.round(performance.now() - started);
       failed ||= !line.ok;
@@ -774,9 +987,14 @@ async function live(archive: string, names: string[]) {
 export async function runRows(names: string[]) {
   const groups: string[][] = [];
   for (const kind of simKinds) {
-    const mine = names.filter((n) => n.startsWith(kind + ": "));
+    const mine = names.filter((n) =>
+      n.startsWith(kind + ": ") && n !== ENVIRONMENT
+    );
     if (mine.length) groups.push(["-", ...mine]);
   }
+  // In a sandbox of its own: every bench cluster has one name, and the row
+  // leaves its clusters present.
+  if (names.includes(ENVIRONMENT)) groups.push(["-", ENVIRONMENT]);
   const liveRows = names.filter((n) => n.startsWith("live: "));
   if (liveRows.length) groups.push([await pinnedArchive(), ...liveRows]);
   return await runGroups<RowLine>(here("./check_revisions.ts"), groups);

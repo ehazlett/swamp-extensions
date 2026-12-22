@@ -22,6 +22,9 @@ const NAMES = [
   "aster-cluster-create",
   "aster-cluster-destroy-plan",
   "aster-cluster-destroy",
+  "aster-environment-create",
+  "aster-environment-plan",
+  "aster-environment-apply",
 ];
 
 type Step = Record<string, unknown> & { name: string };
@@ -29,7 +32,7 @@ type Workflow = {
   id: string;
   name: string;
   inputs: { properties: Record<string, unknown> };
-  jobs: { name: string; steps: Step[] }[];
+  jobs: { name: string; dependsOn?: unknown; steps: Step[] }[];
 };
 const load = async (url: URL) =>
   parse(await Deno.readTextFile(url)) as Workflow;
@@ -201,6 +204,12 @@ Deno.test("aster-cluster-create: propose, the template's create, then the plan's
         ...(theirInputs as Record<string, unknown>),
         revision: 0,
       });
+    } else if (step.name === "record") {
+      // An environment plans through aster-cluster-plan, never through this.
+      const theirTask = step.task as { inputs: Record<string, unknown> };
+      const { environmentRun, ...inputs } = theirTask.inputs;
+      assert.equal(environmentRun, "${{ inputs.environmentRun }}");
+      assert.deepEqual(copy, { ...step, task: { ...theirTask, inputs } });
     } else assert.deepEqual(copy, step);
   }
 });
@@ -237,5 +246,85 @@ Deno.test("aster-cluster-destroy: retire, the cluster's destroy steps, record", 
   assert.deepEqual(
     plan.map((s) => (s.task as { methodName: string }).methodName),
     ["destroyPlan", "recordDestroyPlan"],
+  );
+});
+
+Deno.test("aster-environment-*: select, one nested run per cluster, settle, verdict", async () => {
+  for (const kind of ["plan", "apply"] as const) {
+    const w = await load(new URL(`aster-environment-${kind}.yaml`, dir));
+    // The fan-out is a job of its own: forEach.in resolves when a job starts.
+    assert.deepEqual(w.jobs.map((j) => j.name), ["select", kind, "settle"]);
+    const [select, fan, settle] = w.jobs;
+    assert.deepEqual(fan.dependsOn, [{
+      job: "select",
+      condition: { type: "succeeded" },
+    }]);
+    // Settle runs however the clusters ended, but not without a selection.
+    assert.deepEqual(settle.dependsOn, [
+      { job: "select", condition: { type: "succeeded" } },
+      { job: kind, condition: { type: "always" } },
+    ]);
+    const method = (s: Step) =>
+      s.task as { methodName: string; inputs: Record<string, unknown> };
+    assert.equal(method(select.steps[0]).methodName, "selectEnvironment");
+    assert.equal(method(select.steps[0]).inputs.kind, kind);
+    assert.equal(method(settle.steps[0]).methodName, "settleEnvironment");
+    assert.equal(method(settle.steps[0]).inputs.kind, kind);
+    for (const s of [select.steps[0], settle.steps[0]]) {
+      assert.equal(method(s).inputs.run, "${{ run.id }}");
+    }
+    assert.equal(fan.steps.length, 1);
+    const step = fan.steps[0];
+    // A literal: swamp takes no expression here. The person's decision: 3.
+    assert.equal(step.concurrency, 3);
+    assert.equal(step.allowFailure, true);
+    const task = step.task as {
+      type: string;
+      workflowIdOrName: string;
+      inputs: Record<string, unknown>;
+    };
+    assert.equal(task.type, "workflow");
+    assert.equal(
+      task.workflowIdOrName,
+      "@ehazlett/aster/aster-cluster-" + kind,
+    );
+    // A nested run has its own run.id: the link is this input, evaluated here.
+    assert.equal(task.inputs.environmentRun, "${{ run.id }}");
+    assert.equal(task.inputs.revision, "${{ self.item.revision }}");
+    // Everything handed over is an input of the cluster's workflow.
+    const child = (await load(new URL(`aster-cluster-${kind}.yaml`, dir)))
+      .inputs.properties;
+    for (const key of Object.keys(task.inputs)) assert(key in child, key);
+    const verdict = settle.steps[1].task as { type: string; expr: string };
+    assert.equal(verdict.type, "assert");
+    assert.equal(
+      verdict.expr,
+      `steps.settle.outputs.status == "${
+        kind === "plan" ? "planned" : "verified"
+      }"`,
+    );
+  }
+});
+
+Deno.test("aster-environment-create: propose, the template's create, then the plan's jobs", async () => {
+  const plan = (await load(new URL("aster-environment-plan.yaml", dir))).jobs;
+  const [create, select, ...rest] =
+    (await load(new URL("aster-environment-create.yaml", dir))).jobs;
+  assert.deepEqual(
+    create.steps.map((s) => (s.task as { methodName: string }).methodName),
+    ["proposeEnvironment", "createEnvironment"],
+  );
+  assert.deepEqual(rest, plan.slice(1));
+  // Its select also takes the clusters the template refused.
+  assert.deepEqual(select.dependsOn, [{
+    job: "create",
+    condition: { type: "succeeded" },
+  }]);
+  const task = select.steps[0].task as { inputs: Record<string, unknown> };
+  const { refused, ...inputs } = task.inputs;
+  assert.equal(refused, "${{ steps.create.outputs.refused }}");
+  assert.deepEqual(
+    { ...select.steps[0], task: { ...task, inputs } },
+    plan[0].steps[0],
   );
 });

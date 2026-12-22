@@ -1,0 +1,80 @@
+id: 78ff241c-7a90-4b08-9ea6-eb85671237ab
+name: "@ehazlett/aster/aster-environment-plan"
+description: >-
+  Plan every cluster of an environment: pick the clusters (every present one
+  whose authoritative revision names it), run aster-cluster-plan for each, at
+  most 3 at once, and record one environment plan with a fingerprint
+  aster-environment-apply takes. View only: it changes nothing outside the
+  clusters' state directories. Every step runs on the orchestrator: none takes
+  a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [environment]
+  properties:
+    environment:
+      type: string
+      description: The environment, as its clusters' specs name it.
+      pattern: "^[a-z][a-z0-9-]{0,40}$"
+jobs:
+  - name: select
+    steps:
+      - name: select
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: selectEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            run: ${{ run.id }}
+            kind: plan
+  # A job of its own: forEach.in resolves when its job starts, so the clusters
+  # must be selected by then. At most 3 at once (a step's concurrency must be a
+  # literal). allowFailure: one cluster's failure stops no other, and settle
+  # reads every outcome from the cluster's own record.
+  - name: plan
+    dependsOn:
+      - job: select
+        condition: { type: succeeded }
+    steps:
+      - name: plan-${{ self.item.cluster }}
+        forEach:
+          item: item
+          in: '${{ steps.select.outputs.clusters.filter(c, c.status == "waiting") }}'
+        concurrency: 3
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/aster/aster-cluster-plan"
+          inputs:
+            cluster: ${{ self.item.cluster }}
+            revision: ${{ self.item.revision }}
+            environmentRun: ${{ run.id }}
+  - name: settle
+    dependsOn:
+      - job: select
+        condition: { type: succeeded }
+      - job: plan
+        condition: { type: always }
+    steps:
+      - name: settle
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: settleEnvironment
+          inputs:
+            environment: ${{ inputs.environment }}
+            run: ${{ run.id }}
+            kind: plan
+      - name: verdict
+        dependsOn:
+          - step: settle
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.settle.outputs.status == "planned"'
+          message: Not every cluster was planned. Read the environment's plan record in aster-revisions.
+          severity: high
+version: 1

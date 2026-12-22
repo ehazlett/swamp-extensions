@@ -30,6 +30,13 @@ inputs:
         changed plan stops the apply.
       default: ""
       pattern: "^([0-9a-f]{64})?$"
+    environmentRun:
+      type: string
+      description: >-
+        The environment apply this one is part of (its run ID). Set by
+        aster-environment-apply; leave it out otherwise.
+      default: ""
+      pattern: "^([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})?$"
 jobs:
   - name: main
     steps:
@@ -43,6 +50,7 @@ jobs:
             cluster: ${{ inputs.cluster }}
             revision: ${{ inputs.revision }}
             run: ${{ run.id }}
+            environmentRun: ${{ inputs.environmentRun }}
       - name: revise
         dependsOn:
           - step: stage
