@@ -517,6 +517,7 @@ export async function runLive(names: string[]) {
   return await runGroups<LiveLine | LiveSummary>(
     new URL(import.meta.url),
     groups.map((group) => [archive, ...group]),
+    costs.live,
   );
 }
 

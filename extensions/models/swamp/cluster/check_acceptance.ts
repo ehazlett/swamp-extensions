@@ -555,7 +555,11 @@ export function runCases(names: string[]) {
       costs.acceptance,
     )
   );
-  return runGroups<Line | Summary>(new URL(import.meta.url), groups);
+  return runGroups<Line | Summary>(
+    new URL(import.meta.url),
+    groups,
+    costs.acceptance,
+  );
 }
 
 if (import.meta.main) {

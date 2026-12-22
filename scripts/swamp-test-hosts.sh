@@ -197,7 +197,7 @@ partial = [k for k, v in seen.items() if len(v) != len(files)]
 for k in failed: print("FAILED ", *k)
 for k in partial: print("NOT REPORTED BY EVERY HOST ", *k)
 print(f"{len(passed)} passed, {len(failed)} failed, {len(ignored)} ignored on every host")
-for k in ignored: print("  ignored:", k[1])
+for k in ignored if len(ignored) < 10 else []: print("  ignored:", k[1])
 sys.exit(1 if failed or partial or not passed else 0)
 P
 echo "wall time $(($(date +%s) - begin)) s; logs in $out"

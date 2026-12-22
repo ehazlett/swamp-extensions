@@ -195,6 +195,7 @@ export function runCases(names: string[]) {
   return runGroups<Line | { scan: true; logins: number }>(
     new URL(import.meta.url),
     groups,
+    costs.controller,
   );
 }
 

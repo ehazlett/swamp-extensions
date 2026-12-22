@@ -320,6 +320,7 @@ export function runScenarios(names: string[]) {
   return runGroups<Line | { scan: true; logins: number }>(
     here(import.meta.url),
     shard(names, shardCount(), costs.serve),
+    costs.serve,
   );
 }
 
