@@ -3,7 +3,7 @@ name: "@ehazlett/vm"
 version: 2026.12.18.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
-repository: https://git.nytra.io/ehazlett/swamp-extensions
+repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
 additionalFiles:
