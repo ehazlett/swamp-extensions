@@ -9,7 +9,8 @@
  * definition: two workers of one name are two machines.
  *
  * `<stateDir>/control.json`, when there, makes a method fail:
- * `{"fail": {"<worker>:<method>": "<reason>"}}`.
+ * `{"fail": {"<worker>:<method>": "<reason>"}}`, and takes longer with
+ * `{"hold": {"<worker>:<method>": <ms>}}`.
  *
  * The cluster passes every setting as a global argument of the call; the
  * definition holds only `stateDir`.
@@ -87,7 +88,9 @@ async function act(
   const file = s.stateDir + "/" + machine + ".json";
   const control = JSON.parse(
     await Deno.readTextFile(s.stateDir + "/control.json").catch(() => "{}"),
-  ) as { fail?: Record<string, string> };
+  ) as { fail?: Record<string, string>; hold?: Record<string, number> };
+  const hold = control.hold?.[name + ":" + method];
+  if (hold) await new Promise((r) => setTimeout(r, hold));
   const w: Worker = JSON.parse(
     await Deno.readTextFile(file).catch(() =>
       JSON.stringify({

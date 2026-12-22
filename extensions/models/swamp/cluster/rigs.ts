@@ -75,6 +75,11 @@ export interface ProviderRig {
     /** Machines the provider holds for the cluster when the apply stops. */
     held: 0 | 1;
   })[];
+  /**
+   * Every create takes this long to be accepted, inside the provider's call.
+   * Only where the provider makes machines.
+   */
+  slowCreate?(ms: number): void;
   /** Write the backend's own log where the secret scan reads it. */
   flush(): Promise<void>;
   readonly operation?: {
@@ -144,7 +149,8 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     fleet,
     keyVault: VAULT,
     target,
-    policy: { worker: "node-1", deadlineMs: 5000 },
+    // Clusters that share the provider may meet a slow create (slowCreate).
+    policy: { worker: "node-1", deadlineMs: c.serves ? 120000 : 5000 },
     // No jump host here: the sandbox's sshd listens on a port of its own.
     sshPort: sshd.port,
   });
@@ -163,6 +169,9 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     serve: { cpus: 2, memoryMb: 4096, diskGb: 40 },
     poolClass: { name: "small", cpus: 2, memoryMb: 4096, diskGb: 40 },
     cost: 1,
+    slowCreate(ms) {
+      fake.createDelayMs = ms;
+    },
     // One VM per create request Nox kept; a request sent again is not one.
     made: () => Promise.resolve(fake.kept.size),
     creates: () =>

@@ -204,6 +204,7 @@ export const costs: Record<Suite, Record<string, number>> = {
     "repeat apply reuses every worker": 351,
     "step placed on the wrong pool": 200,
     "two clusters in parallel over shared behaviors": 400,
+    "three clusters in parallel with calls longer than the lock wait": 300,
     "credential handling with worker tokens": 333,
   },
   /** serve/scenarios.ts and serve/deliver_scenarios.ts */
