@@ -125,13 +125,13 @@ Deno.test("test plan: every check is in exactly one part of a run over hosts", (
     assert.deepEqual(parts.flat().sort(), [...all].sort(), count + " parts");
     assert(parts.every((p) => p.length > 0), count + " parts");
   }
-  // The part with the longest check gets less of the rest; the others get
-  // the same within a tenth.
+  // Even: no part has over a tenth more than its share.
   const cost = units();
-  const sums = deal(3).map((names) =>
-    names.reduce((sum, name) => sum + cost[name], 0)
-  ).sort((a, b) => a - b);
-  assert(sums[0] < sums[1] && sums[2] < sums[1] * 1.1, sums.join());
+  const total = Object.values(cost).reduce((a, b) => a + b);
+  for (const names of deal(3)) {
+    const sum = names.reduce((a, n) => a + cost[n], 0);
+    assert(sum < total / 3 * 1.1, String(sum));
+  }
   // A check nobody dealt would be in no part: refused instead.
   withEnv({ SWAMP_TEST_PART: "1/3" }, () => {
     assert.throws(() => mine("serve", ["new"]), /no cost for serve\/new/);

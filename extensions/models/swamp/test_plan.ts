@@ -116,18 +116,10 @@ export function units(): Record<string, number> {
   return all;
 }
 
-/**
- * The checks of each part. The longest one is a single chain of commands that
- * decides when the run ends, and it is slower the more runs beside it: it is
- * dealt at three times its cost, so its host gets less of the rest.
- */
+/** The checks of each part, about the same work in each. */
 export function deal(parts: number): string[][] {
   const all = units();
-  const [longest] = Object.keys(all).sort((a, b) => all[b] - all[a]);
-  return shard(Object.keys(all), parts, {
-    ...all,
-    [longest]: 3 * all[longest],
-  });
+  return shard(Object.keys(all), parts, all);
 }
 
 function inPart(unit: string): boolean {

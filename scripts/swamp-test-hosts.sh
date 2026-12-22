@@ -57,7 +57,9 @@ done
   die "a host is named twice"
 
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
-[[ -n "$ssh_key" ]] && ssh_opts+=(-i "$ssh_key")
+# With a key of its own, never the agent: one that is slow to answer costs
+# every ssh here its wait.
+[[ -n "$ssh_key" ]] && ssh_opts+=(-i "$ssh_key" -o IdentitiesOnly=yes -o IdentityAgent=none)
 on() { local h=$1; shift; ssh "${ssh_opts[@]}" "$h" "$@"; }
 # Run a function for every host at once; fail if any of them failed.
 each() {
