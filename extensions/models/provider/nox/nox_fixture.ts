@@ -417,8 +417,11 @@ export class Fake {
       if (this.rulesResponse === "old") return problem("not_found", 404);
       if (this.gone(this.lose, "PUT rules", res)) return;
       const { rules } = JSON.parse(body) as { rules: FakeRule[] };
-      // Owners are a cluster's: never the gateway's or a load balancer's.
-      if (!/^cluster-[a-z0-9-]{1,55}$/.test(owner)) {
+      // Any owner but Nox's own: the gateway and the load balancers.
+      if (
+        !/^[a-z0-9][a-z0-9-]{0,62}$/.test(owner) ||
+        /^(gateway$|lb-)/.test(owner)
+      ) {
         return problem("bad_owner", 400);
       }
       if (this.rulesResponse === "refuse") return problem("bad_rules", 400);
