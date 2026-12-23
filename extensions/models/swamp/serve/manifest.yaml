@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/serve"
-version: "2026.12.23.6"
+version: "2026.12.23.7"
 license: AGPL-3.0-only
 description: >-
   Install and enroll one pinned swamp serve on a machine reached over SSH,

@@ -108,6 +108,15 @@ Deno.test("serve-hub: the serve config, unit and proxy say what was set", () => 
   assertMatch(yaml, /\ntrust-proxy: true\n/);
   assertMatch(yaml, /\ndispatch-env-allow: \[\]\n/);
   assertMatch(yaml, /\ndashboard: false\n/);
+  // No schedule runs until the operator turns them on; nothing else changes.
+  assertMatch(yaml, /\nschedule: false\n/);
+  assertEquals(
+    serveYaml(hubSettings.parse({
+      ...settings,
+      serve: { ...settings.serve, schedule: true },
+    })),
+    yaml.replace("\nschedule: false\n", "\nschedule: true\n"),
+  );
   // Dashboard off: a browser at / and /dashboard gets the 503 page.
   const off = proxyConfig(s);
   assert(!off.includes("redirect"));

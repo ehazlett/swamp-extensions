@@ -229,7 +229,7 @@ strict patterns:
    `home`, `config`, `secrets`, `sources`).
 4. `repo` runs `swamp repo init` once, as the account.
 5. `serve.yaml`, version 2, goes through `@swamp/ssh` `copy` (0600, digest
-   checked). It sets `auth.mode: oauth` with the client ID, `schedule: false`,
+   checked). It sets `auth.mode: oauth` with the client ID, `schedule`,
    `dispatch-env-allow: []`, `trusted-hosts`, and `trust-proxy` when there is a
    proxy.
 6. The two secret files go through serve's secret delivery from their vault keys
@@ -257,6 +257,11 @@ HTML, no WebSocket upgrade) is sent to `/dashboard/`. The CLI's WebSocket and
 JSON clients at `/` are unchanged. While the dashboard is off, the proxy answers
 such a browser, and any `/dashboard` request, with a 503 page saying how to turn
 it on.
+
+**Schedules.** `serve.schedule: true` lets the serve run the schedules of the
+workflows in its repo and packages. It is off by default, and turning it on or
+off restarts the serve at the next `install`. Look at which workflows have a
+schedule first: all of them run.
 
 **The account's own sign-in.** swamp runs no command, `serve` included, without
 a Swamp Club sign-in. Give the account one before `install`: either

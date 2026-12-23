@@ -132,6 +132,11 @@ export const hubSettings = z.strictObject({
     trustedHosts: z.array(hostName).min(1).max(16),
     /** Serve the web dashboard (and the approved apps in it) at /dashboard. */
     dashboard: z.boolean().default(false),
+    /**
+     * Run the schedules of the repo's workflows. Off by default: a Hub starts
+     * nothing by itself until its operator says so.
+     */
+    schedule: z.boolean().default(false),
   }),
   /** Vault keys of the secret files. Read inside the method, never echoed. */
   // swamp-quality-ignore credentials-sensitive-field
@@ -201,7 +206,7 @@ export function serveYaml(s: HubSettings, claimer = CLAIMER) {
       ? ["  oauth-client-id: " + JSON.stringify(serve.oauth.clientId)]
       : []),
     "dashboard: " + (serve.dashboard ? "true" : "false"),
-    "schedule: false",
+    "schedule: " + (serve.schedule ? "true" : "false"),
     "trust-proxy: " + (s.proxy ? "true" : "false"),
     "trusted-hosts: " + yamlList(serve.trustedHosts),
     "dispatch-env-allow: []",
@@ -1038,7 +1043,15 @@ export function hubModel(runtime?: (context: HubContext) => HubRuntime) {
   };
   return {
     type: "@ehazlett/swamp/serve-hub",
-    version: "2026.12.21.1",
+    version: "2026.12.23.1",
+    // Every version so far only added settings with a default.
+    upgrades: ["2026.12.18.1", "2026.12.21.1", "2026.12.23.1"].map((
+      toVersion,
+    ) => ({
+      toVersion,
+      description: "Settings unchanged; new ones have a default",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    })),
     globalArguments: hubSettings,
     resources: {
       hub: {
