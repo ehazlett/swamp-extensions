@@ -91,11 +91,15 @@ inputs:
       type: array
       items: { type: string }
       default: []
+    requireNew:
+      type: boolean
+      default: false
+      description: Refuse, before anything is made, when a VM of this name already has a record, a directory or a root disk on the host, or a lease on the NAT network (whatever its id). Off, a rerun converges and what exists is adopted
 target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 jobs:
   - name: id
-    description: With id, refuse before anything is made when the VM exists with another ID
+    description: With id, refuse before anything is made when the VM exists with another ID; with requireNew, when anything exists under its name
     steps:
       - name: id-check
         description: With id, the VM's record must carry that ID (a record with none, from before IDs, or no record passes; the create method checks again on the host)
@@ -106,6 +110,35 @@ jobs:
             data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == null || data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == inputs.id
           message: >-
             VM ${{ inputs.name }} already exists with id ${{ data.latest(inputs.name, "vm").?attributes.?id.orValue(null) }}; this run asked for id ${{ inputs.id }}. Nothing was changed
+      - name: new-lease-check
+        description: With requireNew, the NAT network must have no lease for the VM (off it, the caller made the lease and checks its own)
+        guard: ${{ !inputs.requireNew || inputs.network == "" }}
+        dependsOn:
+          - step: id-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            data.latest(inputs.network + "-" + inputs.host, "lease-" + inputs.name) == null
+          message: >-
+            VM ${{ inputs.name }} already exists: its lease on ${{ inputs.network }}-${{ inputs.host }}. This run asked for a new one (requireNew). Nothing was changed
+      - name: new-check
+        description: With requireNew, the host must have nothing under the VM's name (record, directory, root disk). No globalArgs, so a VM that exists keeps its definition as it is
+        guard: ${{ !inputs.requireNew }}
+        dependsOn:
+          - step: new-lease-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: checkNew
   - name: image
     dependsOn:
       - job: id
@@ -123,6 +156,9 @@ jobs:
             to: ${{ [inputs.host] }}
   - name: provision
     dependsOn:
+      # A refusal skips the image job, which its condition below lets pass.
+      - job: id
+        condition: { type: succeeded }
       - job: image
         condition: {
           type: or,
@@ -235,6 +271,8 @@ jobs:
           behaviorType: "@ehazlett/vm/disk"
           behaviorName: ${{ inputs.name + "-root" }}
           methodName: create
+          inputs:
+            requireNew: ${{ inputs.requireNew }}
           globalArgs:
             sizeGb: ${{ inputs.diskGb }}
             # From the image step when it pulled in this run (its record doesn't exist when globalArgs resolve); where
@@ -258,6 +296,7 @@ jobs:
           methodName: create
           inputs:
             id: '${{ inputs.id == "" ? null : inputs.id }}'
+            requireNew: ${{ inputs.requireNew }}
           globalArgs:
             worker: ${{ inputs.host }}
             loginUser: '${{ inputs.loginUser == "" ? null : inputs.loginUser }}'

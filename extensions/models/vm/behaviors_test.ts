@@ -2218,3 +2218,176 @@ Deno.test({
     }
   },
 });
+
+// ---- requireNew: a create that refuses what exists --------------------------
+
+/** The host of {@link fakeVm} without its VM: no directory, no record. */
+async function emptyHost() {
+  const v = await fakeVm({ running: false });
+  await Deno.remove(v.vmDir, { recursive: true });
+  v.store.clear();
+  await Deno.mkdir(`${v.dir}/volumes`, { recursive: true });
+  return v;
+}
+
+/** A method refuses, names `what`, and leaves every file and record as it was. */
+async function refuses(
+  v: Awaited<ReturnType<typeof fakeVm>>,
+  method: string,
+  args: unknown,
+  what: string,
+) {
+  const files = await snapshot(v.dir);
+  const recs = structuredClone([...v.store]);
+  const err = await assertRejects(() => v.run(method, args), Error, what);
+  assert(err.message.startsWith("VM web01 already exists: "), err.message);
+  assert(err.message.includes("asked for a new one"), err.message);
+  assert(err.message.includes("Nothing that exists was changed"), err.message);
+  assertEquals(await snapshot(v.dir), files);
+  assertEquals([...v.store], recs);
+}
+
+Deno.test({
+  name:
+    "vm requireNew: a leftover VM directory is refused, with and without vm-id, volumes.json or the same id; without the flag it is adopted",
+  ignore: !kvm,
+  fn: async () => {
+    const volumes = JSON.stringify([
+      { name: "data", path: "/dev/mapper/nox-data", serial: "data" },
+    ]);
+    for (
+      const files of [
+        {},
+        { [VM_ID_FILE]: `${ID_A}\n` },
+        { "volumes.json": volumes },
+        { [VM_ID_FILE]: `${ID_A}\n`, "volumes.json": volumes },
+      ] as Record<string, string>[]
+    ) {
+      await using v = await emptyHost();
+      await Deno.mkdir(v.vmDir, { recursive: true });
+      for (const [f, text] of Object.entries(files)) {
+        await Deno.writeTextFile(`${v.vmDir}/${f}`, text);
+      }
+      const what = `its directory ${v.vmDir}`;
+      await refuses(v, "checkNew", {}, what);
+      await refuses(v, "create", { requireNew: true }, what);
+      await refuses(v, "create", { requireNew: true, id: ID_A }, what);
+      await v.run("create", { requireNew: false, id: ID_A });
+      const rec = v.vm() as unknown as {
+        id: string;
+        volumes: { name: string }[];
+      };
+      assertEquals(rec.id, ID_A);
+      assertEquals(
+        (rec.volumes ?? []).map((x) => x.name),
+        "volumes.json" in files ? ["data"] : [],
+        "as before: its volumes come with it",
+      );
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "vm requireNew: a VM's record alone is refused; one with a record and a directory names both; without the flag create converges",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await emptyHost();
+    await v.run("create", { id: ID_A });
+    await refuses(v, "create", { requireNew: true, id: ID_A }, "its record, ");
+    await refuses(v, "checkNew", {}, `its directory ${v.vmDir}`);
+    await v.run("create", { id: ID_A });
+    await Deno.remove(v.vmDir, { recursive: true });
+    await refuses(v, "checkNew", {}, "its record.");
+    await refuses(v, "create", { requireNew: true }, "its record.");
+  },
+});
+
+Deno.test({
+  name:
+    "vm checkNew: finds a leftover root disk under the host's storage path, or the default on a host with none set; create leaves the disk to its caller",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await emptyHost();
+    const old = `${v.dir}/volumes/web01-root.raw`;
+    await Deno.writeTextFile(old, "someone's data");
+    await refuses(v, "checkNew", {}, `its root disk ${old}`);
+    await v.run("create", { requireNew: true });
+    await v.run("delete", { force: false });
+    await Deno.remove(old);
+
+    const storage = `${v.dir}/storage`;
+    await Deno.mkdir(`${storage}/volumes`, { recursive: true });
+    await writeHostConfig(v.dir, {
+      ...await readHostConfig(v.dir),
+      storageDir: storage,
+    });
+    await v.run("checkNew", {});
+    // A dangling symlink is something there too.
+    await Deno.symlink("/nonexistent", `${storage}/volumes/web01-root.raw`);
+    await refuses(v, "checkNew", {}, `${storage}/volumes/web01-root.raw`);
+  },
+});
+
+Deno.test({
+  name:
+    "vm requireNew: a new VM is made, records nothing in the check, takes no keys left under its name, and is made again right after its delete",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await emptyHost();
+    const files = await snapshot(v.dir);
+    await v.run("checkNew", {});
+    assertEquals(await snapshot(v.dir), files);
+    assertEquals(v.store.size, 0);
+    v.store.set("keys", {
+      spec: "keys",
+      data: {
+        keys: [{
+          label: "old",
+          publicKey: "ssh-ed25519 AAAA old",
+          fingerprint: "SHA256:old",
+          addedAt: "2026-01-01T00:00:00Z",
+          addedBy: null,
+        }],
+        loginUser: null,
+        status: "synced",
+        desiredHash: "",
+        appliedHash: null,
+        appliedAt: null,
+        checkedAt: null,
+        driftFixedAt: null,
+        unmanagedKeys: 0,
+        lastError: null,
+      },
+    });
+    const keys = () =>
+      (v.store.get("keys")!.data as { keys: { label: string }[] }).keys;
+    await v.run("create", { requireNew: true, id: ID_A });
+    assertEquals(keys(), []);
+    assertEquals((v.vm() as unknown as { id: string }).id, ID_A);
+    await v.run("delete", { force: false });
+    await v.run("checkNew", {});
+    await v.run("create", { requireNew: true, id: ID_B });
+    assertEquals((v.vm() as unknown as { id: string }).id, ID_B);
+  },
+});
+
+Deno.test({
+  name:
+    "vm renameFrom: refuses a new name whose directory or root disk is already there, with nothing changed",
+  ignore: !kvm,
+  fn: async () => {
+    await using v = await fakeVm({ running: false });
+    const disks = [{ from: `${v.dir}/root.raw`, to: `${v.dir}/new.raw` }];
+    const run = () => v.runAs("web02", "renameFrom", { from: "web01", disks });
+    await Deno.writeTextFile(`${v.dir}/new.raw`, "someone's data");
+    let files = await snapshot(v.dir);
+    await assertRejects(run, Error, "already exists on this host");
+    assertEquals(await snapshot(v.dir), files);
+    await Deno.remove(`${v.dir}/new.raw`);
+    await Deno.mkdir(`${v.dir}/vms/web02`);
+    files = await snapshot(v.dir);
+    await assertRejects(run, Error, "already exists on this host");
+    assertEquals(await snapshot(v.dir), files);
+  },
+});

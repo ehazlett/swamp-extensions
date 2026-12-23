@@ -208,6 +208,7 @@ Required: `name` (lowercase, digits, `-`) and `host`.
 | `nested`            | `false`                   | Nested virtualization                                                           |
 | `loginUser`         | `""`                      | The image's default user (default: found on first key sync)                     |
 | `sshAuthorizedKeys` | `[]`                      | Public keys for the default user                                                |
+| `requireNew`        | `false`                   | Refuse a name that already has anything, instead of adopting it (see below)     |
 
 Other workflows' inputs are in their YAML under `workflows/`; most take `name`
 and `host`. `delete-vm` takes `keepVolume: true` to keep the root disk.
@@ -220,6 +221,24 @@ anything:
 A record without an ID, or no record, passes. `create-vm` with the VM's own ID
 again converges, as without one.
 
+By default a create adopts what it finds under the VM's name, so a rerun
+converges. That includes a root disk or a directory left by a failed create or a
+delete with `keepVolume`. With `requireNew: true`, `create-vm` fails before it
+makes anything when the name has any of these, whoever made them and whatever
+`id` is given:
+
+- a VM record;
+- the VM's directory on the host, or its root disk (`<name>-root`) under the
+  host's storage path;
+- a lease on the NAT network. With `network: ""` the lease is the caller's, and
+  so is this check.
+
+What exists is left as it was, and the message names it. A run with `requireNew`
+that failed part way is refused when you start it again: delete the VM first, or
+resume the failed run. The first check runs on the host; the `create` methods of
+`disk` and `cloud-hypervisor` take `requireNew` and check again for their own
+part.
+
 ### Methods
 
 Workflows call these; run them by hand only when you know the order.
@@ -231,10 +250,11 @@ Workflows call these; run them by hand only when you know the order.
   `forget`, `delete` (refused while a VM has it open)
 - `network`: `ensure`, `allocate`, `release`, `rename`, `sync`, `delete`
   (refused while leases exist unless `force`)
-- `cloud-hypervisor`: `create`, `update`, `reapply`, `resize`, `start`, `stop`,
-  `restart`, `reboot`, `pause`, `resume`, `sync`, `console`, `addKey`,
-  `removeKey`, `syncKeys`, `attachVolume`, `detachVolume`, `delete`, `forget`,
-  plus the `migrate*`, `rename*` and volume-mapping steps the workflows use
+- `cloud-hypervisor`: `checkNew`, `create`, `update`, `reapply`, `resize`,
+  `start`, `stop`, `restart`, `reboot`, `pause`, `resume`, `sync`, `console`,
+  `addKey`, `removeKey`, `syncKeys`, `attachVolume`, `detachVolume`, `delete`,
+  `forget`, plus the `migrate*`, `rename*` and volume-mapping steps the
+  workflows use
 - `ssh-key`: `save`, `share`, `delete`
 
 To list every method with its arguments:

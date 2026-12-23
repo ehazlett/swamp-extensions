@@ -124,7 +124,7 @@ Deno.test("create-vm: on an overlay network nothing is leased before nested-chec
   const check = steps.find((s) => s.name === "nested-check")!;
   assertEquals(
     steps.find((s) => s.name === "ovlease")!.dependsOn?.map((d) => d.step),
-    ["nested-check"],
+    ["id-check", "new-lease-check", "new-check", "nested-check"],
   );
   const e = cel();
   const guard = expressions(check.guard!)[0];
@@ -334,8 +334,10 @@ Deno.test("create-vm: with an id, the VM's record must carry it before anything 
   const steps = wf.jobs[0].steps;
   assertEquals(steps[0].name, "id-check");
   assertEquals(
-    steps.find((s) => s.name === "nested-check")!.dependsOn?.map((d) => d.step),
-    ["id-check"],
+    ["new-lease-check", "new-check", "nested-check"].map((n) =>
+      steps.find((s) => s.name === n)!.dependsOn?.map((d) => d.step)
+    ),
+    [["id-check"], ["new-lease-check"], ["new-check"]],
   );
   const check = steps[0];
   const e = cel();

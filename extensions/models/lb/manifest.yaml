@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.15.1
+version: 2026.12.23.1
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -26,7 +26,15 @@ dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/network/overlay"
 releaseNotes: >-
-  The e2e suites moved to @ehazlett/e2e, which now depends on lb (lb no longer
+  lb-create and lb-rename take requireNew (default false, everything as before):
+  refuse a name that already has a load balancer record, or whose VM lb-<name>
+  has a record, a directory or a root disk on the host, or a lease on the
+  network, before anything is recorded. Needs @ehazlett/vm 2026.12.23.1. The
+  balancer's set takes it too. lb-delete now fails when it can't remove the load
+  balancer's record (it ignored that before). Fixed: when
+  the create in lb-rename fails, the old load balancer, its ports and its route
+  stay (the old one was deleted); when the VM in lb-create fails, no config,
+  port or route is applied. Earlier (2026.12.15.1): The e2e suites moved to @ehazlett/e2e, which now depends on lb (lb no longer
   depends on it). Renamed: @ehazlett/lb/e2e → @ehazlett/e2e/lb-standalone
   (nox's @ehazlett/e2e/lb keeps its name), @ehazlett/lb/e2e-teardown →
   @ehazlett/e2e/lb-teardown, @ehazlett/lb/e2e-overlay-vm →

@@ -164,15 +164,26 @@ console volumes with the same labels are an error; remove the extra.
 
 | Workflow          | Inputs besides `name`, `provider`, `strata`                                  |
 | ----------------- | ---------------------------------------------------------------------------- |
-| `volume-create`   | `sizeGb`                                                                     |
+| `volume-create`   | `sizeGb`, `requireNew` (default `false`)                                     |
 | `volume-attach`   | `vm`, `host` (the VM's worker), `instance` (that host's `ins_…`)             |
 | `volume-detach`   | `vm`, `host`, `unplug` (default `true`)                                      |
 | `volume-resize`   | `sizeGb` (the new size)                                                      |
 | `volume-snapshot` | `action` (`create` or `delete`), `snapshot` (create: a name; delete: the id) |
-| `volume-clone`    | `snapshot` (the id), `to` (the new volume's name)                            |
+| `volume-clone`    | `snapshot` (the id), `to` (the new volume's name), `requireNew` (`false`)    |
 | `volume-move`     | `volumes`, `vm`, `host`, `instance`; no `name` or `provider`                 |
 | `volume-sync`     | none                                                                         |
 | `volume-delete`   | none                                                                         |
+
+By default `volume-create` adopts a volume that already has the name's labels,
+and `volume-clone` adopts one labelled for `to` without cloning. With
+`requireNew: true` both fail instead, before anything is made, when the new
+volume has a record, or the console has a volume with its labels or with its
+exact name. The last covers a clone whose labelling failed: Strata clones start
+with no labels and take none in the request, so that copy is never adopted, and
+you remove it from the console. If two runs make the same volume at once, the
+clone that finds a second one fails, names both and deletes neither. A volume
+whose delete still waits for its purge has a record until `volume-sync` finishes
+it.
 
 `volume-move` is for a live migration's pause, once the old host has let go of
 the devices (`@ehazlett/nox` runs it). Each volume is drained on the old host
@@ -182,20 +193,20 @@ and started on the new one, still attached to the VM.
 
 The workflows call these on `vol-<volume>`. All run on serve.
 
-| Method           | Does                                                                                                 |
-| ---------------- | ---------------------------------------------------------------------------------------------------- |
-| `create`         | Create the console volume at `sizeGb`. Adopts one already labelled for this volume                   |
-| `resize`         | Grow to `sizeGb`; never shrinks                                                                      |
-| `attach`         | Make it a block device on `host` (`instance`), moving it from another host if needed. No VM involved |
-| `bind`, `unbind` | Record the VM now using it, or that none does                                                        |
-| `renameVm`       | Record that its VM was renamed (`from`, `to`)                                                        |
-| `stop`           | Stop its device while its VM is stopped (`waitSeconds`); it stays placed. `attach` starts it again   |
-| `snapshot`       | Take a snapshot (`name`). The volume must have been attached once                                    |
-| `deleteSnapshot` | Delete a snapshot by id; final                                                                       |
-| `clone`          | Make a console volume for `name` from a snapshot; that volume's own `create` then adopts it          |
-| `sync`           | Refresh from the console; records the volume as gone if the console no longer has it                 |
-| `delete`         | Release it from its host (draining its journal), then delete it and purge its data                   |
-| `adopt`          | Write another behavior's latest data as this one's                                                   |
+| Method           | Does                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`         | Create the console volume at `sizeGb`. Adopts one already labelled for this volume, unless `requireNew`. `providerId` records that console volume only              |
+| `resize`         | Grow to `sizeGb`; never shrinks                                                                                                                                     |
+| `attach`         | Make it a block device on `host` (`instance`), moving it from another host if needed. No VM involved                                                                |
+| `bind`, `unbind` | Record the VM now using it, or that none does                                                                                                                       |
+| `renameVm`       | Record that its VM was renamed (`from`, `to`)                                                                                                                       |
+| `stop`           | Stop its device while its VM is stopped (`waitSeconds`); it stays placed. `attach` starts it again                                                                  |
+| `snapshot`       | Take a snapshot (`name`). The volume must have been attached once                                                                                                   |
+| `deleteSnapshot` | Delete a snapshot by id; final                                                                                                                                      |
+| `clone`          | Make a console volume for `name` from a snapshot; that volume's own `create` then adopts it. Records its console id (`clone`); `requireNew` refuses an existing one |
+| `sync`           | Refresh from the console; records the volume as gone if the console no longer has it                                                                                |
+| `delete`         | Release it from its host (draining its journal), then delete it and purge its data                                                                                  |
+| `adopt`          | Write another behavior's latest data as this one's                                                                                                                  |
 
 Safety guards:
 

@@ -18,6 +18,7 @@ import {
   requireUnused,
   usage,
 } from "./_lib/disk.ts";
+import { notNew, present } from "./_lib/requirenew.ts";
 import {
   AbsPath,
   DEFAULT_DATA_DIR,
@@ -70,6 +71,12 @@ type Ctx = {
   _runner?: Runner;
 };
 
+const CreateArgs = z.object({
+  requireNew: z.boolean().default(false).describe(
+    "Refuse, with nothing changed, when the disk file already exists (default: it is kept and adopted)",
+  ),
+});
+
 const ResizeArgs = z.object({
   sizeGb: z.number().int().min(1).describe(
     "New size in GiB; must be >= current size",
@@ -104,7 +111,7 @@ async function snapshot(
 /** Local volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/disk",
-  version: "2026.12.13.1",
+  version: "2026.12.23.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -137,6 +144,12 @@ export const behavior = {
         "List adopt in the registry with its arguments. Existing definitions are unchanged.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.23.1",
+      description:
+        "create takes requireNew (default false): refuse a disk file that already exists. Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -160,15 +173,25 @@ export const behavior = {
     },
     create: {
       description:
-        "Create the disk (clone image or blank) at sizeGb. No-op if it already exists.",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        "Create the disk (clone image or blank) at sizeGb. No-op if it already exists (with requireNew: refused).",
+      arguments: CreateArgs,
+      execute: async (args: z.input<typeof CreateArgs>, ctx: Ctx) => {
         await requireHypervisorHost();
         const runner = ctx._runner ?? denoRunner;
         const g = ctx.globalArgs;
         const L = layout(g.dataDir);
         const path = L.volumePath(volumeName(ctx));
-        const prev = (await ctx.readResource("volume")) as VolumeData | null;
+        if (args.requireNew) {
+          const why = notNew(
+            `disk ${volumeName(ctx)}`,
+            (await present(path)) ? [`its file ${path}`] : [],
+          );
+          if (why) throw new Error(why);
+        }
+        // A record whose file is gone says nothing about a new disk.
+        const prev = args.requireNew
+          ? null
+          : (await ctx.readResource("volume")) as VolumeData | null;
         if (g.sizeGb == null) {
           throw new Error("sizeGb is required to create a volume");
         }

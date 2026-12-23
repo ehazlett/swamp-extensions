@@ -293,6 +293,12 @@ function record(
   });
 }
 
+const SetArgs = z.object({
+  spec: LbSpecSchema,
+  requireNew: z.boolean().default(false).describe(
+    "Refuse, with nothing changed, when the load balancer already has a spec (default: it is replaced)",
+  ),
+});
 const VmArgs = z.object({
   vsockSocket: z.string().min(1).describe(
     "The LB VM's vsock socket on its host (the VM's data)",
@@ -333,7 +339,7 @@ const ApplyArgs = VmArgs.extend({
 /** The `@ehazlett/lb/balancer` behavior: one load balancer and its VM. */
 export const behavior = {
   type: "@ehazlett/lb/balancer",
-  version: "2026.12.14.1",
+  version: "2026.12.23.1",
   upgrades: [
     {
       toVersion: "2026.11.06.1",
@@ -376,6 +382,12 @@ export const behavior = {
         "Adds the rules method and resource (the LB's own rules, which lb-create and lb-update set as the network's owned rule set lb-<name>); delete also forgets rules; arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.23.1",
+      description:
+        "set takes requireNew (default false): refuse a load balancer that already has a spec; delete fails when it can't remove the spec. Arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -414,14 +426,20 @@ export const behavior = {
     set: {
       description:
         "Record the load balancer's spec (checked); apply sends it to the LB VM",
-      arguments: z.object({ spec: LbSpecSchema }),
-      execute: async (a: { spec: LbSpec }, ctx: Ctx) => {
+      arguments: SetArgs,
+      execute: async (a: { spec: LbSpec; requireNew?: boolean }, ctx: Ctx) => {
         if (ctx.definition.name !== `loadbalancer-${a.spec.name}`) {
           throw new Error(
             `name the behavior loadbalancer-${a.spec.name} (got ${ctx.definition.name})`,
           );
         }
-        const prev = LbSpecSchema.safeParse(await ctx.readResource("spec"));
+        const had = await ctx.readResource("spec");
+        if (a.requireNew && had) {
+          throw new Error(
+            `load balancer ${a.spec.name} already exists: its record. This create asked for a new one (requireNew). Nothing that exists was changed`,
+          );
+        }
+        const prev = LbSpecSchema.safeParse(had);
         if (prev.success && prev.data.network !== a.spec.network) {
           throw new Error(
             `${a.spec.name} is on ${prev.data.network}; a load balancer can't move networks (delete it and create another)`,
@@ -643,7 +661,8 @@ export const behavior = {
         await ctx.deleteResource("rules").catch(() => {});
         await ctx.deleteResource("metrics").catch(() => {});
         await ctx.deleteResource("state").catch(() => {});
-        await ctx.deleteResource("spec").catch(() => {});
+        // A spec left behind would keep the name taken: failing to remove it fails the delete.
+        if (await ctx.readResource("spec")) await ctx.deleteResource("spec");
         ctx.logger.info("Forgot {name}", { name: ctx.definition.name });
         return { dataHandles: [] };
       },
