@@ -4,22 +4,33 @@
 // apply steps held to @ehazlett/swamp/cluster-apply.
 import assert from "node:assert/strict";
 import { parse } from "jsr:@std/yaml@1.0.10";
+import { Environment } from "npm:@marcbachmann/cel-js@7.6.1";
+import { generated } from "./gen_workflows.ts";
+import { begun } from "./lifecycle.ts";
 
 const dir = new URL("../../workflows/aster/", import.meta.url);
 const clusterApply = new URL(
   "../swamp/cluster/workflows/cluster-apply.yaml",
   import.meta.url,
 );
-const clusterDestroy = new URL(
-  "../swamp/cluster/workflows/cluster-destroy.yaml",
-  import.meta.url,
-);
+const clusters = (name: string) =>
+  new URL(`../swamp/cluster/workflows/cluster-${name}.yaml`, import.meta.url);
 const NAMES = [
   "aster-setup",
   "aster-cluster-plan",
   "aster-cluster-apply",
   "aster-cluster-refresh",
   "aster-cluster-create",
+  "aster-cluster-scale-plan",
+  "aster-cluster-scale",
+  "aster-cluster-repair",
+  "aster-cluster-backup",
+  "aster-cluster-restore",
+  "aster-cluster-upgrade-plan",
+  "aster-cluster-upgrade",
+  "aster-cluster-rotate-plan",
+  "aster-cluster-rotate",
+  "aster-fleet-refresh",
   "aster-cluster-destroy-plan",
   "aster-cluster-destroy",
   "aster-environment-create",
@@ -158,13 +169,34 @@ Deno.test("aster workflows: what each step records, and on which behavior", asyn
       name.endsWith("plan") ? "" : "${{ run.id }}",
     );
   }
-  // Refresh: the cluster's inspect, then observe; nothing else.
+  // Refresh: the cluster's inspect, its drift report's steps as they are, its
+  // backups, then observe; nothing else.
   const refresh = (await load(new URL("aster-cluster-refresh.yaml", dir)))
     .jobs[0].steps;
   assert.deepEqual(
     refresh.map((s) => (s.task as { methodName: string }).methodName),
-    ["inspect", "observe"],
+    [
+      "inspect",
+      "driftLook",
+      "driftLook",
+      "driftReport",
+      "listBackups",
+      "observe",
+    ],
   );
+  const theirs = (await load(clusters("inspect"))).jobs[0].steps
+    .filter((s) => s.name !== "verdict");
+  for (const step of theirs) {
+    const copy = refresh.find((s) => s.name === step.name)!;
+    if (step.name === "look") {
+      const { dependsOn, ...rest } = copy;
+      assert.deepEqual(rest, step);
+      assert.deepEqual(dependsOn, [{
+        step: "inspect",
+        condition: { type: "always" },
+      }]);
+    } else assert.deepEqual(copy, step);
+  }
 });
 
 Deno.test("aster-cluster-create: propose, the template's create, then the plan's steps", async () => {
@@ -214,55 +246,120 @@ Deno.test("aster-cluster-create: propose, the template's create, then the plan's
   }
 });
 
-Deno.test("aster-cluster-destroy: retire, the cluster's destroy steps, record", async () => {
-  // Aster has no `backup` step yet: the cluster's next step takes the final
-  // backup when that one did not run. Nor has it the slots past the eighth:
-  // a destroy with more workers ends as pending.
-  const theirs = (await load(clusterDestroy)).jobs[0].steps
-    .filter((s) => s.name !== "backup");
-  const ours = (await load(new URL("aster-cluster-destroy.yaml", dir)))
-    .jobs[0].steps;
-  assert.deepEqual(ours.map((s) => s.name), [
-    "retire",
-    ...theirs.map((s) => s.name).filter((n) => n !== "verdict"),
-    "record",
-    "verdict",
-  ]);
-  for (const step of theirs.filter((s) => s.name !== "verdict")) {
-    const copy = ours.find((s) => s.name === step.name)!;
-    if (step.name === "destroy") {
-      // Only once retire recorded the decision from the reviewed plan.
-      const { dependsOn, ...rest } = copy;
-      assert.deepEqual(rest, step);
-      assert.deepEqual(dependsOn, [{
-        step: "retire",
-        condition: { type: "succeeded" },
-      }]);
-    } else if (step.name.startsWith("worker-")) {
-      const { dependsOn, forEach, ...rest } = copy;
-      const { dependsOn: _, forEach: slots, ...theirRest } = step;
-      assert.deepEqual(rest, theirRest);
-      assert.deepEqual(dependsOn, [{
-        step: "destroy",
-        condition: { type: "succeeded" },
-      }]);
-      assert.deepEqual(forEach, {
-        ...slots as Record<string, unknown>,
-        in: "${{ [0, 1, 2, 3, 4, 5, 6, 7] }}",
-      });
-    } else assert.deepEqual(copy, step);
+Deno.test("the generated workflows are what gen_workflows.ts writes", async () => {
+  for (const [file, wanted] of await generated()) {
+    assert.equal(
+      await Deno.readTextFile(new URL(file, dir)),
+      wanted,
+      file +
+        ": run deno run --allow-read --allow-write extensions/models/aster/gen_workflows.ts",
+    );
   }
-  const task = (n: string) =>
-    ours.find((s) => s.name === n)!.task as Record<string, unknown>;
-  assert.equal(task("retire").methodName, "retire");
-  assert.equal(task("record").methodName, "recordDestroy");
-  // The plan is its own workflow, and it only reads and records.
-  const plan = (await load(new URL("aster-cluster-destroy-plan.yaml", dir)))
-    .jobs[0].steps;
-  assert.deepEqual(
-    plan.map((s) => (s.task as { methodName: string }).methodName),
-    ["destroyPlan", "recordDestroyPlan"],
+});
+
+Deno.test("aster-cluster-<operation>: Aster's first steps, the cluster's as they are, the record", async () => {
+  for (const name of ["scale", ...begun, "destroy"]) {
+    const theirs = await load(clusters(name));
+    const w = await load(new URL(`aster-cluster-${name}.yaml`, dir));
+    const ours = w.jobs[0].steps;
+    const first = name === "destroy"
+      ? ["retire"]
+      : name === "scale"
+      ? ["stage", "revise"]
+      : ["begin"];
+    const copied = theirs.jobs[0].steps.filter((s) => s.name !== "verdict");
+    assert.deepEqual(ours.map((s) => s.name), [
+      ...first,
+      ...copied.map((s) => s.name),
+      "record",
+      "verdict",
+    ], name);
+    for (const [i, step] of copied.entries()) {
+      const copy = ours.find((s) => s.name === step.name)!;
+      if (i > 0) {
+        assert.deepEqual(copy, step, name);
+        continue;
+      }
+      // The first one runs only once Aster recorded the run.
+      const { dependsOn, guard, ...rest } = copy;
+      assert.deepEqual(rest, step, name);
+      assert.deepEqual(dependsOn, [{
+        step: first.at(-1),
+        condition: { type: name === "scale" ? "always" : "succeeded" },
+      }]);
+      assert.equal(guard !== undefined, name === "scale");
+    }
+    const task = (n: string) =>
+      ours.find((s) => s.name === n)!.task as {
+        methodName: string;
+        inputs: Record<string, unknown>;
+        expr: string;
+      };
+    const record = ours.find((s) => s.name === "record")!;
+    assert.deepEqual(record.dependsOn, [{
+      step: copied.at(-1)!.name,
+      condition: { type: "always" },
+    }]);
+    if (name === "destroy") {
+      assert.equal(task("retire").methodName, "retire");
+      assert.equal(task("record").methodName, "recordDestroy");
+      // A deletion still running at the provider is no failure.
+      assert.match(task("verdict").expr, /in \["verified", "pending"\]/);
+    } else {
+      assert.equal(task(first[0]).inputs.kind, name);
+      assert.equal(task("record").inputs.kind, name);
+      assert.equal(task("record").methodName, "recordRun");
+      assert.match(task("verdict").expr, /== "verified"/);
+    }
+    // Every input is the cluster's workflow's, and is handed on to the record.
+    const { cluster: _, ...mine } = w.inputs.properties;
+    const { cluster: __, ...original } = theirs.inputs.properties;
+    assert.deepEqual(mine, original, name);
+    for (const key of Object.keys(mine)) {
+      assert.equal(task(first[0]).inputs[key], `\${{ inputs.${key} }}`, name);
+    }
+  }
+});
+
+Deno.test("the plans: hand over the revision, ask the cluster, record", async () => {
+  const methods = async (name: string) =>
+    (await load(new URL(name + ".yaml", dir))).jobs[0].steps
+      .filter((s) => s.name !== "verdict")
+      .map((s) => (s.task as { methodName: string }).methodName);
+  assert.deepEqual(await methods("aster-cluster-scale-plan"), [
+    "stage",
+    "revise",
+    "scalePlan",
+    "recordReview",
+  ]);
+  assert.deepEqual(await methods("aster-cluster-upgrade-plan"), [
+    "stage",
+    "revise",
+    "plan",
+    "recordReview",
+  ]);
+  assert.deepEqual(await methods("aster-cluster-rotate-plan"), [
+    "rotatePlan",
+    "recordReview",
+  ]);
+  assert.deepEqual(await methods("aster-cluster-destroy-plan"), [
+    "destroyPlan",
+    "recordDestroyPlan",
+  ]);
+});
+
+Deno.test("no package workflow has a schedule, and the fleet's only refreshes", async () => {
+  for (const name of NAMES) {
+    assert.doesNotMatch(await text(name), /^trigger:/m, name);
+  }
+  const fleet = (await load(new URL("aster-fleet-refresh.yaml", dir))).jobs;
+  const step = fleet[1].steps[0];
+  assert.equal(
+    (step.task as { workflowIdOrName: string }).workflowIdOrName,
+    "@ehazlett/aster/aster-cluster-refresh",
   );
+  assert.equal(step.concurrency, 3);
+  assert.equal(step.allowFailure, true);
 });
 
 Deno.test("aster-environment-*: select, one nested run per cluster, settle, verdict", async () => {
@@ -343,4 +440,124 @@ Deno.test("aster-environment-create: propose, the template's create, then the pl
     { ...select.steps[0], task: { ...task, inputs } },
     plan[0].steps[0],
   );
+});
+
+type State = "succeeded" | "failed" | "skipped";
+type Condition = { type: string; conditions?: Condition[] };
+const holds = (c: Condition, s: State): boolean =>
+  c.type === "always" || c.type === s ||
+  c.type === "or" && c.conditions!.some((x) => holds(x, s));
+/**
+ * The steps of a workflow's job that run when one of them fails, or answers
+ * with a refusal. As in swamp: a step whose dependencies do not hold, or whose
+ * guard is true, is skipped, and a skipped step is no failed one.
+ */
+function ranWhen(steps: Step[], bad: string, how: "fails" | "refuses") {
+  const cel = new Environment({
+    unlistedVariablesAreDyn: true,
+    enableOptionalTypes: true,
+    homogeneousAggregateLiterals: false,
+  });
+  const state: Record<string, State> = {};
+  const outputs: Record<string, unknown> = {};
+  const good = (name: string) => ({
+    status: name === "revise" ? "staged" : name === "look" ? "ok" : "progress",
+    revision: 1n,
+    parts: 9n,
+    workers: ["a"],
+    placements: ["a"],
+    machines: [{ role: "worker" }],
+    scale: { steps: 24n },
+    repair: { parts: 9n, serve: { action: "restart" } },
+    finalBackup: { result: "planned" },
+    direction: "forward",
+  });
+  for (const step of steps) {
+    const needs = (step.dependsOn ?? []) as {
+      step: string;
+      condition: Condition;
+    }[];
+    const guard = String(step.guard ?? "")
+      .replace(/^\$\{\{\s*/, "").replace(/\s*\}\}$/, "");
+    const skip = !needs.every((n) => holds(n.condition, state[n.step])) ||
+      guard && cel.evaluate(guard, {
+            steps: outputs,
+            self: { slot: 0n },
+            inputs: { back: false },
+          }) === true;
+    if (skip) state[step.name] = "skipped";
+    else if (step.name === bad && how === "fails") state[bad] = "failed";
+    else {
+      state[step.name] = "succeeded";
+      outputs[step.name] = {
+        outputs: step.name === bad
+          ? { ...good(bad), status: "refused" }
+          : good(step.name),
+      };
+    }
+  }
+  return steps.filter((s) => state[s.name] === "succeeded" && s.name !== bad)
+    .map((s) => s.name);
+}
+
+Deno.test("a step that fails or refuses: nothing after it changes the cluster", async () => {
+  const jobs = async (name: string) =>
+    (await load(new URL(name + ".yaml", dir))).jobs[0].steps;
+  // Up to the one that accepts the plan (or takes the claim) nothing has been
+  // changed, and nothing may be: then only the record, the verdict and
+  // `finalize`, which without a generation only writes a record.
+  const early: Record<string, string[]> = {
+    apply: ["stage", "revise", "validate", "claim", "propose"],
+    scale: ["stage", "revise", "validate", "claim", "scale"],
+    repair: ["begin", "validate", "claim", "review", "repair"],
+    backup: ["begin", "backup"],
+    restore: ["begin", "start"],
+    upgrade: ["begin", "start"],
+    rotate: ["begin", "start"],
+    destroy: ["retire", "destroy"],
+  };
+  for (const [name, steps] of Object.entries(early)) {
+    const all = await jobs("aster-cluster-" + name);
+    for (const [i, bad] of steps.entries()) {
+      for (const how of ["fails", "refuses"] as const) {
+        // `begin`, `stage` and `retire` refuse by failing.
+        if (how === "refuses" && i === 0) continue;
+        const before = all.slice(0, all.findIndex((s) => s.name === bad))
+          .map((s) => s.name);
+        const after = ranWhen(all, bad, how).filter((n) => !before.includes(n));
+        const reads = ["repair"].includes(name)
+          ? ["review-${{ self.slot }}"]
+          : [];
+        const allowed = ["record", "verdict", "finalize", ...reads];
+        assert.deepEqual(
+          after.filter((n) => !allowed.includes(n)),
+          [],
+          `${name}: ${bad} ${how}`,
+        );
+        // Aster's record says how it ended, whenever a run was recorded.
+        assert.equal(after.includes("record"), i > 0, `${name}: ${bad} ${how}`);
+      }
+    }
+    // And with nothing wrong every step runs, but those of the way back.
+    assert.deepEqual(
+      all.map((s) => s.name).filter((n) =>
+        !["back", "restart", "recheck"].includes(n) &&
+        !ranWhen(all, "", "fails").includes(n)
+      ),
+      [],
+      name,
+    );
+  }
+  // The plans never go past a refusal but to record it.
+  for (const name of ["plan", "scale-plan", "upgrade-plan"]) {
+    const all = await jobs("aster-cluster-" + name);
+    assert.deepEqual(ranWhen(all, "stage", "fails"), []);
+    for (const how of ["fails", "refuses"] as const) {
+      assert.deepEqual(ranWhen(all, "revise", how), [
+        "stage",
+        "record",
+        "verdict",
+      ]);
+    }
+  }
 });

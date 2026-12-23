@@ -443,12 +443,13 @@ Deno.test("ensure reports a first method that failed, in one line", async () => 
   assert.equal(p1.detail, "capabilities: boom");
 });
 
-Deno.test("the setup type names its report and its four methods", () => {
+Deno.test("the setup type names its report and its methods", () => {
   assert.deepEqual(model.reports, ["@ehazlett/aster/setup-report"]);
   assert.deepEqual(Object.keys(model.methods), [
     "check",
     "ensure",
     "themes",
+    "schedule",
     "report",
   ]);
 });

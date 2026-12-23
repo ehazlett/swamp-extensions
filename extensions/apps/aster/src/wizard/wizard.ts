@@ -4,19 +4,21 @@
 // here repeats their rules. A refusal comes back as the behavior wrote it.
 import {
   type DataQueryPayload,
+  type DataQueryReply,
   type DataRecord,
   IDLE_RUN,
   runReducer,
   type RunState,
   type SwampClient,
 } from "@swamp-club/app-sdk";
-import type { ClusterModel } from "../clusters/clusters.ts";
+import { type ClusterModel, scales } from "../clusters/clusters.ts";
 import {
   count,
   fields,
   latestByName,
   list,
   object,
+  strings,
   text,
 } from "../clusters/records.ts";
 
@@ -26,6 +28,15 @@ export const WORKFLOWS = {
   plan: "@ehazlett/aster/aster-cluster-plan",
   apply: "@ehazlett/aster/aster-cluster-apply",
   refresh: "@ehazlett/aster/aster-cluster-refresh",
+  scalePlan: "@ehazlett/aster/aster-cluster-scale-plan",
+  scale: "@ehazlett/aster/aster-cluster-scale",
+  repair: "@ehazlett/aster/aster-cluster-repair",
+  backup: "@ehazlett/aster/aster-cluster-backup",
+  restore: "@ehazlett/aster/aster-cluster-restore",
+  upgradePlan: "@ehazlett/aster/aster-cluster-upgrade-plan",
+  upgrade: "@ehazlett/aster/aster-cluster-upgrade",
+  rotatePlan: "@ehazlett/aster/aster-cluster-rotate-plan",
+  rotate: "@ehazlett/aster/aster-cluster-rotate",
   destroyPlan: "@ehazlett/aster/aster-cluster-destroy-plan",
   destroy: "@ehazlett/aster/aster-cluster-destroy",
   environmentPlan: "@ehazlett/aster/aster-environment-plan",
@@ -123,6 +134,47 @@ export function specOf(form: WizardForm): Record<string, unknown> {
         })),
       }
       : {}),
+  };
+}
+
+function choiceOf(v: unknown): SizeChoice {
+  const o = object(v) ?? {};
+  const sizeClass = text(o.sizeClass);
+  const n = (x: unknown) => count(x)?.toString() ?? "";
+  return sizeClass ? { mode: "class", sizeClass } : {
+    mode: "explicit",
+    cpus: n(o.cpus),
+    memoryMb: n(o.memoryMb),
+    diskGb: n(o.diskGb),
+  };
+}
+
+/**
+ * The form of a cluster's newest present spec, to change from: a new spec
+ * replaces the whole one, so an empty form would take its workers away. Null
+ * when it has none.
+ */
+export function formOf(model: ClusterModel | undefined): WizardForm | null {
+  const spec = object(
+    (model?.revision?.state === "present"
+      ? model.revision
+      : model?.presentRevision)?.spec,
+  );
+  if (!model || !spec) return null;
+  const pools = list(spec.workerPools).map((p) => ({
+    name: text(p.name) ?? "",
+    replicas: count(p.replicas)?.toString() ?? "",
+    size: choiceOf(p),
+    labels: Object.entries(object(p.labels) ?? {})
+      .map(([k, v]) => `${k}=${v}`).join(", "),
+  }));
+  return {
+    cluster: model.name,
+    environment: text(spec.environment) ?? "",
+    topology: spec.topology === "distributed" ? "distributed" : "standalone",
+    provider: text(spec.provider) ?? "",
+    serve: choiceOf(spec.serve),
+    pools: pools.length > 0 ? pools : [blankPool(0)],
   };
 }
 
@@ -340,12 +392,16 @@ export const hasCluster = (models: Map<string, ClusterModel>, name: string) => {
 /** What the wizard submits, by whether the cluster exists. */
 export type Submission =
   | { kind: "create"; run: Followed }
-  | { kind: "revise"; run: Followed | null; error: string | null };
+  | { kind: "revise"; run: Followed | null; error: string | null }
+  /** An applied cluster: its workers change by a scale, reviewed on its own. */
+  | { kind: "scale"; run: Followed; error: string | null };
 
 /**
  * Create and plan. A new cluster: aster-cluster-create (propose, the
  * template's create, the plan). An existing one: propose, then
- * aster-cluster-plan. Either way the plan record is the preview.
+ * aster-cluster-plan. Either way the plan record is the preview. One that is
+ * applied already: propose, then aster-cluster-scale-plan, whose record is the
+ * preview; when no worker changes, aster-cluster-plan as before.
  */
 export async function submit(
   client: SwampClient,
@@ -370,6 +426,17 @@ export async function submit(
   if ("error" in proposed) {
     return { kind: "revise", run: null, error: proposed.error };
   }
+  if (scales(models.get(cluster))) {
+    const run = await runWorkflow(
+      client,
+      WORKFLOWS.scalePlan,
+      { cluster },
+      onState,
+    );
+    const nothing = run.state.status === "succeeded" &&
+      await scalesNothing(client, cluster, run.state.runId);
+    if (!nothing) return { kind: "scale", run, error: run.error };
+  }
   const run = await runWorkflow(
     client,
     WORKFLOWS.plan,
@@ -379,6 +446,25 @@ export async function submit(
     onState,
   );
   return { kind: "revise", run, error: run.error };
+}
+
+/** The scale plan of this run has no worker to change. */
+async function scalesNothing(
+  client: SwampClient,
+  cluster: string,
+  runId: string | undefined,
+): Promise<boolean> {
+  const reply = await client.request<DataQueryReply>("data.query", {
+    predicate: `modelType == "${PROPOSE.type}" && specName == "review" && ` +
+      `name == "scale-plan-${cluster}"`,
+    limit: 5,
+    sort: { field: "createdAt", direction: "desc" },
+  });
+  const records = latestByName(reply.data.results).values();
+  return [...records].map(fields).some((f) =>
+    f.runId === runId && f.kind === "scale" && f.cluster === cluster &&
+    f.status === "nothing"
+  );
 }
 
 /** The preview: the plan record the run wrote, as aster-revisions wrote it. */
@@ -444,6 +530,17 @@ export const applyInputs = (p: Preview) => ({
 });
 
 /** The destroy plan a confirm acts on: the newest one aster-revisions recorded. */
+export interface DestroyChoices {
+  /** Null: the cluster's own default (a live member is backed up first). */
+  finalBackup: boolean | null;
+  backups: "keep" | "delete";
+}
+export const destroyPlanInputs = (cluster: string, c: DestroyChoices) => ({
+  cluster,
+  backups: c.backups,
+  ...(c.finalBackup === null ? {} : { finalBackup: c.finalBackup }),
+});
+
 export interface DestroyPreview {
   cluster: string;
   status: "planned" | "nothing";
@@ -452,6 +549,17 @@ export interface DestroyPreview {
   machines: { name: string; role: string; action: string }[];
   member: string | null;
   kept: string[];
+  /** Why the cluster would refuse this plan. Empty: it would not. */
+  refusals: string[];
+  finalBackup: { action: string; reason: string } | null;
+  backups: { id: string; createdAt: string; action: string }[];
+  /** Workers another destroy removes: one takes only so many. */
+  waiting: string[];
+  /** What stays valid because the member cannot be asked to revoke it. */
+  notRevoked: string[];
+  /** Workers whose network paths to the serve go. */
+  networkPaths: string[];
+  joinReservations: number;
 }
 
 export function destroyPreviewOf(
@@ -461,6 +569,8 @@ export function destroyPreviewOf(
   if (!model || !d) return null;
   const plan = object(d.plan) ?? {};
   const member = object(plan.member);
+  const final = object(plan.finalBackup);
+  const paths = object(plan.networkPaths);
   return {
     cluster: model.name,
     status: d.status === "nothing" ? "nothing" : "planned",
@@ -474,15 +584,27 @@ export function destroyPreviewOf(
     member: member
       ? `${text(member.action) ?? ""} ${text(member.memberId) ?? ""}`.trim()
       : null,
-    kept: Array.isArray(plan.kept)
-      ? plan.kept.filter((k): k is string => typeof k === "string")
-      : [],
+    kept: strings(plan.kept),
+    refusals: strings(plan.refusals),
+    finalBackup: final
+      ? { action: text(final.action) ?? "", reason: text(final.reason) ?? "" }
+      : null,
+    backups: list(plan.backups).map((b) => ({
+      id: text(b.id) ?? text(b.file) ?? "",
+      createdAt: text(b.createdAt) ?? "",
+      action: text(b.action) ?? "",
+    })),
+    waiting: strings(plan.waiting),
+    notRevoked: strings(plan.notRevoked),
+    networkPaths: paths?.action === "remove" ? strings(paths.from) : [],
+    joinReservations: count(member?.joinReservations) ?? 0,
   };
 }
 
 /** The confirm opens only for the cluster's own name, typed. */
 export const confirmed = (preview: DestroyPreview, typed: string) =>
-  preview.status === "planned" && typed.trim() === preview.cluster &&
+  preview.status === "planned" && preview.refusals.length === 0 &&
+  typed.trim() === preview.cluster &&
   preview.fingerprint !== "";
 
 export const destroyInputs = (p: DestroyPreview) => ({

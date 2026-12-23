@@ -1,0 +1,79 @@
+id: 5e0b7d92-3c14-4a8f-b6e1-d2f9a07c1807
+name: "@ehazlett/aster/aster-cluster-scale-plan"
+description: >-
+  Plan a scale of a cluster to its authoritative revision, for review: hand
+  the revision to the cluster (its revise method), ask it what every worker
+  would become (scalePlan: kept, added, replaced or removed, and the pools
+  left without one meanwhile), and record that in aster-revisions with the
+  fingerprint aster-cluster-scale takes. Changes nothing outside the cluster's
+  state directory. Every step runs on the orchestrator: none takes a
+  placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+jobs:
+  - name: main
+    steps:
+      - name: stage
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: stage
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: 0
+            run: ""
+      - name: revise
+        dependsOn:
+          - step: stage
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: revise
+          inputs:
+            desired: ${{ steps.stage.outputs.desired }}
+      - name: plan
+        dependsOn:
+          - step: revise
+            condition: { type: succeeded }
+        guard: ${{ !(has(steps.revise) && has(steps.revise.outputs) && steps.revise.outputs.status == "staged") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: scalePlan
+          inputs: {}
+      - name: record
+        dependsOn:
+          - step: plan
+            condition: { type: always }
+        guard: ${{ !(has(steps.stage) && has(steps.stage.outputs)) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordReview
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            kind: scale
+            run: ${{ run.id }}
+            reviseStatus: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.status : "" }}'
+            reviseReason: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.reason : "" }}'
+            fingerprint: '${{ has(steps.plan) && has(steps.plan.outputs) ? steps.plan.outputs.fingerprint : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: record
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.record.outputs.status in ["planned", "nothing"]'
+          message: No scale was planned. Read the cluster's scale plan record in aster-revisions.
+          severity: high
+version: 1

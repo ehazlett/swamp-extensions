@@ -433,11 +433,200 @@ export function planRecord(
   }, "2026-12-18T00:30:00.000Z");
 }
 
+/** aster-revisions' newest plan of a scale, an upgrade or a rotation. */
+export function review(
+  kind: "scale" | "upgrade" | "rotate",
+  cluster: string,
+  body: Record<string, unknown> | null,
+  over: Record<string, unknown> = {},
+) {
+  const plannedAt = String(over.plannedAt ?? "2026-12-18T02:00:00.000Z");
+  return rev("review", `${kind}-plan-${cluster}`, {
+    cluster,
+    kind,
+    revision: 1,
+    digest: HASH,
+    runId: null,
+    status: body ? "planned" : "refused",
+    reason: "",
+    fingerprint: body ? "c".repeat(64) : null,
+    plan: body,
+    plannedAt,
+    ...over,
+  }, plannedAt);
+}
+
+const sized = (memoryMb = 2048) => ({
+  size: { cpus: 2, memoryMb, diskGb: 20 },
+  labels: { role: "build" },
+});
+/** The cluster's `scalePlan` record: one kept, one replaced, one added. */
+export const scaleBody = {
+  simulated: false,
+  environment: "development",
+  cluster: "alpha",
+  status: "planned",
+  changes: [
+    ["build-0", "keep", "running", sized(), sized(), ""],
+    ["build-1", "replace", "running", sized(), sized(4096), "its size changed"],
+    ["build-2", "add", "none", null, sized(4096), ""],
+    ["deploy-0", "remove", "running", sized(), null, ""],
+  ].map(([name, action, machine, from, to, reason]) => ({
+    name,
+    pool: String(name).split("-")[0],
+    ordinal: Number(String(name).split("-")[1]),
+    vmName: `alpha-${name}`,
+    action,
+    machine,
+    providerId: null,
+    from,
+    to,
+    reason,
+  })),
+  pools: [
+    { pool: "build", replicas: 3, gap: false, reason: "" },
+    {
+      pool: "deploy",
+      replicas: 0,
+      gap: true,
+      reason: "its only worker is taken out",
+    },
+  ],
+  waiting: ["old-8"],
+  fingerprint: "c".repeat(64),
+  plannedAt: "2026-12-18T02:00:00.000Z",
+};
+export const NEXT = "20261223.042051.0-sha.880b5727";
+/** The cluster's `plan` record while its operator names another build. */
+export const upgradeBody = {
+  ...proposal("alpha"),
+  resolvedVersion: NEXT,
+  upgrade: { from: VERSION, to: NEXT },
+};
+/** The cluster's `rotatePlan` record. */
+export const rotateBody = {
+  simulated: false,
+  kinds: ["ssh-keys", "certificate"],
+  parts: [
+    { kind: "ssh-keys", of: "serve", result: "planned", reason: "" },
+    { kind: "ssh-keys", of: "build-0", result: "planned", reason: "" },
+    {
+      kind: "certificate",
+      of: "serve",
+      result: "skipped",
+      reason: "the vault has the one it runs with",
+    },
+  ],
+  rotates: true,
+  restarts: {
+    serve: 1,
+    workers: [{ name: "build-0", restarts: 2 }],
+    seconds: { serve: 20, worker: 15 },
+  },
+  newCa: true,
+  certificateEnd: {
+    now: "2027-01-02T00:00:00.000Z",
+    next: "2027-12-18T00:00:00.000Z",
+  },
+  backups: 1,
+  notes: ["1 backup(s) hold the tokens from before it"],
+  fingerprint: "c".repeat(64),
+};
+
+export const BACKUP = "7d1f0a52-0000-4000-8000-00000000b001";
+/** A refresh with the cluster's drift report and its list of backups. */
+export function refreshed(
+  cluster: string,
+  drift: Record<string, unknown> | null,
+  observedAt = "2026-12-18T02:00:00.000Z",
+  backups: { id: string; createdAt: string }[] = [
+    { id: BACKUP, createdAt: "2026-12-17T22:00:00.000Z" },
+  ],
+) {
+  return rev("observation", `observation-${cluster}`, {
+    cluster,
+    revision: 1,
+    observedAt,
+    runId: null,
+    inspection: inspection(cluster, "running", [
+      { pool: "build", ordinal: 0, state: "running" },
+    ]),
+    drift: drift && {
+      simulated: false,
+      run: "4d3c2b1a-0000-4000-8000-00000000d001",
+      status: "drift",
+      reason: "",
+      environment: "development",
+      cluster,
+      repair: "available",
+      repairReason: "",
+      machines: [],
+      findings: [
+        {
+          subject: { kind: "worker", name: "build-0" },
+          cause: "stopped",
+          lasting: "permanent",
+          action: "restart",
+          reason: "its unit does not run",
+          providerId: "p-2",
+        },
+        {
+          subject: { kind: "serve", name: "serve" },
+          cause: "files-shadowed",
+          lasting: "permanent",
+          action: "person",
+          reason: "a file in the repo hides the package's",
+          providerId: "p-1",
+        },
+      ],
+      credentials: [
+        {
+          of: "serve",
+          kind: "tls-certificate",
+          expiresAt: "2026-12-24T00:00:00.000Z",
+          state: "soon",
+        },
+        {
+          of: "build-0",
+          kind: "enrollment-token",
+          expiresAt: "2026-12-10T00:00:00.000Z",
+          state: "expired",
+        },
+        {
+          of: "serve",
+          kind: "admin-token",
+          expiresAt: "2027-06-01T00:00:00.000Z",
+          state: "ok",
+        },
+      ],
+      fingerprint: "b".repeat(64),
+      startedAt: observedAt,
+      finishedAt: observedAt,
+      ...drift,
+    },
+    backups: {
+      backups: backups.map((b) => ({
+        ...b,
+        version: VERSION,
+        memberId: MEMBER_ID,
+        machineId: "7d1f0a52-0000-4000-8000-00000000c001",
+        size: 5_400_000,
+        sha256: HASH,
+        keyId: "k1",
+        workers: ["build-0"],
+      })),
+      unreadable: 0,
+      listedAt: observedAt,
+    },
+  }, observedAt);
+}
+
 /** aster-revisions' newest destroy plan of a cluster, holding the cluster's own. */
 export function destroyPlan(
   cluster: string,
   status: "planned" | "nothing" = "planned",
   fingerprint = "d".repeat(64),
+  over: Record<string, unknown> = {},
 ) {
   return rev("destroyPlan", `destroy-plan-${cluster}`, {
     cluster,
@@ -485,6 +674,7 @@ export function destroyPlan(
       kept: ["state directory", "persistent data"],
       fingerprint,
       plannedAt: "2026-12-18T00:40:00.000Z",
+      ...over,
     },
     plannedAt: "2026-12-18T00:40:00.000Z",
   }, "2026-12-18T00:40:00.000Z");

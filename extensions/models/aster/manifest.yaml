@@ -1,12 +1,13 @@
 manifestVersion: 1
 name: "@ehazlett/aster"
-version: "2026.12.23.2"
+version: "2026.12.23.3"
 license: AGPL-3.0-only
 description: >-
   Turns a swamp serve into a cluster-manager Hub. Ships the Aster app (the
   clusters @ehazlett/swamp/cluster manages on this swamp, each cluster's
   desired against observed state, federation member status and placement,
-  its operations followed live, a creation wizard with a plan preview, a
+  its drift, backups, build and expiring credentials, its operations
+  reviewed and followed live, a creation wizard with a plan preview, a
   reviewed destroy, and environments planned and applied with results per
   cluster), and the aster-setup workflow, which checks the swamp,
   creates the provider, size-class, vault-reference and SSH key policy
@@ -15,7 +16,10 @@ description: >-
   Providers are pulled separately and found by type. Holds each cluster's
   desired revisions (propose checks a spec against the Aster size classes and
   the provider's catalog) and runs the aster-cluster-create, -plan, -apply,
-  -refresh, -destroy-plan and -destroy workflows, each its own grant. An
+  -refresh, -destroy-plan and -destroy workflows, each its own grant, and the
+  lifecycle ones: -scale, -repair, -backup, -restore, -upgrade and -rotate,
+  reviewed first and recorded by revision. A drift report of every cluster can
+  run on a schedule, if setup is asked for it. An
   environment's clusters are created, planned and applied together, at most
   three at once, by aster-environment-create, -plan and -apply, with the
   outcome of each cluster in one record.
@@ -37,6 +41,16 @@ workflows:
   - aster/aster-cluster-apply.yaml
   - aster/aster-cluster-refresh.yaml
   - aster/aster-cluster-create.yaml
+  - aster/aster-cluster-scale-plan.yaml
+  - aster/aster-cluster-scale.yaml
+  - aster/aster-cluster-repair.yaml
+  - aster/aster-cluster-backup.yaml
+  - aster/aster-cluster-restore.yaml
+  - aster/aster-cluster-upgrade-plan.yaml
+  - aster/aster-cluster-upgrade.yaml
+  - aster/aster-cluster-rotate-plan.yaml
+  - aster/aster-cluster-rotate.yaml
+  - aster/aster-fleet-refresh.yaml
   - aster/aster-cluster-destroy-plan.yaml
   - aster/aster-cluster-destroy.yaml
   - aster/aster-environment-create.yaml

@@ -30,6 +30,7 @@ import {
 } from "./settings.ts";
 import { vaultNames } from "./vault_ref.ts";
 import { installThemes, themesRecord } from "./themes.ts";
+import { installSchedule, scheduleArgs, scheduleRecord } from "./schedule.ts";
 
 type Handle = { name: string };
 interface DataRecord {
@@ -326,12 +327,16 @@ async function latest<T>(
 
 export const model = {
   type: "@ehazlett/aster/setup",
-  version: "2026.12.21.1",
+  version: "2026.12.23.1",
   // No global arguments to carry: an aster-setup made by an earlier version
   // (2026.12.18.1 on a live Hub) stays usable, not stranded.
   upgrades: [{
     toVersion: "2026.12.21.1",
     description: "No global arguments",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.23.1",
+    description: "No global arguments (schedule)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
@@ -353,6 +358,13 @@ export const model = {
       description:
         "Which packaged dashboard themes were written into the repo, and which were kept",
       schema: themesRecord,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    schedule: {
+      description:
+        "Whether this repo has Aster's scheduled drift report, and what setup did with it",
+      schema: scheduleRecord,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
@@ -403,6 +415,23 @@ export const model = {
         };
       },
     },
+    schedule: {
+      description:
+        "Write, change or remove this repo's scheduled drift report " +
+        "(refreshSchedule: a cron expression, or off; empty leaves it as it " +
+        "is). It only observes: nothing repairs or rotates on a schedule",
+      arguments: scheduleArgs,
+      async execute(args: unknown, context: Context) {
+        const { refreshSchedule } = scheduleArgs.parse(args);
+        const value = await installSchedule(context.repoDir, refreshSchedule);
+        context.logger.info("scheduled drift report: {action}", { ...value });
+        return {
+          dataHandles: [
+            await context.writeResource("schedule", "schedule", value),
+          ],
+        };
+      },
+    },
     report: {
       description: "Write what is still missing, and the manual steps",
       arguments: z.object({}),
@@ -411,6 +440,7 @@ export const model = {
           await latest(context, "checks", checksRecord),
           await latest(context, "ensure", ensureRecord),
           await latest(context, "themes", themesRecord),
+          await latest(context, "schedule", scheduleRecord),
         );
         for (const item of items) {
           context.logger.info("missing: {what}. {how}", { ...item });

@@ -1,0 +1,48 @@
+id: 6b3f8e25-a1d9-4c70-85fb-2e4d7c9a0b10
+name: "@ehazlett/aster/aster-fleet-refresh"
+description: >-
+  View only: run aster-cluster-refresh for every present cluster, at most 3 at
+  once, so each has a fresh observation and drift report in aster-revisions.
+  It repairs and rotates nothing. No schedule: aster-setup's refreshSchedule
+  input gives it one. Every step runs on the orchestrator: none takes a
+  placement.
+inputs:
+  type: object
+  additionalProperties: false
+  properties:
+    expiresWithinDays:
+      type: integer
+      description: Report credentials that end within this many days.
+      minimum: 0
+      maximum: 3650
+      default: 14
+jobs:
+  - name: select
+    steps:
+      - name: summary
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: summary
+          inputs: {}
+  # A job of its own: forEach.in resolves when its job starts. allowFailure:
+  # one cluster that cannot be read stops no other.
+  - name: refresh
+    dependsOn:
+      - job: select
+        condition: { type: succeeded }
+    steps:
+      - name: refresh-${{ self.item.cluster }}
+        forEach:
+          item: item
+          in: '${{ steps.summary.outputs.clusters.filter(c, c.state == "present") }}'
+        concurrency: 3
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/aster/aster-cluster-refresh"
+          inputs:
+            cluster: ${{ self.item.cluster }}
+            expiresWithinDays: ${{ inputs.expiresWithinDays }}
+version: 1

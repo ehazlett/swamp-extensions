@@ -2,7 +2,7 @@
 // staged on a state directory that exists, with the cluster's own settings,
 // operator configuration and payloads. Every refusal of reconfigure holds.
 import assert from "node:assert/strict";
-import { bytes, digest, release } from "../serve/state.ts";
+import { builds, bytes, digest, release } from "../serve/state.ts";
 import { current, initializeSimulation, revise } from "./setup.ts";
 import { load, save } from "./state.ts";
 
@@ -189,6 +189,35 @@ Deno.test("revise: a journal from before cluster-scale learns what its workers w
     assert.deepEqual(workers!["build-1"].size, known);
     // One that had left the plan before that: nobody knows.
     assert.equal(workers!["old-0"].size, undefined);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("revise: another build is the operator's, and the identity stays", async () => {
+  const { dir, root } = await cluster(false);
+  try {
+    const stable = async () =>
+      JSON.parse(await Deno.readTextFile(root + "/operator.json")).profiles;
+    const before = await current(root, (await load(root)).scope);
+    const next = builds[1].version;
+    const staged = await revise(root, desired(), next);
+    const after = await current(root, (await load(root)).scope);
+    assert.equal(staged.digest, before.plan.digest);
+    assert.equal(after.scope, before.scope);
+    assert.deepEqual(await stable(), { stable: next });
+    // Without one the operator's stays what it is.
+    await revise(root, desired());
+    assert.deepEqual(await stable(), { stable: next });
+    await assert.rejects(
+      () => revise(root, desired(), "latest"),
+      /must pin an exact Swamp build/,
+    );
+    await assert.rejects(
+      () => revise(root, desired(), "20270102.030405.0-sha.0123abcd"),
+      /unsupported pinned version/,
+    );
+    assert.deepEqual(await stable(), { stable: next });
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

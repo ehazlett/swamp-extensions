@@ -7,7 +7,8 @@ description: >-
   classes, the vault references, the per-cluster SSH key policy,
   aster-revisions and, when its settings are given, the cluster template,
   changing none that exists; writes Aster's dashboard themes into dashboard-themes/,
-  keeping any theme someone else wrote; then reports what is still missing. It never edits
+  keeping any theme someone else wrote; writes, changes or removes the
+  scheduled drift report when asked to (refreshSchedule); then reports what is still missing. It never edits
   serve.yaml or restarts a serve: setting federation.role hub and restarting
   the serve stay manual.
 inputs:
@@ -51,6 +52,15 @@ inputs:
         wizard to create clusters. Left empty, no template is made and the
         report says so. Vault references only, never a secret.
       default: {}
+    refreshSchedule:
+      type: string
+      description: >-
+        Opt in to a drift report of every cluster on a schedule: a cron
+        expression, such as "0 6 * * *", writes a workflow that only observes
+        into this repo. "off" removes it. Empty leaves it as it is: there is
+        none by default.
+      default: ""
+      maxLength: 100
 jobs:
   - name: setup
     steps:
@@ -86,9 +96,20 @@ jobs:
           behaviorName: aster-setup
           methodName: themes
           inputs: {}
-      - name: report
+      - name: schedule
         dependsOn:
           - step: themes
+            condition: { type: always }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/setup"
+          behaviorName: aster-setup
+          methodName: schedule
+          inputs:
+            refreshSchedule: ${{ inputs.refreshSchedule }}
+      - name: report
+        dependsOn:
+          - step: schedule
             condition: { type: always }
         task:
           type: behavior

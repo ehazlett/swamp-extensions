@@ -1,0 +1,58 @@
+id: e86d1b3a-4f95-4c27-8e0d-93a6b2c7f009
+name: "@ehazlett/aster/aster-cluster-rotate-plan"
+description: >-
+  Plan a rotation of a cluster's credentials, for review: ask the cluster what
+  it would replace, what it cannot and why, and what restarts (rotatePlan),
+  and record that in aster-revisions with the fingerprint
+  aster-cluster-rotate takes. Reads only. Every step runs on the orchestrator:
+  none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    kinds:
+      type: array
+      description: The kinds to rotate. None is all of them.
+      items:
+        type: string
+        enum: [ssh-keys, swamp-club, certificate, member-tokens, worker-tokens]
+      default: []
+jobs:
+  - name: main
+    steps:
+      - name: plan
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: rotatePlan
+          inputs:
+            kinds: ${{ inputs.kinds }}
+      - name: record
+        dependsOn:
+          - step: plan
+            condition: { type: always }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordReview
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            kind: rotate
+            run: ${{ run.id }}
+            fingerprint: '${{ has(steps.plan) && has(steps.plan.outputs) ? steps.plan.outputs.fingerprint : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: record
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.record.outputs.status in ["planned", "nothing"]'
+          message: No rotate was planned. Read the cluster's rotate plan record in aster-revisions.
+          severity: high
+version: 1

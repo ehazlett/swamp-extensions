@@ -512,10 +512,21 @@ export function spelled(desired: unknown, operator: unknown): unknown {
  * cluster's own operator configuration, settings and payloads, after
  * {@link spelled}. Every refusal of `reconfigure` holds (an apply in flight,
  * the serve's identity, pools without the workers setting, validation).
- * Returns the plan digests of what is staged.
+ * With `build`, the operator's `profiles.stable` becomes that exact build: the
+ * next plan names the upgrade to it, and nothing but `cluster-upgrade` moves
+ * the cluster there. Returns the plan digests of what is staged.
  */
-export async function revise(root: string, desired: unknown) {
-  const operator = await read(root + "/operator.json");
+export async function revise(root: string, desired: unknown, build?: string) {
+  const kept = await read(root + "/operator.json");
+  const operator = build && isFields(kept)
+    ? {
+      ...kept,
+      profiles: {
+        ...isFields(kept.profiles) ? kept.profiles : {},
+        stable: build,
+      },
+    }
+    : kept;
   const settings = config.parse(await read(root + "/config.json"));
   const payload = (file: string) => privateBytes(root + "/" + file);
   const placed = settings.placedWorkflowHash === undefined

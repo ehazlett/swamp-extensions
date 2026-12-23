@@ -347,6 +347,8 @@ export const stagedRecord = z.strictObject({
   revision: z.int().positive(),
   digest: hash,
   desired: z.record(z.string(), z.unknown()),
+  /** An upgrade's plan: the swamp build the cluster is to go to. Else empty. */
+  build: z.string().max(64).default(""),
   /** The apply's run, or null for a plan. */
   runId: runId.nullable(),
   stagedAt: z.string(),
@@ -376,7 +378,32 @@ export const planRecord = z.strictObject({
 });
 export type PlanRecord = z.infer<typeof planRecord>;
 
-/** `run-<cluster>-<runId>`: one apply or destroy, at its start and at its end. */
+/** What a run may be: each is one `aster-cluster-*` workflow. */
+export const runKinds = [
+  "apply",
+  "scale",
+  "repair",
+  "backup",
+  "restore",
+  "upgrade",
+  "rotate",
+  "destroy",
+] as const;
+export type RunKind = typeof runKinds[number];
+
+/** What a person chose for a run, to go on with it as it was started. */
+export const runRequest = z.strictObject({
+  /** `upgrade`: this one goes back. */
+  back: z.boolean().optional(),
+  /** `restore`: the backup, and whether the serve's machine is a new one. */
+  backup: z.string().max(64).optional(),
+  newMachine: z.boolean().optional(),
+  /** `rotate`: the kinds of credential. Empty: all. */
+  kinds: z.array(z.string().max(32)).max(8).optional(),
+});
+export type RunRequest = z.infer<typeof runRequest>;
+
+/** `run-<cluster>-<runId>`: one run of a cluster, at its start and at its end. */
 export const runRecord = z.strictObject({
   cluster: behaviorName,
   revision: z.int().positive(),
@@ -384,12 +411,12 @@ export const runRecord = z.strictObject({
   runId,
   /** The environment apply it was part of. */
   environmentRunId: runId.nullable().default(null),
-  /** `destroy`: the narrow destroy of an `absent` revision (swamp-extens-61). */
-  kind: z.enum(["apply", "destroy"]),
+  kind: z.enum(runKinds),
   /**
-   * `running` until it ends; then the cluster's own verdict (`verified`,
-   * `pending`, `blocked`), `refused` (revise refused the revision, nothing
-   * ran) or `failed` (no verdict recorded: read the run).
+   * `running` until it ends; then the cluster's own verdict: `verified` (it
+   * did what was asked), `pending` or `blocked` (still open: the same request
+   * goes on with it), `refused` (nothing ran) or `failed` (it is over and did
+   * not do what was asked, or no verdict was recorded: read `outcome`).
    */
   status: z.enum([
     "running",
@@ -399,6 +426,12 @@ export const runRecord = z.strictObject({
     "refused",
     "failed",
   ]),
+  /**
+   * The cluster's own word for how it ended (`stored`, `rolled-back`,
+   * `partly`, ...). Null while it runs, and when it recorded none.
+   */
+  outcome: z.string().max(32).nullable().default(null),
+  request: runRequest.nullable().default(null),
   /** The last phase the cluster recorded. */
   phase: z.string().max(32).nullable(),
   reason: reasonText,
@@ -425,14 +458,48 @@ export const destroyPlanRecord = z.strictObject({
 });
 export type DestroyPlanRecord = z.infer<typeof destroyPlanRecord>;
 
+/** The operations with a plan of their own to review. */
+export const reviewKinds = ["scale", "upgrade", "rotate"] as const;
+export type ReviewKind = typeof reviewKinds[number];
+
+/**
+ * `<kind>-plan-<cluster>`: the newest plan of a scale, an upgrade or a
+ * rotation. Its run takes this record's fingerprint.
+ */
+export const reviewRecord = z.strictObject({
+  cluster: behaviorName,
+  kind: z.enum(reviewKinds),
+  /** The authoritative revision it was planned at. */
+  revision: z.int().positive(),
+  digest: hash,
+  runId: runId.nullable(),
+  /**
+   * `planned`: something to do. `nothing`: nothing to do. `refused`: the
+   * cluster's `revise` refused (reason). `failed`: it made no plan (read the
+   * run).
+   */
+  status: z.enum(["planned", "nothing", "refused", "failed"]),
+  reason: reasonText,
+  fingerprint: hash.nullable(),
+  /** The cluster's `scalePlan`, `plan` or `rotatePlan` record, as it is. */
+  plan: z.record(z.string(), z.unknown()).nullable(),
+  plannedAt: z.string(),
+});
+export type ReviewRecord = z.infer<typeof reviewRecord>;
+
 /** `observation-<cluster>`: written only by refresh. */
 export const observationRecord = z.strictObject({
   cluster: behaviorName,
   /** The authoritative revision when observed, or null before the first. */
   revision: z.int().positive().nullable(),
   observedAt: z.string(),
-  /** The cluster's `inspect` record, as it is. */
-  inspection: z.record(z.string(), z.unknown()),
+  runId: runId.nullable().default(null),
+  /** The cluster's `inspect` record, as it is. Null: this refresh has none. */
+  inspection: z.record(z.string(), z.unknown()).nullable(),
+  /** Its `drift` record (a refused report too), or null. */
+  drift: z.record(z.string(), z.unknown()).nullable().default(null),
+  /** Its `backups` record, or null. */
+  backups: z.record(z.string(), z.unknown()).nullable().default(null),
 });
 export type ObservationRecord = z.infer<typeof observationRecord>;
 
@@ -443,6 +510,7 @@ export const names = {
   plan: (cluster: string, n: number) => `plan-${cluster}-${n}`,
   run: (cluster: string, id: string) => `run-${cluster}-${id}`,
   observation: (cluster: string) => `observation-${cluster}`,
+  review: (kind: ReviewKind, cluster: string) => `${kind}-plan-${cluster}`,
   destroyPlan: (cluster: string) => `destroy-plan-${cluster}`,
   environmentProposal: (environment: string) =>
     `environment-proposal-${environment}`,

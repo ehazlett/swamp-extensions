@@ -18,9 +18,9 @@ capabilities:
   - federation:read
 # The workflows the app starts, and nothing else. Each is its own workflow so
 # serve's grants can give them to different operators (the aster README,
-# Grants): viewing (plan, refresh, destroy plan) changes no machine; applying
-# (create, apply) does, for one cluster or an environment; destroying is its
-# own grant. The viewer's own grants still apply on top: an operator without
+# Grants): viewing (every plan, refresh) changes no machine; applying (create,
+# apply, scale, repair, backup, restore, upgrade, rotate) does, for one cluster
+# or an environment; destroying is its own grant. The viewer's own grants still apply on top: an operator without
 # workflow.run on one of these sees the app's button refused.
 run:
   # The wizard, for a new cluster: propose, the Hub's cluster template's
@@ -30,8 +30,27 @@ run:
   - "@ehazlett/aster/aster-cluster-plan"
   # Apply of the previewed plan, by its revision and fingerprint.
   - "@ehazlett/aster/aster-cluster-apply"
-  # Desired against observed (writes observations only).
+  # Desired against observed, with the drift report and the list of backups
+  # (writes observations only).
   - "@ehazlett/aster/aster-cluster-refresh"
+  # View only: what a scale to the desired revision would do.
+  - "@ehazlett/aster/aster-cluster-scale-plan"
+  # View only: the build an upgrade would go to.
+  - "@ehazlett/aster/aster-cluster-upgrade-plan"
+  # View only: what a rotation of the credentials would replace and restart.
+  - "@ehazlett/aster/aster-cluster-rotate-plan"
+  # A scale of the reviewed plan; a stale one is refused, here as below.
+  - "@ehazlett/aster/aster-cluster-scale"
+  # A repair of the drift report that the last refresh made.
+  - "@ehazlett/aster/aster-cluster-repair"
+  # A backup of the member.
+  - "@ehazlett/aster/aster-cluster-backup"
+  # A restore of one backup of the last refresh's list.
+  - "@ehazlett/aster/aster-cluster-restore"
+  # An upgrade of the reviewed plan, going on with one, and going back.
+  - "@ehazlett/aster/aster-cluster-upgrade"
+  # A rotation of the reviewed plan.
+  - "@ehazlett/aster/aster-cluster-rotate"
   # The reviewed destroy plan the confirm shows.
   - "@ehazlett/aster/aster-cluster-destroy-plan"
   # The narrow destroy of that plan; refuses a stale or mismatched one.

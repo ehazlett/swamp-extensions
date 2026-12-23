@@ -354,6 +354,10 @@ cluster's own steps.
 - A pool may give its `sizeClass` and its sizes both. When the operator has that
   class with the same sizes the class is kept, so the pool record is what the
   operator's own spec made; otherwise the sizes are.
+- `build` (empty by default) is the swamp build to upgrade to: it becomes the
+  operator's `profiles.stable`, so the next `plan` has an `upgrade` for
+  `cluster-upgrade` to take. Only a build this package can make is taken. It
+  moves nothing by itself: an apply leaves the build alone.
 - It writes one `revision` record: `status` (`staged` or `refused`), `reason`,
   `desiredDigest`, `digest` and `workersDigest` of what is staged, `simulated`,
   `revisedAt`. A refusal is a record, not a failed method, so a workflow can say
@@ -395,8 +399,9 @@ swamp workflow run @ehazlett/swamp/cluster-destroy \
 
 ### What is kept
 
-`destroyPlan` takes two choices. The fingerprint covers them, so the workflow
-needs only the fingerprint: it does what was reviewed.
+`destroyPlan` takes two choices (null is the default, for a caller that passes
+them on). The fingerprint covers them, so the workflow needs only the
+fingerprint: it does what was reviewed.
 
 | Input         | Default | Says                                                                                                                   |
 | ------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |

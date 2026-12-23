@@ -7,12 +7,20 @@ Deno.test("render lists what is missing and the role step", () => {
   const md = render({
     complete: false,
     items: [{ what: "a | b", how: "c" }],
-    manualSteps: ["one", "two"],
+    manualSteps: ["one", "Set `federation.role: hub`"],
     reportedAt: at,
   });
   assert.match(md, /a \\\| b/);
-  assert.match(md, /1\. one\n2\. two/);
+  assert.match(md, /1\. one\n2\. Set/);
   assert.match(md, /federation:\n {2}role: hub/);
+  // Another step alone does not show the role's settings.
+  const other = render({
+    complete: true,
+    items: [],
+    manualSteps: ["one"],
+    reportedAt: at,
+  });
+  assert.doesNotMatch(other, /role: hub/);
 });
 
 Deno.test("render says when nothing is missing", () => {
