@@ -218,6 +218,8 @@ owner `cluster-<environment>-<cluster>-<digest>` (63 characters at most):
   `network rules
   refused`, `network rules failed` (its run failed three
   times).
+- A set that Nox shows is stored. A host that is offline takes it up later, so
+  the paths may open after the method has returned.
 - It needs a Nox with `PUT /networks/<name>/rules/<owner>`, and a token whose
   user may manage networks. An older Nox answers
   `this Nox cannot set a cluster's
@@ -247,11 +249,11 @@ uses, with their shapes and rules (nox `docs/design/api.md` and
   (202 with `runId`), and `DELETE /vms/<name>` with the header
   `X-Nox-Confirm: <name>` (202 with `runId`).
 - `PUT /networks/<name>/rules/<owner>` with `{rules: [{from, to, ports}]}` (200
-  with `{runId, rules}`, the count; 400 `bad_rules`; 502 `swamp_error`; 504
-  `still_running` with the `runId`), for owners `cluster-*` only.
-  `GET
-  /networks/<name>` lists the sets under `owned`. This route is ahead of
-  Nox's published API.
+  with `{runId, rules}`, the count; 400 `bad_owner` or `bad_rules`; 502
+  `swamp_error`, also for a bad endpoint or port; 504 `still_running` with the
+  `runId`), for owners `cluster-*` only. `GET
+  /networks/<name>` lists the sets
+  under `owned`. This route is ahead of Nox's published API.
 - `GET /runs/<id>?wait=<seconds>` with `workflow` `create-vm`, `vm-action` or
   `delete-vm`, and `inputs.name`, `inputs.id` (create and delete) and
   `inputs.action`.

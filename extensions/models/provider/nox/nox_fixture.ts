@@ -418,14 +418,17 @@ export class Fake {
       if (this.gone(this.lose, "PUT rules", res)) return;
       const { rules } = JSON.parse(body) as { rules: FakeRule[] };
       // Owners are a cluster's: never the gateway's or a load balancer's.
+      if (!/^cluster-[a-z0-9-]{1,55}$/.test(owner)) {
+        return problem("bad_owner", 400);
+      }
+      if (this.rulesResponse === "refuse") return problem("bad_rules", 400);
+      // A bad endpoint or port fails the run, as in the form Nox stores.
       if (
-        this.rulesResponse === "refuse" ||
-        !/^cluster-[a-z0-9-]{1,55}$/.test(owner) ||
         !rules.every((r) =>
           /^vm:[a-z0-9-]+$/.test(r.from) && /^vm:[a-z0-9-]+$/.test(r.to) &&
           /^tcp \d+$/.test(r.ports)
         )
-      ) return problem("bad_rules", 400);
+      ) return problem("swamp_error", 502);
       if (this.rulesResponse === "failed") return problem("swamp_error", 502);
       const store = async () => {
         this.network = {
