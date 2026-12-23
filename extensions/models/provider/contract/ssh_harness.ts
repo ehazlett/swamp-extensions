@@ -335,6 +335,7 @@ export class Sshd {
       // The sandbox's own writable directory stays writable; the rest is
       // what the sandbox sees, but /etc/machine-id.
       const writable = Deno.env.get("TMPDIR")!;
+      const checkout = repoRoot();
       command = binary("bwrap");
       args = [
         "--die-with-parent",
@@ -353,6 +354,11 @@ export class Sshd {
         // directory, which may be under it, is mounted again after).
         "--tmpfs",
         "/tmp",
+        // A checkout under /tmp stays in sight: the member's doubles run
+        // from it.
+        ...(checkout.startsWith("/tmp/")
+          ? ["--ro-bind", checkout, checkout]
+          : []),
         "--bind",
         writable,
         writable,
