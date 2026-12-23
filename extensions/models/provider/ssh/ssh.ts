@@ -5,6 +5,7 @@
  */
 import { z } from "npm:zod@4";
 import {
+  assertOwnPaths,
   callShared,
   type Capabilities,
   fingerprint,
@@ -15,6 +16,7 @@ import {
   type MachineResources,
   machineResources,
   methodArguments,
+  networkPathsRecord,
   type OperationHandle,
   publicKeyLine,
   resources,
@@ -403,13 +405,21 @@ function noPower(kind: "start" | "stop") {
 
 export const model = {
   type: "@ehazlett/provider/ssh",
-  version: "2026.12.18.2",
+  version: "2026.12.23.1",
+  // The global arguments have not changed since: a definition made by an
+  // earlier version is upgradable, not stranded.
+  upgrades: ["2026.12.18.2", "2026.12.23.1"].map((toVersion) => ({
+    toVersion,
+    description: "Global arguments unchanged",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  })),
   globalArguments: globals,
   resources: {
     // No sshHost: the hosts are already in the operator's fleet.
     capabilities: resources.capabilities,
     machine: resources.machine,
     operation: resources.operation,
+    networkPaths: resources.networkPaths,
     claim: {
       description:
         "One fleet host held for one logical machine, and its last probe",
@@ -607,6 +617,25 @@ export const model = {
           }
           return await absent(context, args.machine);
         }),
+    },
+    setNetworkPaths: {
+      description:
+        "Record the paths a cluster needs. This provider changes no network: " +
+        "the operator lets them through",
+      arguments: methodArguments.setNetworkPaths,
+      execute: async (
+        args: z.infer<typeof methodArguments.setNetworkPaths>,
+        context: Context,
+      ) => {
+        assertOwnPaths(args);
+        const { cluster, paths } = args;
+        const written = await context.writeResource(
+          "networkPaths",
+          await networkPathsRecord(cluster),
+          { cluster, status: "unmanaged", paths },
+        );
+        return { dataHandles: [written] };
+      },
     },
   },
 };

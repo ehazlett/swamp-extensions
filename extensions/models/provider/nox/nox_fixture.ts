@@ -79,7 +79,21 @@ function machine(vmName: string) {
 interface Run {
   workflow: string;
   inputs: Record<string, unknown>;
-  done: () => void;
+  done: () => unknown;
+}
+
+export interface FakeRule {
+  from: string;
+  to: string;
+  ports: string;
+}
+export interface FakeNetwork {
+  name: string;
+  members: { worker: string }[];
+  /** The network's own list, which people edit. */
+  rules: FakeRule[];
+  /** Rule sets by owner. An empty one is not listed. */
+  owned: { owner: string; rules: FakeRule[] }[];
 }
 
 interface Kept {
@@ -127,7 +141,24 @@ export class Fake {
     memoryAvailableBytes: 8192 * 2 ** 20,
     storage: { freeBytes: 64 * 2 ** 30 },
   };
-  network = { name: "demo-lab", members: [{ worker: "node-1" }] };
+  network: FakeNetwork = {
+    name: "demo-lab",
+    members: [{ worker: "node-1" }],
+    rules: [],
+    owned: [],
+  };
+  /**
+   * How a rule set is written while set: `old` is a Nox without the route,
+   * `refuse` a 400, `failed` a run that fails (502), `slow` one that outlasts
+   * Nox's wait (504) and stores the set when its run is read, `late` a read
+   * that shows the set only the second time.
+   */
+  rulesResponse: "ok" | "old" | "refuse" | "failed" | "slow" | "late" = "ok";
+  /** Every rule set stored, in order. */
+  readonly ruleWrites: { owner: string; rules: FakeRule[] }[] = [];
+  /** Called after a rule set changed. */
+  rulesHook: () => void | Promise<void> = () => {};
+  private stale: FakeNetwork | undefined;
   images = {
     images: [{
       id: "debian-13",
@@ -376,7 +407,54 @@ export class Fake {
       return problem("fleet_unavailable", 503);
     }
     if (route === "GET /hosts") return send([this.host]);
-    if (route === "GET /networks/demo-lab") return send(this.network);
+    if (route === "GET /networks/demo-lab") {
+      const shown = this.stale ?? this.network;
+      this.stale = undefined;
+      return send(shown);
+    }
+    const owner = /^PUT \/networks\/demo-lab\/rules\/(.+)$/.exec(route)?.[1];
+    if (owner !== undefined) {
+      if (this.rulesResponse === "old") return problem("not_found", 404);
+      if (this.gone(this.lose, "PUT rules", res)) return;
+      const { rules } = JSON.parse(body) as { rules: FakeRule[] };
+      // Owners are a cluster's: never the gateway's or a load balancer's.
+      if (!/^cluster-[a-z0-9-]{1,55}$/.test(owner)) {
+        return problem("bad_owner", 400);
+      }
+      if (this.rulesResponse === "refuse") return problem("bad_rules", 400);
+      // A bad endpoint or port fails the run, as in the form Nox stores.
+      if (
+        !rules.every((r) =>
+          /^vm:[a-z0-9-]+$/.test(r.from) && /^vm:[a-z0-9-]+$/.test(r.to) &&
+          /^tcp \d+$/.test(r.ports)
+        )
+      ) return problem("swamp_error", 502);
+      if (this.rulesResponse === "failed") return problem("swamp_error", 502);
+      const store = async () => {
+        this.network = {
+          ...this.network,
+          owned: [
+            ...this.network.owned.filter((o) => o.owner !== owner),
+            ...rules.length ? [{ owner, rules }] : [],
+          ].toSorted((a, b) => a.owner < b.owner ? -1 : 1),
+        };
+        this.ruleWrites.push({ owner, rules });
+        await this.rulesHook();
+      };
+      const runId = crypto.randomUUID();
+      if (this.rulesResponse === "slow") {
+        this.runs.set(runId, {
+          workflow: "network-set-rules",
+          inputs: { network: "demo-lab", owner },
+          done: store,
+        });
+        return send({ error: "still_running", runId }, 504);
+      }
+      if (this.rulesResponse === "late") this.stale = this.network;
+      await store();
+      if (this.gone(this.drop, "PUT rules", res)) return;
+      return send({ runId, rules: rules.length });
+    }
     if (route === "GET /images") return send(this.images);
     if (route === "GET /keys") return send(shownKeys());
     if (route === "GET /ssh") return send(this.ssh);
@@ -496,7 +574,7 @@ export class Fake {
       if (status === "unavailable") return problem("owner_elsewhere", 503);
       if (status === "succeeded" && this.runCode === 200) {
         if (create) this.completed = true;
-        else run!.done();
+        else await run!.done();
       }
       return send({
         id: poll[1],

@@ -30,7 +30,7 @@ import {
   type WorkerCheck,
   type WorkerMachine,
 } from "./state.ts";
-import { workerIdentity } from "./validation.ts";
+import { serveIdentity, workerIdentity } from "./validation.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const same = (a: unknown, b: unknown) =>
@@ -59,6 +59,45 @@ export function replicas(c: Controller) {
       identity: workerIdentity(c.plan, pool.name, m.ordinal),
     }))
   );
+}
+
+/**
+ * Have the provider let the workers reach the member's serve: one path for
+ * every replica of the plan and no other, so the paths follow the replicas. It
+ * comes before the workers' machines are made. `none` takes them away, for a
+ * destroy. A cluster that never had workers asks nothing.
+ */
+export async function declarePaths(
+  c: Controller,
+  s: State,
+  context: Context,
+  none = false,
+) {
+  const { environment, cluster } = c.plan;
+  const paths = none ? [] : replicas(c).map((w) => ({
+    from: w.identity,
+    to: serveIdentity(c.plan),
+    port: MEMBER_PORT,
+  }));
+  if (!paths.length && !s.networkPaths) return;
+  if (!s.networkPaths) {
+    s.networkPaths = true;
+    await save(c.root, s);
+  }
+  const set = await provider(context, c.target.behavior).setNetworkPaths({
+    cluster: { environment, cluster },
+    ...c.target.network === undefined ? {} : { network: c.target.network },
+    paths,
+  });
+  requireApply(
+    same(set.paths, paths) &&
+      same(set.cluster, { environment, cluster }),
+    "provider broke the contract: setNetworkPaths",
+  );
+  if (!paths.length) {
+    delete s.networkPaths;
+    await save(c.root, s);
+  }
 }
 
 /** The binding of a worker's machine: what serve's binding is, but the plan. */

@@ -16,6 +16,9 @@ import {
   methodArguments,
   type MethodName,
   methodRecords,
+  type NetworkPaths,
+  networkPaths,
+  networkPathsRecord,
   type Operation,
   operation,
   resources,
@@ -50,7 +53,13 @@ export interface ConformanceOptions {
   maxPolls?: number;
 }
 
-const schemas = { capabilities, machine, operation, sshHost };
+const schemas = {
+  capabilities,
+  machine,
+  operation,
+  networkPaths,
+  sshHost,
+};
 const VAULT = "conformance";
 
 /** A stand-in for swamp's method context that records what a method writes. */
@@ -183,7 +192,14 @@ export async function checkProvider(
       method + " takes the contract's arguments",
     );
   }
-  for (const spec of ["capabilities", "machine", "operation"] as const) {
+  for (
+    const spec of [
+      "capabilities",
+      "machine",
+      "operation",
+      "networkPaths",
+    ] as const
+  ) {
     assert.equal(
       model.resources[spec]?.schema,
       resources[spec].schema,
@@ -194,13 +210,13 @@ export async function checkProvider(
   const { request } = options;
   const identity = request.machine;
   const name = await machineName(identity);
-  const own = (m: Machine) => {
+  const mine = (m: Machine) => {
     assert.deepEqual(m.identity, identity);
     assert.equal(m.name, name);
     return m;
   };
   const finish = async (m: Machine, kind: string, end: Machine["state"]) => {
-    own(m);
+    mine(m);
     if (m.operation) {
       assert.equal(m.operation.kind, kind);
       assert.deepEqual(m.operation.machine, identity);
@@ -222,7 +238,7 @@ export async function checkProvider(
       }
       assert.equal(status, "succeeded", kind + " succeeded");
     }
-    const seen = own(
+    const seen = mine(
       await recorder.run<Machine>("inspectMachine", { machine: identity }),
     );
     assert.equal(seen.state, end, "state after " + kind);
@@ -245,7 +261,7 @@ export async function checkProvider(
     );
   }
 
-  const before = own(
+  const before = mine(
     await recorder.run<Machine>("inspectMachine", { machine: identity }),
   );
   assert.equal(before.state, "absent", "the machine does not exist yet");
@@ -291,6 +307,40 @@ export async function checkProvider(
   });
   assert.equal(unmade.state, "absent", "another ordinal is another machine");
   assert.notEqual(unmade.name, name);
+
+  // The cluster's network paths: set, set again without a change, refused for
+  // another cluster's machine, and taken away. A provider that manages no
+  // network says so each time.
+  const { environment, cluster } = identity;
+  const own = { environment, cluster };
+  const paths = [{ from: other, to: identity, port: 9443 }];
+  const declare = async (wanted: typeof paths) => {
+    const result = await recorder.run<NetworkPaths>("setNetworkPaths", {
+      cluster: own,
+      ...request.network === undefined ? {} : { network: request.network },
+      paths: wanted,
+    });
+    assert.deepEqual(result.cluster, own);
+    assert.deepEqual(result.paths, wanted);
+    assert(recorder.records.has(await networkPathsRecord(own)));
+    return result.status;
+  };
+  const answers = [];
+  for (const wanted of [paths, paths, [], []]) {
+    answers.push(await declare(wanted));
+  }
+  assert.deepEqual(
+    answers,
+    answers[0] === "unmanaged"
+      ? Array(4).fill("unmanaged")
+      : ["set", "unchanged", "set", "unchanged"],
+    "network paths are set once and removed once",
+  );
+  await assert.rejects(
+    () => declare([{ ...paths[0], to: { ...identity, cluster: "stranger" } }]),
+    /network path of another cluster/,
+    "a path to another cluster's machine is refused",
+  );
 
   if (offer.features.includes("stop")) {
     const stopped = await finish(

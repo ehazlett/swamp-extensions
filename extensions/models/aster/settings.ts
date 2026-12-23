@@ -24,6 +24,7 @@ export const CONTRACT_METHODS = [
   "startMachine",
   "stopMachine",
   "deleteMachine",
+  "setNetworkPaths",
 ] as const;
 
 /** Behavior names Aster creates. Each starts with this. */

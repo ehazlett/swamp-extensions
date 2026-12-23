@@ -401,9 +401,10 @@ would say now, `stale destroy plan`, or a claim held by an apply,
 `controller busy`), then one `destroyWorker` step per worker slot (the worker
 package's `remove`, which drains it and revokes its tokens on the member, then
 the provider's `deleteMachine`), then `destroyFinish` (revokes the member's join
-tokens and removes the member through serve's `writeHub`, then deletes the serve
-machine). Each delete operation is in the journal before it is polled. A
-`pending` delete is finished by running the workflow again with a new plan.
+tokens and removes the member through serve's `writeHub`, takes the network
+paths of the workers away, then deletes the serve machine). Each delete
+operation is in the journal before it is polled. A `pending` delete is finished
+by running the workflow again with a new plan.
 
 When nothing is left the journal says `destroyed`: the binding, provider id and
 operation are cleared, and apply, plan and revise refuse with
@@ -458,6 +459,24 @@ the same serve identity): the serve's plan digest covers what a cluster without
 pools has always covered, so an existing member gains pools, and switches to
 remote-only, in place. Serve then reconfigures it: its listener, its admin
 token, the placed smoke, the remote-only unit.
+
+### Network paths
+
+Every worker's machine has to reach the serve's machine on TCP port 9443. Before
+the first worker's machine is made, `ensure` gives the provider the whole list
+of those paths (`setNetworkPaths`), one per replica of the plan.
+
+- A provider that manages the network sets exactly these, as the cluster's own
+  set, and touches no other rule. The set follows the replicas: a replica that
+  leaves the plan loses its path. A repeat apply changes nothing.
+- A provider that does not manage it only records them: the operator lets them
+  through.
+- A worker that does not connect is checked from its own machine. When that
+  cannot open a TCP connection to the serve, the apply blocks with `worker
+  <name> connect: worker machine cannot reach the serve at
+  <address>:9443 (timeout)`, or `(refused)`.
+- `destroyFinish` takes the paths away before it deletes the serve's machine. A
+  cluster that never had workers never asks for any.
 
 ### Phases with pools
 
@@ -553,7 +572,7 @@ simulated and synthetic fields remain true even with real CLI execution.
 | `validate`  | `capabilities`. Nothing is written                                                                                                                                                                                     |
 | `claim`     | `capabilities` again, then the claim                                                                                                                                                                                   |
 | `propose`   | `capabilities` and `inspectMachine`: `absent` is a create, a pending create a resume, anything else reuse. A worker's machine below its pool's size is refused, and a refusal over a worker's machine names the worker |
-| `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness                                                                                                                      |
+| `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness, then `setNetworkPaths` for a cluster with pools                                                                     |
 | `bootstrap` | `inspectMachine` before the first command and again when that answer is 30 seconds old                                                                                                                                 |
 | `worker`    | For its replica: the reads of `ensure`, `ensureMachine`, `inspectOperation`, SSH readiness                                                                                                                             |
 | `place`     | `inspectMachine` of the serve, before its first command                                                                                                                                                                |
@@ -780,13 +799,14 @@ placed step landed is made up from the controller's own journal (the first
 worker of the pool, or of another pool when the row says so), and measured as
 that machine. The live rows run real workers.
 
-| Row                                    | What runs                                          | Evidence                                                                                                                                                                         |
-| -------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plan with worker pools                 | `plan`, twice                                      | The serve and four replicas proposed, `create`, with their machine names. No write anywhere                                                                                      |
-| First apply with worker pools          | `plan`, then an apply                              | Five machines. Every worker installed, two tokens minted, started, healthy, of a distinct machine. Each pool's placed step matched a worker of that pool. Remote-only, listening |
-| Repeat apply reuses every worker       | Two applies                                        | Every replica `reuse`. No create at the backend, the same delivered tokens, binary, unit and tokens `kept`, start `unchanged`, one start each                                    |
-| Step placed on the wrong pool          | An apply whose build step lands on a deploy worker | The apply blocks, placement `failed`, `placement mismatch: ... another pool` for build, general verified                                                                         |
-| Credential handling with worker tokens | Two applies, then the audit                        | Each worker's enrollment and server token in its 0600 file, and the audit, which looks for every one of them, finds none anywhere else                                           |
+| Row                                    | What runs                                                                                                                 | Evidence                                                                                                                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan with worker pools                 | `plan`, twice                                                                                                             | The serve and four replicas proposed, `create`, with their machine names. No write anywhere                                                                                      |
+| First apply with worker pools          | `plan`, then an apply                                                                                                     | Five machines. Every worker installed, two tokens minted, started, healthy, of a distinct machine. Each pool's placed step matched a worker of that pool. Remote-only, listening |
+| Repeat apply reuses every worker       | Two applies                                                                                                               | Every replica `reuse`. No create at the backend, the same delivered tokens, binary, unit and tokens `kept`, start `unchanged`, one start each                                    |
+| Step placed on the wrong pool          | An apply whose build step lands on a deploy worker                                                                        | The apply blocks, placement `failed`, `placement mismatch: ... another pool` for build, general verified                                                                         |
+| A worker that cannot reach the serve   | An apply over a provider that cannot set rules (where it manages the network), one with the path closed, one with it open | The first blocks in `ensure` before any worker. The second blocks at the worker's `connect` with the address it cannot reach. The last verifies: no new machine, token or rule   |
+| Credential handling with worker tokens | Two applies, then the audit                                                                                               | Each worker's enrollment and server token in its 0600 file, and the audit, which looks for every one of them, finds none anywhere else                                           |
 
 The two rows that differ by provider:
 

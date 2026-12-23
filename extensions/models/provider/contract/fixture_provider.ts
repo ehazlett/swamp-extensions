@@ -5,10 +5,12 @@
  */
 import { z } from "npm:zod@4";
 import {
+  assertOwnPaths,
   type Machine,
   machineName,
   type MachineResources,
   methodArguments,
+  networkPathsRecord,
   type OperationHandle,
   resources,
   sshHostRecord,
@@ -260,6 +262,23 @@ export const model = {
           await save(g.stateDir, state);
         }
         return written(context, absent);
+      },
+    },
+    setNetworkPaths: {
+      description: "Record the paths: this fixture manages no network",
+      arguments: methodArguments.setNetworkPaths,
+      async execute(
+        args: z.infer<typeof methodArguments.setNetworkPaths>,
+        context: Context,
+      ) {
+        assertOwnPaths(args);
+        const { cluster, paths } = args;
+        const handle = await context.writeResource(
+          "networkPaths",
+          await networkPathsRecord(cluster),
+          { cluster, status: "unmanaged", paths },
+        );
+        return { dataHandles: [handle] };
       },
     },
   },

@@ -9,8 +9,14 @@
  * which provider that is.
  */
 import assert from "node:assert/strict";
+import {
+  clusterName,
+  machineName,
+  networkPathsRecord,
+} from "../../provider/contract/contract.ts";
 import type { Fixture } from "./fixture.ts";
 import { load, type Observation, releaseReconciled } from "./state.ts";
+import { workerIdentity } from "./validation.ts";
 
 const equal: typeof assert.equal = assert.equal;
 
@@ -100,6 +106,39 @@ const ops = async (f: Fixture, op: string) =>
 export const writes = async (f: Fixture) =>
   (await f.memberOps()).filter((op) => !READS.includes(op) && op !== CLI);
 
+/**
+ * On a provider that manages the network: the cluster's rule set lets exactly
+ * these workers reach its serve, or is not there without any. Elsewhere the
+ * provider says the paths are the operator's.
+ */
+export async function ownPaths(f: Fixture, workers: string[]) {
+  const owner = await clusterName(f.environment);
+  const wanted = await Promise.all(workers.map(async (name) => {
+    const at = name.lastIndexOf("-");
+    const vm = await machineName(
+      workerIdentity(
+        f.environment,
+        name.slice(0, at),
+        Number(name.slice(at + 1)),
+      ),
+    );
+    return { from: "vm:" + vm, to: "vm:" + f.vmName, ports: "tcp 9443" };
+  }));
+  const said = await f.bench.record(
+    f.rig.behavior,
+    "networkPaths",
+    await networkPathsRecord(f.environment),
+  ) as { status: string; paths: unknown[] } | null;
+  equal(said?.paths.length, wanted.length, "the provider's record");
+  if (f.rig.network) {
+    assert.deepEqual(
+      f.rig.network.owned()[owner] ?? [],
+      wanted,
+      f.environment.cluster + "'s network rules",
+    );
+  } else equal(said?.status, "unmanaged");
+}
+
 /** Every cluster verified, with its own machines and records only. */
 export async function ownResults(
   applied: Observation[],
@@ -110,6 +149,7 @@ export async function ownResults(
     const { f } = beds[i];
     const at = f.environment.cluster + " ";
     verified(o, at + "apply");
+    await ownPaths(f, names);
     equal(o.vmName, f.vmName);
     equal(o.providerId, await f.rig.owned());
     assert.deepEqual(o.workers.map((w) => w.name), names);
@@ -490,6 +530,7 @@ export const acceptance: Record<string, Acceptance> = {
       verified(o, "first apply");
       // The serve and one machine per replica.
       equal((await f.rig.creates()).length, 5);
+      await ownPaths(f, WORKERS);
       assert.deepEqual(o.workers.map((w) => w.name), WORKERS);
       for (const w of o.workers) {
         equal(w.status, "verified", w.name + ": " + w.reason);
@@ -532,12 +573,15 @@ export const acceptance: Record<string, Acceptance> = {
       const creates = await f.rig.creates();
       const tokens = await f.workerTokens();
       equal(Object.keys(tokens).length, 2 * WORKERS.length);
+      const rules = f.rig.network?.writes();
       const proposal = await plan();
       equal(proposal.action, "reuse");
       for (const w of proposal.workers) equal(w.action, "reuse", w.name);
       const o = await apply(proposal.fingerprint);
       verified(o, "repeat apply");
       assert.deepEqual(await f.rig.creates(), creates);
+      equal(f.rig.network?.writes(), rules, "a rule set written again");
+      await ownPaths(f, WORKERS);
       assert.deepEqual(await f.workerTokens(), tokens);
       for (const w of o.workers) {
         equal(w.action, "reuse", w.name);
@@ -625,6 +669,48 @@ export const acceptance: Record<string, Acceptance> = {
         else Deno.env.set("SWAMP_LOCK_TIMEOUT_MS", before);
       }
       equal((await f.rig.creates()).length, 2 * beds.length);
+    },
+  },
+
+  "a worker that cannot reach the serve": {
+    row: "The apply stops at that worker's connect and says why; with the " +
+      "path open the next one goes on, with no new machine, token or rule",
+    workers: {
+      execution: "remote-only",
+      pools: [{ name: "general", replicas: 1, labels: {} }],
+    },
+    async run({ f, apply }) {
+      const { network } = f.rig;
+      if (network) {
+        // A provider too old to set the rules: stopped before any worker.
+        network.old(true);
+        const o = await apply();
+        equal(o.status, "blocked");
+        equal(o.phase, "ensure");
+        assert.match(o.reason, /^provider: .*update Nox/);
+        equal((await f.rig.creates()).length, 1);
+        network.old(false);
+      }
+      await f.rig.cut(true);
+      const o = await apply();
+      equal(o.status, "blocked", o.phase + ": " + o.reason);
+      equal(o.phase, "worker");
+      assert.match(
+        o.reason,
+        /worker general-0 connect: .*cannot reach the serve at 127\.0\.0\.2:9443/,
+      );
+      equal(o.workers[0].status, "failed");
+      const creates = await f.rig.creates();
+      equal(creates.length, 2);
+      const tokens = await f.workerTokens();
+      const rules = network?.writes();
+      equal(rules, network && 1);
+      await f.rig.cut(false);
+      verified(await apply(), "apply with the path open");
+      assert.deepEqual(await f.rig.creates(), creates);
+      assert.deepEqual(await f.workerTokens(), tokens);
+      equal(network?.writes(), rules);
+      await ownPaths(f, ["general-0"]);
     },
   },
 

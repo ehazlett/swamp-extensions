@@ -5,6 +5,7 @@ import {
   fingerprint,
   type Machine,
   machineName,
+  type NetworkPaths,
   type Operation,
 } from "../contract/contract.ts";
 import {
@@ -512,6 +513,18 @@ Deno.test("start and stop are refused and change nothing", async () => {
   }
   assert.equal(fleet.calls.length, calls);
   assert.deepEqual(new Map(recorder.records), records);
+});
+
+Deno.test("network paths are the operator's: recorded, and nothing is called", async () => {
+  const { fleet, recorder } = start([box("box-a")]);
+  const cluster = { environment: "lab", cluster: "alpha" };
+  const paths = [{ from: other, to: identity, port: 9443 }];
+  const result = await recorder.run<NetworkPaths>("setNetworkPaths", {
+    cluster,
+    paths,
+  });
+  assert.deepEqual(result, { cluster, status: "unmanaged", paths });
+  assert.deepEqual(fleet.calls, []);
 });
 
 Deno.test("delete calls nothing on the fleet", async () => {

@@ -18,6 +18,7 @@ import {
 } from "./member_script.ts";
 import { workerScript } from "./worker_script.ts";
 import {
+  connect,
   deliverToken,
   memberPaths,
   memberSettings,
@@ -153,6 +154,77 @@ Deno.test("worker: the remote scripts are valid sh", async () => {
     }).output();
     assert(out.success, new TextDecoder().decode(out.stderr));
     assert(!script.includes("\\${"));
+  }
+});
+
+Deno.test("worker: reach says whether a TCP connection opens", async () => {
+  const reach = async (host: string, port: number) => {
+    const out = await new Deno.Command("sh", {
+      args: ["-c", workerScript, "swamp-worker", "reach", host, String(port)],
+      stdout: "piped",
+      stderr: "null",
+    }).output();
+    assert(out.success);
+    return JSON.parse(new TextDecoder().decode(out.stdout));
+  };
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const { port } = listener.addr;
+  assertEquals(await reach("127.0.0.1", port), { reach: "open" });
+  listener.close();
+  assertEquals(await reach("127.0.0.1", port), { reach: "refused" });
+});
+
+Deno.test("worker: one that does not connect says whether its machine reaches the serve", async () => {
+  const s = workerSettings.parse(settings);
+  const cases: [Record<string, string> | null, string][] = [
+    [
+      { reach: "timeout" },
+      "worker machine cannot reach the serve at 192.0.2.17:9443 (timeout)",
+    ],
+    [
+      { reach: "refused" },
+      "worker machine cannot reach the serve at 192.0.2.17:9443 (refused)",
+    ],
+    [{ reach: "open" }, "not-connected"],
+    [{ reach: "unknown" }, "not-connected"],
+    [null, "not-connected"],
+  ];
+  for (const [answer, reason] of cases) {
+    const { rt } = recording({});
+    const asked: string[][] = [];
+    const digest = async (text: string) =>
+      new Uint8Array(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+      ).toHex();
+    const unit = await digest(workerUnit(s));
+    rt.timeoutMs = 19000;
+    rt.remote.exec = (_t, argv) => {
+      const [, , , who, op] = argv;
+      const reply = (value: unknown) => Promise.resolve(JSON.stringify(value));
+      if (who === "swamp-worker-member") {
+        return reply(op === "workers" ? { workers: [] } : []);
+      }
+      if (op === "reach") {
+        asked.push(argv.slice(5));
+        return answer ? reply(answer) : Promise.reject(new Error("no"));
+      }
+      return reply({
+        arch: "x86_64",
+        uid: 0,
+        root: "swamp-worker:700",
+        secrets: "swamp-worker:700",
+        binary: s.release.binary,
+        unit,
+        ca: "x",
+        token: true,
+        serverToken: true,
+        active: "active",
+      });
+    };
+    const e = await connect(settings, rt).then(() => null, (e) => e);
+    assert(e instanceof Error);
+    assert(e.message.includes(reason), e.message);
+    assertEquals(asked, [["192.0.2.17", "9443"]]);
   }
 });
 

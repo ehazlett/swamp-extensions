@@ -194,6 +194,38 @@ export const operation = z.strictObject({
 });
 export type Operation = z.infer<typeof operation>;
 
+/** The cluster a set of network paths belongs to. */
+export const clusterIdentity = z.strictObject({
+  environment: name,
+  cluster: name,
+});
+export type ClusterIdentity = z.infer<typeof clusterIdentity>;
+
+/** One path a cluster needs: a machine opens TCP connections to another. */
+export const networkPath = z.strictObject({
+  from: machineIdentity,
+  to: machineIdentity,
+  /** The TCP port on `to`. */
+  port,
+});
+export type NetworkPath = z.infer<typeof networkPath>;
+
+/**
+ * Where a cluster's network paths stand. Written by `setNetworkPaths`, named
+ * {@link networkPathsRecord}.
+ */
+export const networkPaths = z.strictObject({
+  cluster: clusterIdentity,
+  /**
+   * `set`: the provider changed its network to exactly these. `unchanged`: it
+   * had them already. `unmanaged`: the provider manages no network, so the
+   * operator has to let them through.
+   */
+  status: z.enum(["set", "unchanged", "unmanaged"]),
+  paths: z.array(networkPath).max(64),
+});
+export type NetworkPaths = z.infer<typeof networkPaths>;
+
 export const capabilities = z.strictObject({
   images: z.array(z.string().min(1).max(128)).min(1),
   sizeClasses: z.array(
@@ -248,14 +280,22 @@ export const methodArguments = {
   startMachine: target,
   stopMachine: target,
   deleteMachine: target,
+  setNetworkPaths: z.object({
+    cluster: clusterIdentity,
+    /** As `ensureMachine` was given it for the cluster's machines. */
+    network: name.optional(),
+    /** Every path the cluster needs. None removes what was set for it. */
+    paths: networkPaths.shape.paths,
+  }),
 };
 export type MethodName = keyof typeof methodArguments;
 export type EnsureMachine = z.infer<typeof methodArguments.ensureMachine>;
+export type SetNetworkPaths = z.infer<typeof methodArguments.setNetworkPaths>;
 
 /** Which record each method writes. */
 export const methodRecords: Record<
   MethodName,
-  "capabilities" | "machine" | "operation"
+  "capabilities" | "machine" | "operation" | "networkPaths"
 > = {
   capabilities: "capabilities",
   ensureMachine: "machine",
@@ -264,6 +304,7 @@ export const methodRecords: Record<
   startMachine: "machine",
   stopMachine: "machine",
   deleteMachine: "machine",
+  setNetworkPaths: "networkPaths",
 };
 
 const kept = { lifetime: "infinite" as const, garbageCollection: 20 };
@@ -283,6 +324,12 @@ export const resources = {
   operation: {
     description: "The state of one provider operation",
     schema: operation,
+    ...kept,
+  },
+  networkPaths: {
+    description:
+      "The network paths one cluster needs, and whether they are set",
+    schema: networkPaths,
     ...kept,
   },
   sshHost: {
@@ -320,6 +367,37 @@ export async function machineName(identity: MachineIdentity) {
   );
   const prefix = [environment, cluster, role].join("-").slice(0, 24);
   return prefix.replace(/-+$/, "") + "-" + digest.toHex().slice(0, 16);
+}
+
+/**
+ * A stable, unique name for one cluster's own things at a provider, such as
+ * its set of network rules: a readable prefix and a digest, as
+ * {@link machineName}. The digest keeps `a-b`/`c` and `a`/`b-c` apart.
+ */
+export async function clusterName(identity: ClusterIdentity) {
+  const { environment, cluster } = clusterIdentity.parse(identity);
+  const digest = await sha256(
+    new TextEncoder().encode(JSON.stringify([environment, cluster])),
+  );
+  const prefix = ["cluster", environment, cluster].join("-").slice(0, 46);
+  return prefix.replace(/-+$/, "") + "-" + digest.toHex().slice(0, 16);
+}
+
+/** The record name of a cluster's network paths. */
+export async function networkPathsRecord(cluster: ClusterIdentity) {
+  return "networkPaths-" + await clusterName(cluster);
+}
+
+/**
+ * Fail unless every path is between two machines of the cluster itself: one
+ * cluster never opens another's machines.
+ */
+export function assertOwnPaths({ cluster, paths }: SetNetworkPaths) {
+  for (const m of paths.flatMap((p) => [p.from, p.to])) {
+    if (
+      m.environment !== cluster.environment || m.cluster !== cluster.cluster
+    ) throw new Error("network path of another cluster");
+  }
 }
 
 /** The record name of a machine's `@swamp/ssh` host entry. */

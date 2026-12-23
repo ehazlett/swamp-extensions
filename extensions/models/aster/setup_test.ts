@@ -28,6 +28,7 @@ const CONTRACT = [
   "startMachine",
   "stopMachine",
   "deleteMachine",
+  "setNetworkPaths",
 ];
 
 Deno.test("the tested build is the one serve pins", () => {

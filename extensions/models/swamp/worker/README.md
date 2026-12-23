@@ -109,6 +109,12 @@ ends short of its goal (`not-bound`, `still-draining`) writes its record with
   `--cache-dir <root>/cache`, where swamp keeps the machine id the token binds
   to. A restart re-enrolls on the same token; `connect` and `health` check that
   the member's binding is the worker's machine id (`bound`).
+- **A worker that does not connect** within 90 s fails `connect`. From the
+  worker's machine a plain TCP connection to the serve is tried then: when it
+  does not open, the reason is
+  `worker machine cannot reach the serve at
+  <host>:<port>` with `timeout` (a
+  firewall or a network rule drops it) or `refused`, else `not-connected`.
 - **`rotate`.** `swamp worker token rotate <name> --duration <tokenDuration>`
   hands the new token to the connected worker, which rewrites its token file
   itself; the method waits for the file to change, and delivers the new token

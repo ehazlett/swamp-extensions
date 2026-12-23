@@ -16,7 +16,7 @@ Nothing here imports a provider, Aster or Nox.
 
 ## The contract
 
-Every provider behavior has the same seven methods. `methodArguments` holds
+Every provider behavior has the same eight methods. `methodArguments` holds
 their argument schemas, and a provider uses them as they are. Provider settings
 (API address, credentials, project) are global arguments of the provider's
 definition, never method arguments.
@@ -28,6 +28,7 @@ definition, never method arguments.
 | `inspectMachine`                               | `machine`                             | `machine`                                                             |
 | `inspectOperation`                             | `operation`                           | `operation`: pending, succeeded or failed, with a one-line diagnostic |
 | `startMachine`, `stopMachine`, `deleteMachine` | `machine`                             | `machine`                                                             |
+| `setNetworkPaths`                              | `cluster`, `network`, `paths`         | `networkPaths`: set, unchanged or unmanaged                           |
 
 - `machine` is the logical identity: `environment`, `cluster`, `role` (`serve`
   or `worker`), `pool` and `ordinal`. `machineName(identity)` is its stable
@@ -40,6 +41,14 @@ definition, never method arguments.
   again. A method that finishes at once writes the end state and no `operation`.
   The caller never branches on the provider.
 - A machine that does not exist is `absent`. It is not an error.
+- `setNetworkPaths` takes every path one cluster needs, each `from` a machine
+  `to` a machine of that cluster on one TCP `port`, and replaces what it set for
+  that cluster before. No paths removes it. A provider that manages a network
+  keeps each cluster's paths apart (`clusterName` is a unique name for them), so
+  it never touches another cluster's or a person's rules, and answers `set` or
+  `unchanged`. A path may name a machine that is not made yet. A provider that
+  manages no network changes nothing and answers `unmanaged`: the operator has
+  to let the paths through.
 - Top-level argument objects are not strict, because swamp validates a method's
   arguments together with the definition's global arguments. A strict top level
   refuses every run from the CLI or a workflow step.

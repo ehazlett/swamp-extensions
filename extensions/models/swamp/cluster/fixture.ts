@@ -78,6 +78,7 @@ export const shipped: Record<string, string[]> = {
   "provider/nox": [
     "nox.ts",
     "reconcile.ts",
+    "network.ts",
     "state.ts",
     "keys.ts",
     "client.ts",

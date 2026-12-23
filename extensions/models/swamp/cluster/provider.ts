@@ -20,8 +20,10 @@ import {
   methodArguments,
   type MethodName,
   methodRecords,
+  networkPaths,
   operation,
   type OperationHandle,
+  type SetNetworkPaths,
   writtenRecords,
 } from "../../provider/contract/contract.ts";
 import { Refusal, requireApply } from "./state.ts";
@@ -110,6 +112,9 @@ export function provider(context: Context, behavior: string) {
     /** Only for a machine the journal binds: the narrow destroy. */
     deleteMachine: (identity: MachineIdentity) =>
       run("deleteMachine", { machine: identity }, machine),
+    /** Every path the cluster needs, or none: replaces what it had. */
+    setNetworkPaths: (request: SetNetworkPaths) =>
+      run("setNetworkPaths", request, networkPaths),
   };
 }
 export type Provider = ReturnType<typeof provider>;

@@ -594,10 +594,26 @@ class Run {
         return w;
       }
       if (this.remaining() < 20000 || performance.now() > until) {
-        throw new WorkerStepError("connect", "not-connected");
+        throw new WorkerStepError("connect", await this.unconnected());
       }
       await this.sleep();
     }
+  }
+  /**
+   * Why the worker did not connect, as far as its machine can tell: whether
+   * a plain TCP connection reaches the serve from there. A network that lets
+   * nothing through unasked, or a firewall, looks like this.
+   */
+  private async unconnected() {
+    const url = new URL(this.s.url.replace(/^wss:/, "https:"));
+    const host = url.hostname;
+    const port = url.port || "443";
+    const reach = await this.op("reach", host, port).then((r) => r.reach)
+      .catch(() => "unknown");
+    return reach === "timeout" || reach === "refused"
+      ? "worker machine cannot reach the serve at " + host + ":" + port +
+        " (" + reach + ")"
+      : "not-connected";
   }
   record(phase: WorkerRecord["phase"], ok = true, reason?: string) {
     return workerRecord.parse({
@@ -1086,7 +1102,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.21.1",
+    version: "2026.12.23.1",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1139,15 +1155,16 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.21.1",
+  version: "2026.12.23.1",
   // Every version so far: the global arguments have not changed, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
-  upgrades: ["2026.12.20.1", "2026.12.20.2", "2026.12.21.1"].map((
-    toVersion,
-  ) => ({
-    toVersion,
-    description: "Global arguments unchanged",
-    upgradeAttributes: (old: Record<string, unknown>) => old,
-  })),
+  upgrades: ["2026.12.20.1", "2026.12.20.2", "2026.12.21.1", "2026.12.23.1"]
+    .map((
+      toVersion,
+    ) => ({
+      toVersion,
+      description: "Global arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    })),
 };
