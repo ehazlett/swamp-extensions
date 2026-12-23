@@ -296,21 +296,42 @@ export const plannedMachine = z.strictObject({
    * to delete.
    */
   action: z.enum(["delete", "gone", "left"]),
+  /** The plan still has it. False: a worker that left the plan. */
+  inPlan: z.boolean().default(true),
   /** Revoke the worker's tokens on the member first (its `remove`). */
   revokeTokens: z.boolean(),
   reason: reasonText,
 });
 export type PlannedMachine = z.infer<typeof plannedMachine>;
 
+/** What the operator chose to keep. The plan's fingerprint covers it. */
+export const retention = z.strictObject({
+  /** Back up the member before anything is removed. */
+  finalBackup: z.boolean(),
+  /** The backups there are. A final one is always kept. */
+  backups: z.enum(["keep", "delete"]),
+});
+export type Retention = z.infer<typeof retention>;
+const backupFile = z.strictObject({
+  file: z.string().max(128),
+  /** Null for a file that is damaged or half written. */
+  id: id.nullable(),
+  createdAt: z.string().nullable(),
+});
 export const destroyPlanRecord = z.strictObject({
   simulated: z.boolean(),
   environment: name,
   cluster: name,
   /** The cluster's journal already says destroyed. */
   destroyed: z.boolean(),
-  /** `nothing`: no machine to delete, no member or token to revoke. */
+  /** `nothing`: nothing is left to remove, and the journal says so. */
   status: z.enum(["planned", "nothing"]),
+  /** Why a destroy of this plan would be refused. Empty: it would not be. */
+  refusals: z.array(reasonText),
+  retention,
   machines: z.array(plannedMachine),
+  /** Workers past what one destroy takes: another one removes them. */
+  waiting: z.array(name),
   member: z.strictObject({
     name,
     memberId: id.nullable(),
@@ -319,6 +340,23 @@ export const destroyPlanRecord = z.strictObject({
     /** Unused join tokens of the member to revoke. */
     joinReservations: z.int().min(0),
   }),
+  finalBackup: z.strictObject({
+    /** `taken`: by a destroy that stopped later, and nothing changed since. */
+    action: z.enum(["take", "taken", "none"]),
+    id: id.nullable(),
+    reason: reasonText,
+  }),
+  backups: z.array(
+    backupFile.extend({ action: z.enum(["keep", "delete"]) }),
+  ),
+  /** The workers whose paths to the serve the provider set. */
+  networkPaths: z.strictObject({
+    action: z.enum(["remove", "none"]),
+    from: z.array(z.string().max(64)),
+  }),
+  /** What stays valid because the member cannot be asked to revoke it. */
+  notRevoked: z.array(z.string()),
+  /** What is kept, and why. */
   kept: z.array(z.string()),
   fingerprint: hash,
   plannedAt: z.string(),
@@ -339,8 +377,8 @@ export const destroyRecord = z.strictObject({
   fingerprint: hash.nullable(),
   /**
    * `refused`: nothing was done (a stale plan, an apply in flight).
-   * `progress`: under way. `pending`: a machine's deletion is still running
-   * at the provider. `blocked`: a step failed; read `reason`. `destroyed`:
+   * `progress`: under way. `pending`: something is not over yet (a deletion
+   * at the provider, a worker that drains): plan and destroy again. `blocked`: a step failed; read `reason`. `destroyed`:
    * nothing the cluster owns is left. `nothing`: there was nothing to do.
    */
   status: z.enum([
@@ -351,7 +389,7 @@ export const destroyRecord = z.strictObject({
     "destroyed",
     "nothing",
   ]),
-  phase: z.enum(["destroy", "worker", "finish"]),
+  phase: z.enum(["destroy", "backup", "worker", "finish"]),
   reason: reasonText,
   machines: z.array(plannedMachine.extend({
     result,
@@ -361,6 +399,20 @@ export const destroyRecord = z.strictObject({
     memberId: id.nullable(),
     result: z.enum(["planned", "removed", "none", "failed"]),
   }),
+  // The defaults: a destroy that an earlier version left in a journal.
+  finalBackup: z.strictObject({
+    result: z.enum(["planned", "taken", "failed", "none"]),
+    id: id.nullable(),
+    reason: reasonText,
+  }).default({ result: "none", id: null, reason: "" }),
+  backups: z.array(
+    backupFile.extend({
+      result: z.enum(["kept", "planned", "deleted", "failed"]),
+    }),
+  ).default([]),
+  networkPaths: z.enum(["planned", "removed", "none"]).default("none"),
+  waiting: z.array(name).default([]),
+  notRevoked: z.array(z.string()).default([]),
   startedAt: z.string(),
   finishedAt: z.string().nullable(),
 });
@@ -558,6 +610,11 @@ export const journal = z.strictObject({
   reconfiguring: hash.optional(),
   /** The destroy under way: its accepted plan and progress. */
   destroying: destroying.optional(),
+  /**
+   * The final backup of a destroy that did not end, for the next one. Gone
+   * once anything else claims the cluster.
+   */
+  finalBackup: id.optional(),
   /** The open restore, until it is verified or put back. */
   restoring: restoring.optional(),
   /**

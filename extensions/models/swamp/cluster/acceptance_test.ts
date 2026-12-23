@@ -120,6 +120,7 @@ Deno.test("every row runs against both providers, and the live rows cover the fi
     "backup and restore on the same machine",
     "restore onto a new machine",
     "restore with worker pools",
+    "destroy with a final backup",
     "upgrade to another build",
     "an upgrade whose serve fails goes back",
     "an upgrade with a worker that does not come back",

@@ -11,8 +11,14 @@
  *   starts the serve and verifies it.
  */
 import { X509Certificate } from "node:crypto";
+import { z } from "npm:zod@4";
 import { DeliveryError } from "./deliver.ts";
-import { Federation, hubTransport, Waiting } from "./federation.ts";
+import {
+  Federation,
+  hubTransport,
+  memberFlags,
+  Waiting,
+} from "./federation.ts";
 import {
   binary,
   client,
@@ -215,6 +221,27 @@ export async function lookAtMember(
     look.serve = error instanceof Waiting ? "joining" : "failed";
   }
   return look;
+}
+
+/**
+ * Whether an installed member's serve runs and lets its own tokens in: less
+ * than {@link lookAtMember}, and a few commands instead of some twenty. For a
+ * caller about to ask it something only a running serve can do. Its release
+ * and its link to the Hub are not looked at: that needs neither. Reads only.
+ */
+export async function memberUp(input: unknown, r: Runtime): Promise<boolean> {
+  const config = validate(input, r);
+  try {
+    const c = await channel(r, config, await scopeOf(config));
+    const g = snapshot.parse(await c.exec("inspect"));
+    if (g.scope !== c.scope || !g.running) return false;
+    z.object({ ready: z.literal(true), authenticated: z.literal(true) }).parse(
+      await c.exec("probe", ...memberFlags(config.layout), "serve", "hub"),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Put a payload the settings pin in place, when it is not there. */

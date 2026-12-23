@@ -199,6 +199,16 @@ export const costs: Record<Suite, Record<string, number>> = {
     "worker pools: the network paths follow the replicas and are gone before the serve":
       230,
     "destroy: refused while an apply holds the claim": 82,
+    "destroy: stopped or failed at each step and gone on with by the next run":
+      375,
+    "destroy: a slow delete ends as pending and the next run ends it": 179,
+    "destroy: a worker whose create failed is left and named": 138,
+    "destroy: a member that does not answer; the plan says what stays valid":
+      138,
+    "destroy: the Hub's own machine and member are refused in the plan and before each delete":
+      258,
+    "destroy: a final backup that fails removes nothing; backups go only when chosen":
+      146,
     "scale: more workers and fewer in place; an apply leaves the extra ones alone":
       260,
     "scale: changed labels and sizes replace one worker at a time": 215,
@@ -291,6 +301,7 @@ export const costs: Record<Suite, Record<string, number>> = {
     "backup and restore on the same machine": 1002,
     "restore onto a new machine": 600,
     "restore with worker pools": 1107,
+    "destroy with a final backup": 663,
     "upgrade to another build": 371,
     "an upgrade whose serve fails goes back": 456,
     "an upgrade with a worker that does not come back": 420,

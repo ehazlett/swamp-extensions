@@ -317,7 +317,9 @@ export function upgradeServe(root: string, input: Step, context: Context) {
             // Once the new build has run on the state, the backup from before
             // it is the one that counts.
             if (!u.started) {
-              const b = await takeClusterBackup(c, s, context, true);
+              const b = await takeClusterBackup(c, s, context, {
+                upgrade: true,
+              });
               u.backup = b.backup!.id;
               requireApply(
                 b.serve === "running",

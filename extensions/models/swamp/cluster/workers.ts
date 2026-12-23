@@ -13,6 +13,7 @@ import {
   type Machine,
   type MachineIdentity,
   type MachineResources,
+  type OperationHandle,
   type SshTarget,
   sshTarget,
   writtenRecords,
@@ -25,7 +26,12 @@ import {
   hash,
   release,
 } from "../serve/state.ts";
-import { type Context, diagnostic, provider } from "./provider.ts";
+import {
+  type Context,
+  diagnostic,
+  type Provider,
+  provider,
+} from "./provider.ts";
 import type { Controller } from "./setup.ts";
 import {
   checksum,
@@ -157,6 +163,41 @@ export async function isBound(
   return !!saved.binding && !!m.providerId &&
     m.providerId === saved.providerId &&
     same(await workerBinding(c, vmName, m), saved.binding);
+}
+
+/**
+ * Wait a little for a create the journal holds, and bind what it made: a
+ * create that failed may have made a machine all the same.
+ */
+export async function finishCreate(
+  c: Controller,
+  p: Provider,
+  identity: MachineIdentity,
+  operation: OperationHandle,
+  bind: (m: Machine) => Promise<void>,
+): Promise<"bound" | "pending" | "failed"> {
+  let failed = false;
+  for (const wait of readinessWaits(c.live).slice(0, 4)) {
+    await sleep(wait);
+    const step = await p.inspectOperation(operation);
+    failed = step.status === "failed";
+    if (step.status !== "pending") break;
+  }
+  const m = await p.inspectMachine(identity);
+  if (!m.providerId) return failed ? "failed" : "pending";
+  await bind(m);
+  return "bound";
+}
+/** Bind a worker's machine in the journal. */
+export async function bindWorker(
+  c: Controller,
+  s: State,
+  saved: WorkerMachine,
+  m: Machine,
+) {
+  saved.binding = await workerBinding(c, m.name, m);
+  saved.providerId = m.providerId!;
+  await save(c.root, s);
 }
 
 /** Whether a machine is known to be smaller than a size. */

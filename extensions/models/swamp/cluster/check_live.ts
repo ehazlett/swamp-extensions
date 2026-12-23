@@ -372,6 +372,8 @@ async function check(archive: string, next: string, names: string[]) {
             return o as Observation;
           },
           backup: () => step("backup", {}, "backup"),
+          destroy: (fingerprint) =>
+            step("destroy", { fingerprint }, "finish", "backup", "destroy"),
           restore: (backup, newMachine = false) =>
             step(
               "restore",
