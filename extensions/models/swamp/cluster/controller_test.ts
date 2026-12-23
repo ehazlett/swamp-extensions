@@ -111,10 +111,10 @@ Deno.test("every scenario runs against both providers, but the create operation 
     "ssh: create cancelled stops the member and never creates twice",
     "ssh: create with a lost reply recovers the machine and never creates twice",
     "ssh: scale: a create and a delete still pending are gone on with",
-    "ssh: destroy: a slow delete ends as pending and the next run ends it",
-    "ssh: destroy: a worker whose create failed is left and named",
     // It sees no network, so nobody can change the paths behind it.
     "ssh: drift: network paths someone changed are set again",
+    "ssh: destroy: a slow delete ends as pending and the next run ends it",
+    "ssh: destroy: a worker whose create failed is left and named",
   ]);
   assert.equal(allNames.length, 84);
 });
