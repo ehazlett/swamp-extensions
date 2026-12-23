@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { clusterPath, newPath, parseRoute, runPath } from "./routes.ts";
+import {
+  clusterPath,
+  environmentPath,
+  environmentRunPath,
+  ENVIRONMENTS_PATH,
+  newPath,
+  parseRoute,
+  runPath,
+} from "./routes.ts";
 
 test("paths round-trip to views", () => {
   expect(parseRoute("/")).toEqual({ view: "list" });
@@ -22,6 +30,27 @@ test("anything else is the list", () => {
   expect(parseRoute("/runs/%E0%A4%A")).toEqual({ view: "list" });
   expect(parseRoute("/runs/a%2Fb")).toEqual({ view: "list" });
   expect(parseRoute("/nope/x")).toEqual({ view: "list" });
+});
+
+test("environments: the list, one, and one of its runs", () => {
+  expect(parseRoute(ENVIRONMENTS_PATH)).toEqual({ view: "environments" });
+  expect(parseRoute(environmentPath("demo"))).toEqual({
+    view: "environment",
+    name: "demo",
+  });
+  expect(parseRoute(environmentRunPath("demo", "4d3c-1"))).toEqual({
+    view: "environmentRun",
+    name: "demo",
+    runId: "4d3c-1",
+  });
+  for (
+    const path of [
+      "/environments/demo/runs",
+      "/environments/demo/plans/4d3c-1",
+      "/environments/demo/runs/4d3c-1/x",
+      "/clusters/demo/runs/4d3c-1",
+    ]
+  ) expect(parseRoute(path)).toEqual({ view: "list" });
 });
 
 test("the wizard: a new cluster, or a new spec for one", () => {

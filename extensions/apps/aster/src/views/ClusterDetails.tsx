@@ -26,7 +26,8 @@ import {
   replicasOf,
 } from "../clusters/clusters.ts";
 import { formatAge, type MemberStatus } from "../clusters/members.ts";
-import { newPath, runPath } from "../routes.ts";
+import { environmentOf } from "../environments/environments.ts";
+import { environmentPath, newPath, runPath } from "../routes.ts";
 import { Destroy } from "./Destroy.tsx";
 import { Refresh } from "./Refresh.tsx";
 import { Count, DesiredBadge, Link, Status, when } from "../ui.tsx";
@@ -314,6 +315,7 @@ export function ClusterDetails(
   { model, member }: { model: ClusterModel; member: MemberStatus | null },
 ) {
   const row = clusterRow(model);
+  const environment = environmentOf(model);
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -323,6 +325,13 @@ export function ClusterDetails(
           ? <Badge variant="secondary">revision {row.revision}</Badge>
           : null}
         {row.topology ? <Badge variant="outline">{row.topology}</Badge> : null}
+        {environment
+          ? (
+            <span className="text-sm">
+              in <Link to={environmentPath(environment)}>{environment}</Link>
+            </span>
+          )
+          : null}
         {row.simulated ? <Badge variant="outline">simulated</Badge> : null}
         <Status
           status={row.status}

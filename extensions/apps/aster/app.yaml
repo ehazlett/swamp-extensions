@@ -19,9 +19,9 @@ capabilities:
 # The workflows the app starts, and nothing else. Each is its own workflow so
 # serve's grants can give them to different operators (the aster README,
 # Grants): viewing (plan, refresh, destroy plan) changes no machine; applying
-# (create, apply) does; destroying is its own grant. The viewer's own grants
-# still apply on top: an operator without workflow.run on one of these sees
-# the app's button refused.
+# (create, apply) does, for one cluster or an environment; destroying is its
+# own grant. The viewer's own grants still apply on top: an operator without
+# workflow.run on one of these sees the app's button refused.
 run:
   # The wizard, for a new cluster: propose, the Hub's cluster template's
   # create, then the plan.
@@ -36,6 +36,10 @@ run:
   - "@ehazlett/aster/aster-cluster-destroy-plan"
   # The narrow destroy of that plan; refuses a stale or mismatched one.
   - "@ehazlett/aster/aster-cluster-destroy"
+  # Every cluster of an environment planned: the preview (view only).
+  - "@ehazlett/aster/aster-environment-plan"
+  # Apply of the previewed environment plan, by its fingerprint, and the retry.
+  - "@ehazlett/aster/aster-environment-apply"
 # The methods the app runs, pinned to their type.
 methods:
   # A new desired spec for an existing cluster. propose checks it and says

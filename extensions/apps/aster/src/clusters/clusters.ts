@@ -80,6 +80,8 @@ export interface Observed {
 
 export interface RunEntry {
   runId: string;
+  /** The environment run it was part of, or null. */
+  environmentRunId: string | null;
   /** `destroy`: the narrow destroy of an absent revision. */
   kind: "apply" | "destroy";
   revision: number | null;
@@ -96,6 +98,8 @@ export interface PlanEntry {
   status: string;
   reason: string;
   runId: string | null;
+  /** The environment plan it was part of, or null. */
+  environmentRunId: string | null;
   plannedAt: string | null;
   /** The cluster's plan fingerprint: what an apply of this plan names. */
   fingerprint: string | null;
@@ -236,6 +240,7 @@ export function clusterModels(
         if (!runId || !status || !RUN_STATUSES.has(status)) break;
         m.runs.push({
           runId,
+          environmentRunId: text(f.environmentRunId),
           kind: f.kind === "destroy" ? "destroy" : "apply",
           revision: count(f.revision),
           status,
@@ -254,6 +259,7 @@ export function clusterModels(
             status: f.status as string,
             reason: text(f.reason) ?? "",
             runId: text(f.runId),
+            environmentRunId: text(f.environmentRunId),
             plannedAt: text(f.plannedAt) ?? r.createdAt,
             fingerprint: text(f.fingerprint),
             proposal: object(f.proposal),
@@ -613,15 +619,22 @@ export function statusTone(status: string): Tone {
     case "interrupted":
     case "offline":
     case "missing":
+    case "not_started":
       return "danger";
     case "refused":
     case "stale":
     case "unavailable":
+    // an environment's run or plan: some of its clusters, not all
+    case "partial":
+    // cut off before its outcome was written
+    case "unrecorded":
       return "warning";
     case "progress":
     case "pending":
     case "running":
     case "suspended":
+    case "planning":
+    case "waiting":
       return "running";
     case "cancelled":
     case "removed":
