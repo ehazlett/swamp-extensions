@@ -692,9 +692,14 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
       await c.arm("no-start");
       const open = await restore(good.backup!.id, true);
       equal(open.status, "blocked", open.reason);
+      // Not short of it: the backup's state was in place by then.
+      assert((await load(c.root)).restoring?.replaced, open.reason);
       const barred = await apply();
       equal(barred.status, "blocked");
-      equal(barred.reason, "restore in progress");
+      const why = await method(c.cluster, "validate", {
+        run: crypto.randomUUID(),
+      });
+      equal(why.reason, "restore in progress");
       const restored = await restore(good.backup!.id);
       equal(restored.status, "restored", restored.reason);
       equal(restored.newMachine, true);

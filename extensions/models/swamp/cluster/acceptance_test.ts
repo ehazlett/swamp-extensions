@@ -110,11 +110,15 @@ Deno.test("every row runs against both providers, and the live rows cover the fi
   assert.deepEqual(kinds, ["nox", "ssh"]);
   // No row is left out for a provider.
   assert.equal(allNames.length, 34);
-  // Live: the eight, and the pool rows that need real workers.
+  // Live: the eight, the pool rows that need real workers, and what only a
+  // real member can show of a backup.
   assert.deepEqual(Object.keys(liveAcceptance), [
     ...milestone,
     "first apply with worker pools",
     "repeat apply reuses every worker",
+    "backup and restore on the same machine",
+    "restore onto a new machine",
+    "restore with worker pools",
   ]);
 });
 
