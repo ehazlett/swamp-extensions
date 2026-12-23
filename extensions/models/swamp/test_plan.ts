@@ -6,7 +6,8 @@
  *   test, and of each sandboxed suite only its smoke set. Unset or `full`
  *   (`deno task test:swamp:full`): everything.
  * - A suite's scenario filter (CLUSTER_SCENARIOS, ACCEPTANCE_SCENARIOS,
- *   SERVE_SCENARIOS, HUB_SCENARIOS) picks its scenarios in either mode.
+ *   SERVE_SCENARIOS, HUB_SCENARIOS, ENVIRONMENT_SCENARIOS) picks its
+ *   scenarios in either mode.
  * - A switch (SERVE_MEMBER, WORKER_SANDBOX, ACCEPTANCE_LIVE, HUB_SERVE) set
  *   to `0` or `1` turns its checks off or on in either mode.
  * - `SWAMP_TEST_SHARDS` (default 4): the sandboxes each rig's scenarios are
@@ -92,7 +93,12 @@ export function select(
 }
 
 /** The suites whose scenarios are dealt one by one. */
-export type Suite = "controller" | "acceptance" | "serve" | "live";
+export type Suite =
+  | "controller"
+  | "acceptance"
+  | "serve"
+  | "live"
+  | "environment";
 
 /** Every sandboxed check of a full run and its cost, as "<suite>/<name>". */
 export function units(): Record<string, number> {
@@ -109,6 +115,9 @@ export function units(): Record<string, number> {
   }
   for (const [name, seconds] of Object.entries(costs.live)) {
     all["live/live: " + name] = seconds;
+  }
+  for (const [name, seconds] of Object.entries(costs.environment)) {
+    all["environment/" + name] = seconds;
   }
   for (const [name, seconds] of Object.entries(wholeCost)) {
     all["whole/" + name] = seconds;
@@ -181,6 +190,8 @@ export const costs: Record<Suite, Record<string, number>> = {
     "an unknown provider behavior is refused before any write": 3,
     "worker pools: a failed worker method blocks the apply and the next resumes it without minting again":
       212,
+    "worker pools: clusters over one worker behavior each read their own worker's result":
+      150,
     "worker pools: a standalone member gains pools and remote-only in place":
       239,
     "destroy: a reviewed plan removes only owned machines and revokes the member and worker tokens; a repeat changes nothing":
@@ -201,6 +212,8 @@ export const costs: Record<Suite, Record<string, number>> = {
     "first apply with worker pools": 231,
     "repeat apply reuses every worker": 351,
     "step placed on the wrong pool": 200,
+    "two clusters in parallel over shared behaviors": 400,
+    "three clusters in parallel with calls longer than the lock wait": 300,
     "credential handling with worker tokens": 333,
   },
   /** serve/scenarios.ts and serve/deliver_scenarios.ts */
@@ -250,6 +263,16 @@ export const costs: Record<Suite, Record<string, number>> = {
     "credential handling": 401,
     "first apply with worker pools": 635,
     "repeat apply reuses every worker": 974,
+  },
+  /** ../aster/check_environment.ts: a sandbox each, some on one rig only */
+  environment: {
+    "nox: nine machines planned": 86,
+    "nox: stopped with five of nine machines and retried": 633,
+    "ssh: stopped with five of nine machines and retried": 576,
+    "nox: killed with five of nine machines and retried": 565,
+    "nox: one of three clusters fails and is retried": 842,
+    "nox: a machine that does not match is refused": 475,
+    "nox: two environment applies at once": 749,
   },
 };
 

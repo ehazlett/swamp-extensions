@@ -64,8 +64,11 @@ VM or member ID. Read the staged diff for them before each commit.
 
 - `deno task test:swamp` is the dev loop: every unit and offline test, plus a
   fast set of one cheap sandboxed scenario per suite (controller, acceptance,
-  serve simulation). It leaves out the live acceptance rows, the real members,
-  the worker sandbox and the real Hub serve checks.
+  serve simulation, Aster environments). It leaves out the live acceptance
+  rows, the real members, the worker sandbox and the real Hub serve checks.
+- Aster's environment rows (three clusters, nine machines;
+  `extensions/models/aster/environment_acceptance_test.ts`) are part of this
+  suite: the plan row in the dev loop, all of them in the full run.
 - `deno task test:swamp:full` runs everything, before merge (`test:all` and
   `acceptance` use it). Test files run side by side (`--parallel`; `DENO_JOBS`
   caps them), and each rig's scenarios are spread over `SWAMP_TEST_SHARDS`
@@ -87,8 +90,8 @@ VM or member ID. Read the staged diff for them before each commit.
     (leave out `SWAMP_TESTS=fast` for all of that file's scenarios);
   - scenario filters, in either task: `CLUSTER_SCENARIOS`,
     `ACCEPTANCE_SCENARIOS` (offline and `live:` rows), `SERVE_SCENARIOS`,
-    `HUB_SCENARIOS` (comma-separated names, a `nox:`/`ssh:` prefix for one
-    provider);
+    `HUB_SCENARIOS`, `ENVIRONMENT_SCENARIOS` (comma-separated names, a
+    `nox:`/`ssh:` prefix for one provider);
   - switches, `0` off or `1` on in either task: `SERVE_MEMBER`,
     `WORKER_SANDBOX`, `ACCEPTANCE_LIVE`, `HUB_SERVE`.
 - `extensions/models/swamp/test_plan.ts` holds these rules and the cost table

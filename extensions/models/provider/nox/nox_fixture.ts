@@ -198,10 +198,17 @@ export class Fake {
     | "refuse"
     | "invalid" = "ok";
   postHook = () => {};
+  /** How long a create waits for its answer. */
+  createDelayMs = 0;
   /** Called with each public key the library takes, as a VM would get it. */
   keyHook: (publicKey: string) => void | Promise<void> = () => {};
   listHook = () => {};
   hold: Promise<void> | undefined;
+  /**
+   * Asked before a new create takes effect: `full` is Nox without a host for
+   * it, `lost` a request that never reached Nox. A replay is not asked about.
+   */
+  admit: () => Promise<"ok" | "full" | "lost"> = () => Promise.resolve("ok");
   redirect = "";
   stall = false;
   marker = crypto.randomUUID();
@@ -246,6 +253,8 @@ export class Fake {
       peer.network = this.network;
       peer.images = this.images;
       peer.ssh = this.ssh;
+      peer.createDelayMs = this.createDelayMs;
+      peer.admit = () => this.admit();
       peer.keyHook = (publicKey) => this.keyHook(publicKey);
       this.onPeer(peer);
       this.peers.set(name, peer);
@@ -422,7 +431,12 @@ export class Fake {
       if (this.gone(this.drop, "DELETE /keys", res)) return;
       return send({ ...shownKeys(), removedFrom: [] });
     }
-    if (route === "POST /vms") return this.create(res, body);
+    if (route === "POST /vms") {
+      if (this.createDelayMs) {
+        await new Promise((r) => setTimeout(r, this.createDelayMs));
+      }
+      return this.create(res, body);
+    }
     const action = /^POST \/vms\/([a-z0-9-]+)\/actions\/([a-z]+)$/.exec(route);
     if (action) {
       if (!this.visible || action[1] !== this.vm.name) {
@@ -542,6 +556,9 @@ export class Fake {
     if (this.createResponse === "race" || this.visible) {
       return problem("vm_exists", 409);
     }
+    const admitted = await this.admit();
+    if (admitted === "full") return problem("no_host", 409);
+    if (admitted === "lost") return res.destroy();
     this.postHook();
     await this.hold;
     // The first create gets the fake's run and id, so tests can name them.

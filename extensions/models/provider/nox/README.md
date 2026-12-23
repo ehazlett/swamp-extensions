@@ -185,9 +185,12 @@ rather than being handed over without a target.
 
 `deleteMachine` removes, in this order, the VM, the key in the Nox library, the
 `ssh-<behavior>-<machine>` vault key if it is still there, the machine's
-directory, the vault key the host record refers to, and the host record. swamp's
+directory, the host record, and the vault key that record referred to. The
+record goes first because the fleet is made of every machine's record: one whose
+key is gone fails every use of the fleet, by any cluster. swamp's
 `deleteResource` leaves a record's vault key, so the provider deletes it itself
-through the vault service.
+through the vault service. A key the vault fails to delete is named as left,
+like the ones below.
 
 A method that runs on a worker cannot delete vault keys: a worker's vault
 service has no `delete`. There the keys stay, the delete still ends, and it says

@@ -258,8 +258,16 @@ async function propose(c: Controller, s: State, context: Context) {
   const workers = [];
   const seen = [];
   for (const w of replicas(c)) {
-    const m = await p.inspectMachine(w.identity);
-    const act = await observeWorker(c, s.workers?.[w.name], m, w.vmName);
+    let m: Machine;
+    let act: "create" | "resume" | "reuse";
+    try {
+      m = await p.inspectMachine(w.identity);
+      act = await observeWorker(c, s.workers?.[w.name], m, w.vmName);
+    } catch (error) {
+      // Which of the cluster's machines it is.
+      if (!(error instanceof Refusal)) throw error;
+      throw new Refusal("worker " + w.name + ": " + error.message);
+    }
     const { size } = workerRequest(c, request, w.identity);
     // An apply resizes no machine: say so here, not halfway through it. A
     // provider may give more than was asked for, so only less is refused.
@@ -644,8 +652,9 @@ async function runtime(
     // federation behavior, which returns no token.
     hubAccess: live,
     // A first live bootstrap copies the 100 MB release and waits for the
-    // first check-in.
-    deadlineMs: c.live ? 600000 : undefined,
+    // first check-in. Clusters that share a fleet take turns on it, and the
+    // wait for a turn counts here too.
+    deadlineMs: 600000,
     sources: {
       archive: c.live
         ? () => releaseArchive(root)

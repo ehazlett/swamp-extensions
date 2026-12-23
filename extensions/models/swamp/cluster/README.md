@@ -548,16 +548,16 @@ simulated and synthetic fields remain true even with real CLI execution.
 
 ### What each phase does with the provider
 
-| Phase       | Provider calls                                                                                                                                                 |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `validate`  | `capabilities`. Nothing is written                                                                                                                             |
-| `claim`     | `capabilities` again, then the claim                                                                                                                           |
-| `propose`   | `capabilities` and `inspectMachine`: `absent` is a create, a pending create a resume, anything else reuse. A worker's machine below its pool's size is refused |
-| `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness                                                              |
-| `bootstrap` | `inspectMachine` before the first command and again when that answer is 30 seconds old                                                                         |
-| `worker`    | For its replica: the reads of `ensure`, `ensureMachine`, `inspectOperation`, SSH readiness                                                                     |
-| `place`     | `inspectMachine` of the serve, before its first command                                                                                                        |
-| `smoke`     | The same                                                                                                                                                       |
+| Phase       | Provider calls                                                                                                                                                                                                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validate`  | `capabilities`. Nothing is written                                                                                                                                                                                     |
+| `claim`     | `capabilities` again, then the claim                                                                                                                                                                                   |
+| `propose`   | `capabilities` and `inspectMachine`: `absent` is a create, a pending create a resume, anything else reuse. A worker's machine below its pool's size is refused, and a refusal over a worker's machine names the worker |
+| `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness                                                                                                                      |
+| `bootstrap` | `inspectMachine` before the first command and again when that answer is 30 seconds old                                                                                                                                 |
+| `worker`    | For its replica: the reads of `ensure`, `ensureMachine`, `inspectOperation`, SSH readiness                                                                                                                             |
+| `place`     | `inspectMachine` of the serve, before its first command                                                                                                                                                                |
+| `smoke`     | The same                                                                                                                                                                                                               |
 
 - **The operation handle is saved before its first poll.** A provider that
   cannot finish `ensureMachine` at once returns an operation. It is in the
@@ -606,9 +606,17 @@ orchestrator.
 
 - Keep every step of the workflow without a placement. A step placed on a worker
   is refused with `provider calls need the orchestrator`.
-- Each `runModel` call takes the lock of the behavior it calls. The cluster
-  calls the provider and the fleet, a provider may call the fleet, and nothing
-  calls the cluster. Never give a provider or a fleet a method that calls back.
+- Each `runModel` call takes the lock of the behavior it calls, and lets go of
+  it when the method ends. The cluster calls the provider and the fleet, a
+  provider may call the fleet, and nothing calls the cluster. Never give a
+  provider or a fleet a method that calls back.
+- Clusters that apply at the same time over the same provider, fleet, worker or
+  federation behavior therefore take turns, one call each. A call that waited 60
+  seconds for its turn (`SWAMP_LOCK_TIMEOUT_MS`) waits again, five times in all,
+  and then fails the step. The next apply goes on from there.
+- The lock is gone before the caller reads the result, so every result is read
+  by the version its call wrote, and a worker's must also name the worker's own
+  machine.
 - A first bootstrap makes 52 SSH calls, so the provider cannot be asked about
   the machine before every command. It is asked before the first command of
   `bootstrap` and of `smoke`, and again when that answer is 30 seconds old. The

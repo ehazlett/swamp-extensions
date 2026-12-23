@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import {
   assertNoKeyMaterial,
+  callShared,
   fingerprint,
   fleetHosts,
+  LOCK_TRIES,
   machine,
   machineName,
   methodArguments,
   sshTarget,
   vaultReference,
+  writtenRecords,
 } from "./contract.ts";
 import { checkProvider, type ProviderModel } from "./conformance.ts";
 import { model as fixture } from "./fixture_provider.ts";
@@ -293,4 +296,63 @@ Deno.test("conformance refuses providers that break the contract", async () => {
       );
     });
   }
+});
+
+Deno.test("a call waits again for a busy behavior, and only for that", async () => {
+  const busy = {
+    ok: false as const,
+    error: {
+      message:
+        'Lock "/repo/.swamp/commits/data/@x/y/id/.lock" held by a@b (pid 1) — timed out after 60000ms',
+    },
+  };
+  const answers = (list: unknown[]) => {
+    let calls = 0;
+    return {
+      run: () =>
+        Promise.resolve(
+          list[Math.min(calls++, list.length - 1)] as typeof busy,
+        ),
+      calls: () => calls,
+    };
+  };
+  const done = answers([busy, busy, { ok: true }]);
+  assert.deepEqual(await callShared(done.run, {}), { ok: true });
+  assert.equal(done.calls(), 3);
+  // A bound, and the error it ended with.
+  const never = answers([busy]);
+  assert.equal(await callShared(never.run, {}), busy);
+  assert.equal(never.calls(), LOCK_TRIES);
+  // A method that ran and failed is never run again, whatever it waited for.
+  const failed = answers([{
+    ok: false,
+    error: { message: "ssh exec failed: " + busy.error.message },
+  }]);
+  await callShared(failed.run, {});
+  assert.equal(failed.calls(), 1);
+});
+
+Deno.test("a call's records are the versions it wrote", async () => {
+  const record = (version: number, who: string) => ({
+    name: "same",
+    version,
+    attributes: { who },
+  });
+  const asked: string[] = [];
+  const context = (history: unknown[]) => ({
+    readModelData: () => Promise.resolve([record(2, "other")]),
+    queryData: (predicate: string) => {
+      asked.push(predicate);
+      return Promise.resolve(history);
+    },
+  });
+  const read = (version: number, history: unknown[]) =>
+    writtenRecords(context(history), "b", "s", [{ name: "same", version }]);
+  assert.equal((await read(2, []))[0].attributes.who, "other");
+  assert.deepEqual(asked, []);
+  assert.equal((await read(1, [record(1, "me")]))[0].attributes.who, "me");
+  assert.deepEqual(asked, [
+    'modelName == "b" && name == "same" && version == 1',
+  ]);
+  await assert.rejects(read(1, []), /was replaced before it was read/);
 });

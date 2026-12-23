@@ -71,7 +71,14 @@ export interface Acceptance {
   row: string;
   /** Worker pools for this row's cluster (Fixture.open). */
   workers?: Parameters<typeof Fixture.open>[4];
-  run(bed: Bed): Promise<void>;
+  /**
+   * The names of several clusters that share one provider behavior, one fleet
+   * and one worker behavior, each with the pools of `workers`
+   * (Fixture.openShared). Unset: one cluster.
+   */
+  clusters?: string[];
+  /** `bed` is the first cluster's; `beds` has every cluster's, in order. */
+  run(bed: Bed, beds: Bed[]): Promise<void>;
 }
 
 /** The distributed example's pools, at the size this harness can hold. */
@@ -85,13 +92,54 @@ export const distributed: NonNullable<Acceptance["workers"]> = {
 };
 const WORKERS = ["general-0", "build-0", "build-1", "deploy-0"];
 
-const verified = (o: Observation, what: string) =>
+export const verified = (o: Observation, what: string) =>
   equal(o.status, "verified", what + ": " + o.phase + " " + o.reason);
 const ops = async (f: Fixture, op: string) =>
   (await f.memberOps()).filter((x) => x === op).length;
 /** What was installed, configured, joined or started on the member. */
-const writes = async (f: Fixture) =>
+export const writes = async (f: Fixture) =>
   (await f.memberOps()).filter((op) => !READS.includes(op) && op !== CLI);
+
+/** Every cluster verified, with its own machines and records only. */
+export async function ownResults(
+  applied: Observation[],
+  beds: { f: Fixture }[],
+  names: string[],
+) {
+  for (const [i, o] of applied.entries()) {
+    const { f } = beds[i];
+    const at = f.environment.cluster + " ";
+    verified(o, at + "apply");
+    equal(o.vmName, f.vmName);
+    equal(o.providerId, await f.rig.owned());
+    assert.deepEqual(o.workers.map((w) => w.name), names);
+    for (const w of o.workers) {
+      equal(w.status, "verified", at + w.name + ": " + w.reason);
+      equal(w.providerId, await f.rig.owned(w.vmName), at + w.name);
+      // The machine id is the one this cluster's own worker keeps.
+      const state = await f.workerState(w.name);
+      equal(w.machineId, state.machineId, at + w.name + "'s machine id");
+      equal(state.starts, 1, at + w.name);
+    }
+    for (const p of o.placements) {
+      const w = o.workers.find((x) => x.name === p.worker);
+      equal(p.status, "verified", at + p.pool + ": " + p.reason);
+      equal(p.digest, w?.digest, at + p.pool);
+    }
+  }
+  // No machine, provider id or measurement of one is the other's.
+  const every = applied.flatMap((o) => [
+    o.providerId,
+    ...o.workers.flatMap((w) => [w.providerId, w.machineId, w.digest]),
+  ]);
+  assert(every.every(Boolean));
+  equal(new Set(every).size, every.length, "a machine in two clusters");
+}
+
+/** swamp's wait for a behavior's lock in the busy row (60 s by default). */
+const LOCK_WAIT_MS = 5000;
+/** How long one call then holds a shared behavior: longer than that wait. */
+const HOLD_MS = 7000;
 
 export const acceptance: Record<string, Acceptance> = {
   "plan on an empty environment": {
@@ -525,6 +573,61 @@ export const acceptance: Record<string, Acceptance> = {
     },
   },
 
+  "two clusters in parallel over shared behaviors": {
+    row: "Each verifies with its own machines and records, whatever the " +
+      "other's workers are called",
+    workers: {
+      execution: "remote-only",
+      pools: [
+        { name: "general", replicas: 1, labels: {} },
+        { name: "build", replicas: 1, labels: { role: "build" } },
+      ],
+    },
+    clusters: ["alpha", "beta"],
+    async run({ f }, beds) {
+      const names = ["general-0", "build-0"];
+      // Two workflow runs at once, each a swamp process of its own.
+      const applied = await Promise.all(beds.map((b) => b.apply()));
+      await ownResults(applied, beds, names);
+      equal((await f.rig.creates()).length, 3 * beds.length);
+      // At once again: everything is found and nothing is made.
+      const creates = await f.rig.creates();
+      const again = await Promise.all(beds.map((b) => b.apply()));
+      await ownResults(again, beds, names);
+      for (const o of again) {
+        for (const w of o.workers) equal(w.start, "unchanged", w.name);
+      }
+      assert.deepEqual(await f.rig.creates(), creates);
+    },
+  },
+
+  "three clusters in parallel with calls longer than the lock wait": {
+    row: "A machine create or worker install that holds a shared behavior " +
+      "past swamp's lock wait fails no other cluster",
+    workers: {
+      execution: "remote-only",
+      pools: [{ name: "general", replicas: 1, labels: {} }],
+    },
+    clusters: ["alpha", "beta", "gamma"],
+    async run({ f }, beds) {
+      f.rig.slowCreate?.(HOLD_MS);
+      await Deno.writeTextFile(
+        f.workersDir + "/control.json",
+        JSON.stringify({ hold: { "general-0:install": HOLD_MS } }),
+      );
+      const before = Deno.env.get("SWAMP_LOCK_TIMEOUT_MS");
+      Deno.env.set("SWAMP_LOCK_TIMEOUT_MS", String(LOCK_WAIT_MS));
+      try {
+        const applied = await Promise.all(beds.map((b) => b.apply()));
+        await ownResults(applied, beds, ["general-0"]);
+      } finally {
+        if (before === undefined) Deno.env.delete("SWAMP_LOCK_TIMEOUT_MS");
+        else Deno.env.set("SWAMP_LOCK_TIMEOUT_MS", before);
+      }
+      equal((await f.rig.creates()).length, 2 * beds.length);
+    },
+  },
+
   "credential handling with worker tokens": {
     row: "Worker enrollment and server tokens delivered, and nowhere else",
     workers: distributed,
@@ -533,9 +636,9 @@ export const acceptance: Record<string, Acceptance> = {
       verified(await apply(), "repeat apply");
       const tokens = await f.workerTokens();
       equal(Object.keys(tokens).length, 2 * WORKERS.length);
-      for (const name of WORKERS) {
+      for (const key of Object.values(await f.workerKeys())) {
         for (const t of ["token", "server-token"]) {
-          const path = f.workersDir + "/secrets/" + name + "/" + t;
+          const path = f.workersDir + "/secrets/" + key + "/" + t;
           equal((await Deno.stat(path)).mode! & 0o777, 0o600, path);
         }
       }

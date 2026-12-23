@@ -101,11 +101,13 @@ Deno.test("every row runs against both providers, and the live rows cover the fi
     "first apply with worker pools",
     "repeat apply reuses every worker",
     "step placed on the wrong pool",
+    "two clusters in parallel over shared behaviors",
+    "three clusters in parallel with calls longer than the lock wait",
     "credential handling with worker tokens",
   ]);
   assert.deepEqual(kinds, ["nox", "ssh"]);
   // No row is left out for a provider.
-  assert.equal(allNames.length, 26);
+  assert.equal(allNames.length, 30);
   // Live: the eight, and the pool rows that need real workers.
   assert.deepEqual(Object.keys(liveAcceptance), [
     ...milestone,

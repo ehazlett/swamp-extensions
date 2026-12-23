@@ -354,7 +354,10 @@ A cluster in `environmentRun` also has `phase` (the last one it recorded),
 | `missing` | The provider has none, or one that is not the machine this cluster had     |
 
 The provider IDs are what the provider last recorded, not a fresh look: refresh
-a cluster for that.
+a cluster for that. `result` says whether the machine is there, not that the
+apply went on: a cluster that refused a machine (another size, someone else's)
+is `blocked`, and its `reason` says why and names the worker. A reason that
+names no worker is about the serve's machine.
 
 ## Dashboard themes
 
@@ -678,6 +681,14 @@ record as it was, and a second revision (refused at `revise` for a resize,
 planned with every machine reused for a label). `nox: environment` runs the
 environment workflows over two clusters, one of which cannot reach its Hub.
 `ASTER_SCENARIOS` picks rows, such as `nox: standalone`.
+
+`check_environment.ts` (`environment_acceptance_test.ts`) runs
+`aster-environment-apply` on three clusters of a serve and two workers each,
+over one provider: stopped (or killed) with five of the nine machines made and
+retried, one cluster failing, machines that do not match, two applies at once
+and a repeat. It is part of the swamp package suite
+(`deno task test:swamp:full`; `deno task test:swamp` runs only the plan of the
+nine machines), and `ENVIRONMENT_SCENARIOS` picks rows.
 
 ## Building the app
 
