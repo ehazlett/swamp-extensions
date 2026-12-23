@@ -83,7 +83,7 @@ const words: Record<string, string> = {
   unfinished: "the machine holds an unfinished restore",
 };
 /** Why, in words: ours, serve's, or nothing of what was caught. */
-function reasonOf(error: unknown) {
+export function reasonOf(error: unknown) {
   if (error instanceof BackupError || error instanceof SealError) {
     return words[error.code] ?? "member: " + error.code;
   }
@@ -169,6 +169,45 @@ export async function listBackups(
   };
 }
 
+/**
+ * Every file a destroy may be asked to delete, by name: the backups, the
+ * damaged ones and what a killed run left half written. Newest first.
+ */
+export async function backupFiles(root: string) {
+  const { backups } = await listed(root);
+  const known = new Map(backups.map((m) => [m.id + SUFFIX, m]));
+  const names = [...known.keys()];
+  try {
+    for await (const e of Deno.readDir(directory(root))) {
+      if (
+        e.isFile && !known.has(e.name) &&
+        (e.name.endsWith(SUFFIX) || e.name.endsWith(SUFFIX + ".part"))
+      ) names.push(e.name);
+    }
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+  return [
+    ...names.slice(0, known.size),
+    ...names.slice(known.size).sort(),
+  ].map((file) => ({
+    file,
+    id: known.get(file)?.id ?? null,
+    createdAt: known.get(file)?.createdAt ?? null,
+  }));
+}
+/** Delete one of {@link backupFiles}. One that is gone already is fine. */
+export async function deleteBackup(root: string, file: string) {
+  requireApply(
+    /^[^/]+$/.test(file) &&
+      (file.endsWith(SUFFIX) || file.endsWith(SUFFIX + ".part")),
+    "not a backup file",
+  );
+  await Deno.remove(directory(root) + "/" + file).catch((error) => {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  });
+}
+
 export type ClusterBackup = Pick<
   BackupRecord,
   "backup" | "serve" | "downSeconds" | "kept" | "pruned"
@@ -183,6 +222,8 @@ export async function takeClusterBackup(
   c: Controller,
   s: State,
   context: Context,
+  /** Delete none of the older ones: a destroy's last backup. */
+  keepAll = false,
 ): Promise<ClusterBackup> {
   requireApply(
     s.initialization === "ready" && s.memberId && s.binding && s.target,
@@ -224,7 +265,9 @@ export async function takeClusterBackup(
   );
   const { backups } = await listed(c.root);
   // By what the files say, and never the one just made.
-  const old = backups.filter((m) => m.id !== backup).slice(KEEP - 1);
+  const old = keepAll
+    ? []
+    : backups.filter((m) => m.id !== backup).slice(KEEP - 1);
   for (const m of old) await Deno.remove(fileOf(c.root, m.id));
   return {
     backup: contents(taken.manifest),
@@ -414,6 +457,7 @@ export async function restoreStart(
       const generation = crypto.randomUUID();
       Object.assign(o, publicPlan(c), { generation });
       s.owner = { run, generation };
+      delete s.finalBackup;
       s.attempt = o;
       s.challenge = null;
       s.restoring = { run, backup: m.id, newMachine, replaced };

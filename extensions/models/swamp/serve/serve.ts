@@ -72,6 +72,7 @@ export {
   certificateEnd,
   lookAtMember,
   type MemberLook,
+  memberUp,
   MendError,
   mendMember,
 } from "./repair.ts";

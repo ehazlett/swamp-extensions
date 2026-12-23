@@ -22,18 +22,14 @@
  * - The same command goes on with a scale that stopped: the journal keeps the
  *   plan it accepted, and what is found then has to be that plan, half done.
  */
-import type {
-  Machine,
-  MachineIdentity,
-} from "../../provider/contract/contract.ts";
+import type { Machine } from "../../provider/contract/contract.ts";
 import { Unavailable, Waiting } from "../serve/serve.ts";
-import { deleteOne } from "./destroy.ts";
+import { deleteOne } from "./machines.ts";
 import { type Context, type Provider, provider } from "./provider.ts";
 import type { Controller } from "./setup.ts";
 import {
   checksum,
   type Observation,
-  readinessWaits,
   Refusal,
   requireApply,
   save,
@@ -46,7 +42,9 @@ import {
 } from "./state.ts";
 import { workerIdentity } from "./validation.ts";
 import {
+  bindWorker,
   declarePaths,
+  finishCreate,
   isBound,
   leavers,
   leaverSettings,
@@ -56,10 +54,8 @@ import {
   reshaped,
   runWorker,
   tooSmall,
-  workerBinding,
 } from "./workers.ts";
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 /** The most workers one scale takes out for good: each is one `change` step. */
@@ -453,28 +449,6 @@ export async function nextChange(
   return leaver ? { out: leaver } : null;
 }
 
-/** Wait a little for a create the journal holds, and bind what it made. */
-async function finishCreate(
-  c: Controller,
-  s: State,
-  saved: WorkerMachine,
-  identity: MachineIdentity,
-  p: Provider,
-): Promise<"bound" | "pending" | "failed"> {
-  for (const wait of readinessWaits(c.live).slice(0, 4)) {
-    await sleep(wait);
-    const step = await p.inspectOperation(saved.operation!);
-    if (step.status === "failed") return "failed";
-    if (step.status === "succeeded") break;
-  }
-  const m = await p.inspectMachine(identity);
-  if (!m.providerId) return "pending";
-  saved.binding = await workerBinding(c, m.name, m);
-  saved.providerId = m.providerId;
-  await save(c.root, s);
-  return "bound";
-}
-
 /**
  * Take one worker out: drained and its tokens revoked, then its machine
  * deleted, then its network path and its place in the journal gone. Returns
@@ -501,7 +475,13 @@ export async function takeOut(
     await classify(c, saved, await p.inspectMachine(identity), w.vmName);
   let machine = await look();
   if (machine === "making") {
-    const ended = await finishCreate(c, s, saved, identity, p);
+    const ended = await finishCreate(
+      c,
+      p,
+      identity,
+      saved.operation!,
+      (m) => bindWorker(c, s, saved, m),
+    );
     if (ended === "pending") {
       w.reason = "machine creation pending";
       return false;
@@ -553,9 +533,14 @@ export async function takeOut(
   }
   if (machine === "foreign") w.reason = FOREIGN;
   else {
-    const deleted = await deleteOne(c, context, identity, async (op) => {
-      saved.operation = op;
-      await save(c.root, s);
+    const deleted = await deleteOne(c, context, p, {
+      identity,
+      target: saved.target,
+      mine: async (m) => await classify(c, saved, m, w.vmName) !== "foreign",
+      keep: async (op) => {
+        saved.operation = op;
+        await save(c.root, s);
+      },
     });
     if (deleted === "pending") {
       w.reason = "machine deletion still running";

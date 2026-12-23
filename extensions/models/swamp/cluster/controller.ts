@@ -1139,6 +1139,8 @@ export async function transition(
           if (op === "validate") return o;
           o.generation = crypto.randomUUID();
           s.owner = { run, generation: o.generation };
+          // What comes now is not in a stopped destroy's final backup.
+          delete s.finalBackup;
           s.attempt = o;
           s.challenge = null;
           await save(root, s);

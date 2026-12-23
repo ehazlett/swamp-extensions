@@ -215,7 +215,11 @@ Deno.test("aster-cluster-create: propose, the template's create, then the plan's
 });
 
 Deno.test("aster-cluster-destroy: retire, the cluster's destroy steps, record", async () => {
-  const theirs = (await load(clusterDestroy)).jobs[0].steps;
+  // Aster has no `backup` step yet: the cluster's next step takes the final
+  // backup when that one did not run. Nor has it the slots past the eighth:
+  // a destroy with more workers ends as pending.
+  const theirs = (await load(clusterDestroy)).jobs[0].steps
+    .filter((s) => s.name !== "backup");
   const ours = (await load(new URL("aster-cluster-destroy.yaml", dir)))
     .jobs[0].steps;
   assert.deepEqual(ours.map((s) => s.name), [
@@ -234,6 +238,18 @@ Deno.test("aster-cluster-destroy: retire, the cluster's destroy steps, record", 
         step: "retire",
         condition: { type: "succeeded" },
       }]);
+    } else if (step.name.startsWith("worker-")) {
+      const { dependsOn, forEach, ...rest } = copy;
+      const { dependsOn: _, forEach: slots, ...theirRest } = step;
+      assert.deepEqual(rest, theirRest);
+      assert.deepEqual(dependsOn, [{
+        step: "destroy",
+        condition: { type: "succeeded" },
+      }]);
+      assert.deepEqual(forEach, {
+        ...slots as Record<string, unknown>,
+        in: "${{ [0, 1, 2, 3, 4, 5, 6, 7] }}",
+      });
     } else assert.deepEqual(copy, step);
   }
   const task = (n: string) =>

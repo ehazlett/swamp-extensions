@@ -390,8 +390,8 @@ async function row(d: Driver, topology: Topology, line: RowLine) {
     equal(third.revision, 3);
     equal(await d.rig.made(), made);
   } else {
-    // Revision 2 adds a label to the build pool: planned by revision, every
-    // machine reused.
+    // Revision 2 adds a label to the build pool: a scale's to change, so it
+    // gets no plan.
     const labelled = {
       ...spec,
       workerPools: spec.workerPools!.map((p) =>
@@ -409,14 +409,14 @@ async function row(d: Driver, topology: Topology, line: RowLine) {
       cluster: d.cluster,
       revision: 2,
     });
-    equal(replan.status, "succeeded");
+    equal(replan.status, "failed");
     const second = await latest(d, REVISIONS, `plan-${d.cluster}-2`) as {
       status: string;
-      proposal: { action: string; workers: { action: string }[] };
+      reason: string;
     };
-    equal(second.status, "planned");
-    equal(second.proposal.action, "reuse");
-    assert(second.proposal.workers.every((w) => w.action === "reuse"));
+    // The cluster's own plan step says to run cluster-scale.
+    equal(second.status, "failed");
+    assert.match(second.reason, /read the run's plan step/);
     // Revision 1's plan is as it was.
     equal(
       (await latest(d, REVISIONS, `plan-${d.cluster}-1`) as { runId: string })

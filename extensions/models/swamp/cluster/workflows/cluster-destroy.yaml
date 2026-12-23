@@ -2,12 +2,17 @@ id: 5d0f2c47-8a51-4c1e-9b3e-2f6a7c9e0d14
 name: "@ehazlett/swamp/cluster-destroy"
 description: >-
   The narrow destroy of one cluster, from a reviewed plan (the cluster's
-  destroyPlan method gives the fingerprint): each worker's tokens revoked on
-  the member and its machine deleted, then the member's join token revoked,
-  the member removed at the Hub and the serve's machine deleted. Only
-  machines the cluster's journal binds are deleted; its state directory,
-  records and vault keys are kept. A stale plan is refused before anything.
-  Every step runs on the orchestrator: none takes a placement.
+  destroyPlan method gives the fingerprint, which also says what the person
+  chose to keep): the final backup, when the plan has one, then each worker's
+  tokens revoked on the member and its machine deleted, then the member's join
+  token revoked, the member removed at the Hub, the workers' network paths
+  taken away and the serve's machine deleted. Only machines the cluster's
+  journal binds are deleted, and never the Hub's own; its state directory,
+  records and vault keys are kept, and its backups unless the plan says
+  otherwise. A stale plan is refused before anything, and a final backup that
+  fails stops it there. A deletion that is still running at the provider ends
+  it as pending: plan and run it again. Every step runs on the orchestrator:
+  none takes a placement.
 inputs:
   type: object
   additionalProperties: false
@@ -32,17 +37,30 @@ jobs:
           inputs:
             run: ${{ run.id }}
             fingerprint: ${{ inputs.fingerprint }}
+      # Before anything is removed. Without a final backup in the plan it does
+      # nothing.
+      - name: backup
+        dependsOn:
+          - step: destroy
+            condition: { type: succeeded }
+        guard: ${{ !(has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "progress" && steps.destroy.outputs.finalBackup.result == "planned") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: destroyBackup
+          inputs:
+            run: ${{ run.id }}
       # One step per worker, one at a time (swamp's 100 runModel calls per
       # method; the worker's remove makes its own SSH calls). Slots past the
       # plan's workers are skipped.
       - name: worker-${{ self.slot }}
         forEach:
           item: slot
-          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }}
         concurrency: 1
         dependsOn:
-          - step: destroy
-            condition: { type: succeeded }
+          - step: backup
+            condition: { type: always }
         guard: ${{ !(has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "progress" && self.slot < size(steps.destroy.outputs.machines.filter(m, m.role == "worker"))) }}
         task:
           type: behavior
@@ -68,7 +86,7 @@ jobs:
             condition: { type: always }
         task:
           type: assert
-          expr: '(has(steps.finish) && has(steps.finish.outputs) && steps.finish.outputs.status == "destroyed") || (has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "nothing")'
+          expr: '(has(steps.finish) && has(steps.finish.outputs) && steps.finish.outputs.status in ["destroyed", "pending"]) || (has(steps.destroy) && has(steps.destroy.outputs) && steps.destroy.outputs.status == "nothing")'
           message: The destroy did not finish. Read the cluster's destroy record.
           severity: high
 version: 1

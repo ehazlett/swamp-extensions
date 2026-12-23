@@ -14,6 +14,7 @@ import { apply, type Fixture, repair, scale } from "./fixture.ts";
 import { inspect, plan, scalePlan } from "./controller.ts";
 import {
   destroy,
+  destroyBackup,
   destroyFinish,
   destroyPlan,
   destroyWorker,
@@ -71,16 +72,28 @@ async function through(f: Fixture, last: "propose" | "ensure" | "bootstrap") {
   return { args, result };
 }
 
-/** A destroy as cluster-destroy.yaml runs it: begin, each worker, finish. */
-async function destroyed(f: Fixture, fingerprint: string) {
+/**
+ * A destroy as cluster-destroy.yaml runs it: begin, the final backup, each
+ * worker, finish. `stop` ends it before that step, as a killed run leaves it.
+ */
+async function destroyed(f: Fixture, fingerprint: string, stop?: string) {
   const run = crypto.randomUUID();
-  const begin = await destroy(f.root, { run, fingerprint }, f.context);
-  if (begin.status !== "progress") return begin;
-  const workers = begin.machines.filter((m) => m.role === "worker").length;
-  for (let slot = 0; slot < workers; slot++) {
-    await destroyWorker(f.root, { run, slot }, f.context);
+  const { root, context } = f;
+  const begin = await f.counted(() =>
+    destroy(root, { run, fingerprint }, context)
+  );
+  if (begin.status !== "progress" || stop === "backup") return begin;
+  if (begin.finalBackup.result === "planned") {
+    await f.counted(() => destroyBackup(root, { run }, context));
   }
-  return await destroyFinish(f.root, { run }, f.context);
+  const workers = begin.machines.filter((m) => m.role === "worker").length;
+  let last = begin;
+  for (let slot = 0; slot < workers; slot++) {
+    if (stop === "worker" + slot) return last;
+    last = await f.counted(() => destroyWorker(root, { run, slot }, context));
+  }
+  if (stop === "finish") return last;
+  return await f.counted(() => destroyFinish(root, { run }, context));
 }
 
 function create(status: "failed" | "missing" | "cancelled"): Scenario {
@@ -964,8 +977,8 @@ const scaling: Record<string, Scenario> = {
         await f.respec([{ name: "build", replicas: 1 }]);
         // This time the delete takes effect and its answer is lost.
         f.dropAfter = "provider:deleteMachine";
-        const lost = await scale(f, down.fingerprint);
-        equal(lost.status, "blocked");
+        // The provider says how far it is, and it is waited for.
+        verified(await scale(f, down.fingerprint));
         const o = await scale(f, down.fingerprint);
         verified(o);
         equal(await f.rig.owned(await f.worker("build-1")), null);
@@ -1559,3 +1572,410 @@ const drifting: Record<string, Scenario> = {
   },
 };
 Object.assign(scenarios, drifting);
+
+/** What a destroy may not have touched yet, or has to have removed. */
+const deletes = (f: Fixture) => f.count("provider:deleteMachine");
+/** Give a machine the identity of the one the controller runs on. */
+async function asHub(f: Fixture, address: string) {
+  const m = [f.bench.sshd, ...f.bench.machines].find((m) =>
+    m.address === address
+  )!;
+  const file = m.dir + "/machine-id";
+  const own = await Deno.readTextFile(file);
+  await Deno.writeTextFile(file, await Deno.readTextFile("/etc/machine-id"));
+  return () => Deno.writeTextFile(file, own);
+}
+
+const leaving: Record<string, Scenario> = {
+  "destroy: stopped or failed at each step and gone on with by the next run": {
+    workers: building(2, 2),
+    async run(f) {
+      verified(await apply(f));
+      // One of the two leaves the plan: it is this cluster's all the same.
+      await f.respec([{ name: "build", replicas: 1 }]);
+      const plan = () => f.counted(() => destroyPlan(f.root, f.context));
+      const first = await plan();
+      assert.deepEqual(first.refusals, []);
+      assert.deepEqual(
+        first.machines.map((m) => [m.worker, m.inPlan, m.revokeTokens]),
+        [["build-0", true, true], ["build-1", false, true], [
+          null,
+          true,
+          false,
+        ]],
+      );
+      assert.deepEqual(first.networkPaths, {
+        action: "remove",
+        from: ["build-0", "build-1"],
+      });
+      assert.deepEqual(first.notRevoked, []);
+      equal(first.finalBackup.action, "none");
+
+      // Killed before it did anything: the same plan is still the plan, and
+      // the killed run's own steps are refused from then on.
+      const killed = await destroyed(f, first.fingerprint, "backup");
+      equal(killed.status, "progress");
+      equal((await apply(f)).reason, "destroy in progress");
+      const second = await destroyed(f, first.fingerprint, "worker1");
+      equal(second.machines[0].result, "removed", second.reason);
+      await assert.rejects(
+        () => destroyWorker(f.root, { run: killed.run, slot: 1 }, f.context),
+        { message: "no such destroy" },
+      );
+      await assert.rejects(
+        () => destroyFinish(f.root, { run: killed.run }, f.context),
+        { message: "no such destroy" },
+      );
+      equal(
+        (await destroyed(f, first.fingerprint)).reason,
+        "stale destroy plan",
+      );
+
+      // The end of a run whose worker steps did not come to pass removes
+      // neither the member nor the serve's machine.
+      const run = crypto.randomUUID();
+      const { fingerprint } = await plan();
+      await destroy(f.root, { run, fingerprint }, f.context);
+      const early = await destroyFinish(f.root, { run }, f.context);
+      equal(early.status, "pending");
+      equal(early.reason, "1 workers are still to be removed");
+      assert(!f.memberRemoved);
+      assert(await f.rig.owned());
+
+      // A worker that takes no login while the member runs: not drained, and
+      // its tokens end all the same. Its delete is refused, and the next run
+      // does not ask for them again.
+      const target = (await load(f.root)).workers!["build-1"].target!;
+      const machine = f.bench.machines.find((m) =>
+        m.address === target.address
+      )!;
+      await Deno.writeTextFile(machine.authorizedKeysFile, "");
+      const silent = (await plan()).machines[0];
+      equal(silent.worker, "build-1");
+      equal(silent.revokeTokens, true);
+      assert.match(silent.reason, /does not answer over SSH|cannot reach it/);
+      f.refuse = "provider:deleteMachine";
+      const refused = await destroyed(f, (await plan()).fingerprint);
+      equal(refused.status, "blocked");
+      assert.match(refused.reason, /^worker build-1: provider: refused/);
+      assert(!f.memberRemoved);
+      // Then its delete takes effect, and the answer is lost.
+      f.dropAfter = "provider:deleteMachine";
+      const lost = await destroyed(f, (await plan()).fingerprint, "finish");
+      const row = lost.machines.find((m) => m.worker === "build-1")!;
+      equal(row.result, "removed", row.reason);
+      const gone = await f.workerState("build-1");
+      equal(gone.revoked, 1);
+      equal(gone.removed, undefined);
+
+      // The Hub does not answer: no plan. It goes away under a destroy: the
+      // member stays, and so does the serve.
+      const ready = await plan();
+      f.down = true;
+      await assert.rejects(plan);
+      equal(
+        (await destroyed(f, ready.fingerprint)).reason,
+        "Hub unavailable",
+      );
+      f.down = false;
+      const id = crypto.randomUUID();
+      const begun = await destroy(
+        f.root,
+        { run: id, fingerprint: ready.fingerprint },
+        f.context,
+      );
+      equal(begun.status, "progress", begun.reason);
+      const rows = begun.machines.filter((m) => m.role === "worker");
+      for (let slot = 0; slot < rows.length; slot++) {
+        await destroyWorker(f.root, { run: id, slot }, f.context);
+      }
+      f.down = true;
+      const cut = await destroyFinish(f.root, { run: id }, f.context);
+      equal(cut.status, "blocked");
+      equal(cut.reason, "Hub unavailable");
+      equal(cut.member.result, "failed");
+      assert(await f.rig.owned());
+      f.down = false;
+
+      // The member goes, then each of the two last parts fails once.
+      f.refuse = "provider:setNetworkPaths";
+      const paths = await destroyed(f, (await plan()).fingerprint);
+      equal(paths.status, "blocked");
+      equal(paths.member.result, "removed");
+      equal(paths.networkPaths, "planned");
+      assert(f.memberRemoved && await f.rig.owned());
+      f.refuse = "provider:deleteMachine";
+      const serve = await destroyed(f, (await plan()).fingerprint);
+      equal(serve.status, "blocked");
+      equal(serve.networkPaths, "removed");
+      equal(serve.machines.at(-1)!.result, "failed");
+      await ownPaths(f, []);
+
+      const last = await plan();
+      equal(last.member.action, "none");
+      equal(last.networkPaths.action, "none");
+      const done = await destroyed(f, last.fingerprint);
+      equal(done.status, "destroyed", done.reason);
+      equal(await f.rig.owned(), null);
+      equal((await load(f.root)).destroyed, true);
+      equal((await plan()).status, "nothing");
+      equal(f.count("federation.member.remove"), 1);
+    },
+  },
+
+  "destroy: a slow delete ends as pending and the next run ends it": {
+    needs: "operation",
+    workers: building(1, 2),
+    async run(f) {
+      verified(await apply(f));
+      // A worker still being made when the destroy comes.
+      const vm = await f.worker("build-1");
+      await f.respec([{ name: "build", replicas: 2 }]);
+      f.rig.operations!(vm, "running");
+      equal(
+        (await scale(f, (await scalePlan(f.root, f.context)).fingerprint))
+          .status,
+        "pending",
+      );
+      const plan = () => destroyPlan(f.root, f.context);
+      const making = await plan();
+      equal(making.machines[1].action, "delete");
+      assert.match(making.machines[1].reason, /create is still running/);
+      const slow = await destroyed(f, making.fingerprint, "finish");
+      equal(slow.machines[1].result, "planned");
+      equal(slow.machines[1].reason, "its create is still running");
+      // The member stays while a worker of it may still come up.
+      const early = await destroyFinish(
+        f.root,
+        { run: slow.run },
+        f.context,
+      );
+      equal(early.status, "pending");
+      equal(early.reason, "worker build-1: its create is still running");
+      assert(!f.memberRemoved && await f.rig.owned());
+      f.rig.operations!(vm, "succeeded");
+
+      // Every delete of the serve outlasts the wait, or its answer does.
+      const serve = f.vmName;
+      f.rig.operations!(serve, "running");
+      const first = await destroyed(f, (await plan()).fingerprint);
+      equal(first.status, "pending", first.reason);
+      equal(first.machines[0].worker, "build-1");
+      equal(first.machines[0].result, "removed", first.machines[0].reason);
+      equal(await f.rig.owned(vm), null);
+      equal(first.machines.at(-1)!.result, "pending");
+      assert(f.memberRemoved);
+      equal((await load(f.root)).destroyed, undefined);
+      const next = await plan();
+      equal(next.machines.at(-1)!.action, "delete");
+      assert.match(next.machines.at(-1)!.reason, /deletion is already running/);
+      f.refuse = "provider:inspectOperation";
+      const late = await destroyed(f, next.fingerprint);
+      equal(late.status, "pending", late.reason);
+
+      // One the provider says failed is a failure.
+      f.rig.operations!(serve, "failed");
+      const failed = await destroyed(f, (await plan()).fingerprint);
+      equal(failed.status, "blocked");
+      assert.match(failed.reason, /provider delete failed/);
+      f.rig.operations!(serve, "succeeded");
+      const done = await destroyed(f, (await plan()).fingerprint);
+      equal(done.status, "destroyed", done.reason);
+      equal(await f.rig.owned(), null);
+      equal((await plan()).status, "nothing");
+    },
+  },
+
+  "destroy: a worker whose create failed is left and named": {
+    needs: "operation",
+    workers: building(1, 2),
+    async run(f) {
+      verified(await apply(f));
+      const vm = await f.worker("build-1");
+      await f.respec([{ name: "build", replicas: 2 }]);
+      f.rig.operations!(vm, "running");
+      await scale(f, (await scalePlan(f.root, f.context)).fingerprint);
+      f.rig.operations!(vm, "failed");
+      const plan = () => destroyPlan(f.root, f.context);
+      const slot = await destroyed(f, (await plan()).fingerprint, "finish");
+      const row = slot.machines[1];
+      equal(row.result, "left");
+      assert.match(row.reason, /^its create failed/);
+      // The next plan promises no delete of it.
+      equal((await plan()).machines[0].action, "left");
+      const done = await destroyed(f, (await plan()).fingerprint);
+      equal(done.status, "destroyed", done.reason);
+      equal((await plan()).status, "nothing");
+    },
+  },
+
+  "destroy: a member that does not answer; the plan says what stays valid": {
+    workers: building(1, 1),
+    async run(f) {
+      verified(await apply(f));
+      // Its serve is down: nothing can be revoked there.
+      await f.editMember((s) => {
+        s.guest.running = false;
+        s.stopped = true;
+      });
+      const stopped = await destroyPlan(f.root, f.context);
+      assert.deepEqual(stopped.refusals, []);
+      assert.deepEqual(
+        stopped.notRevoked.map((r) => r.split(":")[0]),
+        ["worker build-0", "the member's access and admin tokens"],
+      );
+      equal(stopped.machines[0].revokeTokens, false);
+      // Its machine takes no login either.
+      await f.bench.ssh(false);
+      const wanted = await destroyPlan(f.root, f.context, {
+        finalBackup: true,
+      });
+      assert.match(wanted.refusals[0], /^no final backup: the member does not/);
+      const refused = await destroyed(f, wanted.fingerprint);
+      equal(refused.status, "refused");
+      equal(refused.reason, wanted.refusals[0]);
+      equal(deletes(f), 0);
+
+      const plan = await destroyPlan(f.root, f.context);
+      assert.deepEqual(plan.refusals, []);
+      equal(plan.notRevoked.length, 2);
+      const done = await destroyed(f, plan.fingerprint);
+      equal(done.status, "destroyed", done.phase + ": " + done.reason);
+      assert.deepEqual(done.notRevoked, plan.notRevoked);
+      equal(done.machines[0].tokens, "skipped");
+      equal((await f.workerState("build-0")).removed, undefined);
+      assert(f.memberRemoved);
+      equal(await f.rig.owned(), null);
+      equal(await f.rig.owned(await f.worker("build-0")), null);
+    },
+  },
+
+  "destroy: the Hub's own machine and member are refused in the plan and before each delete":
+    {
+      workers: building(1, 1),
+      async run(f) {
+        verified(await apply(f));
+        const serve = f.bench.sshd.address;
+        const worker = (await load(f.root)).workers!["build-0"].target!.address;
+        const plan = () => destroyPlan(f.root, f.context);
+        const whole = async () => {
+          equal(deletes(f), 0);
+          assert(!f.memberRemoved);
+          assert(await f.rig.owned());
+          assert(await f.rig.owned(await f.worker("build-0")));
+          equal((await f.workerState("build-0")).removed, undefined);
+        };
+        for (const address of [serve, worker]) {
+          const back = await asHub(f, address);
+          const p = await plan();
+          equal(p.refusals.length, 1);
+          assert.match(p.refusals[0], /the machine this Hub runs on/);
+          const o = await destroyed(f, p.fingerprint);
+          equal(o.status, "refused");
+          equal(o.reason, p.refusals[0]);
+          await whole();
+          await back();
+        }
+        f.hubRole = "hub";
+        const own = await plan();
+        assert.match(own.refusals[0], /the Hub's own member/);
+        equal((await destroyed(f, own.fingerprint)).status, "refused");
+        f.hubRole = "member";
+
+        // It turns out only after the plan was accepted.
+        const start = async () => {
+          const run = crypto.randomUUID();
+          const { fingerprint } = await plan();
+          const o = await destroy(f.root, { run, fingerprint }, f.context);
+          equal(o.status, "progress", o.reason);
+          return { run, slot: 0 };
+        };
+        let run = await start();
+        let back = await asHub(f, worker);
+        const kept = await destroyWorker(f.root, run, f.context);
+        equal(kept.status, "blocked");
+        assert.match(kept.reason, /the machine this Hub runs on/);
+        equal(
+          (await destroyFinish(f.root, run, f.context)).status,
+          "blocked",
+        );
+        await whole();
+        await back();
+
+        run = await start();
+        const gone = await destroyWorker(f.root, run, f.context);
+        equal(gone.machines[0].result, "removed", gone.reason);
+        back = await asHub(f, serve);
+        const held = await destroyFinish(f.root, run, f.context);
+        equal(held.status, "blocked");
+        assert.match(held.reason, /the machine this Hub runs on/);
+        await back();
+        run = await start();
+        f.hubRole = "hub";
+        const listed = await destroyFinish(f.root, run, f.context);
+        equal(listed.status, "blocked");
+        assert.match(listed.reason, /the Hub's own member/);
+        equal(deletes(f), 1);
+        assert(!f.memberRemoved && await f.rig.owned());
+        f.hubRole = "member";
+        const done = await destroyed(f, (await plan()).fingerprint);
+        equal(done.status, "destroyed", done.reason);
+      },
+    },
+
+  "destroy: a final backup that fails removes nothing; backups go only when chosen":
+    {
+      async run(f) {
+        verified(await apply(f));
+        const dir = f.root + "/backups";
+        await Deno.mkdir(dir, { mode: 0o700 });
+        const files = ["damaged.backup", "half.backup.part"];
+        for (const name of files) {
+          await Deno.writeTextFile(dir + "/" + name, "x", { mode: 0o600 });
+        }
+        await Deno.writeTextFile(dir + "/notes", "not a backup");
+        const plan = (choice = {}) => destroyPlan(f.root, f.context, choice);
+        const keep = await plan();
+        assert.deepEqual(
+          keep.backups.map((b) => [b.file, b.action]),
+          files.map((name) => [name, "keep"]),
+        );
+        const last = await plan({ finalBackup: true });
+        equal(last.finalBackup.action, "take");
+        assert.notEqual(last.fingerprint, keep.fingerprint);
+        // This member can make none, whichever step comes to it first.
+        for (const step of [destroyBackup, destroyFinish]) {
+          const run = crypto.randomUUID();
+          const { fingerprint } = await plan({ finalBackup: true });
+          const o = await destroy(f.root, { run, fingerprint }, f.context);
+          equal(o.finalBackup.result, "planned", o.reason);
+          await step(f.root, { run }, f.context);
+          const end = step === destroyFinish
+            ? null
+            : await destroyFinish(f.root, { run }, f.context);
+          if (end) {
+            equal(end.status, "blocked");
+            equal(end.finalBackup.result, "failed");
+            assert.match(end.reason, /^final backup: /);
+          }
+          equal((await load(f.root)).destroying, undefined);
+          equal(deletes(f), 0);
+          assert(!f.memberRemoved && await f.rig.owned());
+        }
+        const done = await destroyed(f, (await plan()).fingerprint);
+        equal(done.status, "destroyed", done.reason);
+        for (const name of files) assert(await exists(dir + "/" + name));
+        equal((await plan()).status, "nothing");
+        // They can go later, by a plan that says so.
+        const purge = await plan({ backups: "delete" });
+        equal(purge.status, "planned");
+        assert(purge.backups.every((b) => b.action === "delete"));
+        const purged = await destroyed(f, purge.fingerprint);
+        equal(purged.status, "destroyed", purged.reason);
+        for (const name of files) assert(!await exists(dir + "/" + name));
+        assert(await exists(dir + "/notes"));
+        equal((await plan({ backups: "delete" })).status, "nothing");
+      },
+    },
+};
+Object.assign(scenarios, leaving);

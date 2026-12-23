@@ -20,6 +20,7 @@ import {
   observation,
   Refusal,
   restoreRecord,
+  retention,
   scalePlanRecord,
 } from "./state.ts";
 import {
@@ -34,9 +35,11 @@ import { driftRecord, driftStep } from "./finding.ts";
 import { initializeFrom, revise, simulatedAt } from "./setup.ts";
 import {
   destroy,
+  destroyBackup,
   destroyFinish,
   destroyPlan,
   destroyWorker,
+  MAX_DESTROYED,
 } from "./destroy.ts";
 /** What `revise` staged, or why it refused. */
 const revision = z.strictObject({
@@ -70,6 +73,10 @@ const run = z.object({ run: id });
 const claimed = run.extend({ generation: id.or(z.literal("")) });
 // The apply workflow's slots: one replica, or one pool, each.
 const slotted = claimed.extend({ slot: z.int().min(0).max(7) });
+/** A destroy's: the workers one takes, those that left the plan too. */
+const departing = run.extend({
+  slot: z.int().min(0).max(MAX_DESTROYED - 1),
+});
 /** A scale's: its changes, a worker replaced being two (scale.ts). */
 const CHANGES = 24;
 /** A drift report's parts: the serve's, and eight workers. */
@@ -143,6 +150,7 @@ const upgrades = [
   "2026.12.23.2",
   "2026.12.23.3",
   "2026.12.23.4",
+  "2026.12.23.5",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -150,7 +158,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.23.4",
+  version: "2026.12.23.5",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -433,13 +441,18 @@ export const model = {
     destroyPlan: {
       description:
         "Plan the narrow destroy: the machines this cluster owns, its Hub " +
-        "member and tokens, and what is kept. Reads only",
-      arguments: z.object({}),
-      async execute(_: unknown, ctx: Context) {
+        "member, tokens, network paths and backups, and what is kept. " +
+        "Unless told otherwise a final backup is taken and the backups are " +
+        "kept. Reads only",
+      // Not strict: swamp validates them with the global arguments.
+      arguments: z.object(retention.partial().shape),
+      async execute(input: unknown, ctx: Context) {
+        const choice = z.object(retention.partial().shape).parse(input);
         try {
           const plan = await destroyPlan(
             globals.parse(ctx.globalArgs).stateDir,
             ctx,
+            choice,
           );
           return {
             dataHandles: [
@@ -472,13 +485,36 @@ export const model = {
         };
       },
     },
+    destroyBackup: {
+      description:
+        "The first step of a destroy: the final backup, when its plan has " +
+        "one. Without it nothing is removed",
+      arguments: run,
+      async execute(input: unknown, ctx: Context) {
+        const args = run.parse(input);
+        try {
+          const record = await destroyBackup(
+            globals.parse(ctx.globalArgs).stateDir,
+            args,
+            ctx,
+          );
+          return {
+            dataHandles: [
+              await ctx.writeResource("destroy", "destroy-" + args.run, record),
+            ],
+          };
+        } catch (error) {
+          throw new Error(reason(error));
+        }
+      },
+    },
     destroyWorker: {
       description:
         "One worker of a destroy: revoke its tokens on the member, delete " +
         "its machine. One workflow slot",
-      arguments: run.extend({ slot: z.int().min(0).max(7) }),
+      arguments: departing,
       async execute(input: unknown, ctx: Context) {
-        const args = run.extend({ slot: z.int().min(0).max(7) }).parse(input);
+        const args = departing.parse(input);
         try {
           const record = await destroyWorker(
             globals.parse(ctx.globalArgs).stateDir,
@@ -498,7 +534,7 @@ export const model = {
     destroyFinish: {
       description:
         "The end of a destroy: revoke the member's join token, remove the " +
-        "member, delete the serve's machine",
+        "member, delete the serve's machine, then the backups that are to go",
       arguments: run,
       async execute(input: unknown, ctx: Context) {
         const args = run.parse(input);
