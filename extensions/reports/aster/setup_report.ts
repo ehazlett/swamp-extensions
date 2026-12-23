@@ -42,14 +42,18 @@ export function render(value: MissingRecord) {
       "## Manual steps (aster-setup does not take them)",
       "",
       ...value.manualSteps.map((s, i) => i + 1 + ". " + s),
-      "",
-      "```yaml",
-      "# .swamp/serve.yaml",
-      "version: 2",
-      "federation:",
-      "  role: hub",
-      "```",
     );
+    if (value.manualSteps.some((s) => s.includes("federation.role"))) {
+      out.push(
+        "",
+        "```yaml",
+        "# .swamp/serve.yaml",
+        "version: 2",
+        "federation:",
+        "  role: hub",
+        "```",
+      );
+    }
   }
   out.push("", "Then: `swamp app approve @ehazlett/aster`.");
   return out.join("\n") + "\n";

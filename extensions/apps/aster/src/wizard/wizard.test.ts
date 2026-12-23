@@ -487,7 +487,16 @@ describe("destroy: plan, confirm by name, destroy that plan", () => {
       ],
       member: "remove 0b6f1c1e-5a1b-4f7e-9d1a-2f0e7f6c9a11",
       kept: ["state directory", "persistent data"],
+      refusals: [],
+      finalBackup: null,
+      backups: [],
+      waiting: [],
+      notRevoked: [],
+      networkPaths: [],
+      joinReservations: 0,
     });
+    expect(confirmed({ ...preview, refusals: ["a scale is open"] }, "alpha"))
+      .toBe(false);
     expect(confirmed(preview, "")).toBe(false);
     expect(confirmed(preview, "alph")).toBe(false);
     expect(confirmed(preview, "Alpha")).toBe(false);

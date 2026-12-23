@@ -1,0 +1,89 @@
+id: 24c9e6f1-8d70-45b3-9a2e-0b7c5f3d6908
+name: "@ehazlett/aster/aster-cluster-upgrade-plan"
+description: >-
+  Plan an upgrade of a cluster to another swamp build, for review: hand the
+  authoritative revision and the build to the cluster (its revise method), run
+  its plan, and record the build it runs and the one it would go to in
+  aster-revisions, with the fingerprint aster-cluster-upgrade takes. Changes
+  nothing outside the cluster's state directory: the cluster stays on its
+  build. Every step runs on the orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The @ehazlett/swamp/cluster behavior.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    build:
+      type: string
+      description: >-
+        The exact swamp build to go to, one the cluster package supports.
+        Empty: the cluster template's stable profile, or, for a cluster the
+        template did not make, the one its own operator names.
+      default: ""
+      maxLength: 64
+jobs:
+  - name: main
+    steps:
+      - name: stage
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: stage
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            revision: 0
+            run: ""
+            kind: upgrade
+            build: ${{ inputs.build }}
+      - name: revise
+        dependsOn:
+          - step: stage
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: revise
+          inputs:
+            desired: ${{ steps.stage.outputs.desired }}
+            build: ${{ steps.stage.outputs.build }}
+      - name: plan
+        dependsOn:
+          - step: revise
+            condition: { type: succeeded }
+        guard: ${{ !(has(steps.revise) && has(steps.revise.outputs) && steps.revise.outputs.status == "staged") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: plan
+          inputs: {}
+      - name: record
+        dependsOn:
+          - step: plan
+            condition: { type: always }
+        guard: ${{ !(has(steps.stage) && has(steps.stage.outputs)) }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: recordReview
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            kind: upgrade
+            run: ${{ run.id }}
+            reviseStatus: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.status : "" }}'
+            reviseReason: '${{ has(steps.revise) && has(steps.revise.outputs) ? steps.revise.outputs.reason : "" }}'
+            fingerprint: '${{ has(steps.plan) && has(steps.plan.outputs) ? steps.plan.outputs.fingerprint : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: record
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.record.outputs.status in ["planned", "nothing"]'
+          message: No upgrade was planned. Read the cluster's upgrade plan record in aster-revisions.
+          severity: high
+version: 1

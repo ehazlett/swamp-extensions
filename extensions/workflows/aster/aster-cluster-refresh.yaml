@@ -2,10 +2,13 @@ id: ff07c676-bf5a-4cd6-a1ed-10e2c2b1ff29
 name: "@ehazlett/aster/aster-cluster-refresh"
 description: >-
   View only: read a cluster's serve and workers through its provider (the
-  cluster's inspect, which changes nothing) and record what it saw as the
-  cluster's observation in aster-revisions. Writes no revision, no
-  authoritative record and nothing staged. Every step runs on the
-  orchestrator: none takes a placement.
+  cluster's inspect), make its drift report (the steps of
+  @ehazlett/swamp/cluster-inspect: what differs from the plan, why, what a
+  repair would do, and credentials that end soon), list its backups, and
+  record all three as the cluster's observation in aster-revisions. While the
+  cluster is being changed there is no drift report, and the observation says
+  so. Changes nothing and writes no revision, no authoritative record and
+  nothing staged. Every step runs on the orchestrator: none takes a placement.
 inputs:
   type: object
   additionalProperties: false
@@ -15,6 +18,12 @@ inputs:
       type: string
       description: The @ehazlett/swamp/cluster behavior.
       pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    expiresWithinDays:
+      type: integer
+      description: Report credentials that end within this many days.
+      minimum: 0
+      maximum: 3650
+      default: 14
 jobs:
   - name: main
     steps:
@@ -24,10 +33,59 @@ jobs:
           behavior: ${{ inputs.cluster }}
           methodName: inspect
           inputs: {}
-      - name: observe
+      - name: look
         dependsOn:
           - step: inspect
-            condition: { type: succeeded }
+            condition: { type: always }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: driftLook
+          inputs:
+            run: ${{ run.id }}
+            slot: 0
+      # One step per worker: each is its own method execution (swamp's 100
+      # runModel calls per method). The first says how many parts there are.
+      - name: look-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [1, 2, 3, 4, 5, 6, 7, 8] }}
+        concurrency: 1
+        dependsOn:
+          - step: look
+            condition: { type: always }
+        guard: ${{ !(has(steps.look) && has(steps.look.outputs) && steps.look.outputs.status == "ok" && self.slot < steps.look.outputs.parts) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: driftLook
+          inputs:
+            run: ${{ run.id }}
+            slot: ${{ self.slot }}
+      - name: report
+        dependsOn:
+          - step: look-${{ self.slot }}
+            condition: { type: always }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: driftReport
+          inputs:
+            run: ${{ run.id }}
+            expiresWithinDays: ${{ inputs.expiresWithinDays }}
+      - name: backups
+        dependsOn:
+          - step: report
+            condition: { type: always }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: listBackups
+          inputs: {}
+      - name: observe
+        dependsOn:
+          - step: backups
+            condition: { type: always }
         task:
           type: behavior
           behaviorType: "@ehazlett/aster/revisions"
@@ -35,4 +93,7 @@ jobs:
           methodName: observe
           inputs:
             cluster: ${{ inputs.cluster }}
+            run: ${{ run.id }}
+            inspected: ${{ has(steps.inspect) && has(steps.inspect.outputs) }}
+            listed: ${{ has(steps.backups) && has(steps.backups.outputs) }}
 version: 1

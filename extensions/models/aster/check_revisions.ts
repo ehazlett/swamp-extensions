@@ -42,6 +42,12 @@ import {
   run,
 } from "../swamp/cluster/live_fixture.ts";
 import type { ProviderRig, RigKind } from "../swamp/cluster/rigs.ts";
+import { builds } from "../swamp/serve/state.ts";
+import {
+  type LifecycleRow,
+  lifecycleRows,
+  type Rowed,
+} from "./check_lifecycle.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const TOPOLOGIES = ["standalone", "distributed"] as const;
@@ -53,10 +59,13 @@ export const rowNames = [
   ...simKinds.flatMap((k) => TOPOLOGIES.map((t) => k + ": " + t)),
   ...TOPOLOGIES.map((t) => "live: " + t),
   ENVIRONMENT,
+  ...Object.keys(lifecycleRows),
 ];
 /** What each row proves, for the test names. */
 export const rowTitle = (name: string) =>
-  name === ENVIRONMENT
+  lifecycleRows[name]
+    ? lifecycleRows[name].title
+    : name === ENVIRONMENT
     ? "one cluster verified, then a second created from the template and " +
       "planned with it; its Hub down, the first still verifies; a stale " +
       "plan refuses each cluster on its own; the retry reuses"
@@ -79,6 +88,7 @@ const ASTER_FILES = [
   "revisions.ts",
   "revision.ts",
   "store.ts",
+  "lifecycle.ts",
   "propose.ts",
   "environment.ts",
   "settings.ts",
@@ -91,6 +101,16 @@ const WORKFLOWS = [
   "aster-cluster-plan",
   "aster-cluster-apply",
   "aster-cluster-refresh",
+  "aster-cluster-scale-plan",
+  "aster-cluster-scale",
+  "aster-cluster-repair",
+  "aster-cluster-backup",
+  "aster-cluster-restore",
+  "aster-cluster-upgrade-plan",
+  "aster-cluster-upgrade",
+  "aster-cluster-rotate-plan",
+  "aster-cluster-rotate",
+  "aster-fleet-refresh",
   "aster-cluster-destroy-plan",
   "aster-cluster-destroy",
   "aster-environment-create",
@@ -100,7 +120,7 @@ const WORKFLOWS = [
 export const REVISIONS = "aster-revisions";
 
 /** The swamp commands a row makes, simulated or through the Hub serve. */
-interface Driver extends Cli {
+export interface Driver extends Cli {
   live: boolean;
   rig: ProviderRig;
   /** The cluster behavior and the cluster's name in its identity. */
@@ -214,6 +234,20 @@ function specOf(d: Driver, topology: Topology) {
       }
       : {},
   };
+}
+/** The spec of a lifecycle row, with these pools in the rig's pool class. */
+const pooled = (d: Driver) => (pools: LifecycleRow["pools"]) => ({
+  environment: "sandbox",
+  name: d.clusterName,
+  topology: "distributed",
+  provider: d.rig.behavior,
+  serve: { ...d.rig.serve },
+  workerPools: pools.map((p) => ({ ...p, sizeClass: d.rig.poolClass.name })),
+});
+async function lifecycleRow(d: Driver, line: RowLine, on: Rowed) {
+  await d.swamp(["behavior", "run", d.rig.behavior, "capabilities"]);
+  await lifecycleRows[line.name].run({ d, ...on, spec: pooled(d) });
+  await listRuns(d, line);
 }
 const serveClass = (rig: ProviderRig) => "serve-" + rig.kind;
 
@@ -508,6 +542,11 @@ async function row(d: Driver, topology: Topology, line: RowLine) {
   });
   equal(after.status, "failed");
 
+  await listRuns(d, line);
+}
+
+/** The run records the row left, for the test. */
+async function listRuns(d: Driver, line: RowLine) {
   const runs = await d.query(
     `model("${REVISIONS}") && specName == "run" && ` +
       `name.startsWith("run-${d.cluster}-")`,
@@ -786,7 +825,8 @@ async function simulated(kind: RigKind, names: string[]) {
   try {
     for (const name of names) {
       const environment = name === ENVIRONMENT;
-      const topology = environment
+      const lifecycle = lifecycleRows[name];
+      const topology = environment || lifecycle
         ? "standalone"
         : name.slice(kind.length + 2) as Topology;
       const hub = environment ? emptyHub() : undefined;
@@ -799,7 +839,15 @@ async function simulated(kind: RigKind, names: string[]) {
           kind,
           undefined,
           undefined,
-          topology === "distributed" ? clusterPools : undefined,
+          lifecycle
+            ? {
+              execution: "remote-only",
+              pools: lifecycle.pools,
+              upTo: lifecycle.upTo,
+            }
+            : topology === "distributed"
+            ? clusterPools
+            : undefined,
         );
         if (!classes.length) {
           classes = await installAster(
@@ -847,7 +895,8 @@ async function simulated(kind: RigKind, names: string[]) {
             },
           );
           await environmentRow(driver, line, hub);
-        } else await row(driver, topology, line);
+        } else if (lifecycle) await lifecycleRow(driver, line, { f });
+        else await row(driver, topology, line);
       } catch (error) {
         line.ok = false;
         line.error = String((error as Error).stack ?? error).slice(0, 4000);
@@ -887,20 +936,27 @@ async function simulated(kind: RigKind, names: string[]) {
   if (failed) Deno.exit(1);
 }
 
-async function live(archive: string, names: string[]) {
+async function live(archive: string, next: string, names: string[]) {
   const base = Deno.env.get("TMPDIR")!;
   await offline();
-  const bench = await LiveBench.open(base, archive);
+  const bench = await LiveBench.open(
+    base,
+    archive,
+    next === "-" ? undefined : next,
+  );
   const cases: Record<string, LiveCase> = {};
   let failed = false;
   try {
     // Every row's cluster, and Aster, before the Hub starts: a serve loads
     // its definitions at start.
     for (const name of names) {
-      const topology = name.slice("live: ".length) as Topology;
       cases[name] = await LiveCase.open(
         bench,
-        topology === "distributed" ? clusterPools : undefined,
+        lifecycleRows[name]
+          ? { execution: "remote-only", pools: lifecycleRows[name].pools }
+          : name === "live: distributed"
+          ? clusterPools
+          : undefined,
       );
     }
     const classes = await installAster(
@@ -944,18 +1000,16 @@ async function live(archive: string, names: string[]) {
           ], { cwd: bench.repo.dir });
           return json(r.out).results as unknown[];
         };
-        await row(
-          {
-            live: true,
-            rig: c.rig,
-            cluster: c.cluster,
-            clusterName: "live-" + c.n,
-            swamp: hub,
-            query,
-          },
-          topology,
-          line,
-        );
+        const driver: Driver = {
+          live: true,
+          rig: c.rig,
+          cluster: c.cluster,
+          clusterName: "live-" + c.n,
+          swamp: hub,
+          query,
+        };
+        if (lifecycleRows[name]) await lifecycleRow(driver, line, { c });
+        else await row(driver, topology, line);
       } catch (error) {
         line.ok = false;
         line.error = String((error as Error).stack ?? error).slice(0, 4000);
@@ -998,26 +1052,37 @@ async function live(archive: string, names: string[]) {
 /** Run the rows: one sandbox per simulated rig, one for the live rows. */
 export async function runRows(names: string[]) {
   const groups: string[][] = [];
+  // Each in a sandbox of its own: they are the long ones.
+  const lifecycle = names.filter((n) => lifecycleRows[n]);
+  for (const n of lifecycle) {
+    groups.push(
+      n.startsWith("live: ")
+        ? [await pinnedArchive(), await pinnedArchive(builds[1].version), n]
+        : ["-", "-", n],
+    );
+  }
   for (const kind of simKinds) {
     const mine = names.filter((n) =>
-      n.startsWith(kind + ": ") && n !== ENVIRONMENT
+      n.startsWith(kind + ": ") && n !== ENVIRONMENT && !lifecycleRows[n]
     );
-    if (mine.length) groups.push(["-", ...mine]);
+    if (mine.length) groups.push(["-", "-", ...mine]);
   }
   // In a sandbox of its own: every bench cluster has one name, and the row
   // leaves its clusters present.
-  if (names.includes(ENVIRONMENT)) groups.push(["-", ENVIRONMENT]);
-  const liveRows = names.filter((n) => n.startsWith("live: "));
-  if (liveRows.length) groups.push([await pinnedArchive(), ...liveRows]);
+  if (names.includes(ENVIRONMENT)) groups.push(["-", "-", ENVIRONMENT]);
+  const liveRows = names.filter((n) =>
+    n.startsWith("live: ") && !lifecycleRows[n]
+  );
+  if (liveRows.length) groups.push([await pinnedArchive(), "-", ...liveRows]);
   return await runGroups<RowLine>(here("./check_revisions.ts"), groups);
 }
 
 if (import.meta.main) {
   if (insideSandbox()) {
-    const [archive, ...names] = Deno.args;
+    const [archive, next, ...names] = Deno.args;
     for (const n of names) assert(rowNames.includes(n), "unknown: " + n);
     assert.equal(release.version.length > 0, true);
-    if (names[0].startsWith("live: ")) await live(archive, names);
+    if (names[0].startsWith("live: ")) await live(archive, next, names);
     else {
       const kind = simKinds.find((k) => names[0].startsWith(k + ": "))!;
       assert(names.every((n) => n.startsWith(kind + ": ")));

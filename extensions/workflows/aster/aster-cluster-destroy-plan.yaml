@@ -2,8 +2,10 @@ id: 48b5bf0b-1b4d-4e26-91e8-301a9760c985
 name: "@ehazlett/aster/aster-cluster-destroy-plan"
 description: >-
   Plan the narrow destroy of a cluster, for review: the cluster's
-  destroyPlan (the machines it owns, its Hub member and tokens, what is
-  kept), recorded in aster-revisions as the plan a destroy may act on.
+  destroyPlan (the machines it owns, its Hub member and tokens, the final
+  backup and the backups there are, what is kept, and why it would be
+  refused), recorded in aster-revisions as the plan a destroy may act on.
+  What the person chooses to keep is part of the plan and its fingerprint.
   Changes nothing else: desired state stays as it is. Every step runs on
   the orchestrator: none takes a placement.
 inputs:
@@ -15,6 +17,18 @@ inputs:
       type: string
       description: The @ehazlett/swamp/cluster behavior.
       pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    finalBackup:
+      type: boolean
+      description: >-
+        Back up the member before anything is removed. Left out: yes, and no
+        for a simulated member, which has nothing to back up.
+    backups:
+      type: string
+      description: >-
+        Keep the backups there are, or delete them. A final backup is always
+        kept.
+      enum: [keep, delete]
+      default: keep
 jobs:
   - name: main
     steps:
@@ -23,7 +37,9 @@ jobs:
           type: behavior
           behavior: ${{ inputs.cluster }}
           methodName: destroyPlan
-          inputs: {}
+          inputs:
+            finalBackup: "${{ has(inputs.finalBackup) ? inputs.finalBackup : null }}"
+            backups: ${{ inputs.backups }}
       - name: record
         dependsOn:
           - step: plan

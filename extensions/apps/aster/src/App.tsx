@@ -24,6 +24,7 @@ import {
   clusterRow,
   memberIdOf,
   operations,
+  outcomeOf,
   REVISIONS_TYPE,
   revisionsQuery,
 } from "./clusters/clusters.ts";
@@ -94,6 +95,17 @@ export function App() {
     useMemo(() => unsettledRuns(environments), [environments]),
     version,
   );
+  // A cancelled run writes no outcome: its history says that it ended.
+  const opened = route.view === "cluster" ? models.get(route.name) : undefined;
+  const cut = useRunEnds(
+    useMemo(
+      () =>
+        (opened?.runs ?? []).filter((r) => r.status === "running")
+          .slice(0, 5).map((r) => r.runId),
+      [opened],
+    ),
+    version,
+  );
   const loading = (clusters.loading && !clusters.data) ||
     (revisions.loading && !revisions.data);
   const error = clusters.error ?? revisions.error;
@@ -143,6 +155,7 @@ export function App() {
         key={route.runId}
         runId={route.runId}
         cluster={cluster}
+        recorded={own ?? null}
         environmentRun={findRun(
           environments,
           own?.environmentRunId ?? route.runId,
@@ -185,6 +198,7 @@ export function App() {
         <ClusterDetails
           model={model}
           member={memberStatus(memberIdOf(model), memberRead)}
+          ends={cut}
         />
       )
       : (
@@ -248,7 +262,7 @@ export function App() {
           ...operations(models).map((r) => ({
             ...r,
             environment: null,
-            detail: r.phase,
+            detail: outcomeOf(r),
           })),
           ...environmentOperations(environments, models, ends),
         ].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))}

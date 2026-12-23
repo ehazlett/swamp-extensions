@@ -5,6 +5,7 @@
  */
 import { z } from "npm:zod@4";
 import type { ThemesRecord } from "./themes.ts";
+import type { ScheduleRecord } from "./schedule.ts";
 
 /** The swamp build every @ehazlett package here is tested against. */
 export const TESTED_BUILD = "20261213.225510.0-sha.9320de7f";
@@ -354,6 +355,7 @@ export function missing(
   ensure: EnsureRecord | null,
   /** null: the themes method has not run; undefined: not asked about. */
   themes?: ThemesRecord | null,
+  schedule?: ScheduleRecord | null,
 ): { items: MissingItem[]; manualSteps: string[] } {
   const items: MissingItem[] = [];
   const manualSteps: string[] = [];
@@ -400,6 +402,23 @@ export function missing(
           t.label
         : "Optional: remove a theme folder from dashboard-themes/ and run aster-setup again",
     });
+  }
+  if (schedule?.action === "kept" || schedule?.action === "refused") {
+    items.push({
+      what: "Scheduled drift report: " + schedule.action + " (" +
+        schedule.detail + ")",
+      how: schedule.action === "kept"
+        ? "Edit " + schedule.file +
+          " yourself, or move it aside and run aster-setup again"
+        : 'Run aster-setup again with a schedule such as "0 6 * * *"',
+    });
+  }
+  if (schedule?.schedule) {
+    manualSteps.push(
+      "The drift report is scheduled (" + schedule.schedule + "): it runs " +
+        "only on a serve that takes schedules (no `schedule: false` in " +
+        ".swamp/serve.yaml).",
+    );
   }
   if (!ensure) {
     items.push({ what: "Nothing ensured yet", how: "Run aster-setup" });

@@ -78,14 +78,41 @@ export interface Observed {
   pools: Map<string, { up: number; seen: number }>;
 }
 
+export const RUN_KINDS = [
+  "apply",
+  "scale",
+  "repair",
+  "backup",
+  "restore",
+  "upgrade",
+  "rotate",
+  "destroy",
+] as const;
+export type RunKind = typeof RUN_KINDS[number];
+
+/** The runs that change a cluster when they succeed. A backup is none. */
+export const CHANGES: readonly RunKind[] = [
+  "apply",
+  "scale",
+  "repair",
+  "restore",
+  "upgrade",
+  "rotate",
+  "destroy",
+];
+
 export interface RunEntry {
   runId: string;
   /** The environment run it was part of, or null. */
   environmentRunId: string | null;
-  /** `destroy`: the narrow destroy of an absent revision. */
-  kind: "apply" | "destroy";
+  kind: RunKind;
   revision: number | null;
   status: string;
+  /** The cluster's own word for how it ended, or null. */
+  outcome: string | null;
+  /** What was asked, beyond the plan: `back`, `backup`, `kinds`. */
+  request: Fields | null;
+  fingerprint: string | null;
   phase: string | null;
   reason: string;
   simulated: boolean | null;
@@ -123,6 +150,14 @@ export interface ClusterModel {
   plans: PlanEntry[];
   /** The newest reviewed destroy plan (`destroy-plan-<cluster>`), as recorded. */
   destroyPlan: Fields | null;
+  /** The newest plan of each operation that has one (`<kind>-plan-<cluster>`). */
+  reviews: {
+    scale: Fields | null;
+    upgrade: Fields | null;
+    rotate: Fields | null;
+  };
+  /** The last refresh's drift report and list of backups. */
+  report: { at: string; drift: Fields | null; backups: Fields | null } | null;
   updatedAt: string;
 }
 
@@ -150,6 +185,8 @@ function blank(name: string): ClusterModel {
     runs: [],
     plans: [],
     destroyPlan: null,
+    reviews: { scale: null, upgrade: null, rotate: null },
+    report: null,
     updatedAt: "",
   };
 }
@@ -225,6 +262,11 @@ export function clusterModels(
         }
         break;
       case "observation": {
+        m.report = {
+          at: text(f.observedAt) ?? r.createdAt,
+          drift: object(f.drift),
+          backups: object(f.backups),
+        };
         const inspection = object(f.inspection);
         if (inspection && object(inspection.serve)) {
           m.observation = {
@@ -237,13 +279,17 @@ export function clusterModels(
       case "run": {
         const runId = text(f.runId);
         const status = text(f.status);
-        if (!runId || !status || !RUN_STATUSES.has(status)) break;
+        const kind = RUN_KINDS.find((k) => k === f.kind);
+        if (!runId || !status || !RUN_STATUSES.has(status) || !kind) break;
         m.runs.push({
           runId,
           environmentRunId: text(f.environmentRunId),
-          kind: f.kind === "destroy" ? "destroy" : "apply",
+          kind,
           revision: count(f.revision),
           status,
+          outcome: text(f.outcome),
+          request: object(f.request),
+          fingerprint: text(f.fingerprint),
           phase: text(f.phase),
           reason: text(f.reason) ?? "",
           simulated: typeof f.simulated === "boolean" ? f.simulated : null,
@@ -269,6 +315,14 @@ export function clusterModels(
       case "destroyPlan":
         if (text(f.fingerprint) && text(f.status)) m.destroyPlan = f;
         break;
+      case "review": {
+        const kind = text(f.kind);
+        if (
+          text(f.status) &&
+          (kind === "scale" || kind === "upgrade" || kind === "rotate")
+        ) m.reviews[kind] = f;
+        break;
+      }
     }
   }
   for (const m of models.values()) {
@@ -440,6 +494,13 @@ export function memberIdOf(m: ClusterModel): string | null {
     text(m.inspect?.body.memberId);
 }
 
+/** An applied cluster takes a new spec by a scale; any other by an apply. */
+export const scales = (m: ClusterModel | undefined) =>
+  !!m && m.runs.some((r) =>
+    CHANGES.includes(r.kind) && r.status === "verified" &&
+    r.kind !== "destroy"
+  ) && memberIdOf(m) !== null;
+
 export interface Placement {
   pool: string;
   status: string;
@@ -492,6 +553,10 @@ export function replicasOf(m: ClusterModel): Replica[] {
   });
 }
 
+/** What a run's status leaves out: the cluster's word for it, else its phase. */
+export const outcomeOf = (r: RunEntry): string | null =>
+  r.outcome && r.outcome !== r.status ? r.outcome : r.phase;
+
 /** The run to follow: the newest run record still `running`. */
 export function activeRunOf(m: ClusterModel): RunEntry | null {
   return m.runs.find((r) => r.status === "running") ?? null;
@@ -526,15 +591,22 @@ function statusOf(m: ClusterModel): {
   phase: string | null;
   reason: string;
 } {
-  const run = m.runs[0];
+  // A backup, and an operation that was refused, changed nothing: what the
+  // cluster was before still holds.
+  const run = m.runs.find((r) =>
+    r.kind === "apply" || r.kind === "destroy" ||
+    r.kind !== "backup" && r.status !== "refused"
+  );
   const applyNewer = m.applyAt !== null &&
-    (!run || (run.startedAt ?? "") < m.applyAt);
+    (!run || (run.finishedAt ?? run.startedAt ?? "") < m.applyAt);
   // the newer says more: a running run's own phase records come after its
   // start record, and its outcome record after them
   if (run && !applyNewer) {
     return {
       status: run.status as ClusterStatus,
-      phase: run.phase,
+      phase: run.kind === "apply"
+        ? run.phase
+        : [run.kind, run.phase].filter(Boolean).join(", "),
       reason: run.reason,
     };
   }
@@ -613,6 +685,8 @@ export function statusTone(status: string): Tone {
     case "verified":
     case "succeeded":
     case "online":
+    case "clean":
+    case "ok":
       return "success";
     case "blocked":
     case "failed":
@@ -620,10 +694,15 @@ export function statusTone(status: string): Tone {
     case "offline":
     case "missing":
     case "not_started":
+    case "expired":
       return "danger";
     case "refused":
     case "stale":
     case "unavailable":
+    // a drift report, and a credential that ends soon or cannot be read
+    case "drift":
+    case "soon":
+    case "unknown":
     // an environment's run or plan: some of its clusters, not all
     case "partial":
     // cut off before its outcome was written
@@ -679,6 +758,7 @@ export function clusterOfRun(
     if (
       m.runs.some((r) => r.runId === runId) ||
       m.plans.some((p) => p.runId === runId) ||
+      Object.values(m.reviews).some((r) => r?.runId === runId) ||
       text(m.apply?.applyRunId) === runId
     ) return m.name;
   }

@@ -15,7 +15,9 @@
  * - `proposeEnvironment`, `selectEnvironment` and `settleEnvironment` do the
  *   same for every cluster of an environment (environment.ts).
  * - `recordPlan`, `recordApply` and `observe` record what the cluster's
- *   `plan`, apply phases and `inspect` wrote, by revision.
+ *   `plan`, apply phases, `inspect`, drift report and backup list wrote.
+ * - `begin`, `recordRun` and `recordReview` do it for the lifecycle
+ *   operations (lifecycle.ts); `retire` and `recordDestroy` for a destroy.
  */
 import { z } from "npm:zod@4";
 import {
@@ -27,6 +29,8 @@ import {
   names,
   observationRecord,
   planRecord,
+  reviewKinds,
+  reviewRecord,
   type RevisionRecord,
   revisionRecord,
   runRecord,
@@ -34,7 +38,6 @@ import {
   stagedRecord,
 } from "./revision.ts";
 import {
-  applyPhases,
   authoritative,
   type Context,
   newest,
@@ -59,7 +62,17 @@ import {
 } from "./environment.ts";
 import { propose } from "./propose.ts";
 export { propose };
-import { certify, certifyRecord } from "./template.ts";
+import {
+  begin,
+  begun,
+  ended,
+  phasesOutcome,
+  presentRevision,
+  recordReview,
+  recordRun,
+  running,
+} from "./lifecycle.ts";
+import { certify, certifyRecord, stableBuild } from "./template.ts";
 export type { Context } from "./store.ts";
 
 const runId = z.string().regex(/^([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})?$/);
@@ -70,31 +83,36 @@ export async function stage(
     revision: number;
     run: string;
     environmentRun?: string;
+    kind?: "apply" | "scale" | "upgrade";
+    fingerprint?: string;
+    build?: string;
   },
   context: Context,
 ) {
-  const { cluster } = input;
-  const current = await authoritative(context, cluster);
-  if (!current) {
-    throw new SpecError(
-      `cluster ${cluster} has no revision: propose one first`,
-    );
-  }
-  if (input.revision !== 0 && input.revision !== current.revision) {
+  const { cluster, kind = "apply" } = input;
+  const r = await presentRevision(context, cluster, "plan and apply act");
+  if (input.revision !== 0 && input.revision !== r.revision) {
     throw new SpecError(
       `revision ${input.revision} of cluster ${cluster} is not ` +
-        `authoritative (${current.revision} is)`,
-    );
-  }
-  const r = await revisionOf(context, cluster, current.revision);
-  if (r.state !== "present" || !r.desired) {
-    throw new SpecError(
-      `revision ${r.revision} of cluster ${cluster} says it is absent: ` +
-        `plan and apply act only on a present cluster`,
+        `authoritative (${r.revision} is)`,
     );
   }
   const at = now();
-  const handles = [
+  const handles: unknown[] = [];
+  if (input.run) {
+    if (kind === "upgrade") {
+      throw new SpecError("an upgrade's run begins with begin, not stage");
+    }
+    handles.push(
+      await context.writeResource(
+        "run",
+        names.run(cluster, input.run),
+        running(r, { ...input, kind, at }),
+      ),
+    );
+  }
+  // Last: a step's outputs are its last record's.
+  handles.push(
     await context.writeResource(
       "staged",
       names.staged(cluster),
@@ -103,34 +121,16 @@ export async function stage(
         revision: r.revision,
         digest: r.digest,
         desired: r.desired,
+        build: kind !== "upgrade" ? "" : input.build ||
+          (await stableBuild(cluster, {
+            readModelData: context.readModelData,
+            repoDir: context.repoDir ?? ".",
+          }) ?? ""),
         runId: input.run || null,
         stagedAt: at,
       }),
     ),
-  ];
-  if (input.run) {
-    handles.push(
-      await context.writeResource(
-        "run",
-        names.run(cluster, input.run),
-        runRecord.parse({
-          cluster,
-          revision: r.revision,
-          digest: r.digest,
-          runId: input.run,
-          environmentRunId: input.environmentRun || null,
-          kind: "apply",
-          status: "running",
-          phase: null,
-          reason: "",
-          fingerprint: null,
-          simulated: null,
-          startedAt: at,
-          finishedAt: null,
-        }),
-      ),
-    );
-  }
+  );
   return handles;
 }
 
@@ -221,15 +221,6 @@ export async function recordPlan(
   ];
 }
 
-const phaseRecord = z.object({
-  applyRunId: z.string(),
-  status: z.enum(["progress", "pending", "blocked", "verified"]),
-  phase: z.string(),
-  reason: z.string(),
-  fingerprint: z.string().nullable(),
-  simulated: z.boolean(),
-});
-
 export async function recordApply(
   input: z.infer<typeof revised> & {
     cluster: string;
@@ -258,39 +249,15 @@ export async function recordApply(
     finishedAt: now(),
   };
   const refused = refusal(input);
-  let outcome;
-  if (refused) {
-    outcome = {
+  const outcome = refused
+    ? {
       status: "refused" as const,
       phase: null,
       reason: refused,
       fingerprint: null,
       simulated: null,
-    };
-  } else {
-    const { last } = await applyPhases(context, cluster, run);
-    const parsed = phaseRecord.safeParse(last?.attributes);
-    if (!parsed.success) {
-      outcome = {
-        status: "failed" as const,
-        phase: null,
-        reason: "the cluster recorded no phase of this run",
-        fingerprint: null,
-        simulated: null,
-      };
-    } else {
-      const o = parsed.data;
-      outcome = {
-        status: o.status === "progress" ? "failed" as const : o.status,
-        phase: o.phase.slice(0, 32),
-        reason: o.status === "progress"
-          ? "the apply stopped after " + o.phase
-          : o.reason.slice(0, 200),
-        fingerprint: o.fingerprint,
-        simulated: o.simulated,
-      };
     }
-  }
+    : await phasesOutcome(context, cluster, run, "apply");
   const ended = runRecord.parse({ ...base, ...outcome });
   const environment = r.spec?.environment;
   // Before the run's own record: a step's outputs are its last record's.
@@ -302,14 +269,32 @@ export async function recordApply(
   ];
 }
 
-export async function observe(input: { cluster: string }, context: Context) {
-  const { cluster } = input;
-  const found = [...(await newest(context, cluster, "inspect")).values()]
-    .toSorted((a, b) =>
-      (b.createdAt ?? "").localeCompare(a.createdAt ?? "") ||
-      (b.version ?? 0) - (a.version ?? 0)
-    )[0];
-  if (!found) {
+/**
+ * Record what a refresh saw: the cluster's `inspect`, its drift report and its
+ * backups, each only when this refresh has it. Older ones are left out, not
+ * passed off as new.
+ */
+export async function observe(
+  input: {
+    cluster: string;
+    run?: string;
+    inspected?: boolean;
+    listed?: boolean;
+  },
+  context: Context,
+) {
+  const { cluster, run = "", inspected = true, listed = false } = input;
+  const latest = async (spec: string) =>
+    [...(await newest(context, cluster, spec)).values()]
+      .toSorted((a, b) =>
+        (b.createdAt ?? "").localeCompare(a.createdAt ?? "") ||
+        (b.version ?? 0) - (a.version ?? 0)
+      )[0]?.attributes ?? null;
+  const inspection = inspected ? await latest("inspect") : null;
+  const report = run ? await latest("drift") : null;
+  const drift = report?.run === run ? report : null;
+  const backups = listed ? await latest("backups") : null;
+  if (!inspection && !drift && !backups) {
     throw new SpecError(`cluster ${cluster} has no inspect record`);
   }
   const current = await authoritative(context, cluster);
@@ -321,7 +306,10 @@ export async function observe(input: { cluster: string }, context: Context) {
         cluster,
         revision: current?.revision ?? null,
         observedAt: now(),
-        inspection: found.attributes,
+        runId: run || null,
+        inspection,
+        drift,
+        backups,
       }),
     ),
   ];
@@ -332,6 +320,8 @@ const clusterDestroyPlan = z.object({
   status: z.enum(["planned", "nothing"]),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
 });
+/** Why a destroy of that plan would be refused. A plan from before has none. */
+const planRefusals = z.object({ refusals: z.array(z.string()) });
 
 /** Record the cluster's newest destroy plan: the one a destroy may act on. */
 export async function recordDestroyPlan(
@@ -391,6 +381,14 @@ export async function retire(
         `review the plan again`,
     );
   }
+  // Before desired state changes: the cluster would refuse it as well.
+  const { data } = planRefusals.safeParse(reviewed.plan);
+  if (data?.refusals.length) {
+    throw new SpecError(
+      `the reviewed destroy plan of cluster ${cluster} cannot be carried ` +
+        `out: ${data.refusals[0]}`,
+    );
+  }
   const digest = await digestOf({ state: "absent" });
   const current = await authoritative(context, cluster);
   const at = now();
@@ -433,19 +431,11 @@ export async function retire(
     await context.writeResource(
       "run",
       names.run(cluster, input.run),
-      runRecord.parse({
-        cluster,
-        revision,
-        digest,
-        runId: input.run,
+      running({ cluster, revision, digest }, {
         kind: "destroy",
-        status: "running",
-        phase: null,
-        reason: "",
+        run: input.run,
+        at,
         fingerprint: input.fingerprint,
-        simulated: null,
-        startedAt: at,
-        finishedAt: null,
       }),
     ),
   );
@@ -488,6 +478,7 @@ export async function recordDestroy(
   const outcome = !parsed.success
     ? {
       status: "failed" as const,
+      outcome: null,
       phase: null,
       reason: "the cluster recorded no destroy of this run",
       simulated: null,
@@ -501,17 +492,67 @@ export async function recordDestroy(
         refused: "refused",
         progress: "failed",
       } as const)[parsed.data.status],
+      outcome: parsed.data.status,
       phase: parsed.data.phase.slice(0, 32),
       reason: parsed.data.status === "progress"
         ? "the destroy stopped after " + parsed.data.phase
         : parsed.data.reason.slice(0, 200),
       simulated: parsed.data.simulated,
     };
-  return [
+  const handles: unknown[] = [];
+  if (outcome.status === "refused") {
+    handles.push(...await unretire(started, context));
+  }
+  // Last: a step's outputs are its last record's.
+  handles.push(
     await context.writeResource(
       "run",
       names.run(cluster, run),
       runRecord.parse({ ...started, ...outcome, finishedAt: now() }),
+    ),
+  );
+  return handles;
+}
+
+/**
+ * The cluster refused the destroy (its plan went stale, something else changes
+ * it): nothing was removed. When this run's `retire` made desired state
+ * absent, the revision before it is authoritative again. The absent one stays
+ * in the history.
+ */
+async function unretire(
+  run: z.infer<typeof runRecord>,
+  context: Context,
+): Promise<unknown[]> {
+  const { cluster } = run;
+  const current = await authoritative(context, cluster);
+  if (
+    !current || current.state !== "absent" ||
+    current.revision !== run.revision
+  ) return [];
+  // An earlier destroy run of this revision made the decision, not this one.
+  for (const r of (await newest(context, self(context), "run")).values()) {
+    const other = runRecord.safeParse(r.attributes);
+    if (
+      other.success && other.data.cluster === cluster &&
+      other.data.kind === "destroy" && other.data.revision === run.revision &&
+      other.data.runId !== run.runId
+    ) return [];
+  }
+  const { previous } = await revisionOf(context, cluster, run.revision);
+  if (previous === null) return [];
+  const r = await revisionOf(context, cluster, previous);
+  return [
+    await context.writeResource(
+      "authoritative",
+      names.authoritative(cluster),
+      authoritativeRecord.parse({
+        cluster,
+        revision: r.revision,
+        digest: r.digest,
+        state: r.state,
+        since: now(),
+      }),
     ),
   ];
 }
@@ -564,7 +605,7 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.23.1",
+  version: "2026.12.23.2",
   // No global arguments to carry: an aster-revisions made by an earlier
   // version stays usable.
   upgrades: [{
@@ -579,6 +620,10 @@ export const model = {
     toVersion: "2026.12.23.1",
     description: "No global arguments (pending machines)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.23.2",
+    description: "No global arguments (lifecycle operations)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
   resources: {
@@ -592,9 +637,18 @@ export const model = {
       stagedRecord,
     ),
     plan: kept("A plan of a cluster's revision", planRecord),
-    run: kept("An apply of a cluster's revision", runRecord),
+    run: kept(
+      "One run of a cluster (apply, scale, repair, backup, restore, " +
+        "upgrade, rotate or destroy), and how it ended",
+      runRecord,
+    ),
+    review: kept(
+      "The newest reviewed plan of a cluster's scale, upgrade or rotation",
+      reviewRecord,
+    ),
     observation: kept(
-      "What the cluster's inspect saw: never desired state",
+      "What a refresh saw of a cluster, its drift report and its backups: " +
+        "never desired state",
       observationRecord,
     ),
     destroyPlan: kept(
@@ -638,11 +692,16 @@ export const model = {
     stage: {
       description:
         "Hand the authoritative revision to a workflow (revision 0: " +
-        "whichever is authoritative); with a run, record the apply as running",
+        "whichever is authoritative); with a run, record the apply or scale " +
+        "as running. For an upgrade's plan, with the build it goes to: the " +
+        "one given, or the cluster template's stable one",
       arguments: clusterArg.extend({
         revision: z.int().min(0).default(0),
         run: runId.default(""),
         environmentRun: runId.default(""),
+        kind: z.enum(["apply", "scale", "upgrade"]).default("apply"),
+        fingerprint: z.string().regex(/^([0-9a-f]{64})?$/).default(""),
+        build: z.string().max(64).default(""),
       }),
       execute: handled((
         args: Parameters<typeof stage>[0],
@@ -674,6 +733,63 @@ export const model = {
         args: Parameters<typeof recordApply>[0],
         context,
       ) => recordApply(args, context)),
+    },
+    begin: {
+      description:
+        "Record a repair, backup, restore, upgrade or rotation of a present " +
+        "cluster as running, with what was asked",
+      arguments: clusterArg.extend({
+        run: runId.min(1),
+        kind: z.enum(begun),
+        fingerprint: z.string().regex(/^([0-9a-f]{64})?$/).default(""),
+        back: z.boolean().default(false),
+        backup: z.string().max(64).default(""),
+        newMachine: z.boolean().default(false),
+        kinds: z.array(z.string().max(32)).max(8).default([]),
+      }),
+      execute: handled((args: Parameters<typeof begin>[0], context) =>
+        begin(args, context)
+      ),
+    },
+    recordRun: {
+      description:
+        "Record how a scale, repair, backup, restore, upgrade or rotation " +
+        "ended, from the cluster's own record of it",
+      arguments: clusterArg.extend({
+        run: runId.min(1),
+        kind: z.enum(ended),
+        reviseStatus: revised.shape.reviseStatus.default("staged"),
+        reviseReason: revised.shape.reviseReason.default(""),
+      }),
+      execute: handled((
+        args: z.infer<typeof revised> & {
+          cluster: string;
+          run: string;
+          kind: typeof ended[number];
+        },
+        context,
+      ) => recordRun({ ...args, refusal: refusal(args) }, context)),
+    },
+    recordReview: {
+      description:
+        "Record the cluster's plan of a scale, an upgrade or a rotation, by " +
+        "its fingerprint: the one its run takes",
+      arguments: clusterArg.extend({
+        kind: z.enum(reviewKinds),
+        run: runId.default(""),
+        fingerprint: z.string().regex(/^([0-9a-f]{64})?$/).default(""),
+        reviseStatus: revised.shape.reviseStatus.default("staged"),
+        reviseReason: revised.shape.reviseReason.default(""),
+      }),
+      execute: handled((
+        args: z.infer<typeof revised> & {
+          cluster: string;
+          kind: typeof reviewKinds[number];
+          run: string;
+          fingerprint: string;
+        },
+        context,
+      ) => recordReview({ ...args, refusal: refusal(args) }, context)),
     },
     recordDestroyPlan: {
       description:
@@ -775,10 +891,15 @@ export const model = {
     },
     observe: {
       description:
-        "Record the cluster's newest inspect record as its observation. " +
-        "Writes no desired state",
-      arguments: clusterArg,
-      execute: handled((args: { cluster: string }, context) =>
+        "Record what a refresh saw as the cluster's observation: its inspect " +
+        "record, its drift report of that run and its backups. Writes no " +
+        "desired state",
+      arguments: clusterArg.extend({
+        run: runId.default(""),
+        inspected: z.boolean().default(true),
+        listed: z.boolean().default(false),
+      }),
+      execute: handled((args: Parameters<typeof observe>[0], context) =>
         observe(args, context)
       ),
     },

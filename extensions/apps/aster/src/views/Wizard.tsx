@@ -25,6 +25,8 @@ import {
   Textarea,
 } from "@swamp-club/ui";
 import type { ClusterModel } from "../clusters/clusters.ts";
+import { ready, reviewOf } from "../lifecycle/lifecycle.ts";
+import { ScaleReview } from "./Lifecycle.tsx";
 import { runPath } from "../routes.ts";
 import { Status } from "../ui.tsx";
 import {
@@ -32,6 +34,7 @@ import {
   blankForm,
   blankPool,
   classesFor,
+  formOf,
   hasCluster,
   type Options,
   type PoolForm,
@@ -186,12 +189,15 @@ type Stage =
   | { kind: "planning"; run: RunState | null }
   | { kind: "refused"; error: string; runId?: string }
   | { kind: "preview"; cluster: string; runId: string }
+  /** An applied cluster's: `error` stands when there is no plan record. */
+  | { kind: "scale"; cluster: string; runId: string; error: string | null }
   | { kind: "applying" };
 
 /**
  * New cluster, or a new desired spec for one: the form, then Create and plan
  * (aster-cluster-create, or propose and aster-cluster-plan), the plan's
- * preview, and Apply, which hands over to the operations view.
+ * preview, and Apply, which hands over to the operations view. An applied
+ * cluster gets a scale's plan and a Scale button instead.
  */
 export function Wizard(
   { models, options, initial }: {
@@ -201,10 +207,10 @@ export function Wizard(
   },
 ) {
   const { client, app, navigate } = useSwamp();
-  const [form, setForm] = useState<WizardForm>(() => ({
-    ...blankForm(),
-    cluster: initial ?? "",
-  }));
+  const [form, setForm] = useState<WizardForm>(() =>
+    formOf(initial ? models.get(initial) : undefined) ??
+      { ...blankForm(), cluster: initial ?? "" }
+  );
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const [applyError, setApplyError] = useState<string | null>(null);
   const classes = classesFor(options, form.provider);
@@ -224,6 +230,10 @@ export function Wizard(
     );
     const runId = result.run?.state.runId;
     const error = result.kind === "create" ? result.run.error : result.error;
+    if (result.kind === "scale" && runId) {
+      setStage({ kind: "scale", cluster: form.cluster.trim(), runId, error });
+      return;
+    }
     if (error) setStage({ kind: "refused", error, runId });
     else if (runId) {
       setStage({ kind: "preview", cluster: form.cluster.trim(), runId });
@@ -239,6 +249,14 @@ export function Wizard(
     ? previewOf(models.get(stage.cluster), stage.runId)
     : stage.kind === "applying"
     ? reviewed
+    : null;
+
+  const scaling = stage.kind === "scale"
+    ? models.get(stage.cluster)
+    : undefined;
+  const newest = scaling ? reviewOf(scaling, "scale") : null;
+  const scalePlan = stage.kind === "scale" && newest?.runId === stage.runId
+    ? newest
     : null;
 
   const apply = async () => {
@@ -420,6 +438,41 @@ export function Wizard(
             <AlertTitle>Not planned</AlertTitle>
             <AlertDescription>{stage.error}</AlertDescription>
           </Alert>
+        )
+        : null}
+
+      {scaling
+        ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Scale preview</CardTitle>
+              <CardDescription>
+                {scalePlan
+                  ? "What a scale would do with every worker."
+                  : "Waiting for the plan record."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              {!scalePlan && stage.kind === "scale" && stage.error
+                ? (
+                  <Alert variant="destructive" role="alert">
+                    <AlertTitle>Not planned</AlertTitle>
+                    <AlertDescription>{stage.error}</AlertDescription>
+                  </Alert>
+                )
+                : null}
+              {ready(scalePlan)
+                ? <ScaleReview model={scaling} />
+                : scalePlan
+                ? (
+                  <Alert variant="destructive" role="alert">
+                    <AlertTitle>Plan {scalePlan.status}</AlertTitle>
+                    <AlertDescription>{scalePlan.reason}</AlertDescription>
+                  </Alert>
+                )
+                : null}
+            </CardContent>
+          </Card>
         )
         : null}
 

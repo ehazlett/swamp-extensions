@@ -221,7 +221,7 @@ const behaviorGet = z.object({
 });
 
 /** The behavior of that name, or null when this swamp has none. */
-async function existing(context: Context, name: string) {
+async function existing(context: Pick<Context, "repoDir">, name: string) {
   try {
     return behaviorGet.parse(
       await swampJson(io.runner, context.repoDir, ["behavior", "get", name]),
@@ -497,6 +497,31 @@ export async function createEnvironment(
     ),
   );
   return handles;
+}
+
+/**
+ * The build the template's `stable` profile names, for a cluster the template
+ * made: what its upgrade goes to. Null for any other cluster, whose own
+ * operator says it.
+ */
+export async function stableBuild(
+  cluster: string,
+  context: Pick<Context, "readModelData" | "repoDir">,
+): Promise<string | null> {
+  const made = madeRecord.safeParse(
+    (await newest(context, TEMPLATE, "cluster", "cluster-" + cluster))
+      ?.attributes,
+  );
+  if (!made.success) return null;
+  const t = z.object({ profiles: z.object({ stable: z.string() }) }).safeParse(
+    (await existing(context, TEMPLATE))?.globalArguments,
+  );
+  if (!t.success) {
+    throw new SpecError(
+      `${TEMPLATE} names no stable build: give the build to upgrade to`,
+    );
+  }
+  return t.data.profiles.stable;
 }
 
 const clusterArg = z.object({ cluster: behaviorName });

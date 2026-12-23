@@ -74,14 +74,15 @@ nothing that is, and reports what is still missing.
 
 ## aster-setup
 
-Four steps on one behavior, `aster-setup` of type `@ehazlett/aster/setup`:
+Five steps on one behavior, `aster-setup` of type `@ehazlett/aster/setup`:
 
-| Step     | Does                                                                                                                                                                                                          | Writes    |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `check`  | Reads the swamp build and the configured federation role (`swamp serve fingerprint`) and the app platform this build serves (what `swamp app init` writes, in a throwaway repo). The app needs platform 1.11. | `checks`  |
-| `ensure` | Finds the installed provider types and creates the behaviors below. A behavior that exists is compared with what setup would create and left as it is.                                                        | `ensure`  |
-| `themes` | Writes Aster's dashboard themes into this repo's `dashboard-themes/` (see [Dashboard themes](#dashboard-themes)). A theme someone else wrote or edited is kept.                                               | `themes`  |
-| `report` | Lists what is still missing, with how to fix each, and the manual steps. The `@ehazlett/aster/setup-report` report prints them after the run.                                                                 | `missing` |
+| Step       | Does                                                                                                                                                                                                          | Writes     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `check`    | Reads the swamp build and the configured federation role (`swamp serve fingerprint`) and the app platform this build serves (what `swamp app init` writes, in a throwaway repo). The app needs platform 1.11. | `checks`   |
+| `ensure`   | Finds the installed provider types and creates the behaviors below. A behavior that exists is compared with what setup would create and left as it is.                                                        | `ensure`   |
+| `themes`   | Writes Aster's dashboard themes into this repo's `dashboard-themes/` (see [Dashboard themes](#dashboard-themes)). A theme someone else wrote or edited is kept.                                               | `themes`   |
+| `schedule` | Only with `refreshSchedule`: writes, changes or removes the workflow file that runs the drift report (see [The drift report on a schedule](#the-drift-report-on-a-schedule)).                                 | `schedule` |
+| `report`   | Lists what is still missing, with how to fix each, and the manual steps. The `@ehazlett/aster/setup-report` report prints them after the run.                                                                 | `missing`  |
 
 **Providers are found by type.** A provider type is any installed behavior type
 with every method of the provider contract (`capabilities`, `ensureMachine`,
@@ -94,13 +95,14 @@ installed is reported as skipped.
 
 ### Inputs
 
-| Input         | Default                                                    | Is                                                                                                                                |
-| ------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `providers`   | `[]`                                                       | Provider behaviors to create: `{name, type, globalArguments}`. Names and settings only: a key or credential is a vault reference. |
-| `sizeClasses` | `small` 2/4096/40, `medium` 4/8192/80, `large` 8/16384/160 | `{name, cpus, memoryMb, diskGb}` each.                                                                                            |
-| `vaults`      | `{}`                                                       | The vault for each purpose: `ssh-keys`, `join-tokens`, `serve-secrets`. A purpose left out uses the vault named `aster`.          |
-| `keyPattern`  | `ssh-{environment}-{cluster}`                              | The vault key of each cluster's SSH key. Must name `{cluster}`; `{environment}` is the only other placeholder.                    |
-| `template`    | `{}`                                                       | The [cluster template](#cluster-template)'s settings. Left empty, no template is made and the report says so.                     |
+| Input             | Default                                                    | Is                                                                                                                                                       |
+| ----------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers`       | `[]`                                                       | Provider behaviors to create: `{name, type, globalArguments}`. Names and settings only: a key or credential is a vault reference.                        |
+| `sizeClasses`     | `small` 2/4096/40, `medium` 4/8192/80, `large` 8/16384/160 | `{name, cpus, memoryMb, diskGb}` each.                                                                                                                   |
+| `vaults`          | `{}`                                                       | The vault for each purpose: `ssh-keys`, `join-tokens`, `serve-secrets`. A purpose left out uses the vault named `aster`.                                 |
+| `keyPattern`      | `ssh-{environment}-{cluster}`                              | The vault key of each cluster's SSH key. Must name `{cluster}`; `{environment}` is the only other placeholder.                                           |
+| `template`        | `{}`                                                       | The [cluster template](#cluster-template)'s settings. Left empty, no template is made and the report says so.                                            |
+| `refreshSchedule` | `""`                                                       | A cron expression: refresh every cluster, with its drift report, on this schedule. `off` removes it. Empty leaves it as it is; there is none by default. |
 
 ### What it creates
 
@@ -126,6 +128,29 @@ provider type of another collective, swamp saves the definition and then refuses
 the `capabilities` call, so setup reports it `incomplete` and has no limits for
 it. Run its `capabilities` yourself (`swamp behavior run <name> capabilities`);
 the next setup run reads them.
+
+### The drift report on a schedule
+
+Off by default. This opts in:
+
+```sh
+swamp workflow run @ehazlett/aster/aster-setup \
+  --input 'refreshSchedule="0 6 * * *"'
+```
+
+The input takes a cron expression of five numeric fields. Setup writes
+`workflows/workflow-aster-scheduled-refresh.yaml` into the repo, a workflow with
+that schedule that runs `aster-fleet-refresh` and nothing else: it only reads
+the clusters and records what it found. **Nothing else of Aster is ever
+scheduled**: a repair, a rotation and every other operation is started by a
+person. No workflow in this package has a schedule.
+
+- The file is Aster's while it is as Aster wrote it. One that someone edited, or
+  that was there already, is `kept`, never overwritten and never removed.
+- A serve runs schedules unless it is started with `--no-schedule` (or has
+  `schedule: false`); it reads the file when it starts. Scheduled runs run as
+  serve's `scheduler`, which needs the view grants of
+  [Grants for operators](#grants-for-operators).
 
 ### What is still missing
 
@@ -208,17 +233,18 @@ cluster's.
 
 On `aster-revisions`; `<cluster>` is the cluster behavior, `<n>` the revision.
 
-| Spec            | Name                      | Holds                                                                                                                                                                                   |
-| --------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revision`      | `revision-<cluster>-<n>`  | `cluster, revision, state, spec, resolved, desired, digest, catalog, previous, proposedAt`. Written once                                                                                |
-| `authoritative` | `authoritative-<cluster>` | `cluster, revision, digest, state, since`: the revision the workflows act on                                                                                                            |
-| `staged`        | `staged-<cluster>`        | `cluster, revision, digest, desired, runId, stagedAt`: what the last workflow handed the cluster                                                                                        |
-| `plan`          | `plan-<cluster>-<n>`      | `cluster, revision, digest, runId, environmentRunId, status (planned, refused, failed), reason, fingerprint, proposal, plannedAt`                                                       |
-| `run`           | `run-<cluster>-<runId>`   | `cluster, revision, digest, runId, environmentRunId, kind, status (running, verified, pending, blocked, refused, failed), phase, reason, fingerprint, simulated, startedAt, finishedAt` |
-| `observation`   | `observation-<cluster>`   | `cluster, revision, observedAt, inspection`: written only by refresh                                                                                                                    |
-| `destroyPlan`   | `destroy-plan-<cluster>`  | `cluster, runId, status (planned, nothing), fingerprint, plan, plannedAt`: the newest reviewed destroy plan; `plan` is the cluster's own `destroyPlan` record                           |
-| `certify`       | `certify-<cluster>`       | `cluster, status (issued, kept, waiting, skipped, failed), address, reason, at`: what the apply's `certify` step did with the member certificate                                        |
-| `summary`       | `summary`                 | `clusters, at`: how many clusters have revisions. Written by `summary`, which setup runs to create the behavior                                                                         |
+| Spec            | Name                      | Holds                                                                                                                                                                                                            |
+| --------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revision`      | `revision-<cluster>-<n>`  | `cluster, revision, state, spec, resolved, desired, digest, catalog, previous, proposedAt`. Written once                                                                                                         |
+| `authoritative` | `authoritative-<cluster>` | `cluster, revision, digest, state, since`: the revision the workflows act on                                                                                                                                     |
+| `staged`        | `staged-<cluster>`        | `cluster, revision, digest, desired, build, runId, stagedAt`: what the last workflow handed the cluster                                                                                                          |
+| `plan`          | `plan-<cluster>-<n>`      | `cluster, revision, digest, runId, environmentRunId, status (planned, refused, failed), reason, fingerprint, proposal, plannedAt`                                                                                |
+| `run`           | `run-<cluster>-<runId>`   | `cluster, revision, digest, runId, environmentRunId, kind, status, outcome, request, phase, reason, fingerprint, simulated, startedAt, finishedAt`                                                               |
+| `observation`   | `observation-<cluster>`   | `cluster, revision, observedAt, runId, inspection, drift, backups`: written only by refresh                                                                                                                      |
+| `destroyPlan`   | `destroy-plan-<cluster>`  | `cluster, runId, status (planned, nothing), fingerprint, plan, plannedAt`: the newest reviewed destroy plan; `plan` is the cluster's own `destroyPlan` record                                                    |
+| `review`        | `<kind>-plan-<cluster>`   | `cluster, kind (scale, upgrade, rotate), revision, digest, runId, status (planned, nothing, refused, failed), reason, fingerprint, plan, plannedAt`: the newest plan of each; `plan` is the cluster's own record |
+| `certify`       | `certify-<cluster>`       | `cluster, status (issued, kept, waiting, skipped, failed), address, reason, at`: what the apply's `certify` step did with the member certificate                                                                 |
+| `summary`       | `summary`                 | `clusters, at`: how many clusters have revisions. Written by `summary`, which setup runs to create the behavior                                                                                                  |
 
 `state` is `absent` for a revision `retire` writes from a reviewed destroy plan
 (its `spec` and `resolved` are null); plan and apply refuse one. `proposal` and
@@ -226,19 +252,74 @@ On `aster-revisions`; `<cluster>` is the cluster behavior, `<n>` the revision.
 written `running` when the apply starts, with the run ID to follow, and again
 with the outcome when it ends. `environmentRunId` is the environment run a plan
 or apply was part of, or null (records from before environments have none).
+`drift` and `backups` are the cluster's own records of the same refresh, or null
+when it made none.
+
+**A run's `kind`** is `apply`, `scale`, `repair`, `backup`, `restore`,
+`upgrade`, `rotate` or `destroy`. Its `status` says what a person can do next,
+and `outcome` keeps the cluster's own word:
+
+| `status`             | Means                                                                                                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `running`            | Under way, or cut off before it wrote an outcome (its workflow run says which)                                                                                                                                       |
+| `verified`           | It did what was asked. An upgrade that went back is one only when it was asked to (`back`)                                                                                                                           |
+| `pending`, `blocked` | It stopped part way and is still open. The same request goes on with it; until then the cluster may refuse the others                                                                                                |
+| `refused`            | Nothing was done: a stale plan, a busy cluster, another operation open                                                                                                                                               |
+| `failed`             | Over, and it did not do what was asked: `rolled-back`, `reverted`, `unchanged`, `partly`, or `stored` with the serve down. Also a run that recorded no verdict of its own, such as a backup that the cluster refused |
+
+`request` is what was asked beyond the plan: `back` of an upgrade, `backup` and
+`newMachine` of a restore, `kinds` of a rotation.
 
 ### The workflows
 
-| Workflow                     | Inputs                                                 | Does                                                                                                                                                                                    |
-| ---------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aster-cluster-plan`         | `cluster`, `revision`, `environmentRun`                | `stage` (the revision must be authoritative; 0 means whichever is), the cluster's `revise` and `plan`, `recordPlan`. Fails unless planned                                               |
-| `aster-cluster-apply`        | `cluster`, `revision`, `fingerprint`, `environmentRun` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified     |
-| `aster-cluster-refresh`      | `cluster`                                              | View only: the cluster's `inspect`, then `observe`. Writes no desired state                                                                                                             |
-| `aster-cluster-create`       | `cluster`, `spec`                                      | `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                         |
-| `aster-cluster-destroy-plan` | `cluster`                                              | View only: the cluster's `destroyPlan`, then `recordDestroyPlan`. Removes nothing                                                                                                       |
-| `aster-cluster-destroy`      | `cluster`, `fingerprint`                               | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified |
+| Workflow                     | Inputs                                                 | Does                                                                                                                                                                                                                                         |
+| ---------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aster-cluster-plan`         | `cluster`, `revision`, `environmentRun`                | `stage` (the revision must be authoritative; 0 means whichever is), the cluster's `revise` and `plan`, `recordPlan`. Fails unless planned                                                                                                    |
+| `aster-cluster-apply`        | `cluster`, `revision`, `fingerprint`, `environmentRun` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified                                                          |
+| `aster-cluster-refresh`      | `cluster`, `expiresWithinDays`                         | View only: the cluster's `inspect`, its drift report (`driftLook`, `drift`; credentials that end within 14 days unless told otherwise) and its `backups`, then `observe`. Writes no desired state                                            |
+| `aster-fleet-refresh`        | `expiresWithinDays`                                    | View only: `aster-cluster-refresh` of every present cluster, three at once                                                                                                                                                                   |
+| `aster-cluster-create`       | `cluster`, `spec`                                      | `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                                                                              |
+| `aster-cluster-scale-plan`   | `cluster`                                              | View only: `stage`, `revise`, the cluster's `scalePlan`, `recordReview`                                                                                                                                                                      |
+| `aster-cluster-scale`        | `cluster`, `fingerprint`                               | `stage`, `revise`, the steps of `cluster-scale`, `recordRun`                                                                                                                                                                                 |
+| `aster-cluster-repair`       | `cluster`, `fingerprint`                               | `begin`, the steps of `cluster-repair`, `recordRun`. The fingerprint is the drift report's of the last refresh                                                                                                                               |
+| `aster-cluster-backup`       | `cluster`                                              | `begin`, the cluster's `backup`, `recordRun`                                                                                                                                                                                                 |
+| `aster-cluster-restore`      | `cluster`, `backup`, `newMachine`                      | `begin`, the steps of `cluster-restore`, `recordRun`                                                                                                                                                                                         |
+| `aster-cluster-upgrade-plan` | `cluster`, `build`                                     | View only: `stage`, `revise` with the build, the cluster's `plan`, `recordReview`. No build: the template's `stable`                                                                                                                         |
+| `aster-cluster-upgrade`      | `cluster`, `fingerprint`, `back`                       | `begin`, the steps of `cluster-upgrade`, `recordRun`                                                                                                                                                                                         |
+| `aster-cluster-rotate-plan`  | `cluster`, `kinds`                                     | View only: the cluster's `rotatePlan`, `recordReview`                                                                                                                                                                                        |
+| `aster-cluster-rotate`       | `cluster`, `fingerprint`, `kinds`                      | `begin`, the steps of `cluster-rotate`, `recordRun`. The kinds the plan was made for                                                                                                                                                         |
+| `aster-cluster-destroy-plan` | `cluster`, `finalBackup`, `backups`                    | View only: the cluster's `destroyPlan` with what to keep, then `recordDestroyPlan`. Removes nothing                                                                                                                                          |
+| `aster-cluster-destroy`      | `cluster`, `fingerprint`                               | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified, or `pending` (what is left: plan and destroy again) |
 
-`environmentRun` is set only by the environment workflows.
+`environmentRun` is set only by the environment workflows. Every operation fails
+unless its run is `verified`.
+
+**The lifecycle operations** are the cluster package's workflows, step for step,
+between Aster's first step and its record; that package's README says what each
+does and refuses. The files are generated from them:
+`deno run --allow-read --allow-write gen_workflows.ts`, and a test holds them to
+it.
+
+- **Review, then run.** A plan writes a record with a fingerprint and changes
+  nothing at the cluster; the run takes that fingerprint, and the cluster
+  refuses it once anything the plan says is different. A repair is reviewed from
+  the refresh's drift report, a restore from its list of backups.
+- **Scale** changes the cluster to its authoritative revision, so desired state
+  comes first: `propose` the new pools, then plan and scale. The other
+  operations keep the revision they find.
+- **Upgrade** goes to the build named in its plan, and going back loses the runs
+  the member made on the new build. An older build than the cluster runs is
+  never planned.
+- One operation at a time: while one is open the cluster refuses the others, and
+  each says why.
+
+```sh
+swamp behavior run aster-revisions propose --input cluster=ci --input-file spec.yaml
+swamp workflow run @ehazlett/aster/aster-cluster-scale-plan --input cluster=ci
+swamp data query 'model("aster-revisions") && name == "scale-plan-ci"' --select content
+swamp workflow run @ehazlett/aster/aster-cluster-scale --input cluster=ci \
+  --input fingerprint=<the plan's>
+```
 
 `aster-cluster-apply` runs one more step than the cluster's own apply: `certify`
 on `aster-revisions`, after `ensure` and before `bootstrap`. For a cluster the
@@ -253,14 +334,19 @@ The destroy acts only on the plan it names, and refuses a plan that is not the
 newest or no longer matches the cluster. It removes only the machines the
 cluster owns (the serve and the workers its journal binds, through the
 provider's `deleteMachine`), revokes the worker tokens and the federation
-member, and keeps the state directory, the cluster's records and persistent
-data. It never touches shared infrastructure or this Hub. A repeat of a finished
-destroy plans `nothing` and changes nothing.
+member, and keeps the state directory and the cluster's records. The plan says
+what else is kept: `finalBackup` (left out: a live member is backed up first, a
+simulated one has nothing to back up) and `backups` (`keep`, or `delete` the
+earlier ones; the final one always stays). A plan the cluster would refuse
+records its `refusals`, and `retire` refuses it before desired state changes;
+when the cluster refuses the destroy itself, the revision before it is
+authoritative again. It never touches shared infrastructure or this Hub. A
+repeat of a finished destroy plans `nothing` and changes nothing.
 
 The cluster's `revise` refuses what `reconfigure` refuses: a revision that would
-change the serve's size, provider or identity (a resize comes with the lifecycle
-work), pools on a cluster without the `workers` setting, and anything while an
-apply holds the claim. The plan record keeps the reason.
+change the serve's size, provider or identity (a serve is not resized in place),
+pools on a cluster without the `workers` setting, and anything while an apply
+holds the claim. The plan record keeps the reason.
 
 ## Environments
 
@@ -481,15 +567,15 @@ new tab.
 **Clusters** (`/`): one row per cluster, from every `@ehazlett/swamp/cluster`
 behavior with records and every cluster `aster-revisions` names.
 
-| Column   | From                                                                                                                                                                     |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Desired  | the authoritative revision's state (`present`, `absent`) and number; empty before the first revision                                                                     |
-| Topology | the authoritative spec's; before a revision, the cluster's plan (no workers: standalone)                                                                                 |
-| Status   | the newer of Aster's run record and the cluster's newest `apply` record; else `planned`, a refused or failed plan, or `proposed`. A running apply links to its operation |
-| Serve    | observed/desired serves                                                                                                                                                  |
-| Workers  | observed/desired workers, over every pool                                                                                                                                |
-| Provider | the provider the cluster selected                                                                                                                                        |
-| Updated  | the newest record of the cluster                                                                                                                                         |
+| Column   | From                                                                                                                                                                                                                                                                          |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desired  | the authoritative revision's state (`present`, `absent`) and number; empty before the first revision                                                                                                                                                                          |
+| Topology | the authoritative spec's; before a revision, the cluster's plan (no workers: standalone)                                                                                                                                                                                      |
+| Status   | the newer of Aster's run record and the cluster's newest `apply` record; else `planned`, a refused or failed plan, or `proposed`. An operation other than an apply is named beside it; a backup, and one that was refused, do not count. A running one links to its operation |
+| Serve    | observed/desired serves                                                                                                                                                                                                                                                       |
+| Workers  | observed/desired workers, over every pool                                                                                                                                                                                                                                     |
+| Provider | the provider the cluster selected                                                                                                                                                                                                                                             |
+| Updated  | the newest record of the cluster                                                                                                                                                                                                                                              |
 
 **Cluster details** (`/clusters/<name>`):
 
@@ -505,21 +591,43 @@ behavior with records and every cluster `aster-revisions` names.
   `access:swamp/federation`). Last check-in and its age.
 - Placement: each pool's placed smoke (where it ran, its status and reason) and
   each replica's check, from the newest apply record.
-- Runs: Aster's applies, destroys and plans of the cluster, each linking to its
+- An operation that stopped part way, on top: why, **Go on with** it (the same
+  request), and for an upgrade **Go back**, which says what is lost and has to
+  be accepted. A run that was cancelled counts once its history says it ended.
+- Drift: the last refresh's findings, each with what to do about it, and
+  **Repair** while the report is current and there is something a repair can do.
+- Workers: **Plan scale** and what it would do with every worker, the pools left
+  without one meanwhile, then **Scale**.
+- Swamp build: what the cluster runs, **Plan upgrade** to a build (empty: the
+  template's), then **Upgrade**.
+- Backups: the last refresh's list, **Back up now**, and **Restore**, which
+  shows the backup and says what is lost before it can be started.
+- Credentials: when each ends (`ok`, `soon`, `expired`), **Plan rotation** of
+  the kinds chosen, what it replaces, skips and restarts, its notes, then
+  **Rotate**.
+- Runs: Aster's operations and plans of the cluster, each linking to its
   operation.
 - New desired spec: the wizard for this cluster.
-- Refresh: runs `aster-cluster-refresh` (the cluster's inspect and Aster's
-  observation); the view updates when the observation is written.
-- Destroy: **Plan destroy** runs `aster-cluster-destroy-plan` and shows what the
-  plan would delete, leave and keep. **Destroy** opens only once the cluster's
+- Refresh: runs `aster-cluster-refresh` (inspect, drift report and backups); the
+  view updates when the observation is written.
+- Destroy: whether to take a final backup and keep the earlier ones, then **Plan
+  destroy** runs `aster-cluster-destroy-plan` and shows what the plan would
+  delete, leave and keep, what stays valid, and why the cluster would refuse it.
+  Other choices need another plan. **Destroy** opens only once the cluster's
   name is typed, and starts `aster-cluster-destroy` with that plan's
   fingerprint, handing over to its operation.
+
+A plan from before the last change, or of another revision, is not offered: plan
+again. The cards from Drift to Credentials show once the cluster was applied.
 
 **New cluster** (`/new`, `/new/<cluster>`): topology, provider (from the
 providers' catalogs), a size class or explicit CPU, memory and disk for the
 serve, and for a distributed cluster its worker pools with replicas, size and
 labels. **Create and plan** starts `aster-cluster-create` for a new cluster; for
-one that exists it runs `propose`, then `aster-cluster-plan`. The preview is the
+one that exists the form starts from its newest spec, and it runs `propose`,
+then `aster-cluster-scale-plan` if the cluster was applied: the preview is what
+happens to each worker, and **Scale** starts it. When no worker changes, and for
+a cluster not applied yet, it runs `aster-cluster-plan`. The preview is then the
 plan record of that run: each machine and what the plan does with it. **Apply**
 starts `aster-cluster-apply` with the previewed revision and fingerprint (a
 newer plan refuses it) and hands over to the operations view. A refusal from any
@@ -572,23 +680,23 @@ theme's status tokens, so every theme, light or dark, applies.
 
 ## Grants for operators
 
-The app asks for no more than it uses. Its `app.yaml` lists in `run:` the eight
-workflows it starts (`aster-cluster-create`, `-plan`, `-apply`, `-refresh`,
-`-destroy-plan`, `-destroy`, and `aster-environment-plan` and `-apply`; it does
-not start `aster-environment-create`) and in `methods:` one method, `propose` on
-`aster-revisions`, pinned to `@ehazlett/aster/revisions`. It never creates a
-behavior: a new cluster comes from the [cluster template](#cluster-template)
-inside `aster-cluster-create`. Each action is its own workflow, so serve's
-grants decide who may do what; the viewer's own grants always apply on top, and
-a refused button shows serve's refusal. An app whose `run:` list grew goes back
-for approval: run `swamp app approve @ehazlett/aster` again after an upgrade.
+The app asks for no more than it uses. Its `app.yaml` lists in `run:` the
+workflows it starts (every `aster-cluster-*` one, `aster-environment-plan` and
+`-apply`; it does not start `aster-environment-create` or `aster-fleet-refresh`)
+and in `methods:` one method, `propose` on `aster-revisions`, pinned to
+`@ehazlett/aster/revisions`. It never creates a behavior: a new cluster comes
+from the [cluster template](#cluster-template) inside `aster-cluster-create`.
+Each action is its own workflow, so serve's grants decide who may do what; the
+viewer's own grants always apply on top, and a refused button shows serve's
+refusal. An app whose `run:` list grew goes back for approval: run
+`swamp app approve @ehazlett/aster` again after an upgrade.
 
 Under `swamp serve`, give each operator group only the rights it needs, as three
 separate grants. The examples use a group per right and assume cluster behaviors
 are named `cluster-*`; use your own subjects and naming.
 
 **View**: open the app, read cluster data, follow runs, see member status, and
-run the workflows that change no machine (plan, refresh, destroy plan). The app
+run the workflows that change no machine (every plan, and refresh). The app
 reads nothing a viewer could not read directly: serve drops the records of every
 cluster the viewer has no `read` on, and refuses runs and members the same way.
 
@@ -610,9 +718,12 @@ swamp access grant create --subject group:aster-view --allow read \
 # Member status in cluster details.
 swamp access grant create --subject group:aster-view --allow read \
   --on 'access:swamp/federation'
-# Plans of the authoritative revision (of one cluster or an environment),
-# refresh and the destroy plan write records only.
-for w in aster-cluster-plan aster-cluster-refresh aster-cluster-destroy-plan \
+swamp access grant create --subject group:aster-view --allow read \
+  --on 'workflow:@ehazlett/aster/aster-fleet-refresh'
+# Plans and refreshes write records only.
+for w in aster-cluster-plan aster-cluster-refresh aster-fleet-refresh \
+  aster-cluster-scale-plan aster-cluster-upgrade-plan \
+  aster-cluster-rotate-plan aster-cluster-destroy-plan \
   aster-environment-plan; do
   swamp access grant create --subject group:aster-view --allow run \
     --on "workflow:@ehazlett/aster/$w"
@@ -622,12 +733,16 @@ done
 Also grant `read` on `data:<provider behavior>` for each provider the wizard
 should offer.
 
-**Apply**: propose revisions, create clusters from the template, and apply.
+**Apply**: propose revisions, create clusters from the template, apply, and the
+lifecycle operations. Leave out of the list what a group should not do: a
+restore, and an upgrade that goes back, lose what the member did since.
 
 ```sh
 swamp access grant create --subject group:aster-apply --allow run \
   --on 'behavior:aster-revisions'
-for w in aster-cluster-create aster-cluster-apply \
+for w in aster-cluster-create aster-cluster-apply aster-cluster-scale \
+  aster-cluster-repair aster-cluster-backup aster-cluster-restore \
+  aster-cluster-upgrade aster-cluster-rotate \
   aster-environment-create aster-environment-apply; do
   swamp access grant create --subject group:aster-apply --allow run \
     --on "workflow:@ehazlett/aster/$w"
@@ -635,8 +750,8 @@ done
 ```
 
 **Destroy**: remove clusters. Keep it apart from apply, for the few people who
-may delete machines. It acts only on a destroy plan someone reviewed (the view
-grant runs the plan).
+may delete a cluster (a scale deletes the machines of workers that leave). It
+acts only on a destroy plan someone reviewed (the view grant runs the plan).
 
 ```sh
 swamp access grant create --subject group:aster-destroy --allow run \
@@ -685,7 +800,11 @@ cluster's live mode (a real Hub serve runs the workflows): the catalog refusal,
 plan and apply recorded by revision, refresh leaving desired state record for
 record as it was, and a second revision (refused at `revise` for a resize,
 planned with every machine reused for a label). `nox: environment` runs the
-environment workflows over two clusters, one of which cannot reach its Hub.
+environment workflows over two clusters, one of which cannot reach its Hub. The
+lifecycle rows (`check_lifecycle.ts`) run every operation through these
+workflows, each with a refusal and most with a failure part way and its retry:
+`nox: lifecycle` (scale, repair, the fleet's refresh, the destroy's refusals),
+`live: upgrade` and `live: data` (backup, restore, rotation, the final backup).
 `ASTER_SCENARIOS` picks rows, such as `nox: standalone`.
 
 `check_environment.ts` (`environment_acceptance_test.ts`) runs

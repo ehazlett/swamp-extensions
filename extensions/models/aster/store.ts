@@ -18,6 +18,7 @@ export interface DataRecord {
   attributes: Record<string, unknown>;
 }
 export interface Context {
+  repoDir?: string;
   definition: { name: string };
   vaultService?: {
     get(vault: string, key: string): Promise<string>;

@@ -21,6 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@swamp-club/ui";
+import type { RunEntry } from "../clusters/clusters.ts";
 import type { OperationRow } from "../environments/environments.ts";
 import type { OperationView } from "../runs/operation.ts";
 import { type FollowedRun, useFollowedRun } from "../runs/useRun.ts";
@@ -42,9 +43,8 @@ export function OperationsList(
         <EmptyHeader>
           <EmptyTitle>No operations yet</EmptyTitle>
           <EmptyDescription>
-            An apply shows here from the moment
-            @ehazlett/aster/aster-cluster-apply or aster-environment-apply
-            records its run.
+            An operation shows here from the moment its workflow records its
+            run.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
@@ -55,6 +55,7 @@ export function OperationsList(
       <TableHeader>
         <TableRow>
           <TableHead>Run</TableHead>
+          <TableHead>Operation</TableHead>
           <TableHead>Of</TableHead>
           <TableHead>Revision</TableHead>
           <TableHead>Status</TableHead>
@@ -74,6 +75,7 @@ export function OperationsList(
                 {r.runId}
               </Link>
             </TableCell>
+            <TableCell>{r.kind}</TableCell>
             <TableCell>
               {r.cluster
                 ? <Link to={clusterPath(r.cluster)}>{r.cluster}</Link>
@@ -206,38 +208,75 @@ export function RunCard(
 
 /** One run, by the ID the path carries (from a run record). */
 export function RunView(
-  { runId, cluster, environmentRun }: {
+  { runId, cluster, recorded, environmentRun }: {
     runId: string;
     cluster: string | null;
+    /** What Aster recorded of it, for an operation of a cluster. */
+    recorded: RunEntry | null;
     /** The environment run it is, or was part of. */
     environmentRun: { environment: string; runId: string } | null;
   },
 ) {
   const followed = useFollowedRun(runId);
   return (
-    <RunCard runId={runId} followed={followed}>
-      {cluster
+    <>
+      {recorded && cluster && recorded.status !== "running"
         ? (
-          <>
-            {" "}of <Link to={clusterPath(cluster)}>{cluster}</Link>
-          </>
+          <Alert
+            variant={recorded.status === "failed" ? "destructive" : "default"}
+          >
+            <AlertTitle className="flex items-center gap-2">
+              {recorded.kind}
+              <Status
+                status={recorded.status}
+                detail={recorded.outcome !== recorded.status
+                  ? recorded.outcome
+                  : null}
+              />
+            </AlertTitle>
+            {recorded.reason || recorded.status === "blocked" ||
+                recorded.status === "pending"
+              ? (
+                <AlertDescription>
+                  {recorded.reason}
+                  {recorded.status === "blocked" ||
+                      recorded.status === "pending"
+                    ? (
+                      <Link to={clusterPath(cluster)}>
+                        Go on with it on the cluster's page
+                      </Link>
+                    )
+                    : null}
+                </AlertDescription>
+              )
+              : null}
+          </Alert>
         )
         : null}
-      {environmentRun
-        ? (
-          <>
-            , in the{" "}
-            <Link
-              to={environmentRunPath(
-                environmentRun.environment,
-                environmentRun.runId,
-              )}
-            >
-              apply of environment {environmentRun.environment}
-            </Link>
-          </>
-        )
-        : null}
-    </RunCard>
+      <RunCard runId={runId} followed={followed}>
+        {cluster
+          ? (
+            <>
+              {" "}of <Link to={clusterPath(cluster)}>{cluster}</Link>
+            </>
+          )
+          : null}
+        {environmentRun
+          ? (
+            <>
+              , in the{" "}
+              <Link
+                to={environmentRunPath(
+                  environmentRun.environment,
+                  environmentRun.runId,
+                )}
+              >
+                apply of environment {environmentRun.environment}
+              </Link>
+            </>
+          )
+          : null}
+      </RunCard>
+    </>
   );
 }

@@ -94,6 +94,11 @@ const run = z.object({ run: id });
 const claimed = run.extend({ generation: id.or(z.literal("")) });
 // The apply workflow's slots: one replica, or one pool, each.
 const slotted = claimed.extend({ slot: z.int().min(0).max(7) });
+/** What a person may choose to keep. Null, or left out: the default. */
+const choices = z.object({
+  finalBackup: retention.shape.finalBackup.nullish(),
+  backups: retention.shape.backups.nullish(),
+});
 /** A destroy's: the workers one takes, those that left the plan too. */
 const departing = run.extend({
   slot: z.int().min(0).max(MAX_DESTROYED - 1),
@@ -242,6 +247,7 @@ const upgrades = [
   "2026.12.23.6",
   "2026.12.23.7",
   "2026.12.23.8",
+  "2026.12.23.9",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -249,7 +255,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.23.8",
+  version: "2026.12.23.9",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -409,13 +415,20 @@ export const model = {
     revise: {
       description:
         "Stage a desired spec (Aster's revision) as the cluster's own, as " +
-        "reconfigure does with the cluster's settings. Records a refusal; " +
-        "changes nothing outside the state directory",
-      arguments: z.object({ desired: z.record(z.string(), z.unknown()) }),
+        "reconfigure does with the cluster's settings, and with build the " +
+        "swamp build an upgrade goes to. Records a refusal; changes nothing " +
+        "outside the state directory",
+      arguments: z.object({
+        desired: z.record(z.string(), z.unknown()),
+        // Empty: the build the cluster's operator has already. One this
+        // package cannot make is refused in the record.
+        build: z.string().max(64).default(""),
+      }),
       async execute(input: unknown, ctx: Context) {
         const { stateDir } = globals.parse(ctx.globalArgs);
-        const { desired } = z.object({
+        const { desired, build } = z.object({
           desired: z.record(z.string(), z.unknown()),
+          build: z.string().default(""),
         }).parse(input);
         const simulated = await simulatedAt(stateDir);
         let record: z.infer<typeof revision>;
@@ -423,7 +436,7 @@ export const model = {
           record = {
             status: "staged",
             reason: "",
-            ...await revise(stateDir, desired),
+            ...await revise(stateDir, desired, build || undefined),
             simulated,
             revisedAt: new Date().toISOString(),
           };
@@ -559,9 +572,13 @@ export const model = {
         "Unless told otherwise a final backup is taken and the backups are " +
         "kept. Reads only",
       // Not strict: swamp validates them with the global arguments.
-      arguments: z.object(retention.partial().shape),
+      arguments: choices,
       async execute(input: unknown, ctx: Context) {
-        const choice = z.object(retention.partial().shape).parse(input);
+        const { finalBackup, backups } = choices.parse(input);
+        const choice = {
+          finalBackup: finalBackup ?? undefined,
+          backups: backups ?? undefined,
+        };
         try {
           const plan = await destroyPlan(
             globals.parse(ctx.globalArgs).stateDir,

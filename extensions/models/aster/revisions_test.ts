@@ -863,6 +863,7 @@ Deno.test("propose: an environment and name are one cluster's", async () => {
 
 Deno.test("model: methods, records and the shapes refusal messages take", () => {
   assert.deepEqual(Object.keys(model.methods).toSorted(), [
+    "begin",
     "certify",
     "observe",
     "propose",
@@ -871,6 +872,8 @@ Deno.test("model: methods, records and the shapes refusal messages take", () => 
     "recordDestroy",
     "recordDestroyPlan",
     "recordPlan",
+    "recordReview",
+    "recordRun",
     "retire",
     "selectEnvironment",
     "settleEnvironment",
@@ -886,6 +889,7 @@ Deno.test("model: methods, records and the shapes refusal messages take", () => 
     "environmentRun",
     "observation",
     "plan",
+    "review",
     "revision",
     "run",
     "staged",

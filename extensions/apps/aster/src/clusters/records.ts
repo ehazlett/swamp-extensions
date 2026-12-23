@@ -28,6 +28,9 @@ export const object = (v: unknown): Fields | null => isObject(v) ? v : null;
 export const list = (v: unknown): Fields[] =>
   Array.isArray(v) ? v.filter(isObject) : [];
 
+export const strings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+
 /** Newer by creation time, then by version: a query may return several. */
 export const newer = (a: DataRecord, b: DataRecord | undefined): boolean =>
   !b || a.createdAt > b.createdAt ||

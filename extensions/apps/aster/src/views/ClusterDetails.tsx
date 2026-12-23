@@ -21,14 +21,26 @@ import {
   desiredOf,
   memberIdOf,
   observedOf,
+  outcomeOf,
   placementsOf,
   poolCounts,
   replicasOf,
+  scales,
 } from "../clusters/clusters.ts";
 import { formatAge, type MemberStatus } from "../clusters/members.ts";
 import { environmentOf } from "../environments/environments.ts";
 import { environmentPath, newPath, runPath } from "../routes.ts";
+import { openOperation } from "../lifecycle/lifecycle.ts";
+import type { RunEnd } from "../runs/operation.ts";
 import { Destroy } from "./Destroy.tsx";
+import {
+  Backups,
+  Credentials,
+  Drift,
+  OpenOperation,
+  Scale,
+  Upgrade,
+} from "./Lifecycle.tsx";
 import { Refresh } from "./Refresh.tsx";
 import { Count, DesiredBadge, Link, Status, when } from "../ui.tsx";
 
@@ -255,7 +267,7 @@ function Runs({ model }: { model: ClusterModel }) {
       <CardHeader>
         <CardTitle>Runs</CardTitle>
         <CardDescription>
-          Aster's applies and plans of this cluster, newest first.
+          Aster's operations and plans of this cluster, newest first.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -271,16 +283,19 @@ function Runs({ model }: { model: ClusterModel }) {
           </TableHeader>
           <TableBody>
             {model.runs.map((r) => (
-              <TableRow key={`apply-${r.runId}`}>
+              <TableRow key={`run-${r.runId}`}>
                 <TableCell className="font-mono text-xs">
                   <Link to={runPath(r.runId)}>{r.runId}</Link>
                 </TableCell>
-                <TableCell>apply</TableCell>
+                <TableCell>
+                  {r.kind}
+                  {r.request?.back === true ? " (back)" : ""}
+                </TableCell>
                 <TableCell className="tabular-nums">
                   {r.revision ?? "–"}
                 </TableCell>
                 <TableCell title={r.reason || undefined}>
-                  <Status status={r.status} detail={r.phase} />
+                  <Status status={r.status} detail={outcomeOf(r)} />
                 </TableCell>
                 <TableCell className="text-muted-foreground tabular-nums">
                   {when(r.startedAt)}
@@ -312,10 +327,18 @@ function Runs({ model }: { model: ClusterModel }) {
 }
 
 export function ClusterDetails(
-  { model, member }: { model: ClusterModel; member: MemberStatus | null },
+  { model, member, ends }: {
+    model: ClusterModel;
+    member: MemberStatus | null;
+    /** How the runs whose record still says `running` ended, if they did. */
+    ends: ReadonlyMap<string, RunEnd>;
+  },
 ) {
   const row = clusterRow(model);
   const environment = environmentOf(model);
+  const open = openOperation(model, ends);
+  // Before its first apply, and once it is gone, there is nothing to operate.
+  const operable = row.desiredState !== "absent" && scales(model);
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -338,12 +361,17 @@ export function ClusterDetails(
           detail={row.status !== "verified" ? row.phase : null}
         />
         {row.activeRunId
-          ? <Link to={runPath(row.activeRunId)}>follow the running apply</Link>
+          ? (
+            <Link to={runPath(row.activeRunId)}>
+              follow the running operation
+            </Link>
+          )
           : null}
         <Link to={newPath(model.name)}>new desired spec</Link>
         <Refresh cluster={model.name} />
       </div>
-      {row.reason
+      {open ? <OpenOperation key={open.run.runId} open={open} /> : null}
+      {row.reason && row.reason !== open?.run.reason
         ? (
           <Alert>
             <AlertTitle>Last reason</AlertTitle>
@@ -365,6 +393,17 @@ export function ClusterDetails(
         <Counts model={model} />
         <Member member={member} memberId={memberIdOf(model)} />
       </div>
+      {operable
+        ? (
+          <>
+            <Drift model={model} />
+            <Scale model={model} />
+            <Upgrade model={model} />
+            <Backups model={model} />
+            <Credentials model={model} />
+          </>
+        )
+        : null}
       <Placements model={model} />
       <Runs model={model} />
       <Destroy model={model} />
