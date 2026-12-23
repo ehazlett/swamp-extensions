@@ -99,8 +99,11 @@ What every method keeps:
   Nox knows it), size and the one key the provider sent. From then on it is
   found by `?id=` only: a rename or a migration to another worker keeps the
   binding, and start, stop and delete use its current name. A VM that was
-  replaced (another id), resized, re-keyed or moved to another project or
-  network raises `VM binding missing or changed`, and nothing acts on it.
+  resized, re-keyed or moved to another project or network raises
+  `VM binding missing or changed`, and nothing acts on it. One that is gone, or
+  replaced (another id under its name), is `absent` for `inspectMachine`; an
+  ensure, start or stop of it still raises that error, so nothing makes it again
+  until `deleteMachine` has forgotten it.
 - **Reads are retried, absence is confirmed.** 429s, 5xx (503
   `fleet_unavailable`, `owner_elsewhere` during a rollout) and lost replies are
   read again within the deadline. A VM that Nox has not shown yet after its

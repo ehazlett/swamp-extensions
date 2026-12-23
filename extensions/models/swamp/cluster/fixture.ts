@@ -27,8 +27,8 @@ import { transition } from "./controller.ts";
 import type { SmokeControl } from "./member_double.ts";
 import type { Context } from "./provider.ts";
 import { type ProviderRig, type RigKind, rigs } from "./rigs.ts";
-import { initializeSimulation, reconfigure } from "./setup.ts";
-import { load, type Observation } from "./state.ts";
+import { initializeSimulation, reconfigure, revise } from "./setup.ts";
+import { load, type Observation, read } from "./state.ts";
 import { serveIdentity, workerIdentity } from "./validation.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
@@ -110,6 +110,7 @@ export const shipped: Record<string, string[]> = {
     "workers.ts",
     "destroy.ts",
     "backup.ts",
+    "scale.ts",
     "payloads.ts",
   ],
 };
@@ -245,6 +246,8 @@ export class Fixture {
   joinRevoked = false;
   /** Lose the acknowledgement of this member operation, once. */
   dropAfter = "";
+  /** Have this call fail before it does anything, once. */
+  refuse = "";
   #spent = 0;
   /** When the one join token the Hub issued expires. */
   #expires = "";
@@ -311,6 +314,10 @@ export class Fixture {
       }
       this.calls.push(label);
       this.#spent += provider ? this.rig.cost : 1;
+      if (this.refuse && label === this.refuse) {
+        this.refuse = "";
+        return { ok: false, error: { message: "refused by the test" } };
+      }
       const result = await relay.runModel(options);
       if (this.dropAfter && label === this.dropAfter) {
         this.dropAfter = "";
@@ -350,6 +357,11 @@ export class Fixture {
       execution: "local" | "remote-only";
       /** Start without them; `addPools` gives them later. */
       later?: boolean;
+      /**
+       * Machines there are for a pool beyond its replicas, for a scale: how
+       * many workers of it there can be.
+       */
+      upTo?: Record<string, number>;
     },
   ) {
     const f = new Fixture(bench, ++bench.cases);
@@ -573,10 +585,14 @@ export class Fixture {
   ) {
     this.vmName = await machineName(serveIdentity(this.environment));
     if (ownServe) this.serveMachine = await this.#machine();
-    for (const pool of workers?.pools ?? []) {
-      for (let ordinal = 0; ordinal < pool.replicas; ordinal++) {
+    const pools: Record<string, number> = { ...workers?.upTo };
+    for (const { name, replicas } of workers?.pools ?? []) {
+      pools[name] = Math.max(pools[name] ?? 0, replicas);
+    }
+    for (const [name, replicas] of Object.entries(pools)) {
+      for (let ordinal = 0; ordinal < replicas; ordinal++) {
         const vmName = await machineName(
-          workerIdentity(this.environment, pool.name, ordinal),
+          workerIdentity(this.environment, name, ordinal),
         );
         this.workerMachines.set(vmName, await this.#machine());
       }
@@ -686,6 +702,44 @@ export class Fixture {
       throw new Error("the fixture has no later pools");
     };
 
+  /**
+   * Stage other pools, and another execution, as `revise` does. Each pool
+   * is in the rig's size class unless it says otherwise.
+   */
+  async respec(
+    pools: Record<string, unknown>[],
+    execution?: "local" | "remote-only",
+  ) {
+    const desired = await read(this.root + "/desired.json") as {
+      clusters: {
+        serve: Record<string, unknown>;
+        workerPools: Record<string, unknown>[];
+      }[];
+    };
+    const [cluster] = desired.clusters;
+    cluster.workerPools = pools.map((p) => ({
+      labels: {},
+      ..."cpus" in p ? {} : { sizeClass: this.rig.poolClass.name },
+      ...p,
+    }));
+    if (execution) cluster.serve.execution = execution;
+    await revise(this.root, desired);
+  }
+  /** The machine name of one worker. */
+  worker(name: string) {
+    const [, pool, ordinal] = /^(.*)-(\d+)$/.exec(name)!;
+    return machineName(
+      workerIdentity(this.environment, pool, Number(ordinal)),
+    );
+  }
+  /** What the worker double did, in order: `<worker>@<address> <method>`. */
+  async workerCalls(): Promise<string[]> {
+    const log = await Deno.readTextFile(this.workersDir + "/calls.log").catch(
+      () => "",
+    );
+    return log.split("\n").filter(Boolean);
+  }
+
   /** The double's key of each worker this cluster has reached, by name. */
   async workerKeys(): Promise<Record<string, string>> {
     const { workers } = await load(this.root);
@@ -713,6 +767,8 @@ export class Fixture {
       starts: number;
       machineId: string;
       removed?: number;
+      revoked?: number;
+      labels: Record<string, string> | null;
     };
   }
   /** The tokens the worker double delivered, by worker name. */
@@ -917,6 +973,39 @@ export async function apply(
   ] as const;
   for (const phase of phases) {
     const [op, slot] = typeof phase === "string" ? [phase] : phase;
+    const result = await f.step(op, { ...args, slot });
+    if (result.status !== "progress") break;
+  }
+  return await f.step("finalize", args);
+}
+
+/**
+ * One scale, step by step, as `cluster-scale` runs it. `stop` ends it after
+ * that many `change` steps, with its claim held, as a killed run leaves it.
+ */
+export async function scale(
+  f: Fixture,
+  fingerprint: string,
+  stop?: number,
+): Promise<Observation> {
+  const run = crypto.randomUUID();
+  const validation = await f.step("validate", { run });
+  if (validation.status !== "progress") return validation;
+  const claim = await f.step("claim", { run });
+  if (!claim.generation) return claim;
+  const args = { run, generation: claim.generation, fingerprint };
+  const phases = [
+    "scale",
+    "ensure",
+    "bootstrap",
+    ...Array.from({ length: 24 }, (_, slot) => ["change", slot] as const),
+    "workers",
+    ...Array.from({ length: 8 }, (_, slot) => ["place", slot] as const),
+    "smoke",
+  ] as const;
+  for (const phase of phases) {
+    const [op, slot] = typeof phase === "string" ? [phase] : phase;
+    if (op === "change" && slot === stop) return (await load(f.root)).attempt!;
     const result = await f.step(op, { ...args, slot });
     if (result.status !== "progress") break;
   }

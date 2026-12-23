@@ -12,6 +12,7 @@ import {
   callShared,
   type Machine,
   type MachineIdentity,
+  type MachineResources,
   type SshTarget,
   sshTarget,
   writtenRecords,
@@ -61,21 +62,36 @@ export function replicas(c: Controller) {
   );
 }
 
+/** The journal's workers that the plan no longer has: `cluster-scale`'s. */
+export function leavers(c: Controller, s: State) {
+  const planned = new Set(replicas(c).map((w) => w.name));
+  return Object.entries(s.workers ?? {}).filter(([n]) => !planned.has(n))
+    .map(([name, saved]) => ({ name, saved }));
+}
+
 /**
  * Have the provider let the workers reach the member's serve: one path for
- * every replica of the plan and no other, so the paths follow the replicas. It
- * comes before the workers' machines are made. `none` takes them away, for a
- * destroy. A cluster that never had workers asks nothing.
+ * every replica of the plan and every worker the journal still has, and no
+ * other. A worker that leaves the plan keeps its path until a scale has
+ * drained it and deleted its machine (`without`). It comes before the
+ * workers' machines are made. `none` takes them away, for a destroy. A cluster
+ * that never had workers asks nothing.
  */
 export async function declarePaths(
   c: Controller,
   s: State,
   context: Context,
-  none = false,
+  { none = false, without }: { none?: boolean; without?: string } = {},
 ) {
   const { environment, cluster } = c.plan;
-  const paths = none ? [] : replicas(c).map((w) => ({
-    from: w.identity,
+  const identities = none ? [] : [
+    ...replicas(c).map((w) => w.identity),
+    ...leavers(c, s).filter((w) => w.name !== without).map(({ saved }) =>
+      workerIdentity(c.plan, saved.pool, saved.ordinal)
+    ),
+  ];
+  const paths = identities.map((from) => ({
+    from,
     to: serveIdentity(c.plan),
     port: MEMBER_PORT,
   }));
@@ -123,6 +139,46 @@ function uuid(hex: string) {
   ].join("-");
 }
 
+/** Whether the provider's machine is the one the journal binds. */
+export async function isBound(
+  c: Controller,
+  saved: WorkerMachine,
+  m: Machine,
+  vmName: string,
+) {
+  return !!saved.binding && !!m.providerId &&
+    m.providerId === saved.providerId &&
+    same(await workerBinding(c, vmName, m), saved.binding);
+}
+
+/** Whether a machine is known to be smaller than a size. */
+export const tooSmall = ({ resources }: Machine, size: MachineResources) =>
+  !!resources && dimensions.some((d) => resources[d] < size[d]);
+
+const sorted = (labels: Record<string, string>) =>
+  Object.entries(labels).toSorted(([a], [b]) => a < b ? -1 : 1);
+/**
+ * What of a worker's size and labels is no longer what the plan wants, by the
+ * journal's record of what it was made with. Null when nothing is, or when a
+ * journal from before that record cannot say.
+ */
+export function reshaped(
+  saved: WorkerMachine | undefined,
+  size: MachineResources,
+  labels: Record<string, string>,
+) {
+  if (!saved?.binding) return null;
+  const what = [
+    ...saved.size && dimensions.some((d) => saved.size![d] !== size[d])
+      ? ["size"]
+      : [],
+    ...saved.labels && !same(sorted(saved.labels), sorted(labels))
+      ? ["labels"]
+      : [],
+  ];
+  return what.length ? what.join(" and ") : null;
+}
+
 /** What the provider says of one worker's machine, held to the journal. */
 export async function observeWorker(
   c: Controller,
@@ -135,9 +191,9 @@ export async function observeWorker(
   // A bound machine that is gone (or another in its place) is for an
   // operator, as the serve's is: nothing makes it again.
   if (saved?.binding) {
+    requireApply(m.state !== "absent", "machine binding changed: it is gone");
     requireApply(
-      m.providerId && m.providerId === saved.providerId &&
-        same(await workerBinding(c, vmName, m), saved.binding),
+      await isBound(c, saved, m, vmName),
       "machine binding changed",
     );
   }
@@ -201,6 +257,11 @@ async function reach(
     saved.pool === w.pool && saved.ordinal === w.ordinal,
     "worker binding changed",
   );
+  if (!saved.binding) {
+    // Nothing is made yet, or not known to be: it is made as asked now.
+    saved.size = request.size;
+    saved.labels = replica(c, w).pool.labels;
+  }
   // What the journal holds, checked before anything is asked to change.
   await observeWorker(
     c,
@@ -290,13 +351,14 @@ export function workerSettings(
   s: State,
   w: { name: string; pool: string; ordinal: number },
   target: SshTarget,
+  /** The plan's, unless the worker leaves it: then what it was made with. */
+  labels: Record<string, string> = replica(c, w).pool.labels,
 ) {
   requireApply(c.workers && s.target && s.listen, "member not ready");
-  const { pool } = replica(c, w);
   return {
     target,
     name: w.name,
-    labels: pool.labels,
+    labels,
     url: "wss://" + s.listen + ":" + MEMBER_PORT,
     // The member serve's CA: the cluster's own `ca` source. Not a secret.
     ca: c.sources.ca,
@@ -313,11 +375,33 @@ export function workerSettings(
   };
 }
 
+/**
+ * The settings to take one of the journal's workers out, in the plan or not.
+ * Null when it never got as far as a token, or the member cannot be asked.
+ */
+export function leaverSettings(c: Controller, s: State, worker: string) {
+  const saved = s.workers?.[worker];
+  if (!saved?.target || !s.target || !s.listen || !c.workers) return null;
+  return workerSettings(
+    c,
+    s,
+    { name: worker, pool: saved.pool, ordinal: saved.ordinal },
+    sshTarget.parse(saved.target),
+    saved.labels ?? { pool: saved.pool },
+  );
+}
+
 /** One method of the worker behavior, for one worker; its record, checked. */
 export async function runWorker(
   c: Controller,
   context: Context,
-  method: "install" | "deliverToken" | "connect" | "health" | "remove",
+  method:
+    | "install"
+    | "deliverToken"
+    | "connect"
+    | "health"
+    | "remove"
+    | "revoke",
   settings: ReturnType<typeof workerSettings>,
 ): Promise<WorkerRecord> {
   requireApply(
@@ -392,6 +476,14 @@ export async function applyWorker(
   const token = await runWorker(c, context, "deliverToken", settings);
   w.token = text(token.summary.token);
   w.serverToken = text(token.summary.serverToken);
+  // A journal from before these: the worker package just held the token to
+  // the labels, and the machine is no smaller than the size.
+  const saved = s.workers![w.name];
+  if (!saved.size || !saved.labels) {
+    saved.size ??= request.size;
+    saved.labels ??= settings.labels;
+    await save(c.root, s);
+  }
   const connected = await runWorker(c, context, "connect", settings);
   w.start = text(connected.summary.start);
   const health = await runWorker(c, context, "health", settings);

@@ -55,6 +55,7 @@ import {
   save,
   type State,
 } from "./state.ts";
+import { replica, replicas, reshaped, workerRequest } from "./workers.ts";
 
 /** How many backups of a cluster are kept. */
 export const KEEP = 3;
@@ -306,6 +307,31 @@ function record(
 }
 
 /**
+ * Before a restore onto a new machine claims the cluster: refuse what
+ * `propose` would refuse of a worker. A scale, which would settle it, needs
+ * the serve that is gone, and is itself refused while a restore is open.
+ */
+export function settleWorkers(
+  c: Controller,
+  s: State,
+  request: { image: string; network?: string },
+) {
+  for (const w of replicas(c)) {
+    const saved = s.workers?.[w.name];
+    const { size } = workerRequest(c, request, w.identity);
+    const what = reshaped(saved, size, replica(c, w).pool.labels);
+    requireApply(
+      !what,
+      "worker " + w.name + ": its " + what +
+        " changed: put the spec back, restore, then scale",
+    );
+    // A scale stopped after it revoked the tokens: the worker stays, and is
+    // given what the restored member knows.
+    delete saved?.retired;
+  }
+}
+
+/**
  * Prove the backup is this cluster's, whole, and of the build in use; then
  * claim the cluster for the restore. With `newMachine` the serve's machine
  * has to be gone at its provider: the binding to it is dropped, and `ensure`
@@ -355,6 +381,7 @@ export async function restoreStart(
       const newMachine = input.newMachine || open?.newMachine === true;
       let replaced = open?.replaced ?? null;
       if (newMachine) {
+        settleWorkers(c, s, request);
         let machine = await p.inspectMachine(request.machine);
         // A delete the operator started: some providers finish one only as
         // its operation is read.

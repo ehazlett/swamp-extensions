@@ -154,3 +154,42 @@ Deno.test("revise: refuses what reconfigure refuses, and leaves the files", asyn
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("revise: a journal from before cluster-scale learns what its workers were made with", async () => {
+  const { dir, root } = await cluster(true);
+  try {
+    await revise(root, desired({ execution: "local", ...small }, pools));
+    const s = await load(root);
+    const machine = (pool: string, ordinal: number) => ({
+      pool,
+      ordinal,
+      binding: null,
+      providerId: null,
+      operation: null,
+      target: null,
+    });
+    const known = { cpus: 4, memoryMb: 8192, diskGb: 40 };
+    s.workers = {
+      "build-0": machine("build", 0),
+      "build-1": { ...machine("build", 1), size: known },
+      "old-0": machine("old", 0),
+    };
+    await save(root, s);
+    // Larger workers and other labels: what they are is what the plan of
+    // until now says.
+    await revise(
+      root,
+      desired({ execution: "local", ...small }, [
+        { ...pools[1], name: "build", replicas: 1 },
+      ]),
+    );
+    const { workers } = await load(root);
+    assert.deepEqual(workers!["build-0"].size, small);
+    assert.deepEqual(workers!["build-0"].labels, { pool: "build" });
+    assert.deepEqual(workers!["build-1"].size, known);
+    // One that had left the plan before that: nobody knows.
+    assert.equal(workers!["old-0"].size, undefined);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

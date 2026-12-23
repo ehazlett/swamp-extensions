@@ -241,6 +241,7 @@ const phases = [
   "drained",
   "rotated",
   "removed",
+  "revoked",
 ] as const;
 /** What a run did. Nothing here is secret. */
 export const workerRecord = z.strictObject({
@@ -1022,15 +1023,36 @@ export async function remove(input: unknown, rt: WorkerRuntime) {
     throw new RecordedFailure(run.record("removed", false, "still-draining"));
   }
   await run.op("remove", l.root, l.unitDir, l.unit);
+  await revokeTokens(run);
+  return run.record("removed");
+}
+
+/**
+ * For a worker whose machine is gone or cannot be reached: revoke its
+ * enrollment token and its server tokens on the member, and touch nothing
+ * else. Nothing drains it: a worker that still runs loses its connection, and
+ * the step it had with it. `remove` is for a machine that answers.
+ */
+export async function revoke(input: unknown, rt: WorkerRuntime) {
+  const run = new Run(settingsOf(input), rt);
+  try {
+    await rt.remote.verify(run.m.target);
+  } catch {
+    throw new WorkerStepError("verify", "member");
+  }
+  await revokeTokens(run);
+  return run.record("revoked");
+}
+
+async function revokeTokens(run: Run) {
   const revoked = z.looseObject({
     absent: z.boolean().optional(),
     state: z.string().optional(),
-  }).parse(await run.member("revoke", s.name));
+  }).parse(await run.member("revoke", run.s.name));
   run.summary.token = revoked.absent ? "absent" : revoked.state ?? "revoked";
   const servers = await run.serverTokens();
   for (const t of servers) await run.member("revoke-server", t.name);
   run.summary.revokedServerTokens = servers.length;
-  return run.record("removed");
 }
 
 interface WorkerContext {
@@ -1110,7 +1132,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.23.2",
+    version: "2026.12.23.3",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1157,13 +1179,18 @@ export function workerModel(
           "worker's tokens on the member",
         remove,
       ),
+      revoke: method(
+        "Revoke the worker's tokens on the member, without its machine: for " +
+          "one that is gone or cannot be reached",
+        revoke,
+      ),
     },
   };
 }
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.23.2",
+  version: "2026.12.23.3",
   // Every version so far: the global arguments have not changed, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
@@ -1173,12 +1200,10 @@ export const model = {
     "2026.12.21.1",
     "2026.12.23.1",
     "2026.12.23.2",
-  ]
-    .map((
-      toVersion,
-    ) => ({
-      toVersion,
-      description: "Global arguments unchanged",
-      upgradeAttributes: (old: Record<string, unknown>) => old,
-    })),
+    "2026.12.23.3",
+  ].map((toVersion) => ({
+    toVersion,
+    description: "Global arguments unchanged",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  })),
 };

@@ -37,6 +37,7 @@ import {
   remove,
   removed,
   settle,
+  survey,
   vacant,
   type View,
   type Vm,
@@ -454,12 +455,15 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.23.2",
+  version: "2026.12.23.3",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
-  upgrades: ["2026.12.18.4", "2026.12.23.1", "2026.12.23.2"].map((
-    toVersion,
-  ) => ({
+  upgrades: [
+    "2026.12.18.4",
+    "2026.12.23.1",
+    "2026.12.23.2",
+    "2026.12.23.3",
+  ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",
     upgradeAttributes: (old: Record<string, unknown>) => old,
@@ -535,7 +539,7 @@ export const model = {
           return await withState(
             c.dir,
             c.live,
-            async (s) => record(c, await look(c.client(), s), s),
+            async (s) => record(c, await survey(c.client(), s), s),
           );
         }),
     },
