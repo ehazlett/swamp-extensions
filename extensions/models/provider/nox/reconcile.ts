@@ -74,7 +74,7 @@ export function clientOf(
 }
 
 /** Fail with a credential refusal; otherwise say whether the reply is one. */
-function credentialChecked(reply: Reply | null) {
+export function credentialChecked(reply: Reply | null) {
   const refused = refusedCredential(reply);
   if (refused) throw new ProviderError(refused);
   return reply;
@@ -115,7 +115,7 @@ function settled(vm: Vm) {
  * shows two VMs (a rename Nox has not caught up with) or a VM still being
  * filled in is read again within the deadline.
  */
-async function located(client: Client, machineId: string) {
+export async function located(client: Client, machineId: string) {
   let missing = 0;
   for (let attempt = 0;; attempt++) {
     const found = await withId(client, machineId);

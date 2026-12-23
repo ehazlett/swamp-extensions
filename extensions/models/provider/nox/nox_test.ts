@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import {
   assertNoKeyMaterial,
   type Capabilities,
+  clusterName,
   fingerprint,
   jumpProxyCommand,
   KEY_MATERIAL,
   type Machine,
   machineName,
+  type NetworkPaths,
   type Operation,
   sshHostRecord,
 } from "../contract/contract.ts";
@@ -14,7 +16,14 @@ import { checkProvider, Recorder } from "../contract/conformance.ts";
 import { sandbox } from "../contract/ssh_harness.ts";
 import { generateKey, keyName, publicKeyOf, type Vaults } from "./keys.ts";
 import { model } from "./nox.ts";
-import { address, Fake, hostKey, hostKeys, TOKEN } from "./nox_fixture.ts";
+import {
+  address,
+  Fake,
+  type FakeRule,
+  hostKey,
+  hostKeys,
+  TOKEN,
+} from "./nox_fixture.ts";
 
 const identity = {
   environment: "sandbox",
@@ -136,6 +145,8 @@ class Provider {
   start = () => this.recorder.run<Machine>("startMachine", this.target);
   stop = () => this.recorder.run<Machine>("stopMachine", this.target);
   remove = () => this.recorder.run<Machine>("deleteMachine", this.target);
+  paths = (args: unknown) =>
+    this.recorder.run<NetworkPaths>("setNetworkPaths", args);
   operation = (operation: unknown) =>
     this.recorder.run<Operation>("inspectOperation", { operation });
   readonly target = { machine: identity };
@@ -199,7 +210,8 @@ async function audit(root: string, f: Fake, p?: Provider) {
 
 const allowed = new RegExp(
   "^(GET .*|POST /vms|POST /keys|DELETE /keys/sshkey-[0-9a-f]{8}|" +
-    "POST /vms/[a-z0-9-]+/actions/(start|stop)|DELETE /vms/[a-z0-9-]+)$",
+    "POST /vms/[a-z0-9-]+/actions/(start|stop)|DELETE /vms/[a-z0-9-]+|" +
+    "PUT /networks/demo-lab/rules/cluster-[a-z0-9-]+)$",
 );
 
 async function scenario(
@@ -1330,6 +1342,169 @@ Deno.test({
       await Deno.remove(dir, { recursive: true });
     }
   },
+});
+
+const cluster = { environment: "sandbox", cluster: "dev" };
+const worker = (ordinal: number, of = cluster) => ({
+  ...of,
+  role: "worker" as const,
+  pool: "build",
+  ordinal,
+});
+/** What a cluster with this many workers asks for. */
+const wanted = (workers: number, of = cluster) => ({
+  cluster: of,
+  paths: Array.from({ length: workers }, (_, i) => ({
+    from: worker(i, of),
+    to: { ...identity, ...of },
+    port: 9443,
+  })),
+});
+/** The rules those paths are, by the machines' names. */
+const rulesOf = (workers: number, of = cluster) =>
+  Promise.all(
+    wanted(workers, of).paths.map(async (p): Promise<FakeRule> => ({
+      from: "vm:" + await machineName(p.from),
+      to: "vm:" + await machineName(p.to),
+      ports: "tcp 9443",
+    })),
+  );
+const writesOf = (f: Fake) => f.count("PUT ");
+
+Deno.test("a cluster's paths are one owned rule set, kept apart from every other rule", () =>
+  scenario(async (f, p) => {
+    // A person's own list, the gateway's set and another cluster's: two whose
+    // names run together the same way are still two owners.
+    const own = [{ from: "web", to: "db", ports: "tcp 5432" }];
+    const gateway = { owner: "gateway", rules: [...own] };
+    f.network.rules = [...own];
+    f.network.owned = [gateway];
+    const near = [
+      { environment: "a-b", cluster: "c" },
+      { environment: "a", cluster: "b-c" },
+    ];
+    const owners = await Promise.all(near.map(clusterName));
+    assert.notEqual(owners[0], owners[1]);
+    for (const of of near) {
+      assert.equal((await p.paths(wanted(1, of))).status, "set");
+    }
+
+    const owner = await clusterName(cluster);
+    assert.match(owner, /^cluster-sandbox-dev-[0-9a-f]{16}$/);
+    const set = () => f.network.owned.find((o) => o.owner === owner)?.rules;
+    const others = structuredClone(f.network.owned);
+    const untouched = () => {
+      assert.deepEqual(f.network.rules, own);
+      assert.deepEqual(
+        f.network.owned.filter((o) => o.owner !== owner),
+        others,
+      );
+    };
+
+    // No machine is made yet: the paths may come first.
+    assert.equal((await p.paths(wanted(2))).status, "set");
+    assert.deepEqual(set(), await rulesOf(2));
+    untouched();
+    // Again: no write and no second rule.
+    const writes = writesOf(f);
+    assert.equal((await p.paths(wanted(2))).status, "unchanged");
+    assert.equal(writesOf(f), writes);
+    // The set follows the replicas, up and down, and goes away.
+    for (const n of [3, 1]) {
+      assert.equal((await p.paths(wanted(n))).status, "set");
+      assert.deepEqual(set(), await rulesOf(n));
+      untouched();
+    }
+    assert.equal((await p.paths(wanted(0))).status, "set");
+    assert.equal(set(), undefined);
+    untouched();
+    assert.equal((await p.paths(wanted(0))).status, "unchanged");
+    // The longest names still make an owner Nox takes.
+    const long = await clusterName({
+      environment: "e".repeat(41),
+      cluster: "c".repeat(41),
+    });
+    assert.match(long, /^[a-z0-9][a-z0-9-]{0,62}$/);
+  }));
+
+Deno.test("a rule names the VM as it is called now", () =>
+  scenario(async (f, p) => {
+    await p.make();
+    await p.paths(wanted(1));
+    f.rename("renamed-vm");
+    // Nox moves the rules along with the rename.
+    for (const o of f.network.owned) {
+      for (const r of o.rules) r.to = "vm:renamed-vm";
+    }
+    assert.equal((await p.paths(wanted(1))).status, "unchanged");
+    await p.paths(wanted(2));
+    for (const r of f.network.owned[0].rules) {
+      assert.equal(r.to, "vm:renamed-vm");
+    }
+  }));
+
+Deno.test("a rule write that is lost, slow or shown late ends in one set", async () => {
+  const cases: [string, (f: Fake) => void][] = [
+    ["lost before it took effect", (f) => f.lose.add("PUT rules")],
+    ["its reply lost", (f) => f.drop.add("PUT rules")],
+    ["longer than Nox waits", (f) => {
+      f.rulesResponse = "slow";
+      f.statuses = ["running", "running"];
+    }],
+    ["shown a read later", (f) => f.rulesResponse = "late"],
+    ["a run that fails once", (f) => {
+      f.rulesResponse = "failed";
+      setTimeout(() => f.rulesResponse = "ok", 5);
+    }],
+  ];
+  for (const [what, arrange] of cases) {
+    await scenario(async (f, p) => {
+      arrange(f);
+      assert.equal((await p.paths(wanted(2))).status, "set", what);
+      assert.equal(f.ruleWrites.length, 1, what);
+      assert.equal(f.network.owned.length, 1, what);
+      assert.deepEqual(f.network.owned[0].rules, await rulesOf(2), what);
+    });
+  }
+});
+
+Deno.test("rules that cannot be set say why, and change nothing", async () => {
+  const cases: [string, RegExp, (f: Fake) => void, unknown?][] = [
+    [
+      "a Nox without the route",
+      /this Nox cannot set a cluster's network rules: update Nox/,
+      (f) => f.rulesResponse = "old",
+    ],
+    ["refused", /network rules refused/, (f) => f.rulesResponse = "refuse"],
+    ["failing", /network rules failed/, (f) => f.rulesResponse = "failed"],
+    [
+      "another network",
+      /network not offered/,
+      () => {},
+      { ...wanted(1), network: "elsewhere" },
+    ],
+    [
+      "another cluster's machine",
+      /network path of another cluster/,
+      () => {},
+      {
+        cluster,
+        paths: [{
+          from: worker(0),
+          to: { ...identity, cluster: "x" },
+          port: 1,
+        }],
+      },
+    ],
+  ];
+  for (const [what, reason, arrange, args] of cases) {
+    await scenario(async (f, p) => {
+      arrange(f);
+      await assert.rejects(p.paths(args ?? wanted(1)), reason, what);
+      assert.deepEqual(f.network.owned, [], what);
+      assert(!p.recorder.records.size, what);
+    });
+  }
 });
 
 Deno.test("a generated key is one OpenSSH accepts", {

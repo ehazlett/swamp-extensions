@@ -168,7 +168,7 @@ export class Client {
    * may be sent again.
    */
   async send(
-    method: "POST" | "DELETE",
+    method: "POST" | "PUT" | "DELETE",
     path: string,
     body?: unknown,
     headers?: Record<string, string>,

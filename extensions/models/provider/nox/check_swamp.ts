@@ -48,7 +48,14 @@ async function check() {
     await repo.addFiles("provider/contract", [here("../contract/contract.ts")]);
     await repo.addFiles(
       "provider/nox",
-      ["nox.ts", "reconcile.ts", "state.ts", "keys.ts", "client.ts"].map(here),
+      [
+        "nox.ts",
+        "reconcile.ts",
+        "network.ts",
+        "state.ts",
+        "keys.ts",
+        "client.ts",
+      ].map(here),
     );
     const globals = {
       stateDir: state,
