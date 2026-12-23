@@ -129,7 +129,7 @@ export function reach<T>(
 }
 
 /** Run one helper operation over `ssh` itself: its streams are ours alone. */
-async function stream<T>(
+export async function stream<T>(
   c: Channel,
   r: Runtime,
   op: string[],

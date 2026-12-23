@@ -89,6 +89,7 @@ async function check(names: string[]) {
         "seal.ts",
         "repair.ts",
         "upgrade.ts",
+        "exchange.ts",
         "serve.ts",
         "measure.ts",
         "lab.ts",
