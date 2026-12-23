@@ -732,7 +732,8 @@ export function EnvironmentRunView(
         ? <Refused title="Nothing was applied">{refused}</Refused>
         : null}
       <RunCard runId={runId} followed={followed}>
-        {" "}of environment <Link to={environmentPath(name)}>{name}</Link>
+        {` of environment `}
+        <Link to={environmentPath(name)}>{name}</Link>
       </RunCard>
     </div>
   );
