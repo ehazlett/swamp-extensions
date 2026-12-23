@@ -1,6 +1,10 @@
 import { z } from "npm:zod@4";
 import { vaultRef } from "../../provider/contract/contract.ts";
 import {
+  type Build,
+  buildOf,
+  builds,
+  buildUrl,
   bytes,
   defaultLayout,
   digest,
@@ -8,7 +12,6 @@ import {
   layout,
   liveOrigin,
   release,
-  releaseUrl,
 } from "../serve/state.ts";
 import {
   type ClusterPlan,
@@ -133,48 +136,56 @@ type Payloads = {
   placedWorkflow?: Uint8Array;
 };
 export const archive = () => bytes("compressed test payload");
-/** Where the live setting keeps the pinned release archive. */
-export const releaseFile = (root: string) => root + "/release.tar.gz";
-const sizedAndPinned = async (data: Uint8Array) =>
-  data.length === release.archiveSize &&
-  await digest(data) === release.archive;
+/** Where the live setting keeps a build's archive. */
+export const releaseFile = (root: string, version: string = release.version) =>
+  root + "/release" + (version === release.version ? "" : "-" + version) +
+  ".tar.gz";
+const sizedAndPinned = async (data: Uint8Array, build: Build) =>
+  data.length === build.archiveSize && await digest(data) === build.archive;
 /**
- * The pinned release archive, for the live setting: the copy in the state
+ * One known build's archive, for the live setting: the copy in the state
  * directory, or, when there is none, swamp's own from its artifact store,
  * downloaded once and kept. Either is checked by size and SHA-256.
  */
-export async function releaseArchive(root: string) {
-  const path = releaseFile(root);
+export async function releaseArchive(
+  root: string,
+  version: string = release.version,
+) {
+  const build = buildOf(version);
+  const path = releaseFile(root, version);
   try {
-    const data = await privateBytes(path, release.archiveSize);
-    requireApply(await sizedAndPinned(data), "release archive changed");
+    const data = await privateBytes(path, build.archiveSize);
+    requireApply(await sizedAndPinned(data, build), "release archive changed");
     return data;
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
-  const response = await fetch(releaseUrl, {
+  const response = await fetch(buildUrl(version), {
     redirect: "error",
     signal: AbortSignal.timeout(600000),
   }).catch(() => null);
   requireApply(response?.ok, "release download failed");
   const data = new Uint8Array(await response.arrayBuffer());
-  requireApply(await sizedAndPinned(data), "release download is not the pin");
+  requireApply(
+    await sizedAndPinned(data, build),
+    "release download is not the pin",
+  );
   const tmp = root + "/" + crypto.randomUUID() + ".tmp";
   await write(tmp, data);
   await Deno.rename(tmp, path);
   return data;
 }
 /**
- * The release the `stable` profile resolves to, with its digests: the pinned
+ * The build the `stable` profile resolves to, with its digests: the known
  * build under the live setting, the synthetic pins in the simulation.
  */
-export async function resolvedRelease(live: boolean) {
-  return live ? { ...release } : await pins();
+export async function resolvedRelease(live: boolean, version: string) {
+  return live ? { ...buildOf(version) } : await pins(version);
 }
-export async function pins() {
+export async function pins(version: string = release.version) {
   const binary = bytes("simulated executable");
   return {
-    version: release.version,
+    version,
     archiveSize: archive().length,
     archive: await digest(archive()),
     binarySize: binary.length,
@@ -197,7 +208,7 @@ async function validated<T>(
       (plan, target) => {
         valid = true;
         requireApply(
-          plan.resolvedVersion === release.version,
+          builds.some((b) => b.version === plan.resolvedVersion),
           "unsupported pinned version",
         );
         // The simulation: a provider that names an API origin names a
@@ -311,6 +322,8 @@ export async function reconfigure(
   await checkPayloads(next, copies);
   await locked(root, async (s) => {
     requireApply(!s.owner, "controller busy");
+    // It is from one build to another: neither changes under it.
+    requireApply(!s.upgrading, "upgrade in progress");
     // A reconfigure that stopped part way left its files half written:
     // only the same one, sent again, finishes it (its scope is in the
     // journal). Otherwise the cluster's files are what its scope says.

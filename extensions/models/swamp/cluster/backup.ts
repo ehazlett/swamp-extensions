@@ -28,7 +28,7 @@ import {
   takeBackup,
   verifySeal,
 } from "../serve/backup.ts";
-import { id, release } from "../serve/state.ts";
+import { id } from "../serve/state.ts";
 import {
   attempt,
   type Context,
@@ -52,6 +52,7 @@ import {
   requireApply,
   type RestoreRecord,
   restoreRecord,
+  runs,
   save,
   type State,
 } from "./state.ts";
@@ -61,7 +62,7 @@ import { replica, replicas, reshaped, workerRequest } from "./workers.ts";
 export const KEEP = 3;
 const SUFFIX = ".backup";
 const directory = (root: string) => root + "/backups";
-const fileOf = (root: string, backup: string) =>
+export const backupFile = (root: string, backup: string) =>
   directory(root) + "/" + id.parse(backup) + SUFFIX;
 
 const words: Record<string, string> = {
@@ -83,7 +84,7 @@ const words: Record<string, string> = {
   unfinished: "the machine holds an unfinished restore",
 };
 /** Why, in words: ours, serve's, or nothing of what was caught. */
-function reasonOf(error: unknown) {
+export function reasonOf(error: unknown) {
   if (error instanceof BackupError || error instanceof SealError) {
     return words[error.code] ?? "member: " + error.code;
   }
@@ -96,7 +97,7 @@ export const backupKey = (c: Controller) => ({
   key: "backup-" + c.member,
 });
 /** That key's value: read, or made when the cluster has no backup yet. */
-async function vaultKey(c: Controller, context: Context, make: boolean) {
+export async function vaultKey(c: Controller, context: Context, make: boolean) {
   const { vault, key } = backupKey(c);
   const v = context.vaultService;
   requireApply(v, "no vault service: run this step without a placement");
@@ -183,12 +184,15 @@ export async function takeClusterBackup(
   c: Controller,
   s: State,
   context: Context,
+  upgrade = false,
 ): Promise<ClusterBackup> {
   requireApply(
     s.initialization === "ready" && s.memberId && s.binding && s.target,
     "no enrolled member to back up",
   );
   requireApply(!s.restoring, "restore in progress");
+  // An upgrade takes its own, before it switches.
+  requireApply(!s.upgrading || upgrade, "upgrade in progress");
   const secret = await vaultKey(c, context, true);
   const dir = directory(c.root);
   await Deno.mkdir(dir, { mode: 0o700, recursive: true });
@@ -213,7 +217,7 @@ export async function takeClusterBackup(
     {
       id: backup,
       settled: true,
-      path: fileOf(c.root, backup),
+      path: backupFile(c.root, backup),
       secret,
       about: {
         environment: c.plan.environment,
@@ -225,7 +229,7 @@ export async function takeClusterBackup(
   const { backups } = await listed(c.root);
   // By what the files say, and never the one just made.
   const old = backups.filter((m) => m.id !== backup).slice(KEEP - 1);
-  for (const m of old) await Deno.remove(fileOf(c.root, m.id));
+  for (const m of old) await Deno.remove(backupFile(c.root, m.id));
   return {
     backup: contents(taken.manifest),
     serve: taken.down ? "down" : taken.running ? "running" : "stopped",
@@ -350,12 +354,13 @@ export async function restoreStart(
       requireApply(!s.owner, "controller busy");
       requireApply(!s.destroying, "destroy in progress");
       requireApply(!s.destroyed, "cluster destroyed");
+      requireApply(!s.upgrading, "upgrade in progress");
       requireApply(
         s.initialization === "ready" && s.memberId,
         "no enrolled member to restore",
       );
       const c = await current(root, s.scope);
-      const path = fileOf(root, input.backup);
+      const path = backupFile(root, input.backup);
       requireApply(
         await Deno.lstat(path).then((i) => i.isFile, () => false),
         "no such backup",
@@ -367,7 +372,7 @@ export async function restoreStart(
           m.memberId === s.memberId,
         words["another-member"],
       );
-      requireApply(m.build.version === release.version, words["another-build"]);
+      requireApply(m.build.version === runs(s), words["another-build"]);
       // The state holds the member's credential. Once the Hub has removed
       // the member, that credential joins nothing.
       const hub = await inventory(c, hubAccess(c, context));
@@ -412,7 +417,7 @@ export async function restoreStart(
       }
       const o = attempt(s, run, "claim");
       const generation = crypto.randomUUID();
-      Object.assign(o, publicPlan(c), { generation });
+      Object.assign(o, publicPlan(c, s), { generation });
       s.owner = { run, generation };
       s.attempt = o;
       s.challenge = null;
@@ -467,7 +472,7 @@ export async function restoreState(
         { ...s.binding, target: r.config.target },
         { ...r, deadlineMs: 900000 },
         {
-          path: fileOf(root, restoring.backup),
+          path: backupFile(root, restoring.backup),
           secret: await vaultKey(c, context, false),
           run: input.run,
           unfinished: restoring.replaced,

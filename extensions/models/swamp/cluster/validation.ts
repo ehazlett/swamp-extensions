@@ -3,6 +3,7 @@ import {
   type MachineIdentity,
   machineName,
 } from "../../provider/contract/contract.ts";
+import { release } from "../serve/state.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -443,7 +444,13 @@ async function prepare(desired: unknown, operator: unknown) {
   };
   const plan = {
     ...proposal,
-    digest: await digest([serveRecord, target]),
+    // The build is not part of the identity: an upgrade changes it in place.
+    // The record keeps the first build's version, the only one there was when
+    // it was in here, so the digest of every cluster stays what it was.
+    digest: await digest([
+      { ...serveRecord, resolvedVersion: release.version },
+      target,
+    ]),
     workersDigest: await digest([execution, workerPools, target]),
   };
   return { plan, target };

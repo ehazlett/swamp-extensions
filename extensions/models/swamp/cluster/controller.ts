@@ -19,6 +19,7 @@ import {
 } from "../serve/serve.ts";
 import {
   binding,
+  buildVersion,
   hash,
   id,
   loginUserFits,
@@ -72,6 +73,7 @@ import {
   workerRequest,
   workerSettings,
 } from "./workers.ts";
+import { upgradeWorker } from "./upgrade.ts";
 import { serveIdentity } from "./validation.ts";
 import {
   checksum,
@@ -84,8 +86,10 @@ import {
   readinessWaits,
   Refusal,
   requireApply,
+  runs,
   save,
   type ScaleStep,
+  setBuild,
   type State,
 } from "./state.ts";
 export type { Context } from "./provider.ts";
@@ -97,10 +101,17 @@ export const proposal = z.strictObject({
   synthetic: z.boolean(),
   provider: name,
   vmName: name,
-  resolvedVersion: z.literal(release.version),
+  /** The build `stable` resolves to: a new cluster's, or an upgrade's. */
+  resolvedVersion: buildVersion,
+  /**
+   * The cluster runs another build than that one. An apply leaves it there:
+   * `cluster-upgrade` takes this plan's fingerprint.
+   */
+  upgrade: z.strictObject({ from: buildVersion, to: buildVersion }).nullable()
+    .default(null),
   /** The build `stable` resolves to, with its digests: what gets installed. */
   release: z.strictObject({
-    version: z.literal(release.version),
+    version: buildVersion,
     archiveSize: z.int().positive(),
     archive: hash,
     binarySize: z.int().positive(),
@@ -125,16 +136,24 @@ export const proposal = z.strictObject({
   })).default([]),
   fingerprint: hash,
 });
-export function publicPlan(c: Controller) {
-  const { provider, vmName, resolvedVersion } = c.plan;
+/** What every record of a run says of the cluster: the build it runs. */
+export function publicPlan(c: Controller, s: State) {
+  const { provider, vmName } = c.plan;
   return {
     provider,
     vmName,
-    resolvedVersion,
+    resolvedVersion: made(s) ? runs(s) : c.plan.resolvedVersion,
     simulated: !c.live,
     synthetic: !c.live,
   };
 }
+/** Something of the cluster is there, of the build its journal says. */
+const made = (s: State) => !!s.binding || s.initialization !== "new";
+/** The upgrade the plan asks for, or null. */
+export const upgradeOf = (c: Controller, s: State) =>
+  made(s) && runs(s) !== c.plan.resolvedVersion
+    ? { from: runs(s), to: c.plan.resolvedVersion }
+    : null;
 /** The live setting: the Hub's own federation behavior. */
 export function hubAccess(c: Controller, context: Context) {
   return c.live && c.federation
@@ -292,11 +311,16 @@ async function proposeServe(c: Controller, s: State, context: Context) {
     s.binding,
     s.memberId,
     s.initialization,
+    // Another build is another plan. Nothing is added for the first one, so
+    // the plans of clusters from before upgrades stay what they were.
+    ...[c.plan.resolvedVersion, runs(s)].some((v) => v !== release.version)
+      ? [{ build: c.plan.resolvedVersion, runs: runs(s) }]
+      : [],
   ];
   return { p, request, action, found } as const;
 }
 
-async function propose(c: Controller, s: State, context: Context) {
+export async function propose(c: Controller, s: State, context: Context) {
   const { p, request, action, found } = await proposeServe(c, s, context);
   // Every replica's machine, read only. A pool-less cluster reads none.
   const workers = [];
@@ -353,8 +377,10 @@ async function propose(c: Controller, s: State, context: Context) {
   return {
     request,
     proposal: proposal.parse({
-      ...publicPlan(c),
-      release: await resolvedRelease(c.live),
+      ...publicPlan(c, s),
+      resolvedVersion: c.plan.resolvedVersion,
+      upgrade: upgradeOf(c, s),
+      release: await resolvedRelease(c.live, c.plan.resolvedVersion),
       serve: c.plan.serve,
       action,
       workers,
@@ -494,7 +520,11 @@ async function ensure(
   // The plan again, under the claim. A scale's changes each look at their own
   // machine before they touch it: here the serve is enough.
   let request;
-  if (o.scale) {
+  if (s.upgrading) {
+    // Its plan was held to before the claim. An open one goes on, or back,
+    // with what is left of its workers.
+    request = (await proposeServe(c, s, context)).request;
+  } else if (o.scale) {
     const fresh = await proposeServe(c, s, context);
     requireApply(await checksum(fresh.found) === o.scale.serve, "stale plan");
     request = fresh.request;
@@ -651,6 +681,10 @@ export async function runtime(
     ...c.live
       ? { federation: { behavior: c.federation!.behavior, ...join } }
       : { synthetic: await pins() },
+    // Not part of the member's identity either: an upgrade changes it.
+    ...runs(s) === release.version
+      ? {}
+      : { build: await resolvedRelease(c.live, runs(s)) },
     // Worker pools: the listener for workers and the placed smoke on the
     // first pool; remote-only when the spec says so. serve switches them in
     // place: they are not part of the member's identity.
@@ -743,7 +777,7 @@ export async function runtime(
     deadlineMs: 600000,
     sources: {
       archive: c.live
-        ? () => releaseArchive(root)
+        ? () => releaseArchive(root, runs(s))
         : () => Promise.resolve(archive()),
       behavior: () => privateBytes(root + "/behavior"),
       // The smoke the member must have: the placed one with pools.
@@ -756,7 +790,7 @@ export async function runtime(
     },
   };
 }
-async function enroll(
+export async function enroll(
   c: Controller,
   s: State,
   o: Observation,
@@ -773,6 +807,12 @@ async function enroll(
     });
   }
   requireApply(s.initialization === "ready", "incomplete serve initialization");
+  const u = s.upgrading;
+  if (u?.direction === "forward" && !u.started) {
+    // From here on the new build may have changed the state.
+    u.started = true;
+    await save(c.root, s);
+  }
   const result = await bootstrap(
     { ...s.binding, target: r.config.target },
     r,
@@ -797,7 +837,7 @@ async function enroll(
     return;
   }
   requireApply(
-    result.version === c.plan.resolvedVersion && result.memberId &&
+    result.version === runs(s) && result.memberId &&
       result.instanceId &&
       [o.guest, o.serve, o.enrollment, o.visibility].every((x) =>
         x === "verified"
@@ -824,6 +864,7 @@ async function workerSlot(
     await provider(context, c.target.behavior).capabilities(),
   );
   let done: boolean;
+  if (s.upgrading) return await upgradeWorker(c, s, o, w, request, context);
   try {
     done = await applyWorker(c, s, w, request, context);
   } catch (error) {
@@ -899,6 +940,11 @@ async function workersDone(
   context: Context,
 ) {
   if (o.repair && unrepaired(o)) return;
+  if (s.upgrading?.left.length) {
+    // Gone back but for these: there may be no worker to place a step on.
+    o.placements = [];
+    return;
+  }
   for (const w of o.workers) {
     requireApply(
       w.status === "verified",
@@ -918,7 +964,7 @@ async function workersDone(
  * the step's measurement must be an independent SSH measurement of one of
  * the pool's workers, and of no worker of another pool.
  */
-async function place(
+export async function place(
   c: Controller,
   s: State,
   o: Observation,
@@ -989,12 +1035,17 @@ async function place(
     throw error;
   }
 }
-async function smoke(
+export async function smoke(
   c: Controller,
   s: State,
   o: Observation,
   context: Context,
 ) {
+  if (s.upgrading?.left.length) {
+    o.status = "blocked";
+    o.reason = "not back: " + s.upgrading.left.join(", ");
+    return;
+  }
   if (c.plan.workerPools.length) {
     // With pools the member has the placed smoke: one run per pool, each
     // verified where it ran by `place`.
@@ -1073,7 +1124,7 @@ export type Args = {
   slot?: number;
 };
 /** Every pool, its placed smoke still to run. */
-const unplaced = (c: Controller) =>
+export const unplaced = (c: Controller) =>
   c.plan.workerPools.map((pool) => ({
     pool: pool.name,
     runId: null,
@@ -1128,8 +1179,12 @@ export async function transition(
           );
           // An open restore (backup.ts) is finished by another one.
           requireApply(!s.restoring, "restore in progress");
+          // So is an open upgrade (upgrade.ts), or it is gone back from.
+          requireApply(!s.upgrading, "upgrade in progress");
           const c = await current(root, s.scope);
-          Object.assign(o, publicPlan(c));
+          // Nothing is made yet: it is made with the build the plan names.
+          if (!made(s)) setBuild(s, c.plan.resolvedVersion);
+          Object.assign(o, publicPlan(c, s));
           // Before the claim, the first write: the provider behavior exists,
           // answers, and offers what the request needs.
           offered(
@@ -1153,7 +1208,7 @@ export async function transition(
         const o = { ...attempt(s, run, "validate"), ...mode };
         try {
           requireApply(!s.owner, "controller busy");
-          Object.assign(o, publicPlan(await current(root, s.scope)));
+          Object.assign(o, publicPlan(await current(root, s.scope), s));
           return fail(o, new Refusal("claim unavailable"));
         } catch (error) {
           return fail(o, error);

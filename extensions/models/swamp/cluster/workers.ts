@@ -18,7 +18,13 @@ import {
   writtenRecords,
 } from "../../provider/contract/contract.ts";
 import { sshRemote } from "../serve/serve.ts";
-import { digest as sha256, hash } from "../serve/state.ts";
+import {
+  buildOf,
+  buildUrl,
+  digest as sha256,
+  hash,
+  release,
+} from "../serve/state.ts";
 import { type Context, diagnostic, provider } from "./provider.ts";
 import type { Controller } from "./setup.ts";
 import {
@@ -26,7 +32,9 @@ import {
   readinessWaits,
   Refusal,
   requireApply,
+  runs,
   save,
+  setBuild,
   type State,
   type WorkerCheck,
   type WorkerMachine,
@@ -261,6 +269,7 @@ async function reach(
     // Nothing is made yet, or not known to be: it is made as asked now.
     saved.size = request.size;
     saved.labels = replica(c, w).pool.labels;
+    setBuild(saved, runs(s));
   }
   // What the journal holds, checked before anything is asked to change.
   await observeWorker(
@@ -355,6 +364,7 @@ export function workerSettings(
   labels: Record<string, string> = replica(c, w).pool.labels,
 ) {
   requireApply(c.workers && s.target && s.listen, "member not ready");
+  const build = runs(s.workers?.[w.name]);
   return {
     target,
     name: w.name,
@@ -369,6 +379,10 @@ export function workerSettings(
       account: c.layout.owner,
       root: c.layout.root,
     },
+    // The worker package's own default is the first build.
+    ...build === release.version
+      ? {}
+      : { release: { ...buildOf(build), url: buildUrl(build) } },
     ...c.workers.tokenDuration === undefined
       ? {}
       : { tokenDuration: c.workers.tokenDuration },

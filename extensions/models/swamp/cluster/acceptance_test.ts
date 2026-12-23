@@ -112,7 +112,7 @@ Deno.test("every row runs against both providers, and the live rows cover the fi
   // No row is left out for a provider.
   assert.equal(allNames.length, 36);
   // Live: the eight, the pool rows that need real workers, and what only a
-  // real member can show of a backup.
+  // real member can show of a backup and an upgrade.
   assert.deepEqual(Object.keys(liveAcceptance), [
     ...milestone,
     "first apply with worker pools",
@@ -120,6 +120,11 @@ Deno.test("every row runs against both providers, and the live rows cover the fi
     "backup and restore on the same machine",
     "restore onto a new machine",
     "restore with worker pools",
+    "upgrade to another build",
+    "an upgrade whose serve fails goes back",
+    "an upgrade with a worker that does not come back",
+    "an upgrade stopped at each step goes on",
+    "an upgrade stopped at each step on its way back",
   ]);
 });
 

@@ -12,7 +12,7 @@
  * member's own run history.
  */
 import assert from "node:assert/strict";
-import { release } from "../serve/state.ts";
+import { builds, release } from "../serve/state.ts";
 import {
   type Acceptance,
   type AuditReport,
@@ -32,6 +32,7 @@ import {
   type Observation,
   releaseReconciled,
   type RestoreRecord,
+  type UpgradeRecord,
 } from "./state.ts";
 import { serveIdentity } from "./validation.ts";
 
@@ -41,6 +42,7 @@ export interface LiveProposal extends Proposal {
   simulated: boolean;
   synthetic: boolean;
   release: Record<string, unknown>;
+  upgrade: { from: string; to: string } | null;
 }
 
 export interface LiveBed {
@@ -56,6 +58,11 @@ export interface LiveBed {
     backup: string,
     newMachine?: boolean,
   ): Promise<RestoreRecord & { passed: boolean }>;
+  /** One run of `cluster-upgrade`: its last record. */
+  upgrade(
+    fingerprint: string,
+    back?: boolean,
+  ): Promise<UpgradeRecord & { passed: boolean }>;
   /** One method through the Hub serve: its record. */
   method(
     name: string,
@@ -187,6 +194,82 @@ const userContent = {
       equal(await Deno.readTextFile(root + "/repo/" + name), text, name);
     }
   },
+};
+
+const [OLD, NEW] = builds.map((b) => b.version);
+/** An upgraded cluster's plan: the operator's profile names the new build. */
+async function due(bed: LiveBed) {
+  await bed.c.profile(NEW);
+  const p = await bed.plan();
+  assert.deepEqual(p.upgrade, { from: OLD, to: NEW });
+  equal(p.release.binary, builds[1].binary);
+  return p.fingerprint;
+}
+/** Everything of the cluster runs one build, and an apply finds it whole. */
+async function allRun({ c, apply }: LiveBed, version: string, what: string) {
+  for (const b of await c.binaries()) equal(b, version, what);
+  const s = await load(c.root);
+  equal(s.upgrading, undefined, what);
+  equal(s.build, version === OLD ? undefined : version, what);
+  const o = await apply();
+  verified(o, what);
+  equal(o.resolvedVersion, version, what);
+  equal(
+    (await c.hubMember())?.fingerprint.swampVersion,
+    version,
+    what + ": as the Hub has it",
+  );
+  for (const f of ["swamp.old", "swamp.new", ".replaced", ".stopped"]) {
+    assert(
+      !await Deno.lstat(c.memberRoot + "/" + f).then(() => true, () => false),
+      what + ": " + f + " is left",
+    );
+  }
+  return o;
+}
+const one: Acceptance["workers"] = {
+  execution: "remote-only",
+  pools: [{ name: "build", replicas: 1, labels: {} }],
+};
+/** The upgrade's steps, by method. */
+const forward = ["ensure", "upgradeServe", "bootstrap", "upgradeCheck"];
+const back = ["ensure", "upgradeBack", "bootstrap", "upgradeCheck"];
+const rest = ["worker", "workers", "place", "smoke"];
+/** An applied cluster with an upgrade due, and a way to cut its runs off. */
+async function cuts(bed: LiveBed) {
+  const { c, apply, method } = bed;
+  verified(await apply(), "first apply");
+  const fingerprint = await due(bed);
+  await c.giveNext();
+  return {
+    fingerprint,
+    /** A run of these steps, and then no more of it. */
+    async cut(steps: string[], back: boolean) {
+      const run = crypto.randomUUID();
+      const start = await method(c.cluster, "upgradeStart", {
+        run,
+        fingerprint,
+        back,
+      });
+      equal(start.status, "progress", String(start.reason));
+      const generation = String(start.generation);
+      for (const step of steps) {
+        const o = await method(c.cluster, step, {
+          run,
+          generation,
+          ...["worker", "place"].includes(step) ? { slot: 0 } : {},
+        });
+        equal(o.status, "progress", step + ": " + o.reason);
+      }
+      // The run is gone: the operator releases its claim.
+      await releaseReconciled(c.root, run, generation);
+    },
+  };
+}
+/** Two workers, so that one can stay behind. */
+const pair: Acceptance["workers"] = {
+  execution: "remote-only",
+  pools: [{ name: "build", replicas: 2, labels: {} }],
 };
 
 export const liveAcceptance: Record<string, LiveAcceptance> = {
@@ -857,6 +940,211 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
       ], "admin");
       assert.match(JSON.stringify(after), /build-0/);
       equal((await c.rig.creates()).length, 3);
+    },
+  },
+
+  "upgrade to another build": {
+    row: "The serve on the new build after a backup, its identity and state " +
+      "kept; stale plans and a wrong archive change nothing",
+    async run(bed) {
+      const { c, plan, apply, upgrade, backup, restore } = bed;
+      const before = await plan();
+      equal(before.upgrade, null);
+      const first = await apply();
+      verified(first, "first apply");
+      await userContent.write(c.memberRoot);
+      const same = await plan();
+      const none = await upgrade(same.fingerprint);
+      equal(none.status, "refused");
+      assert.match(none.reason, /runs that build already/);
+      const fingerprint = await due(bed);
+      // The plan from before the profile changed is not this one.
+      const stale = await upgrade(same.fingerprint);
+      equal(stale.status, "refused");
+      equal(stale.reason, "stale plan");
+      const old = await apply(same.fingerprint);
+      equal(old.status, "blocked");
+      equal(old.reason, "stale plan");
+      const nothing = await upgrade(fingerprint, true);
+      assert.match(nothing.reason, /no open upgrade/);
+      // An apply leaves the build alone.
+      equal((await apply()).resolvedVersion, OLD);
+      // Not the pinned archive: nothing on the member is touched.
+      await c.giveNext(false);
+      const systemd = await c.systemd();
+      const wrong = await upgrade((await plan()).fingerprint);
+      equal(wrong.status, "unchanged", wrong.reason);
+      assert(!wrong.passed);
+      assert.match(wrong.reason, /release archive changed/);
+      assert.deepEqual(await c.systemd(), systemd);
+      await allRun(bed, OLD, "after a wrong archive");
+
+      await c.giveNext();
+      const good = await upgrade((await plan()).fingerprint);
+      equal(good.status, "upgraded", good.reason);
+      assert(good.passed && good.backup);
+      const after = await allRun(bed, NEW, "upgraded");
+      equal(after.memberId, first.memberId);
+      equal(after.providerId, first.providerId);
+      assert(await c.hasRun(first.smokeRunId!), "its runs are gone");
+      await userContent.whole(c.memberRoot);
+      await oneJoin(c);
+      equal((await plan()).upgrade, null);
+      // The build it left is not the one to restore.
+      const left = await restore(good.backup);
+      equal(left.status, "refused");
+      assert.match(left.reason, /another swamp build/);
+      const own = await backup();
+      equal(own.status, "stored", own.reason);
+      equal(own.backup!.version, NEW);
+      const restored = await restore(own.backup!.id);
+      equal(restored.status, "restored", restored.reason);
+      // Back to an older build is no upgrade.
+      await c.profile(OLD);
+      const down = await upgrade((await plan()).fingerprint);
+      equal(down.status, "refused");
+      assert.match(down.reason, /older build/);
+    },
+  },
+
+  "an upgrade whose serve fails goes back": {
+    row: "Not ready, no check-in, a failed smoke: the old build again, on " +
+      "the state from before",
+    async run(bed) {
+      const { c, plan, apply, upgrade } = bed;
+      const first = await apply();
+      verified(first, "first apply");
+      await userContent.write(c.memberRoot);
+      await due(bed);
+      await c.giveNext();
+      const old = c.memberRoot + "/swamp.old";
+      const kept = () => Deno.lstat(old).then(() => true, () => false);
+      for (
+        const [what, reason] of [
+          ["no-start-new", /unverified/],
+          ["no check-in", /unavailable|check-in/i],
+          ["bad-smoke", /placement mismatch/],
+        ] as const
+      ) {
+        let watch = Promise.resolve();
+        if (what === "no check-in") {
+          // Cut the Hub off as the new serve starts, and bring it back once
+          // the old binary is in place again.
+          c.bench.relay.downWhen(async () =>
+            await kept() &&
+            (await c.systemd()).at(-1)!.startsWith("enable --now")
+          );
+          watch = (async () => {
+            while (c.bench.relay.isUp) {
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            while (await kept()) await new Promise((r) => setTimeout(r, 100));
+            await c.bench.relay.up();
+          })();
+        } else await c.arm(what);
+        const o = await upgrade((await plan()).fingerprint);
+        await Promise.race([
+          watch,
+          new Promise((_, no) =>
+            setTimeout(() => no(new Error(what + ": the Hub stayed up")), 5000)
+          ),
+        ]);
+        equal(o.status, "rolled-back", what + ": " + o.reason);
+        assert(!o.passed, what);
+        assert(reason.test(o.reason), what + ": " + o.reason);
+        equal(o.direction, "back");
+        await userContent.whole(c.memberRoot);
+        assert(await c.hasRun(first.smokeRunId!), what);
+        await allRun(bed, OLD, what);
+      }
+      await oneJoin(c);
+    },
+  },
+
+  "an upgrade with a worker that does not come back": {
+    row: "That worker on the old build again, the upgrade open: it goes on " +
+      "with the same command, or back",
+    workers: pair,
+    async run(bed) {
+      const { c, plan, apply, backup, upgrade, method } = bed;
+      verified(await apply(), "first apply");
+      await due(bed);
+      await c.giveNext();
+      const last = await c.workerDir("build-1");
+      const stuck = async () => {
+        const { fingerprint } = await plan();
+        await Deno.writeTextFile(last + "/systemd/no-start", "");
+        const o = await upgrade(fingerprint);
+        equal(o.status, "blocked", o.reason);
+        assert.match(o.reason, /build-1 runs the old build again/);
+        equal(o.serve, NEW);
+        assert.deepEqual(o.workers, [
+          { name: "build-0", build: NEW },
+          { name: "build-1", build: OLD },
+        ]);
+        assert.deepEqual(await c.binaries(), [NEW, NEW, OLD]);
+        return fingerprint;
+      };
+      const back = await stuck();
+      // Nothing else goes on over an open upgrade.
+      equal((await apply()).status, "blocked");
+      const why = await method(c.cluster, "validate", {
+        run: crypto.randomUUID(),
+      });
+      equal(why.reason, "upgrade in progress");
+      const refused = await backup();
+      equal(refused.status, "failed");
+      equal(refused.reason, "upgrade in progress");
+      const drift = await method(c.cluster, "driftReport", {
+        run: crypto.randomUUID(),
+      });
+      equal(drift.reason, "upgrade in progress");
+      const other = await upgrade("0".repeat(64));
+      assert.match(other.reason, /another upgrade is open/);
+      const returned = await upgrade(back, true);
+      equal(returned.status, "rolled-back", returned.reason);
+      assert(returned.passed);
+      await allRun(bed, OLD, "gone back");
+
+      const on = await stuck();
+      const done = await upgrade(on);
+      equal(done.status, "upgraded", done.reason);
+      assert(done.resumed || done.passed);
+      await allRun(bed, NEW, "gone on");
+      equal((await c.rig.creates()).length, 3);
+    },
+  },
+
+  "an upgrade stopped at each step goes on": {
+    row: "Killed after any step, the same command takes it from there",
+    workers: one,
+    async run(bed) {
+      const { c, upgrade } = bed;
+      const { fingerprint, cut } = await cuts(bed);
+      const all = [...forward, ...rest];
+      for (let n = 0; n < all.length; n++) await cut(all.slice(0, n), false);
+      assert.deepEqual(await c.binaries(), [NEW, NEW]);
+      const done = await upgrade(fingerprint);
+      equal(done.status, "upgraded", done.reason);
+      assert(done.passed);
+      await allRun(bed, NEW, "gone on");
+    },
+  },
+
+  "an upgrade stopped at each step on its way back": {
+    row: "All of it on the new build and not finished, then gone back, " +
+      "killed after any step of that",
+    workers: one,
+    async run(bed) {
+      const { c, upgrade } = bed;
+      const { fingerprint, cut } = await cuts(bed);
+      await cut([...forward, ...rest], false);
+      assert.deepEqual(await c.binaries(), [NEW, NEW]);
+      const all = [...back, ...rest];
+      for (let n = 0; n < all.length; n++) await cut(all.slice(0, n), true);
+      const returned = await upgrade(fingerprint, true);
+      equal(returned.status, "rolled-back", returned.reason);
+      await allRun(bed, OLD, "gone back");
     },
   },
 };

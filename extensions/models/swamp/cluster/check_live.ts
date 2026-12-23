@@ -36,7 +36,7 @@ import {
 } from "../../provider/contract/ssh_harness.ts";
 import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { pinnedArchive } from "../serve/check_member.ts";
-import { release } from "../serve/state.ts";
+import { builds, release } from "../serve/state.ts";
 import type { AuditReport } from "./acceptance.ts";
 import { Audit, walk, WHOLE_KEY } from "./audit.ts";
 import { offline } from "./check_acceptance.ts";
@@ -82,10 +82,10 @@ export interface LiveSummary {
 
 const latin1 = new TextDecoder("latin1");
 
-async function check(archive: string, names: string[]) {
+async function check(archive: string, next: string, names: string[]) {
   const base = Deno.env.get("TMPDIR")!;
   const interfaces = await offline();
-  const bench = await LiveBench.open(base, archive);
+  const bench = await LiveBench.open(base, archive, next);
   const audit = new Audit();
   const cases: Record<string, LiveCase> = {};
   try {
@@ -182,10 +182,10 @@ async function check(archive: string, names: string[]) {
     const kept = (path: string) =>
       own.test(path) ||
       /\/members\/case-\d+\/(captured-join)$/.test(path) ||
-      /\/members\/case-\d+\/root\/(swamp|swamp\.new|release\.\d|release\.tar\.gz)$/
+      /\/members\/case-\d+\/root\/(swamp|swamp\.new|swamp\.old|release\.\d|release\.tar\.gz)$/
         .test(path) ||
       /\/members\/case-\d+\/root\/home\//.test(path) ||
-      /\/controller\/release\.tar\.gz$/.test(path) ||
+      /\/controller\/release(-[0-9a-z.-]+)?\.tar\.gz$/.test(path) ||
       path.startsWith(bench.tls + "/") || path === bench.adminFile ||
       path.startsWith(bench.signinConfig + "/") ||
       // A worker machine: its token files, its binary and runtime cache
@@ -376,6 +376,13 @@ async function check(archive: string, names: string[]) {
             step(
               "restore",
               { backup, newMachine: String(newMachine) },
+              "finish",
+              "start",
+            ),
+          upgrade: (fingerprint, back = false) =>
+            step(
+              "upgrade",
+              { fingerprint, back: String(back) },
               "finish",
               "start",
             ),
@@ -571,23 +578,24 @@ function evidence(o: Observation) {
  */
 export async function runLive(names: string[]) {
   const archive = await pinnedArchive();
+  const next = await pinnedArchive(builds[1].version);
   const groups = shard(names, shardCount(), costs.live);
   return await runGroups<LiveLine | LiveSummary>(
     new URL(import.meta.url),
-    groups.map((group) => [archive, ...group]),
+    groups.map((group) => [archive, next, ...group]),
     costs.live,
   );
 }
 
 if (import.meta.main) {
   if (insideSandbox()) {
-    const [archive, ...given] = Deno.args;
+    const [archive, next, ...given] = Deno.args;
     debug.hub = given.includes("--debug");
     const rest = given.filter((a) => a !== "--debug");
     const names = rest.length ? rest : liveNames;
     for (const n of names) assert(liveNames.includes(n), "unknown: " + n);
     assert.equal(release.version.length > 0, true);
-    await check(archive, names);
+    await check(archive, next, names);
   } else {
     const names = Deno.args.length ? Deno.args : liveNames;
     const result = await runLive(names);

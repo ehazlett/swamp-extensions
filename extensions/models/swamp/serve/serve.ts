@@ -38,17 +38,23 @@ import {
 } from "./deliver.ts";
 import {
   binding,
+  buildVersion,
   check,
   Foreign,
   id,
   locked,
+  pinOf,
   pool as poolName,
-  release,
   settings,
   smokeWorkflow,
 } from "./state.ts";
 export {
   type Binding,
+  type Build,
+  buildOf,
+  builds,
+  buildUrl,
+  buildVersion,
   defaultLayout,
   type HubFederation,
   initializeSimulation,
@@ -77,6 +83,12 @@ export {
   MendError,
   mendMember,
 } from "./repair.ts";
+export {
+  discardBuild,
+  switchBack,
+  switchBuild,
+  UpgradeError,
+} from "./upgrade.ts";
 export type { Runtime } from "./runtime.ts";
 export { helperPayload, memberHelper } from "./member_helper.ts";
 export {
@@ -245,7 +257,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       // The listener, remote-only and the smoke, as the settings ask now:
       // in place, with a restart of a running serve.
       g = await reconfigure(c, g, r.sources);
-      out.version = release.version;
+      out.version = pinOf(config).version;
       out.phase = "enrollment";
       if (config.simulated && j.state.phase === "client") {
         await federation.issue(j);
@@ -421,7 +433,7 @@ const output = z.strictObject({
   ]),
   memberId: id.nullable(),
   instanceId: id.nullable(),
-  version: z.literal(release.version).nullable(),
+  version: buildVersion.nullable(),
   userContent: userContent.nullable(),
   guest: verdict,
   serve: verdict,

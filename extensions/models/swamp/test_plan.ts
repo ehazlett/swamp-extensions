@@ -291,6 +291,11 @@ export const costs: Record<Suite, Record<string, number>> = {
     "backup and restore on the same machine": 1002,
     "restore onto a new machine": 600,
     "restore with worker pools": 1107,
+    "upgrade to another build": 371,
+    "an upgrade whose serve fails goes back": 456,
+    "an upgrade with a worker that does not come back": 420,
+    "an upgrade stopped at each step goes on": 450,
+    "an upgrade stopped at each step on its way back": 450,
   },
   /** ../aster/check_environment.ts: a sandbox each, some on one rig only */
   environment: {

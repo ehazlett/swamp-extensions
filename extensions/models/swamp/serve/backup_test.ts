@@ -648,3 +648,61 @@ Deno.test("a restore brings back what a repair cannot: the repo and the unit fil
     });
   }
 });
+
+// ---- another build --------------------------------------------------------
+
+const helper = async (r: Rig, ...op: string[]) => {
+  const out = await new Deno.Command("/bin/sh", {
+    args: [r.config.layout.helper, r.scope, ...op],
+    env: { PATH: r.dir + "/bin:" + Deno.env.get("PATH"), RIG: r.dir + "/rig" },
+  }).output();
+  assert(out.success, text(out.stdout));
+  return JSON.parse(text(out.stdout));
+};
+Deno.test("binaries change places with the serve stopped, and back", async () => {
+  await rig(async (r) => {
+    const old = await Deno.readFile(r.root + "/swamp");
+    const next = bytes("#!/bin/sh\necho newer\n");
+    const [a, b] = [await digest(old), await digest(next)];
+    const stage = () =>
+      Deno.writeFile(r.root + "/swamp.new", next, { mode: 0o700 });
+    const now = async () =>
+      await digest(await Deno.readFile(r.root + "/swamp"));
+    const running = () => exists(r.dir + "/rig/running");
+    // Not the binary that was checked: nothing changes, the serve runs on.
+    await Deno.writeTextFile(r.root + "/swamp.new", "other");
+    assertEquals(await helper(r, "switch", b, a), { error: "binary-digest" });
+    assertEquals([await now(), await running()], [a, true]);
+    await Deno.remove(r.root + "/swamp.new");
+    assertEquals(await helper(r, "switch", b, a), { error: "binary-digest" });
+    assertEquals([await now(), await running()], [a, true]);
+    // A helper killed between the copy it keeps and the exchange.
+    await stage();
+    await Deno.writeTextFile(
+      r.dir + "/bin/mv",
+      "#!/bin/sh\nkill -9 $PPID; exit 1\n",
+      { mode: 0o755 },
+    );
+    await assertRejects(() => helper(r, "switch", b, a));
+    await Deno.remove(r.dir + "/bin/mv");
+    assertEquals(await now(), a);
+    for (let i = 0; i < 2; i++) {
+      assertEquals(await helper(r, "switch", b, a), { ok: true });
+      assertEquals([await now(), await running()], [b, false]);
+      assertEquals(await leftovers(r), []);
+    }
+    for (let i = 0; i < 2; i++) {
+      assertEquals(await helper(r, "switch-back", a), { kept: true });
+      assertEquals([await now(), await running()], [a, false]);
+    }
+    // None kept: it says so, and the archive is where it comes from.
+    await stage();
+    await helper(r, "switch", b, a);
+    assertEquals(await helper(r, "discard"), { ok: true });
+    assertEquals(await helper(r, "switch-back", a), { kept: false });
+    assertEquals(await now(), b);
+    for (const f of ["swamp.old", "swamp.new"]) {
+      assert(!await exists(r.root + "/" + f), f);
+    }
+  });
+});

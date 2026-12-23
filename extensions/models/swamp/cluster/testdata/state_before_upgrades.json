@@ -1,0 +1,61 @@
+{
+  "planDigest": "8d0bd001b1efa16e1a2c40523d5a5fee01e04c8cb2ee3378ad17d615103986d5",
+  "workersDigest": "51738f91a5867a0caa441a480a6724763cf694a590ea3a7b1aacedbf8e60896c",
+  "scope": "0876940253063f20d3679a52b6583a1f4c21a0a3c9c2f8bb89a1ba97e6fca976",
+  "serveScope": "e61a8331cc54dc4e437514200fceb64a889f0a42e22d9dde4dc8ec86a9d33e03",
+  "settings": {
+    "simulated": false,
+    "expected": {
+      "planDigest": "8d0bd001b1efa16e1a2c40523d5a5fee01e04c8cb2ee3378ad17d615103986d5",
+      "providerBinding": "4444444444444444444444444444444444444444444444444444444444444444",
+      "machineId": "00000001-0000-4000-8000-000000000000"
+    },
+    "target": {
+      "address": "192.0.2.10",
+      "port": 22,
+      "user": "root",
+      "hostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "hostKeyFingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "key": {
+        "vault": "default",
+        "key": "fleet"
+      },
+      "fleet": "machines",
+      "host": "m0"
+    },
+    "layout": {
+      "root": "/var/lib/swamp-serve",
+      "owner": "swamp",
+      "helper": "/usr/local/libexec/swamp-serve-helper"
+    },
+    "hub": "https://hub.example.com",
+    "hubName": "test-hub",
+    "member": "demo",
+    "workflowHash": "da7f739f627198465eeab537a6f7a435dc4a0c332f9e4a8462293eb3f4ab7ee0",
+    "behaviorHash": "08bf2418cca97fefbdf7f0d29719b005a6117989d84358de68bc57570ffbae36",
+    "serviceRevision": "3333333333333333333333333333333333333333333333333333333333333333",
+    "remoteOnly": true,
+    "listen": "192.0.2.10",
+    "smoke": {
+      "workflowHash": "f41690bb3447338e9e155d152b8bd4ff2778cec0cad4d752feca22044c280c28",
+      "pool": "build"
+    },
+    "federation": {
+      "behavior": "hub-federation",
+      "vault": "joins",
+      "key": "join-demo"
+    }
+  },
+  "files": {
+    "placed-workflow": "placed",
+    "behavior": "behavior",
+    "desired.json": "{\"name\":\"sandbox\",\"provider\":\"lab-vms\",\"swampProfile\":\"stable\",\"clusters\":[{\"name\":\"dev\",\"serve\":{\"execution\":\"remote-only\",\"cpus\":2,\"memoryMb\":4096,\"diskGb\":40},\"workerPools\":[{\"name\":\"build\",\"replicas\":2,\"sizeClass\":\"small\",\"labels\":{\"role\":\"build\"}}]}]}",
+    "workflow": "workflow",
+    "lock": "",
+    "operator.json": "{\"profiles\":{\"stable\":\"20261213.225510.0-sha.9320de7f\"},\"providers\":{\"lab-vms\":{\"behavior\":\"lab-vms\",\"baseUrl\":\"https://provider.example.com\",\"project\":\"lab\",\"network\":\"lab\",\"image\":\"debian-13\",\"credentialRef\":\"vault:lab/api\",\"limits\":{\"cpus\":4,\"memoryMb\":8192,\"diskGb\":64}}},\"sizeClasses\":{\"small\":{\"cpus\":2,\"memoryMb\":4096,\"diskGb\":40}}}",
+    "controller.json": "{\"data\":{\"version\":2,\"scope\":\"0876940253063f20d3679a52b6583a1f4c21a0a3c9c2f8bb89a1ba97e6fca976\",\"attempt\":null,\"owner\":null,\"binding\":{\"planDigest\":\"8d0bd001b1efa16e1a2c40523d5a5fee01e04c8cb2ee3378ad17d615103986d5\",\"providerBinding\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"machineId\":\"00000001-0000-4000-8000-000000000000\"},\"providerId\":\"vm-1\",\"operation\":null,\"target\":{\"address\":\"192.0.2.10\",\"port\":22,\"user\":\"root\",\"hostKey\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"hostKeyFingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"key\":{\"vault\":\"default\",\"key\":\"fleet\"},\"fleet\":\"machines\",\"host\":\"m0\"},\"memberId\":\"00000002-0000-4000-8000-000000000000\",\"initialization\":\"ready\",\"challenge\":null,\"listen\":\"192.0.2.10\",\"workers\":{\"build-0\":{\"pool\":\"build\",\"ordinal\":0,\"binding\":{\"providerBinding\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"machineId\":\"00000005-0000-4000-8000-000000000000\"},\"providerId\":\"vm-2\",\"operation\":null,\"target\":{\"address\":\"192.0.2.11\",\"port\":22,\"user\":\"root\",\"hostKey\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"hostKeyFingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"key\":{\"vault\":\"default\",\"key\":\"fleet\"},\"fleet\":\"machines\",\"host\":\"m1\"},\"size\":{\"cpus\":2,\"memoryMb\":4096,\"diskGb\":40},\"labels\":{\"role\":\"build\",\"pool\":\"build\"}},\"build-1\":{\"pool\":\"build\",\"ordinal\":1,\"binding\":{\"providerBinding\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"machineId\":\"00000006-0000-4000-8000-000000000000\"},\"providerId\":\"vm-3\",\"operation\":null,\"target\":{\"address\":\"192.0.2.12\",\"port\":22,\"user\":\"root\",\"hostKey\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"hostKeyFingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"key\":{\"vault\":\"default\",\"key\":\"fleet\"},\"fleet\":\"machines\",\"host\":\"m2\"},\"size\":{\"cpus\":2,\"memoryMb\":4096,\"diskGb\":40},\"labels\":{\"role\":\"build\",\"pool\":\"build\"}}},\"networkPaths\":true},\"checksum\":\"7a924da762a622a5321bb56efbba4a1c611ce149edd422ead9531d76636164db\"}",
+    "config.json": "{\"live\":true,\"hub\":\"https://hub.example.com\",\"hubName\":\"test-hub\",\"member\":\"demo\",\"layout\":{\"root\":\"/var/lib/swamp-serve\",\"owner\":\"swamp\",\"helper\":\"/usr/local/libexec/swamp-serve-helper\"},\"sources\":{\"club\":{\"vault\":\"default\",\"key\":\"x\"},\"signin\":{\"vault\":\"default\",\"key\":\"x\"},\"key\":{\"vault\":\"default\",\"key\":\"x\"},\"cert\":{\"vault\":\"default\",\"key\":\"x\"},\"ca\":{\"vault\":\"default\",\"key\":\"x\"}},\"federation\":{\"behavior\":\"hub-federation\",\"vault\":\"joins\"},\"serviceRevision\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"workflowHash\":\"da7f739f627198465eeab537a6f7a435dc4a0c332f9e4a8462293eb3f4ab7ee0\",\"behaviorHash\":\"08bf2418cca97fefbdf7f0d29719b005a6117989d84358de68bc57570ffbae36\",\"workers\":{\"behavior\":\"workers\"},\"placedWorkflowHash\":\"f41690bb3447338e9e155d152b8bd4ff2778cec0cad4d752feca22044c280c28\",\"listen\":\"192.0.2.10\"}",
+    "serve/lock": "",
+    "serve/state.json": "{\"version\":1,\"scope\":\"e61a8331cc54dc4e437514200fceb64a889f0a42e22d9dde4dc8ec86a9d33e03\",\"state\":{\"phase\":\"confirmed\",\"expires\":9000000000000,\"memberId\":\"00000002-0000-4000-8000-000000000000\"},\"checksum\":\"0ca489fcd0927eeac0e40c91b436eeef133c5bb3ea26521507499c21cd24865f\"}"
+  }
+}
