@@ -37,6 +37,7 @@ import {
   workflow,
 } from "./check_revisions.ts";
 import type { EnvironmentPlan, EnvironmentRun } from "./environment.ts";
+import type { RunRecord } from "./revision.ts";
 
 const equal: typeof assert.equal = assert.equal;
 const ENVIRONMENT = "sandbox";
@@ -233,8 +234,11 @@ class Bed {
     }
   }
 
-  /** Start an apply and kill its swamp process once `when` resolves. */
-  async kill(when: Promise<void>) {
+  /**
+   * Start an apply and, once `when` resolves, kill its swamp process, or
+   * cancel the run and let swamp stop it.
+   */
+  async cut(when: Promise<void>, how: "kill" | "cancel") {
     const child = new Deno.Command("swamp", {
       cwd: this.repoDir,
       args: [
@@ -255,8 +259,8 @@ class Bed {
       output,
     ]);
     if (!ended) {
-      await this.quiet();
-      child.kill("SIGKILL");
+      if (how === "kill") await this.quiet();
+      child.kill(how === "kill" ? "SIGKILL" : "SIGINT");
     }
     const { stdout, stderr, success } = await output;
     const text = new TextDecoder().decode(stdout) +
@@ -375,7 +379,7 @@ const ROWS: Record<string, { title: string; kinds: RigKind[]; run: Row }> = {
     kinds: ["nox"],
     async run(bed) {
       const held = bed.rig.holdCreates!(5);
-      await bed.kill(held.reached);
+      await bed.cut(held.reached, "kill");
       held.drop();
       const creates = await bed.rig.creates();
       equal(creates.length, 5);
@@ -395,6 +399,51 @@ const ROWS: Record<string, { title: string; kinds: RigKind[]; run: Row }> = {
         await releaseReconciled(f.root, owner.run, owner.generation);
       }
       await fourMore(bed, await bed.apply(), kept, creates, 1);
+    },
+  },
+  "cancelled with five of nine machines and retried": {
+    title: "cancelled with a sixth create in flight: no cluster keeps its " +
+      "claim, the record says how each ended, and the retry makes four",
+    kinds: ["nox"],
+    async run(bed) {
+      const held = bed.rig.holdCreates!(5);
+      // Nox does not answer until after swamp has stopped the run.
+      await bed.cut(held.reached, "cancel");
+      held.drop();
+      const creates = await bed.rig.creates();
+      equal(creates.length, 5);
+      const kept: Record<string, string> = {};
+      let record: EnvironmentRun | null = null;
+      for (const name of CLUSTERS) {
+        const f = bed.clusters[name];
+        const { owner, attempt } = await load(f.root);
+        equal(owner, null, name + " kept its claim");
+        const own = await latest(
+          bed.cli,
+          REVISIONS,
+          `run-${bed.behavior(name)}-${attempt!.applyRunId}`,
+        ) as RunRecord | null;
+        assert(own?.finishedAt, name + " recorded no end");
+        equal(own.status, "blocked", own.reason);
+        record ??= await latest(
+          bed.cli,
+          REVISIONS,
+          `environment-run-${ENVIRONMENT}-${own.environmentRunId}`,
+        ) as EnvironmentRun | null;
+        const row: Outcome = record!.clusters.find((c) =>
+          c.cluster === bed.behavior(name)
+        )!;
+        assert.deepEqual([row.status, row.reason], [own.status, own.reason]);
+        for (const vm of [f.vmName, ...f.workerMachines.keys()]) {
+          const id = await bed.rig.owned(vm);
+          if (id) kept[vm] = id;
+        }
+      }
+      assert(record?.finishedAt);
+      const retry = await bed.apply();
+      const resumed = bed.machines(retry)
+        .filter((m) => !kept[m.vmName] && m.result === "reused").length;
+      await fourMore(bed, retry, kept, creates, resumed);
     },
   },
 

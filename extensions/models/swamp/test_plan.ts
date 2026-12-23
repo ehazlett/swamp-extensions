@@ -273,6 +273,7 @@ export const costs: Record<Suite, Record<string, number>> = {
     "nox: stopped with five of nine machines and retried": 633,
     "ssh: stopped with five of nine machines and retried": 576,
     "nox: killed with five of nine machines and retried": 565,
+    "nox: cancelled with five of nine machines and retried": 387,
     "nox: one of three clusters fails and is retried": 842,
     "nox: a machine that does not match is refused": 475,
     "nox: two environment applies at once": 749,
