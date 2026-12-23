@@ -14,6 +14,7 @@ import {
 } from "../contract/contract.ts";
 import { checkProvider, Recorder } from "../contract/conformance.ts";
 import { sandbox } from "../contract/ssh_harness.ts";
+import { DEADLINE, STOPPED } from "./client.ts";
 import { generateKey, keyName, publicKeyOf, type Vaults } from "./keys.ts";
 import { model } from "./nox.ts";
 import {
@@ -1014,12 +1015,55 @@ Deno.test("redirect trap gets zero requests and stalled body hits deadline", () 
       assert(!hit);
       f.redirect = "";
       f.stall = true;
-      await assert.rejects(p.ensure(), { message: "Nox deadline exceeded" });
+      await assert.rejects(p.ensure(), { message: DEADLINE });
       assert.equal(f.count("POST "), 0);
     } finally {
       await trap.shutdown();
     }
   }, 250));
+
+Deno.test("a held run read leaves a fifth of the deadline for its answer", () =>
+  scenario(async (f, p) => {
+    const machine = await p.ensure();
+    f.runStatus = "running";
+    assert.equal((await p.operation(machine.operation)).status, "pending");
+    const wait = Number(
+      f.requests.map((r) => /\?wait=(\d+)$/.exec(r)?.[1]).findLast(Boolean),
+    );
+    assert(wait >= 40 && wait <= 48, "waits " + wait + " s of 60");
+    f.runStatus = "succeeded";
+    assert.equal((await p.converge(machine)).status, "succeeded");
+  }, 60000));
+
+Deno.test("a cancelled run stops asking Nox at once, and its create is made once", () =>
+  scenario(async (f, p) => {
+    const cancelled = async (act: () => Promise<unknown>, message: string) => {
+      const run = new AbortController();
+      p.recorder.context.signal = run.signal;
+      const started = performance.now();
+      const timer = setTimeout(() => run.abort(), 200);
+      await assert.rejects(act(), { message });
+      clearTimeout(timer);
+      assert(performance.now() - started < 5000, "stopped at once");
+      // Nor does it start anything after.
+      const asked = f.requests.length;
+      await p.inspect().catch((e) => assert.equal(e.message, STOPPED));
+      assert.equal(f.requests.length, asked);
+      p.recorder.context.signal = new AbortController().signal;
+    };
+    f.stall = true;
+    await cancelled(p.ensure, STOPPED);
+    f.stall = false;
+    assert.equal(f.posts.length, 0);
+    let answer = () => {};
+    f.hold = new Promise((resolve) => answer = resolve);
+    await cancelled(p.ensure, "create reply lost");
+    assert.equal(f.posts.length, 1);
+    answer();
+    f.hold = undefined;
+    await p.make();
+    assert.equal(f.kept.size, 1);
+  }, 60000));
 
 Deno.test("catalog, network and worker must support the requested shape", () =>
   scenario(async (f, p) => {
@@ -1332,7 +1376,7 @@ Deno.test({
           300,
         );
         for (const act of [p.capabilities, p.inspect]) {
-          await assert.rejects(act(), { message: "Nox deadline exceeded" });
+          await assert.rejects(act(), { message: DEADLINE });
         }
         assert.equal(hits, 0);
       } finally {

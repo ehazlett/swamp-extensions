@@ -507,7 +507,9 @@ export const outcomes = (
     name,
     vmName: `${cluster}-${vm}`,
     providerIdBefore: null,
-    providerId: result && result !== "missing" ? `vm-${cluster}-${vm}` : null,
+    providerId: result && result !== "missing" && result !== "pending"
+      ? `vm-${cluster}-${vm}`
+      : null,
     result,
   }));
 

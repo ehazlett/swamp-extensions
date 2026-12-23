@@ -48,7 +48,7 @@ import {
   vaultKeys,
   type Vaults,
 } from "./keys.ts";
-import type { Client } from "./client.ts";
+import { type Client, DEADLINE, STOPPED } from "./client.ts";
 import { currentName, setOwnedRules } from "./network.ts";
 import {
   exists,
@@ -101,6 +101,8 @@ interface Context {
   ) => Promise<{ name: string; attributes: Record<string, unknown> }[]>;
   deleteResource?: (name: string) => Promise<void>;
   vaultService?: Vaults;
+  /** swamp aborts it when the run is cancelled. */
+  signal?: AbortSignal;
 }
 
 /** Everything one call needs to know about its machine. */
@@ -157,7 +159,7 @@ async function call(context: Context, identity: MachineIdentity) {
     name,
     dir: machineDir(g.stateDir, name),
     keys: vaultKeys(context.vaultService, g.keyVault, staged),
-    client: () => clientOf(g, token),
+    client: () => clientOf(g, token, context.signal),
   } satisfies Call;
 }
 
@@ -433,7 +435,8 @@ function powerMethod(kind: "start" | "stop", description: string) {
 
 // These stop the method: the operation itself has not failed.
 const TRANSIENT = new Set([
-  "Nox deadline exceeded",
+  DEADLINE,
+  STOPPED,
   "Nox credential missing",
   "Nox credential refused",
   "Nox permission refused",
@@ -451,10 +454,12 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.23.1",
+  version: "2026.12.23.2",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
-  upgrades: ["2026.12.18.4", "2026.12.23.1"].map((toVersion) => ({
+  upgrades: ["2026.12.18.4", "2026.12.23.1", "2026.12.23.2"].map((
+    toVersion,
+  ) => ({
     toVersion,
     description: "Global arguments unchanged",
     upgradeAttributes: (old: Record<string, unknown>) => old,
@@ -472,7 +477,7 @@ export const model = {
             "capabilities",
             "capabilities",
             await offer(
-              clientOf(g, await credential(context, g)),
+              clientOf(g, await credential(context, g), context.signal),
               g.target,
               g.policy,
             ),

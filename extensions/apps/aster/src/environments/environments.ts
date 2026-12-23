@@ -50,7 +50,7 @@ export interface EnvironmentPlan {
   finishedAt: string | null;
 }
 
-export type MachineResult = "reused" | "created" | "missing";
+export type MachineResult = "reused" | "created" | "pending" | "missing";
 
 export interface MachineOutcome {
   name: string;
@@ -92,7 +92,7 @@ export interface EnvironmentModel {
   runs: EnvironmentRun[];
 }
 
-const RESULTS = new Set(["reused", "created", "missing"]);
+const RESULTS = new Set(["reused", "created", "pending", "missing"]);
 
 const pinned = (c: Fields) => ({
   cluster: text(c.cluster) ?? "",
@@ -310,6 +310,7 @@ export function planView(
 export interface MachineCounts {
   reused: number;
   created: number;
+  pending: number;
   missing: number;
 }
 
@@ -323,6 +324,7 @@ export function machineCounts(
   return {
     reused: of("reused"),
     created: of("created"),
+    pending: of("pending"),
     missing: of("missing"),
   };
 }
@@ -337,6 +339,7 @@ export function machineOutcome(
   machine: MachineOutcome,
 ): string | null {
   if (!machine.result || machine.result === "missing") return machine.result;
+  if (machine.result === "pending") return "still being made when last seen";
   return cluster.status === "verified"
     ? machine.result
     : `${machine.result}, cluster ${cluster.status.replaceAll("_", " ")}`;

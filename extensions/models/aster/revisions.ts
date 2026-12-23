@@ -53,6 +53,7 @@ import {
   leftOut,
   proposedClusters,
   proposeEnvironment,
+  resettleApply,
   selectEnvironment,
   settleEnvironment,
 } from "./environment.ts";
@@ -290,12 +291,14 @@ export async function recordApply(
       };
     }
   }
+  const ended = runRecord.parse({ ...base, ...outcome });
+  const environment = r.spec?.environment;
+  // Before the run's own record: a step's outputs are its last record's.
+  if (typeof environment === "string") {
+    await resettleApply(environment, ended, context);
+  }
   return [
-    await context.writeResource(
-      "run",
-      names.run(cluster, run),
-      runRecord.parse({ ...base, ...outcome }),
-    ),
+    await context.writeResource("run", names.run(cluster, run), ended),
   ];
 }
 
@@ -561,7 +564,7 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.22.1",
+  version: "2026.12.23.1",
   // No global arguments to carry: an aster-revisions made by an earlier
   // version stays usable.
   upgrades: [{
@@ -571,6 +574,10 @@ export const model = {
   }, {
     toVersion: "2026.12.22.1",
     description: "No global arguments (environments)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.23.1",
+    description: "No global arguments (pending machines)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),

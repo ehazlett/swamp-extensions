@@ -251,9 +251,9 @@ uses, with their shapes and rules (nox `docs/design/api.md` and
 - `PUT /networks/<name>/rules/<owner>` with `{rules: [{from, to, ports}]}` (200
   with `{runId, rules}`, the count; 400 `bad_owner` or `bad_rules`; 502
   `swamp_error`, also for a bad endpoint or port; 504 `still_running` with the
-  `runId`), for owners `cluster-*` only. `GET
-  /networks/<name>` lists the sets
-  under `owned`. This route is ahead of Nox's published API.
+  `runId`). An owner is 1 to 63 lowercase letters, digits and dashes, not
+  starting with a dash; `gateway` and `lb-*` are Nox's own. The sets are under
+  `owned` in `GET /networks/<name>`.
 - `GET /runs/<id>?wait=<seconds>` with `workflow` `create-vm`, `vm-action` or
   `delete-vm`, and `inputs.name`, `inputs.id` (create and delete) and
   `inputs.action`.

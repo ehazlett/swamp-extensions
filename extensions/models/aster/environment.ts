@@ -18,6 +18,7 @@ import {
   reasonText,
   type RevisionRecord,
   runId,
+  type RunRecord,
   runRecord,
   SpecError,
 } from "./revision.ts";
@@ -114,10 +115,11 @@ const machineOutcome = z.strictObject({
   providerId: z.string().nullable(),
   /**
    * `reused`: there before the run and still the cluster's. `created`: this
-   * run made it. `missing`: not there, or not the one the cluster had. Null
-   * until the run settles.
+   * run made it. `pending`: its create was accepted, and not seen to end.
+   * `missing`: not there, or not the one the cluster had. Null until the run
+   * settles.
    */
-  result: z.enum(["reused", "created", "missing"]).nullable(),
+  result: z.enum(["reused", "created", "pending", "missing"]).nullable(),
 });
 type MachineOutcome = z.infer<typeof machineOutcome>;
 
@@ -220,6 +222,7 @@ export async function proposeEnvironment(
 const machineView = z.object({
   state: z.string(),
   providerId: z.string().optional(),
+  operation: z.object({ kind: z.string() }).optional(),
 });
 
 /** What a provider last recorded of a machine: null when it has none. */
@@ -476,6 +479,9 @@ async function machinesAfter(
     const bound = (m.name === "serve" ? end?.providerId : worker?.providerId) ??
       null;
     const id = now ? now.providerId ?? bound : null;
+    if (!id && now?.operation?.kind === "ensure") {
+      return { ...m, providerId: null, result: "pending" as const };
+    }
     if (!id || (bound && bound !== id)) {
       return { ...m, providerId: id, result: "missing" as const };
     }
@@ -509,9 +515,33 @@ function missing(environment: string, run: string): never {
   );
 }
 
+/**
+ * A cluster's apply that ends after its environment's run settled, as a
+ * cancelled one can: settle again, with `ended` (not written yet) as its
+ * outcome. Nothing to do while the environment's run has not settled.
+ */
+export async function resettleApply(
+  environment: string,
+  ended: RunRecord,
+  context: Context,
+) {
+  const run = ended.environmentRunId;
+  if (!run) return;
+  const settled = await one(
+    context,
+    self(context),
+    "environmentRun",
+    names.environmentRun(environment, run),
+    environmentRunRecord,
+  );
+  if (!settled?.finishedAt) return;
+  await settleApply({ environment, run }, context, ended);
+}
+
 async function settleApply(
   { environment, run }: { environment: string; run: string },
   context: Context,
+  ended?: RunRecord,
 ) {
   const name = names.environmentRun(environment, run);
   const started = await one(
@@ -524,6 +554,8 @@ async function settleApply(
   const runs = [...(await newest(context, self(context), "run")).values()]
     .map((r) => runRecord.safeParse(r.attributes))
     .flatMap((r) => r.success ? [r.data] : [])
+    .filter((r) => r.runId !== ended?.runId)
+    .concat(ended ?? [])
     .filter((r) => r.environmentRunId === run && r.kind === "apply")
     .toSorted((a, b) => a.startedAt.localeCompare(b.startedAt));
   const present = await newest(context, self(context), "revision");
@@ -538,7 +570,8 @@ async function settleApply(
         status: own.status === "running" ? "failed" as const : own.status,
         phase: own.phase,
         reason: own.status === "running"
-          ? "its apply ended without recording an outcome: read its run"
+          ? "its apply has recorded no outcome: it was cut short, or is " +
+            "still stopping. Read its run"
           : own.reason,
         simulated: own.simulated,
       }
