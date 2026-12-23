@@ -10,7 +10,8 @@
  *
  * `<stateDir>/control.json`, when there, makes a method fail:
  * `{"fail": {"<worker>:<method>": "<reason>"}}`, and takes longer with
- * `{"hold": {"<worker>:<method>": <ms>}}`.
+ * `{"hold": {"<worker>:<method>": <ms>}}`. `<worker>@<address>` in place of
+ * `<worker>` is that one machine's.
  *
  * The cluster passes every setting as a global argument of the call; the
  * definition holds only `stateDir`.
@@ -89,7 +90,8 @@ async function act(
   const control = JSON.parse(
     await Deno.readTextFile(s.stateDir + "/control.json").catch(() => "{}"),
   ) as { fail?: Record<string, string>; hold?: Record<string, number> };
-  const hold = control.hold?.[name + ":" + method];
+  const hold = control.hold?.[machine + ":" + method] ??
+    control.hold?.[name + ":" + method];
   if (hold) await new Promise((r) => setTimeout(r, hold));
   const w: Worker = JSON.parse(
     await Deno.readTextFile(file).catch(() =>
@@ -123,7 +125,8 @@ async function act(
     summary: {},
     steps: [],
   };
-  const fail = control.fail?.[name + ":" + method];
+  const fail = control.fail?.[machine + ":" + method] ??
+    control.fail?.[name + ":" + method];
   if (fail) {
     rec.ok = false;
     rec.reason = fail;

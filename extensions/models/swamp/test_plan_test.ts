@@ -16,6 +16,7 @@ import { allNames as controllerNames } from "./cluster/check_controller.ts";
 import { allNames as acceptanceNames } from "./cluster/check_acceptance.ts";
 import { liveNames } from "./cluster/check_live.ts";
 import { allNames as serveNames } from "./serve/check_serve.ts";
+import { rowNames as environmentNames } from "../aster/check_environment.ts";
 
 /** Run fn with the given variables set (undefined: unset), then restore. */
 function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
@@ -96,6 +97,7 @@ const suites = {
   acceptance: acceptanceNames,
   serve: serveNames,
   live: liveNames,
+  environment: environmentNames,
 };
 
 Deno.test("test plan: every sandboxed scenario has a recorded cost, and no other has", () => {
@@ -103,7 +105,8 @@ Deno.test("test plan: every sandboxed scenario has a recorded cost, and no other
   for (const [suite, names] of Object.entries(suites)) {
     assert.deepEqual(
       Object.keys(costs[suite as keyof typeof suites]).sort(),
-      [...new Set(names.map(bare))].sort(),
+      // The environment rows have a cost per rig: not each is on both.
+      [...new Set(suite === "environment" ? names : names.map(bare))].sort(),
       suite,
     );
   }

@@ -92,18 +92,18 @@ export const distributed: NonNullable<Acceptance["workers"]> = {
 };
 const WORKERS = ["general-0", "build-0", "build-1", "deploy-0"];
 
-const verified = (o: Observation, what: string) =>
+export const verified = (o: Observation, what: string) =>
   equal(o.status, "verified", what + ": " + o.phase + " " + o.reason);
 const ops = async (f: Fixture, op: string) =>
   (await f.memberOps()).filter((x) => x === op).length;
 /** What was installed, configured, joined or started on the member. */
-const writes = async (f: Fixture) =>
+export const writes = async (f: Fixture) =>
   (await f.memberOps()).filter((op) => !READS.includes(op) && op !== CLI);
 
 /** Every cluster verified, with its own machines and records only. */
-async function ownResults(
+export async function ownResults(
   applied: Observation[],
-  beds: Bed[],
+  beds: { f: Fixture }[],
   names: string[],
 ) {
   for (const [i, o] of applied.entries()) {

@@ -112,7 +112,7 @@ for root in . "$(git rev-parse --path-format=absolute --git-common-dir)/.."; do
   [[ -d "$root/.swamp/pulled-extensions/@swamp/ssh" ]] && { pulled=$root/.swamp/pulled-extensions/@swamp/ssh; break; }
 done
 [[ -n "$pulled" ]] || die "@swamp/ssh is not pulled in this checkout"
-((${#paths[@]})) || paths=(extensions/models/swamp/)
+((${#paths[@]})) || paths=(extensions/models/swamp/ extensions/models/aster/environment_acceptance_test.ts)
 for p in "${paths[@]}"; do [[ "$p" =~ ^[A-Za-z0-9._/-]+$ && -e "$p" ]] || die "no such test path: $p"; done
 [[ -n "$out" ]] || out=$(mktemp -d "${TMPDIR:-/tmp}/swamp-test-hosts.XXXXXX")
 mkdir -p "$out"; out=$(cd "$out" && pwd)
@@ -121,7 +121,7 @@ mkdir -p "$out"; out=$(cd "$out" && pwd)
 settings=''
 for v in SWAMP_TESTS SWAMP_TEST_SHARDS SWAMP_TEST_SANDBOXES SSH_HARNESS_DISK \
   CLUSTER_SCENARIOS ACCEPTANCE_SCENARIOS SERVE_SCENARIOS HUB_SCENARIOS \
-  ASTER_SCENARIOS \
+  ASTER_SCENARIOS ENVIRONMENT_SCENARIOS \
   SERVE_MEMBER WORKER_SANDBOX ACCEPTANCE_LIVE HUB_SERVE; do
   [[ -n "${!v:-}" ]] && settings+="export $v=$(printf %q "${!v}")"$'\n'
 done

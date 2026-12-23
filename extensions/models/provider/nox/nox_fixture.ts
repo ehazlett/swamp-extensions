@@ -204,6 +204,11 @@ export class Fake {
   keyHook: (publicKey: string) => void | Promise<void> = () => {};
   listHook = () => {};
   hold: Promise<void> | undefined;
+  /**
+   * Asked before a new create takes effect: `full` is Nox without a host for
+   * it, `lost` a request that never reached Nox. A replay is not asked about.
+   */
+  admit: () => Promise<"ok" | "full" | "lost"> = () => Promise.resolve("ok");
   redirect = "";
   stall = false;
   marker = crypto.randomUUID();
@@ -249,6 +254,7 @@ export class Fake {
       peer.images = this.images;
       peer.ssh = this.ssh;
       peer.createDelayMs = this.createDelayMs;
+      peer.admit = () => this.admit();
       peer.keyHook = (publicKey) => this.keyHook(publicKey);
       this.onPeer(peer);
       this.peers.set(name, peer);
@@ -550,6 +556,9 @@ export class Fake {
     if (this.createResponse === "race" || this.visible) {
       return problem("vm_exists", 409);
     }
+    const admitted = await this.admit();
+    if (admitted === "full") return problem("no_host", 409);
+    if (admitted === "lost") return res.destroy();
     this.postHook();
     await this.hold;
     // The first create gets the fake's run and id, so tests can name them.
