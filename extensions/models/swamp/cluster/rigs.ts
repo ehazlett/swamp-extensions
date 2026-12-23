@@ -115,6 +115,20 @@ export interface ProviderRig {
     /** Hold it to a provider that cannot write rule sets, or let go. */
     old(on: boolean): void;
   };
+  /**
+   * The worker's machine is there no more, behind the provider: its VM was
+   * deleted, or its host taken out of the fleet.
+   */
+  lose(vmName: string): Promise<void>;
+  /** What a scale plan calls such a machine. */
+  readonly lost: "gone" | "unreachable";
+  /**
+   * Only where the provider makes machines. How the operations on this
+   * machine end from now on: `running` is one that does not.
+   */
+  operations?(vmName: string, status: "running" | "failed" | "succeeded"): void;
+  /** Only where the provider makes machines: its owner stops this one. */
+  halt?(vmName: string): void;
   /** Write the backend's own log where the secret scan reads it. */
   flush(): Promise<void>;
   readonly operation?: {
@@ -284,6 +298,18 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     resize(vmName, cpus) {
       vmOf(vmName)!.vm.vcpus = cpus;
     },
+    lose(vmName) {
+      const vm = vmOf(vmName)!;
+      vm.visible = vm.completed = false;
+      return Promise.resolve();
+    },
+    lost: "gone",
+    operations(vmName, status) {
+      (vmName === c.vmName ? fake : fake.peer(vmName)).runStatus = status;
+    },
+    halt(vmName) {
+      vmOf(vmName)!.vm.state = "stopped";
+    },
     // One VM per create request Nox kept; a request sent again is not one.
     made: () => Promise.resolve(fake.kept.size),
     creates: () =>
@@ -393,6 +419,8 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
   // Worker hosts are a class of their own, so the serve never takes one.
   const pool = { cpus: 1, memoryMb: 512, diskGb: 1 };
   const key = { vault: VAULT, key: "fleet-key" };
+  /** Worker hosts an operator took out of the fleet. */
+  const lost = new Set<string>();
   /** The fleet, with every worker host or only the first `workers`. */
   const definition = (hostKey: string, workers?: number) => ({
     name: fleet,
@@ -427,7 +455,7 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
         tags: ["worker"],
         attrs: { hostKeyPath: m.dir + "/host_key.pub" },
         transport: { hostKeys: [m.hostKey] },
-      })),
+      })).filter((h) => !lost.has(h.name)),
     ],
   });
   await repo.define("@swamp/ssh", fleet, definition(sshd.hostKey));
@@ -592,6 +620,11 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
       );
     },
     limited: /no-free-host/,
+    async lose(vmName) {
+      lost.add((await claimed()).find((m) => m.machine === vmName)!.host);
+      await setFleet(sshd.hostKey);
+    },
+    lost: "unreachable",
     close: () => Promise.resolve(),
   };
 }

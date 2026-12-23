@@ -10,7 +10,7 @@
  *
  * `<stateDir>/control.json`, when there, makes a method fail:
  * `{"fail": {"<worker>:<method>": "<reason>"}}`, and takes longer with
- * `{"hold": {"<worker>:<method>": <ms>}}`. `<worker>@<address>` in place of
+ * `{"hold": {"<worker>:<method>": <ms>}}` (`<stateDir>/held` says it began). `<worker>@<address>` in place of
  * `<worker>` is that one machine's.
  *
  * `<stateDir>/../network.json`, when there, lists the paths the network lets
@@ -68,8 +68,9 @@ interface Worker {
   starts: number;
   machineId: string;
   url: string | null;
-  /** How many times `remove` ran. */
+  /** How many times `remove` ran, and `revoke`. */
   removed?: number;
+  revoked?: number;
 }
 
 async function sha256(text: string) {
@@ -98,7 +99,10 @@ async function act(
   ) as { fail?: Record<string, string>; hold?: Record<string, number> };
   const hold = control.hold?.[machine + ":" + method] ??
     control.hold?.[name + ":" + method];
-  if (hold) await new Promise((r) => setTimeout(r, hold));
+  if (hold) {
+    await Deno.writeTextFile(s.stateDir + "/held", machine + " " + method);
+    await new Promise((r) => setTimeout(r, hold));
+  }
   const w: Worker = JSON.parse(
     await Deno.readTextFile(file).catch(() =>
       JSON.stringify({
@@ -122,6 +126,7 @@ async function act(
       connect: "connected",
       health: "health",
       remove: "removed",
+      revoke: "revoked",
     }[method] ?? method,
     ok: true,
     release: "double",
@@ -149,6 +154,12 @@ async function act(
       source: "minted",
     });
   };
+  // Every call that did something, in order.
+  await Deno.writeTextFile(
+    s.stateDir + "/calls.log",
+    machine + " " + method + "\n",
+    { append: true },
+  );
   switch (method) {
     case "install":
       rec.summary.binary = w.installed ? "kept" : "installed";
@@ -213,7 +224,21 @@ async function act(
       await Deno.remove(secrets, { recursive: true }).catch(() => {});
       w.started = false;
       w.token = w.serverToken = false;
+      w.labels = null;
       w.removed = (w.removed ?? 0) + 1;
+      break;
+    case "revoke":
+      // On the member only: the machine is gone, and its files with it.
+      rec.summary.token = w.token ? "revoked" : "absent";
+      rec.summary.revokedServerTokens = w.serverToken ? 1 : 0;
+      await Deno.remove(secrets, { recursive: true }).catch(() => {});
+      w.started =
+        w.token =
+        w.serverToken =
+        w.installed =
+          false;
+      w.labels = null;
+      w.revoked = (w.revoked ?? 0) + 1;
       break;
     default:
       throw new Error("worker double: no method " + method);
@@ -280,5 +305,6 @@ export const model = {
     connect: method("connect"),
     health: method("health"),
     remove: method("remove"),
+    revoke: method("revoke"),
   },
 };

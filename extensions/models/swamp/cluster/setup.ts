@@ -347,6 +347,17 @@ export async function reconfigure(
           );
         }
         poolsReady(plan, next);
+        // A journal from before `cluster-scale` does not say what its workers
+        // were made with: the plan they were made from does, until now.
+        for (const pool of before?.plan.workerPools ?? []) {
+          for (const { worker } of pool.machines) {
+            const w = s.workers?.[worker];
+            if (!w) continue;
+            const { cpus, memoryMb, diskGb } = pool;
+            w.size ??= { cpus, memoryMb, diskGb };
+            w.labels ??= pool.labels;
+          }
+        }
         s.reconfiguring = scope;
         await save(root, s);
         if (next.placedWorkflowHash !== undefined) {

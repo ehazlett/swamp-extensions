@@ -1,5 +1,6 @@
 import { z } from "npm:zod@4";
 import {
+  machineResources,
   operationHandle,
   sshTarget,
 } from "../../provider/contract/contract.ts";
@@ -63,6 +64,82 @@ export const placementCheck = z.strictObject({
   reason: reasonText,
 });
 export type PlacementCheck = z.infer<typeof placementCheck>;
+const labels = z.record(z.string(), z.string());
+/** What a worker was, or is to be, made with. */
+export const workerShape = z.strictObject({
+  size: machineResources.nullable(),
+  labels: labels.nullable(),
+});
+/** One worker of a scale plan (scale.ts): what the scale does with it. */
+export const scaleChange = z.strictObject({
+  name,
+  pool: name,
+  ordinal: z.int().min(0),
+  vmName: name,
+  /**
+   * `keep`: verified again, as an apply does. `add`: made. `replace`: taken
+   * out, then made again with the plan's size and labels. `remove`: taken
+   * out.
+   */
+  action: z.enum(["keep", "add", "replace", "remove"]),
+  /**
+   * The worker's machine now. `none`: there is none, and none was bound.
+   * `making`: its create is not over. `running`, `stopped`: bound. `gone`:
+   * bound, and the provider has it no more. `unreachable`: bound, and the
+   * provider cannot say. `foreign`: the provider's machine is not one the
+   * journal binds, so it is never deleted.
+   */
+  machine: z.enum([
+    "none",
+    "making",
+    "running",
+    "stopped",
+    "gone",
+    "unreachable",
+    "foreign",
+  ]),
+  providerId: z.string().min(1).max(128).nullable(),
+  /** What it was made with, as the journal has it; null for a new one. */
+  from: workerShape.nullable(),
+  /** What the plan wants; null for one that leaves. */
+  to: workerShape.nullable(),
+  /** Why it is replaced, or what becomes of a machine that is not deleted. */
+  reason: reasonText,
+});
+export type ScaleChange = z.infer<typeof scaleChange>;
+/** One change under way: how far taking the worker out has come. */
+export const scaleStep = scaleChange.extend({
+  /** `none`: nothing to take out. `left`: its machine is not the cluster's. */
+  out: z.enum(["none", "planned", "pending", "failed", "done", "left"]),
+  tokens: z.enum(["none", "planned", "failed", "revoked"]),
+  /** Its machine was running, and its steps ended before it was removed. */
+  drained: z.boolean(),
+});
+export type ScaleStep = z.infer<typeof scaleStep>;
+export const scalePool = z.strictObject({
+  pool: name,
+  /** Workers the plan wants of it. */
+  replicas: z.int().min(0),
+  /** The pool has no worker for a while: its steps wait. */
+  gap: z.boolean(),
+  reason: reasonText,
+});
+/** What `scalePlan` writes: a review of what `cluster-scale` would do. */
+export const scalePlanRecord = z.strictObject({
+  simulated: z.boolean(),
+  environment: name,
+  cluster: name,
+  /** `nothing`: every worker is kept as it is. */
+  status: z.enum(["planned", "nothing"]),
+  changes: z.array(scaleChange),
+  pools: z.array(scalePool),
+  /** Workers that leave and wait for another scale: one takes eight. */
+  waiting: z.array(name),
+  fingerprint: hash,
+  plannedAt: z.string(),
+});
+export type ScalePlan = z.infer<typeof scalePlanRecord>;
+
 export const observation = z.strictObject({
   schemaVersion: z.literal(2),
   /** False under the live setting: a real Hub, a real member. */
@@ -99,6 +176,8 @@ export const observation = z.strictObject({
     "propose",
     "ensure",
     "bootstrap",
+    "scale",
+    "change",
     "worker",
     "workers",
     "place",
@@ -110,6 +189,20 @@ export const observation = z.strictObject({
   workers: z.array(workerCheck).default([]),
   /** Every pool, in order: the apply workflow's placement slots. */
   placements: z.array(placementCheck).default([]),
+  /** A scale's changes and how far they are. Null for an apply. */
+  scale: z.strictObject({
+    /** The plan the person reviewed. */
+    fingerprint: hash,
+    /** That plan was accepted before: this goes on from there. */
+    resumed: z.boolean(),
+    /** Digest of the serve as the scale found it: `ensure` holds it to that. */
+    serve: hash,
+    /** How many `change` steps it takes at most. */
+    steps: z.int().min(0),
+    changes: z.array(scaleStep),
+    pools: z.array(scalePool),
+    waiting: z.array(name),
+  }).nullable().default(null),
 });
 export type Observation = z.infer<typeof observation>;
 export function empty(applyRunId: string): Observation {
@@ -143,6 +236,7 @@ export function empty(applyRunId: string): Observation {
     reason: "",
     workers: [],
     placements: [],
+    scale: null,
   };
 }
 /** What the journal keeps of one worker's machine. It holds no key. */
@@ -153,6 +247,15 @@ export const workerMachine = z.strictObject({
   providerId: z.string().min(1).max(128).nullable(),
   operation: operationHandle.nullable(),
   target: sshTarget.nullable(),
+  /**
+   * What it was made with: the size asked for and the labels its token is
+   * bound to. Absent in a journal from before `cluster-scale`, until the next
+   * reconfigure or apply.
+   */
+  size: machineResources.optional(),
+  labels: labels.optional(),
+  /** A scale revoked its tokens: its machine is to be deleted. */
+  retired: z.literal(true).optional(),
 });
 export type WorkerMachine = z.infer<typeof workerMachine>;
 // The narrow destroy (destroy.ts): its plan, its record, and the journal's
@@ -283,6 +386,15 @@ export const journal = z.strictObject({
   reconfiguring: hash.optional(),
   /** The destroy under way: its accepted plan and progress. */
   destroying: destroying.optional(),
+  /**
+   * The last scale plan accepted. The same command goes on with it for as
+   * long as what is found is what it leaves half done, or done.
+   */
+  scaling: z.strictObject({
+    fingerprint: hash,
+    scope: hash,
+    changes: z.array(scaleChange),
+  }).optional(),
   /** Every machine this cluster owned is gone: an apply is refused. */
   destroyed: z.boolean().optional(),
 });
