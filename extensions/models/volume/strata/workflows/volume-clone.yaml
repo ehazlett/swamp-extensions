@@ -22,14 +22,33 @@ inputs:
       description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
     snapshot: { type: string, description: The snapshot's id }
     to: { type: string, description: "The new volume's name" }
+    requireNew:
+      type: boolean
+      default: false
+      description: Refuse, with nothing made, when a volume named `to` already has a record, or the console has one of its name or with its labels. Off, a labelled one is adopted and nothing is cloned
 writes: true
 vaults: [providers, nox-providers]
 jobs:
   - name: clone
     steps:
+      - name: record-check
+        description: With requireNew, the new volume must have no record, checked before any definition is written
+        guard: ${{ !inputs.requireNew }}
+        task:
+          type: assert
+          expr: >-
+            data.latest("vol-" + inputs.to, "volume") == null
+          message: >-
+            Volume ${{ inputs.to }} already exists: its record. This run asked for a new one (requireNew). Nothing was changed
       - name: clone
         description: The new volume in the provider, from the snapshot
         guard: '${{ inputs.provider != "strata" }}'
+        dependsOn:
+          - step: record-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         task:
           type: behavior
           behaviorType: "@ehazlett/volume/strata"
@@ -47,8 +66,9 @@ jobs:
           inputs:
             snapshot: ${{ inputs.snapshot }}
             name: ${{ inputs.to }}
+            requireNew: ${{ inputs.requireNew }}
       - name: adopt
-        description: The new volume's own record (it adopts the clone)
+        description: The new volume's own record (it adopts the clone; with requireNew, only the one the clone step made)
         dependsOn:
           - step: clone
             condition: { type: succeeded }
@@ -66,4 +86,7 @@ jobs:
             source: "${{ has(inputs.strata.source) ? inputs.strata.source : null }}"
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
             extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
+          inputs:
+            requireNew: ${{ inputs.requireNew }}
+            providerId: "${{ inputs.requireNew ? steps.clone.outputs.providerId : null }}"
 version: 1

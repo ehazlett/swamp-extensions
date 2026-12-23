@@ -176,20 +176,25 @@ swamp workflow run @ehazlett/lb/lb-delete --input name=shop --input network=apps
 
 ### Workflow inputs
 
-| Workflow     | Required                                                        | Optional (default)                                                                                                                       |
-| ------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `lb-create`  | `name`, `network`, `host`, `pools`, `routes`, `imageUrls`       | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipRoute` (false), `vcpus` (1), `memoryMb` (256), `diskGb` (1), `skipMembers` |
-| `lb-update`  | `name`, `network`, `pools`, `routes`                            | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipMembers`                                                                   |
-| `lb-apply`   |                                                                 | `name` (empty: all), `bootSeconds` (20), `refresh` (false), `failOnError` (false)                                                        |
-| `lb-metrics` | `name`                                                          | `step` (5 minutes: 1, 5, 15 or 60), `top` (10, 1–10), `since` (RFC 3339; empty: last 24 h)                                               |
-| `lb-rename`  | `from`, `to`, `network`, `host`, `pools`, `routes`, `imageUrls` | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipMembers`                                                                   |
-| `lb-delete`  | `name`, `network`                                               | `hostRoutes` (its custom hostnames' `h-<slug>` routes), `skipMembers`                                                                    |
+| Workflow     | Required                                                        | Optional (default)                                                                                                                                             |
+| ------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lb-create`  | `name`, `network`, `host`, `pools`, `routes`, `imageUrls`       | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipRoute` (false), `vcpus` (1), `memoryMb` (256), `diskGb` (1), `skipMembers`, `requireNew` (false) |
+| `lb-update`  | `name`, `network`, `pools`, `routes`                            | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipMembers`                                                                                         |
+| `lb-apply`   |                                                                 | `name` (empty: all), `bootSeconds` (20), `refresh` (false), `failOnError` (false)                                                                              |
+| `lb-metrics` | `name`                                                          | `step` (5 minutes: 1, 5, 15 or 60), `top` (10, 1–10), `since` (RFC 3339; empty: last 24 h)                                                                     |
+| `lb-rename`  | `from`, `to`, `network`, `host`, `pools`, `routes`, `imageUrls` | `hostnames`, `listeners`, `certificate`, `edgeNetworks`, `skipMembers`, `requireNew` (false)                                                                   |
+| `lb-delete`  | `name`, `network`                                               | `hostRoutes` (its custom hostnames' `h-<slug>` routes), `skipMembers`                                                                                          |
 
 - `imageUrls` is the Alpine cloud image per architecture: `{x86_64, aarch64}`.
 - `certificate` names the edge certificate for the hostnames (for example a
   managed domain's wildcard). Empty: one is issued from the gateway's CA.
 - `edgeNetworks` (`[{network, host}]`) gives edges an address on the network
   first. `skipMembers` leaves offline overlay members out of member applies.
+- `requireNew` refuses a name that already has a load balancer record, or whose
+  VM `lb-<name>` has a record, a directory or a root disk on the host, or a
+  lease on the network, before anything is recorded. Without it, `lb-create`
+  replaces the record and adopts the rest. `lb-rename` checks the new name
+  (`to`) and leaves the old load balancer as it is when it refuses.
 
 ### Firewall rules
 
@@ -224,7 +229,11 @@ The LB VM is also tagged `lb` on the network.
   rules the new spec needs, sends the config and updates the edge route.
 - **`lb-delete`** reverses `lb-create`: removes the edge route and published
   ports, deletes the VM with `@ehazlett/vm/delete-vm`, releases the lease,
-  removes its owned rule set and forgets the balancer.
+  removes its owned rule set and forgets the balancer (it fails when it can't
+  remove the balancer's record). It deletes the VM only when the VM has a
+  record: a directory or root disk left by a create that failed before that
+  stays on the host, and a later `lb-create` with `requireNew` is refused until
+  you run `@ehazlett/vm/delete-vm` for `lb-<name>`.
 - **`lb-apply`** compiles each spec against the network's current leases (so
   tagged VMs join and deleted ones leave), sends the binary when it differs and
   the config, and records backends' health. Unchanged configs aren't reloaded. A

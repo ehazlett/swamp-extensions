@@ -100,6 +100,10 @@ inputs:
       items: { type: string }
       default: []
       description: Firewall tags on the overlay network
+    requireNew:
+      type: boolean
+      default: false
+      description: Refuse, before anything is leased or made, when a VM of this name already has a record, a directory or a root disk on the host, or a lease on the network it would join (whatever its id). Off, a rerun converges and what exists is adopted
 target: '${{ inputs.host == "local" ? "" : inputs.host }}'
 writes: true
 jobs:
@@ -115,13 +119,42 @@ jobs:
             data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == null || data.latest(inputs.name, "vm").?attributes.?id.orValue(null) == inputs.id
           message: >-
             VM ${{ inputs.name }} already exists with id ${{ data.latest(inputs.name, "vm").?attributes.?id.orValue(null) }}; this run asked for id ${{ inputs.id }}. Nothing was changed
+      - name: new-lease-check
+        description: With requireNew, the overlay network must have no lease for the VM (@ehazlett/vm/create-vm checks the NAT network's)
+        guard: ${{ !inputs.requireNew || inputs.overlay == "" }}
+        dependsOn:
+          - step: id-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            data.latest("overlay-" + inputs.overlay, "lease-" + inputs.name) == null
+          message: >-
+            VM ${{ inputs.name }} already exists: its lease on overlay network ${{ inputs.overlay }}. This run asked for a new one (requireNew). Nothing was changed
+      - name: new-check
+        description: With requireNew, the host must have nothing under the VM's name (record, directory, root disk), before the overlay lease
+        guard: ${{ !inputs.requireNew }}
+        dependsOn:
+          - step: new-lease-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ inputs.name }}
+          methodName: checkNew
       - name: nested-check
         description: >-
           With nested on an overlay network, refuse before the lease when the host's data shows no nested KVM
           (@ehazlett/vm/create-vm checks again once the host is prepared; a host with no data yet passes here)
         guard: ${{ !inputs.nested || inputs.overlay == "" }}
         dependsOn:
-          - step: id-check
+          - step: new-check
             condition: {
               type: or,
               conditions: [{ type: succeeded }, { type: skipped }],
@@ -139,6 +172,22 @@ jobs:
         description: Lease the VM's address on the overlay network (kept on any host)
         guard: ${{ inputs.overlay == "" }}
         dependsOn:
+          # Each check itself: a refusal skips the steps after it, and skipped is let through.
+          - step: id-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: new-lease-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: new-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
           - step: nested-check
             condition: {
               type: or,
@@ -203,6 +252,21 @@ jobs:
       - name: vm
         description: The VM itself (@ehazlett/vm/create-vm), on the NAT network or with the overlay lease as its NIC
         dependsOn:
+          - step: id-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: new-lease-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: new-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
           - step: ovlease
             condition: {
               type: or,
@@ -241,6 +305,7 @@ jobs:
             nested: ${{ inputs.nested }}
             loginUser: ${{ inputs.loginUser }}
             sshAuthorizedKeys: ${{ inputs.sshAuthorizedKeys }}
+            requireNew: ${{ inputs.requireNew }}
   - name: overlay
     description: On an overlay network, bring every member in line (routes, WireGuard peers, DNS and tags now include the VM)
     dependsOn:

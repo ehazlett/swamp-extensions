@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/nox"
-version: 2026.12.18.1
+version: 2026.12.23.1
 license: AGPL-3.0-only
 description: "Nox's composition package: host enrollment and the workflows that tie @ehazlett/vm, @ehazlett/network/overlay, @ehazlett/volume/strata, @ehazlett/gateway and @ehazlett/lb into a fleet (hosts joining and leaving, VMs on overlay networks and with Strata volumes, edges connected from the UI). Its e2e suites ship in @ehazlett/e2e."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -41,7 +41,13 @@ dependencies:
   - "@ehazlett/lb"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  create-vm, delete-vm and rename-vm take an optional id input (the VM's
+  create-vm takes requireNew (default false, everything as before) and passes it
+  to @ehazlett/vm/create-vm: refuse a name that already has a VM record, a VM
+  directory or a root disk on the host, or a lease on the network it would join,
+  before the overlay lease. Needs @ehazlett/vm 2026.12.23.1. Fixed:
+  create-vm's refusal of another id stops the run before the overlay lease (the
+  steps after it still ran). Earlier
+  (2026.12.18.1): create-vm, delete-vm and rename-vm take an optional id input (the VM's
   immutable ID, a lowercase UUID v4; declared first) and pass it to
   @ehazlett/vm's. create-vm checks it against the VM's record before the
   overlay lease. Needs vm 2026.12.18.1. Earlier (2026.12.15.3):

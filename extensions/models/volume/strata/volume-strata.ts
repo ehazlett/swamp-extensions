@@ -412,7 +412,58 @@ const SnapshotRefArgs = z.object({
 const CloneArgs = z.object({
   snapshot: z.string().regex(/^[0-9a-f]{32}$/).describe("The snapshot's id"),
   name: ResourceName.describe("The new volume's name"),
+  requireNew: z.boolean().default(false).describe(
+    "Refuse, with nothing changed, when the console already has a volume of that name or with its labels (default: a labelled one is kept, and nothing is cloned)",
+  ),
 });
+const CreateArgs = z.object({
+  requireNew: z.boolean().default(false).describe(
+    "Refuse, with nothing changed, when the volume has a record, or the console already has a volume of its name or with its labels (default: a labelled one is adopted)",
+  ),
+  providerId: z.string().regex(/^cvl_[A-Za-z0-9]+$/).nullish().describe(
+    "Record this console volume (cvl_…, one clone made and labelled for this name) instead of making one; fails when another one has its labels",
+  ),
+});
+
+/** What a clone made (or, without requireNew, found), for the new volume's create. */
+const CloneSchema = z.object({
+  name: z.string().describe("The new volume's name"),
+  providerId: z.string().describe("Its console volume (cvl_…)"),
+  snapshot: z.string().describe("The snapshot asked for"),
+  at: z.string(),
+});
+
+const describeVolume = (v: StrataVolume) => `Strata volume ${v.name} (${v.id})`;
+
+/**
+ * Refuse a volume that must be new when the console has one under its name:
+ * any with its labels, or one with exactly the name it would get (a clone
+ * whose labelling failed has no labels). `mine` is the one this run made.
+ */
+async function requireNoVolume(
+  c: StrataConsole,
+  prefix: string,
+  volume: string,
+  mine: string | null = null,
+): Promise<void> {
+  const found = new Map<string, StrataVolume>();
+  for (const v of await c.findByLabels(noxLabels(prefix, volume))) {
+    found.set(v.id, v);
+  }
+  const named = await c.findByName(strataName(prefix, volume));
+  if (named) found.set(named.id, named);
+  if (mine) found.delete(mine);
+  if (found.size) {
+    throw new Error(
+      alreadyThere(volume, [...found.values()].map(describeVolume)),
+    );
+  }
+}
+
+const alreadyThere = (volume: string, what: string[]) =>
+  `volume ${volume} already exists: ${
+    what.join(", ")
+  }. This create asked for a new one (requireNew). Nothing that exists was changed`;
 
 /** Snapshots as the volume's data keeps them. */
 function snapList(
@@ -429,7 +480,7 @@ function snapList(
 /** Strata volume behavior definition. */
 export const behavior = {
   type: "@ehazlett/volume/strata",
-  version: "2026.11.12.1",
+  version: "2026.12.23.1",
   upgrades: [
     {
       toVersion: "2026.11.08.1",
@@ -478,6 +529,12 @@ export const behavior = {
         "Renamed from @ehazlett/nox/volume/strata; adopt (type migration) added; arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.23.1",
+      description:
+        "create and clone take requireNew (default false): refuse a volume that already exists; create takes providerId (record that console volume only); clone records what it made (clone). Existing definitions and data are unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -488,18 +545,41 @@ export const behavior = {
       lifetime: "infinite",
       garbageCollection: 20,
     },
+    clone: {
+      description:
+        "The last volume cloned from this one's snapshots, by its console id (volume-clone hands it to the new volume's create)",
+      schema: CloneSchema,
+      lifetime: "7d",
+      garbageCollection: 5,
+    },
   },
   methods: {
     adopt: adoptMethod,
     create: {
       description:
-        "Create the console volume at sizeGb (no node is involved until its first attach). Adopts one already labelled for this volume.",
-      arguments: z.object({}),
-      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        "Create the console volume at sizeGb (no node is involved until its first attach). Adopts one already labelled for this volume (with requireNew: refused).",
+      arguments: CreateArgs,
+      execute: async (args: z.input<typeof CreateArgs>, ctx: Ctx) => {
         const g = ctx.globalArgs;
         const c = client(ctx);
+        const mine = args.providerId ?? null;
+        if (args.requireNew) {
+          if (await ctx.readResource("volume")) {
+            throw new Error(alreadyThere(g.volume, ["its record"]));
+          }
+          await requireNoVolume(c, g.prefix, g.volume, mine);
+        }
         const prev = await prevOf(ctx);
         let v = await find(ctx, c, prev);
+        if (mine && v?.id !== mine) {
+          throw new Error(
+            v
+              ? `volume ${g.volume} is ${
+                describeVolume(v)
+              }, not ${mine}. Nothing was recorded`
+              : `the Strata console has no volume ${mine} labelled for ${g.volume}. Nothing was recorded`,
+          );
+        }
         // One already labelled for it (a rerun, or a clone made for it) is adopted as it is.
         if (!v) {
           if (g.sizeGb == null) {
@@ -876,16 +956,20 @@ export const behavior = {
     },
     clone: {
       description:
-        "Make a new volume from one of this one's snapshots: a console volume labelled for `name` (its own behavior's create adopts it). No data is copied; the clone doesn't depend on the snapshot afterwards.",
+        "Make a new volume from one of this one's snapshots: a console volume labelled for `name` (its own behavior's create adopts it), recorded with its console id. One already labelled for it is kept (with requireNew: refused). No data is copied; the clone doesn't depend on the snapshot afterwards.",
       arguments: CloneArgs,
-      execute: async (args: z.infer<typeof CloneArgs>, ctx: Ctx) => {
+      execute: async (args: z.input<typeof CloneArgs>, ctx: Ctx) => {
         const g = ctx.globalArgs;
         const c = client(ctx);
         const prev = await prevOf(ctx);
         const v = await find(ctx, c, prev);
         if (!v) throw new Error(`volume ${g.volume} has no Strata volume`);
-        const have = await c.findByLabels(noxLabels(g.prefix, args.name));
+        const labels = noxLabels(g.prefix, args.name);
+        if (args.requireNew) await requireNoVolume(c, g.prefix, args.name);
+        const have = args.requireNew ? [] : await c.findByLabels(labels);
+        let id: string;
         if (have.length) {
+          id = have[0].id;
           ctx.logger.info("{name} already has a Strata volume ({id})", {
             name: args.name,
             id: have[0].id,
@@ -895,8 +979,22 @@ export const behavior = {
             v,
             args.snapshot,
             strataName(g.prefix, args.name),
-            noxLabels(g.prefix, args.name),
+            labels,
           );
+          id = n.id;
+          if (args.requireNew) {
+            // This holds its source's lock, not the new name's: another run may have made one meanwhile.
+            const others = (await c.findByLabels(labels)).filter((x) =>
+              x.id !== n.id
+            );
+            if (others.length) {
+              throw new Error(
+                `volume ${args.name} was made by another run while this one cloned it: ${
+                  [n, ...others].map(describeVolume).join(" and ")
+                } both have its labels. Neither was deleted or recorded by this run, which made ${n.id}; remove the extra one`,
+              );
+            }
+          }
           ctx.logger.info("Cloned {snap} of {from} into {to} ({id})", {
             snap: args.snapshot,
             from: v.name,
@@ -904,7 +1002,16 @@ export const behavior = {
             id: n.id,
           });
         }
-        return { dataHandles: [] };
+        return {
+          dataHandles: [
+            await ctx.writeResource("clone", "clone", {
+              name: args.name,
+              providerId: id,
+              snapshot: args.snapshot,
+              at: new Date().toISOString(),
+            }),
+          ],
+        };
       },
     },
     delete: {

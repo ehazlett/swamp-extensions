@@ -22,14 +22,33 @@ inputs:
       default: {}
       description: "Strata settings from Admin → Volume Providers: url, caCert, prefix, source, class, extentKib"
     sizeGb: { type: integer, minimum: 1, description: Size in GiB }
+    requireNew:
+      type: boolean
+      default: false
+      description: Refuse, with nothing made, when a volume of this name already has a record, or the console has one of its name or with its labels. Off, a rerun adopts it
 writes: true
 vaults: [providers, nox-providers]
 jobs:
   - name: create
     steps:
+      - name: record-check
+        description: With requireNew, the volume must have no record, checked before any definition is written
+        guard: ${{ !inputs.requireNew }}
+        task:
+          type: assert
+          expr: >-
+            data.latest("vol-" + inputs.name, "volume") == null
+          message: >-
+            Volume ${{ inputs.name }} already exists: its record. This run asked for a new one (requireNew). Nothing was changed
       - name: strata
         description: The volume in its Strata console
         guard: '${{ inputs.provider != "strata" }}'
+        dependsOn:
+          - step: record-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
         task:
           type: behavior
           behaviorType: "@ehazlett/volume/strata"
@@ -45,4 +64,6 @@ jobs:
             class: '${{ has(inputs.strata.class) && inputs.strata.class != "" ? inputs.strata.class : null }}'
             extentKib: "${{ has(inputs.strata.extentKib) ? inputs.strata.extentKib : 1024 }}"
             sizeGb: ${{ inputs.sizeGb }}
+          inputs:
+            requireNew: ${{ inputs.requireNew }}
 version: 1

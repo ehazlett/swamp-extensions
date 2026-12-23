@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/volume/strata"
-version: 2026.12.15.1
+version: 2026.12.23.1
 license: AGPL-3.0-only
 description: "Durable block volumes on a Strata console: create, grow, snapshot, clone and delete them, and attach one as a block device on any host that is a Strata node, moving it between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -25,7 +25,13 @@ workflows:
 dependencies:
   - "@ehazlett/vm"
 releaseNotes: >-
-  The e2e suites moved to @ehazlett/e2e, which now depends on volume/strata
+  volume-create and volume-clone take requireNew (default false, everything as
+  before): refuse a new volume that already has a record, or a console volume of
+  its name or with its labels, before anything is made, instead of adopting it.
+  The create and clone methods take it too. clone records the console id of the
+  volume it made (clone, kept 7 days), and create takes one (providerId) and
+  records only that volume. A clone whose labelling failed is named in the
+  error. Earlier (2026.12.15.1): The e2e suites moved to @ehazlett/e2e, which now depends on volume/strata
   (volume/strata no longer depends on it). Renamed:
   @ehazlett/volume/strata/e2e → @ehazlett/e2e/volume-strata-standalone (nox's
   @ehazlett/e2e/volume-strata keeps its name),

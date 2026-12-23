@@ -224,13 +224,26 @@ export class StrataConsole {
   /** Console volumes with these labels (key=value, all must match). */
   async findByLabels(labels: Record<string, string>): Promise<StrataVolume[]> {
     const q = Object.entries(labels).map(([k, v]) => `${k}=${v}`).join(",");
+    return await this.list(`label=${encodeURIComponent(q)}`);
+  }
+
+  /**
+   * The console volume named exactly `name`, whatever its labels (names are
+   * unique on a console). Only to refuse a create: a volume to use is found by
+   * its labels.
+   */
+  async findByName(name: string): Promise<StrataVolume | null> {
+    const hits = await this.list(`q=${encodeURIComponent(name)}`);
+    return hits.find((v) => v.name === name) ?? null;
+  }
+
+  /** Every console volume a list query matches, page by page. */
+  private async list(query: string): Promise<StrataVolume[]> {
     const out: StrataVolume[] = [];
     for (let offset = 0;; offset += 500) {
       const r = await this.call<{ items: StrataVolume[]; total: number }>(
         "GET",
-        `/api/v1/volumes?label=${
-          encodeURIComponent(q)
-        }&limit=500&offset=${offset}&sort=name`,
+        `/api/v1/volumes?${query}&limit=500&offset=${offset}&sort=name`,
       );
       out.push(...r.items);
       if (offset + r.items.length >= r.total || !r.items.length) return out;
@@ -319,7 +332,11 @@ export class StrataConsole {
     );
   }
 
-  /** A new, unplaced console volume from a snapshot, labelled (a clone starts with none). */
+  /**
+   * A new, unplaced console volume from a snapshot, labelled. A clone starts
+   * with no labels (not its source's), and the clone request takes none, so
+   * they are set after: a failure there leaves the clone unlabelled, and says so.
+   */
   async clone(
     v: StrataVolume,
     snapshot: string,
@@ -331,11 +348,19 @@ export class StrataConsole {
       `/api/v1/volumes/${encodeURIComponent(v.id)}/snapshots/${snapshot}/clone`,
       { name },
     );
-    await this.call(
-      "PATCH",
-      `/api/v1/volumes/${encodeURIComponent(c.id)}/labels`,
-      { set: labels },
-    );
+    try {
+      await this.call(
+        "PATCH",
+        `/api/v1/volumes/${encodeURIComponent(c.id)}/labels`,
+        { set: labels },
+      );
+    } catch (err) {
+      throw new Error(
+        `cloned into ${c.name} (${c.id}), but labelling it failed: ${
+          err instanceof Error ? err.message : err
+        }. It has no labels, so nothing will use it; remove it from the console before cloning to that name again`,
+      );
+    }
     return (await this.get(c.id)).volume;
   }
 

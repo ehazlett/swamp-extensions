@@ -340,3 +340,39 @@ Deno.test("balancer rules: records the LB's own rules from its spec; refused wit
   await lb.methods.delete.execute({} as never, ctx as never);
   assertEquals(store.has("rules"), false);
 });
+
+Deno.test("balancer set: requireNew refuses an existing spec, unchanged; without it the spec is replaced; made again after delete", async () => {
+  const { ctx, store } = fakeCtx("loadbalancer-shop", {});
+  const set = (requireNew: boolean, spec: unknown = LB_SPEC) =>
+    lb.methods.set.execute({ spec, requireNew } as never, ctx as never);
+  await set(true);
+  const before = structuredClone(store.get("spec"));
+  const changed = { ...LB_SPEC, hostnames: ["other.apps.example.com"] };
+  await assertRejects(
+    () => set(true, changed),
+    Error,
+    "load balancer shop already exists: its record. This create asked for a new one",
+  );
+  assertEquals(store.get("spec"), before);
+  await set(false, changed);
+  assertEquals(store.get("spec")!.data.hostnames, changed.hostnames);
+  await lb.methods.delete.execute({}, ctx);
+  await set(true);
+});
+
+Deno.test("lb delete: fails when it can't remove the spec, which would keep the name taken", async () => {
+  const { ctx, store } = fakeCtx("loadbalancer-shop", {});
+  store.set("spec", { spec: "spec", data: LB_SPEC });
+  const broken = {
+    ...ctx,
+    deleteResource: () => Promise.reject(new Error("datastore is read-only")),
+  };
+  await assertRejects(
+    () => lb.methods.delete.execute({}, broken),
+    Error,
+    "datastore is read-only",
+  );
+  // Nothing recorded (again, after a delete): nothing to fail on.
+  store.clear();
+  await lb.methods.delete.execute({}, broken);
+});
