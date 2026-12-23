@@ -82,7 +82,7 @@ other's claims.
 
 ## Methods
 
-The eight contract methods, with the contract's arguments and records.
+The ten contract methods, with the contract's arguments and records.
 
 | Method                | Answers                                                                                                                                             |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -93,6 +93,7 @@ The eight contract methods, with the contract's arguments and records.
 | `startMachine`        | Refused (`unsupported`)                                                                                                                             |
 | `stopMachine`         | Refused (`unsupported`)                                                                                                                             |
 | `deleteMachine`       | `absent`. Deletes the claim record. No fleet call, no connection, nothing on the host changes                                                       |
+| `rotateKey`           | Refused (`unsupported`): the keys are the ones the operator gave the fleet. The `rotate-key` feature is not listed                                  |
 | `setNetworkPaths`     | `unmanaged`, always: the paths are recorded and nothing is called. See below                                                                        |
 | `inspectNetworkPaths` | `unmanaged`, always, as `setNetworkPaths`                                                                                                           |
 

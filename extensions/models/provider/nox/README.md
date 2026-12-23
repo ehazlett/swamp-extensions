@@ -53,7 +53,7 @@ is refused with `checkpoint mismatch`.
 
 ## Methods
 
-The eight contract methods, with the contract's arguments and records.
+The ten contract methods, with the contract's arguments and records.
 
 | Method                | Answers                                                                                                                                                                                                                           |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -64,6 +64,7 @@ The eight contract methods, with the contract's arguments and records.
 | `startMachine`        | The running machine, or a `start` operation                                                                                                                                                                                       |
 | `stopMachine`         | The stopped machine, or a `stop` operation                                                                                                                                                                                        |
 | `deleteMachine`       | `absent`, or a `delete` operation. Also removes the key from the Nox library, the host record and the machine's directory                                                                                                         |
+| `rotateKey`           | The machine, with a `rotate-key` operation until its new key is the only one. See [A new key](#a-new-key)                                                                                                                         |
 | `setNetworkPaths`     | The cluster's paths as its own rule set on the network: `set`, or `unchanged` when Nox had it                                                                                                                                     |
 | `inspectNetworkPaths` | Whether the cluster's rule set is exactly these paths: `unchanged` or `differs`. Reads only                                                                                                                                       |
 
@@ -185,6 +186,26 @@ or a jump host with another address, port, user or key, raises
 A vault that cannot be read is never taken for an empty one. A bound machine
 whose private half is gone from the vault raises `SSH private key missing`
 rather than being handed over without a target.
+
+### A new key
+
+`rotateKey` replaces a machine's key while it runs. `inspectOperation` takes the
+steps, and each is saved in the checkpoint before the next:
+
+1. A new key is made, stored beside the old one in `keyVault`, registered in the
+   Nox library and put on the VM. The old one still works.
+2. A login with the new key alone has to work. When it does not, the new key is
+   taken off again and the operation has failed: the machine has the key it had.
+3. The new private key replaces the old one under the host record's vault key.
+   From here it only goes forward.
+4. The old key is taken off the VM. A login with it has to be refused, and one
+   with the new key still has to work.
+5. The old library entry and the waiting vault copies are deleted.
+
+A rotation cut off anywhere leaves at least one key that opens the machine, and
+the vault key the target names is one of those. The same `rotation` id goes on
+with it. Nothing else changes the machine meanwhile, but `deleteMachine` can
+delete it. The logins use `ssh` itself, on the runner, with the key in an agent.
 
 ### What delete leaves in the vault
 
