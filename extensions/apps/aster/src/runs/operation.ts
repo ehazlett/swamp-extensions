@@ -27,7 +27,7 @@ export type Opening =
     note: string | null;
   };
 
-type Request = (
+export type Request = (
   type: "workflow.history.get",
   payload: { workflowIdOrName: string; exactRun: true },
 ) => Promise<WorkflowHistoryGetReply>;
@@ -58,6 +58,43 @@ export async function openRun(
       note: reason instanceof Error ? reason.message : String(reason),
     };
   }
+}
+
+/** How a run ended, as its history says. */
+export interface RunEnd {
+  status: string;
+  endedAt: string | null;
+  /** An environment run: its outcomes were written before it ended. */
+  settled: boolean;
+}
+
+export function endOf(h: WorkflowHistoryRunView): RunEnd | null {
+  if (!FINISHED.has(h.status)) return null;
+  return {
+    status: h.status,
+    endedAt: h.completedAt ?? null,
+    settled: (h.jobs ?? []).some((j) =>
+      j.name === "settle" &&
+      (j.steps ?? []).some((s) =>
+        s.name === "settle" && s.status === "succeeded"
+      )
+    ),
+  };
+}
+
+/** A run's end, or null while it goes on or when the viewer may not read it. */
+export async function readEnd(
+  request: Request,
+  runId: string,
+): Promise<RunEnd | null> {
+  const opening = await openRun(request, runId);
+  return opening.kind === "finished" ? endOf(opening.history) : null;
+}
+
+/** The first failed step's error, else the run's: the behavior's own words. */
+export function errorOf(view: OperationView): string | null {
+  return view.steps.find((s) => s.status === "failed" && s.error)?.error ??
+    view.error;
 }
 
 /**

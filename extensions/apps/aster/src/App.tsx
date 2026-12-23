@@ -28,12 +28,30 @@ import {
   revisionsQuery,
 } from "./clusters/clusters.ts";
 import { type MemberRead, memberStatus } from "./clusters/members.ts";
-import { newPath, OPERATIONS_PATH, parseRoute } from "./routes.ts";
+import {
+  environmentModels,
+  environmentOperations,
+  findRun,
+  unsettledRuns,
+} from "./environments/environments.ts";
+import {
+  environmentPath,
+  ENVIRONMENTS_PATH,
+  newPath,
+  OPERATIONS_PATH,
+  parseRoute,
+} from "./routes.ts";
+import { useRunEnds } from "./runs/useRun.ts";
 import { optionsOf, optionsQuery } from "./wizard/wizard.ts";
 import { Wizard } from "./views/Wizard.tsx";
 import { Link } from "./ui.tsx";
 import { ClusterList } from "./views/ClusterList.tsx";
 import { ClusterDetails } from "./views/ClusterDetails.tsx";
+import {
+  EnvironmentDetails,
+  EnvironmentList,
+  EnvironmentRunView,
+} from "./views/Environments.tsx";
 import { OperationsList, RunView } from "./views/Operations.tsx";
 
 export function App() {
@@ -68,6 +86,14 @@ export function App() {
       ),
     [clusters.data, revisions.data],
   );
+  const environments = useMemo(
+    () => environmentModels(models, revisions.data?.data.results ?? []),
+    [models, revisions.data],
+  );
+  const ends = useRunEnds(
+    useMemo(() => unsettledRuns(environments), [environments]),
+    version,
+  );
   const loading = (clusters.loading && !clusters.data) ||
     (revisions.loading && !revisions.data);
   const error = clusters.error ?? revisions.error;
@@ -79,10 +105,19 @@ export function App() {
     ? { reply: members.data }
     : null;
 
-  const crumbs: { label: string; to?: string }[] = [{
-    label: "Clusters",
-    to: "/",
-  }];
+  const ofEnvironments = route.view === "environments" ||
+    route.view === "environment" || route.view === "environmentRun";
+  const crumbs: { label: string; to?: string }[] = [
+    ofEnvironments
+      ? { label: "Environments", to: ENVIRONMENTS_PATH }
+      : { label: "Clusters", to: "/" },
+  ];
+  if (route.view === "environment") crumbs.push({ label: route.name });
+  if (route.view === "environmentRun") {
+    crumbs.push({ label: route.name, to: environmentPath(route.name) }, {
+      label: route.runId,
+    });
+  }
   if (route.view === "cluster") crumbs.push({ label: route.name });
   if (route.view === "operations") crumbs.push({ label: "Operations" });
   if (route.view === "new") {
@@ -99,11 +134,40 @@ export function App() {
   let body;
   if (route.view === "run") {
     // the run view reads the run itself; it needs no cluster data to start
+    const cluster = clusterOfRun(models, route.runId);
+    const own = cluster
+      ? models.get(cluster)?.runs.find((r) => r.runId === route.runId)
+      : null;
     body = (
       <RunView
+        key={route.runId}
         runId={route.runId}
-        cluster={clusterOfRun(models, route.runId)}
+        cluster={cluster}
+        environmentRun={findRun(
+          environments,
+          own?.environmentRunId ?? route.runId,
+        )}
       />
+    );
+  } else if (route.view === "environmentRun") {
+    body = (
+      <>
+        {error
+          ? (
+            <Alert variant="destructive">
+              <AlertTitle>Could not read the environment's records</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )
+          : null}
+        <EnvironmentRunView
+          key={route.runId}
+          name={route.name}
+          runId={route.runId}
+          environment={environments.get(route.name)}
+          models={models}
+        />
+      </>
     );
   } else if (error) {
     body = (
@@ -131,6 +195,34 @@ export function App() {
           </AlertDescription>
         </Alert>
       );
+  } else if (route.view === "environments") {
+    body = (
+      <EnvironmentList
+        environments={[...environments.values()]
+          .sort((a, b) => a.name.localeCompare(b.name))}
+        models={models}
+        ends={ends}
+        limited={limited}
+      />
+    );
+  } else if (route.view === "environment") {
+    const environment = environments.get(route.name);
+    body = environment
+      ? (
+        <EnvironmentDetails
+          environment={environment}
+          models={models}
+          ends={ends}
+        />
+      )
+      : (
+        <Alert>
+          <AlertTitle>No such environment</AlertTitle>
+          <AlertDescription>
+            No cluster this viewer can read is in {route.name}.
+          </AlertDescription>
+        </Alert>
+      );
   } else if (route.view === "new") {
     body = choices.error
       ? (
@@ -150,7 +242,18 @@ export function App() {
         />
       );
   } else if (route.view === "operations") {
-    body = <OperationsList runs={operations(models)} />;
+    body = (
+      <OperationsList
+        runs={[
+          ...operations(models).map((r) => ({
+            ...r,
+            environment: null,
+            detail: r.phase,
+          })),
+          ...environmentOperations(environments, models, ends),
+        ].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))}
+      />
+    );
   } else {
     body = (
       <ClusterList
@@ -168,6 +271,7 @@ export function App() {
         <h1 className="text-lg font-bold">{app.title}</h1>
         <nav className="flex items-center gap-4 text-sm">
           <Link to="/">Clusters</Link>
+          <Link to={ENVIRONMENTS_PATH}>Environments</Link>
           <Link to={OPERATIONS_PATH}>Operations</Link>
           <Link to={newPath()}>New cluster</Link>
           <Badge variant={connected ? "secondary" : "outline"}>

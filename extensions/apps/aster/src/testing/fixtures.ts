@@ -489,3 +489,94 @@ export function destroyPlan(
     plannedAt: "2026-12-18T00:40:00.000Z",
   }, "2026-12-18T00:40:00.000Z");
 }
+
+type EnvironmentRow = Record<string, unknown> & {
+  cluster: string;
+  status: string;
+};
+
+/** The machines of a cluster with one worker, by what became of each. */
+export const outcomes = (
+  cluster: string,
+  serve: string | null,
+  worker: string | null,
+) =>
+  [["serve", "serve-0", serve], ["build-0", "build-0", worker]].map((
+    [name, vm, result],
+  ) => ({
+    name,
+    vmName: `${cluster}-${vm}`,
+    providerIdBefore: null,
+    providerId: result && result !== "missing" ? `vm-${cluster}-${vm}` : null,
+    result,
+  }));
+
+/** aster-revisions' record of one environment apply. */
+export function environmentRun(
+  environment: string,
+  runId: string,
+  status: string,
+  clusters: EnvironmentRow[],
+  version = 1,
+  over: Record<string, unknown> = {},
+) {
+  const startedAt = "2026-12-18T01:00:00.000Z";
+  const done = "2026-12-18T01:20:00.000Z";
+  return rev(
+    "environmentRun",
+    `environment-run-${environment}-${runId}`,
+    {
+      environment,
+      runId,
+      status,
+      fingerprint: null,
+      clusters: clusters.map((c) => ({
+        revision: 1,
+        digest: HASH,
+        runId: null,
+        reason: "",
+        phase: null,
+        planFingerprint: null,
+        simulated: null,
+        machines: outcomes(c.cluster, null, null),
+        ...c,
+      })),
+      startedAt,
+      finishedAt: status === "running" ? null : done,
+      ...over,
+    },
+    status === "running" ? startedAt : done,
+    version,
+  );
+}
+
+/** aster-revisions' record of one environment plan. */
+export function environmentPlan(
+  environment: string,
+  runId: string,
+  status: string,
+  clusters: EnvironmentRow[],
+  over: Record<string, unknown> = {},
+) {
+  const startedAt = "2026-12-18T00:50:00.000Z";
+  return rev("environmentPlan", `environment-plan-${environment}-${runId}`, {
+    environment,
+    runId,
+    status,
+    fingerprint: status === "planned" || status === "partial"
+      ? "e".repeat(64)
+      : null,
+    clusters: clusters.map((c) => ({
+      revision: 1,
+      digest: HASH,
+      runId: null,
+      reason: "",
+      fingerprint: null,
+      machines: [],
+      ...c,
+    })),
+    startedAt,
+    finishedAt: status === "planning" ? null : "2026-12-18T00:55:00.000Z",
+    ...over,
+  }, startedAt);
+}
