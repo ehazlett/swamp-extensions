@@ -9,6 +9,7 @@ import {
   plan,
   proposal,
   reason,
+  scalePlan,
   transition,
 } from "./controller.ts";
 import {
@@ -16,6 +17,7 @@ import {
   destroyRecord,
   observation,
   Refusal,
+  scalePlanRecord,
 } from "./state.ts";
 import { initializeFrom, revise, simulatedAt } from "./setup.ts";
 import {
@@ -56,6 +58,8 @@ const run = z.object({ run: id });
 const claimed = run.extend({ generation: id.or(z.literal("")) });
 // The apply workflow's slots: one replica, or one pool, each.
 const slotted = claimed.extend({ slot: z.int().min(0).max(7) });
+/** A scale's: its changes, a worker replaced being two (scale.ts). */
+const CHANGES = 24;
 function method(op: Operation, args: z.ZodType<Args>) {
   return {
     description: "Apply phase " + op,
@@ -95,6 +99,7 @@ const upgrades = [
   "2026.12.21.2",
   "2026.12.22.1",
   "2026.12.23.1",
+  "2026.12.23.2",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -102,7 +107,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.23.1",
+  version: "2026.12.23.2",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -140,6 +145,14 @@ export const model = {
       schema: initialization,
       lifetime: "infinite",
       garbageCollection: 10,
+    },
+    scalePlan: {
+      description:
+        "What a scale would do with every worker (keep, add, replace, " +
+        "remove), the pools it leaves without one, and its fingerprint",
+      schema: scalePlanRecord,
+      lifetime: "infinite",
+      garbageCollection: 25,
     },
     destroyPlan: {
       description:
@@ -277,6 +290,27 @@ export const model = {
         };
       },
     },
+    scalePlan: {
+      description:
+        "Plan a change of the workers' number, size or labels: every " +
+        "worker to keep, add, replace and remove. Reads only",
+      arguments: z.object({}),
+      async execute(_: unknown, ctx: Context) {
+        try {
+          const plan = await scalePlan(
+            globals.parse(ctx.globalArgs).stateDir,
+            ctx,
+          );
+          return {
+            dataHandles: [
+              await ctx.writeResource("scalePlan", "scale-plan", plan),
+            ],
+          };
+        } catch (error) {
+          throw new Error(reason(error));
+        }
+      },
+    },
     destroyPlan: {
       description:
         "Plan the narrow destroy: the machines this cluster owns, its Hub " +
@@ -371,9 +405,14 @@ export const model = {
       "propose",
       claimed.extend({ fingerprint: hash.or(z.literal("")) }),
     ),
+    scale: method("scale", claimed.extend({ fingerprint: hash })),
     ensure: method("ensure", claimed),
     bootstrap: method("bootstrap", claimed),
     worker: method("worker", slotted),
+    change: method(
+      "change",
+      claimed.extend({ slot: z.int().min(0).max(CHANGES - 1) }),
+    ),
     workers: method("workers", claimed),
     place: method("place", slotted),
     smoke: method("smoke", claimed),

@@ -199,6 +199,16 @@ export const costs: Record<Suite, Record<string, number>> = {
     "worker pools: the network paths follow the replicas and are gone before the serve":
       230,
     "destroy: refused while an apply holds the claim": 82,
+    "scale: more workers and fewer in place; an apply leaves the extra ones alone":
+      260,
+    "scale: changed labels and sizes replace one worker at a time": 215,
+    "scale: a worker still draining stops it and the same command goes on": 140,
+    "scale: a create or delete that fails or is not answered is done once in the end":
+      265,
+    "scale: a create and a delete still pending are gone on with": 330,
+    "scale: a worker whose machine is already gone": 150,
+    "scale: a run killed at any change goes on with the same command": 200,
+    "scale: to no workers needs a serve that runs steps itself": 205,
   },
   /** cluster/acceptance.ts, over the offline rigs */
   acceptance: {
@@ -218,6 +228,7 @@ export const costs: Record<Suite, Record<string, number>> = {
     "three clusters in parallel with calls longer than the lock wait": 300,
     "credential handling with worker tokens": 333,
     "a worker that cannot reach the serve": 250,
+    "scale through its workflow and cancelled midway": 310,
   },
   /** serve/scenarios.ts and serve/deliver_scenarios.ts */
   serve: {

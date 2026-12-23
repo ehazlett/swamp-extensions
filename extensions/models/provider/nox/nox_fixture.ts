@@ -575,6 +575,10 @@ export class Fake {
       const status = this.statuses.shift() ?? this.runStatus;
       if (status === "throttle") return send({}, 429);
       if (status === "unavailable") return problem("owner_elsewhere", 503);
+      // A delete that failed left the VM as it was.
+      if (status === "failed" && run?.workflow === "delete-vm") {
+        this.vm.state = "running";
+      }
       if (status === "succeeded" && this.runCode === 200) {
         if (create) this.completed = true;
         else await run!.done();
@@ -657,7 +661,16 @@ export class Fake {
       createRequestId: requestId ?? null,
       sshHostKeys: null,
       sshHostKeysObservedAt: null,
+      state: "running",
     });
+    // As large as it was asked for.
+    this.vm.vcpus = input.vcpus;
+    this.vm.memoryMb = input.memoryMb;
+    this.vm.rootVolume = {
+      sizeBytes: input.diskGb * 2 ** 30,
+      allocatedBytes: 0,
+      path: "/x",
+    };
     this.vm.keys.keys = [{
       label: key.name,
       publicKey: key.publicKey,

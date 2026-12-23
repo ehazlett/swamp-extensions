@@ -460,15 +460,20 @@ pools has always covered, so an existing member gains pools, and switches to
 remote-only, in place. Serve then reconfigures it: its listener, its admin
 token, the placed smoke, the remote-only unit.
 
+Changing the number, size or labels of a cluster's workers takes a scale: see
+[Scaling workers](#scaling-workers).
+
 ### Network paths
 
 Every worker's machine has to reach the serve's machine on TCP port 9443. Before
 the first worker's machine is made, `ensure` gives the provider the whole list
-of those paths (`setNetworkPaths`), one per replica of the plan.
+of those paths (`setNetworkPaths`): one per replica of the plan, and one per
+worker that left the plan and is still there.
 
 - A provider that manages the network sets exactly these, as the cluster's own
-  set, and touches no other rule. The set follows the replicas: a replica that
-  leaves the plan loses its path. A repeat apply changes nothing.
+  set, and touches no other rule. A worker that left the plan keeps its path
+  until a scale has drained it and deleted its machine. A repeat apply changes
+  nothing.
 - A provider that does not manage it only records them: the operator lets them
   through.
 - A worker that does not connect is checked from its own machine. When that
@@ -504,8 +509,90 @@ full call budget of its own.
   refused by swamp itself. The live rows check it with the member's own CLI.
 
 `swamp behavior run <cluster> inspect` reads, with no write, the serve and every
-replica's machine at the provider, their bindings, each worker's health, and
-workers on the member that are no replica.
+replica's machine at the provider, their bindings, each worker's health, and the
+workers the plan no longer has (`extra`).
+
+### Scaling workers
+
+`reconfigure` and `revise` stage another number, size or labels of workers. The
+workflow `@ehazlett/swamp/cluster-scale` changes the cluster to it, in place:
+
+```sh
+swamp behavior run <cluster> scalePlan            # writes scale-plan
+swamp workflow run @ehazlett/swamp/cluster-scale \
+  --input cluster=<cluster> --input fingerprint=<scale-plan's fingerprint>
+```
+
+**Only a scale takes a worker away.** A plain `cluster-apply` makes the workers
+the plan has more of, and leaves the ones it no longer has alone: their
+machines, tokens and network paths stay, they go on taking steps of their pool,
+and `inspect` lists them as `extra`. It refuses a worker whose size or labels
+changed (`worker <name>: its labels changed, run cluster-scale`; a size its
+machine does not have is `machine below the requested size: <name>`).
+
+`scalePlan` reads only. It lists every worker, what it was made with (`from`)
+and what the plan wants (`to`), its machine now, and an `action`:
+
+| Action    | When                                                                                                                            | What the scale does                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `keep`    | Nothing changed                                                                                                                 | Verifies it, as an apply does                            |
+| `add`     | The plan has one more                                                                                                           | Makes it, as an apply does                               |
+| `replace` | Its size or labels changed (its token is bound to its labels), its machine is gone, or a scale began to take it out and stopped | Takes it out, then makes it again under the same name    |
+| `remove`  | The plan no longer has it                                                                                                       | Takes it out, and its network path and journal entry too |
+
+`pools` says for each pool whether it has no worker for a while (`gap`): a pool
+of one whose worker is replaced, or a pool that goes. The `fingerprint` covers
+the staged configuration, the serve, every change and the machine each one is
+about. A scale whose plan would say something else now is refused (`stale plan`)
+before it changes anything.
+
+The scale runs under the cluster's claim, so no apply or destroy runs beside it:
+`validate`, `claim`, `scale` (the plan again, held to the fingerprint),
+`ensure`, `bootstrap`, `change-<slot>`, `workers`, `place-<slot>`, `smoke`,
+`finalize`. Each `change` step does the next change that is not done, one at a
+time: first the kept workers, then the new ones, then the replaced ones, then
+the ones that leave. Placement is tested again on every pool after that.
+
+- **Taking a worker out**: it is drained (the worker package's `remove`: one
+  SIGTERM, on which its running steps finish) and its tokens are revoked on the
+  member, then its machine is deleted, then its network path goes. The journal
+  has each part before the next begins.
+- **A pool of more than one worker keeps one serving.** A worker is replaced
+  only while another of its pool is verified or healthy. When all of a pool are
+  to be replaced, one that does not serve goes first.
+- **The drain limit** is the worker package's `drainTimeoutSec` (15 minutes).
+  Steps that have not ended by then leave the scale `pending` with
+  `still draining: its steps did not end in time`, and the worker keeps its
+  machine. It takes no new steps, and systemd ends it at the limit. Run the same
+  command again.
+- **A machine that is not there any more** has nothing to drain: its worker's
+  tokens are revoked on the member (the worker package's `revoke`). So are those
+  of one that does not run, or that the provider cannot reach. One that ran when
+  the plan was made and does not when its turn comes stops the scale: plan
+  again. A provider that cannot tell a machine that is gone from one that does
+  not answer reports it as failed, and then a worker the plan keeps is refused
+  (`machine failed`).
+- **Only machines the journal binds are deleted.** A machine whose create the
+  journal holds is bound first. Any other is `left`, and the record says so.
+- **A run that stopped goes on with the same command**, the same fingerprint
+  included, whether it failed, was cancelled or left something pending. The
+  journal keeps the accepted plan, and what is there has to be that plan, half
+  done: nothing is made, drained or deleted twice. After a run that was killed
+  the claim is released first (see [Recovery](#recovery)). Another change staged
+  in between needs a new plan.
+- **To no workers** needs `execution: local`: a remote-only serve runs no step
+  itself, so the spec is refused with
+  `serve.execution remote-only needs a worker pool`. From a remote-only serve,
+  apply `local` first. The serve keeps its listener until the last worker is
+  drained.
+- **Limits.** One scale takes out at most 8 workers that leave. More are listed
+  as `waiting`: plan and scale again. Changing `execution` restarts the serve in
+  `bootstrap`, as in an apply, before any worker is drained.
+
+| Record      | Name            | Holds                                                                                                                                                                          |
+| ----------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `scalePlan` | `scale-plan`    | `simulated, environment, cluster, status (planned, nothing), changes, pools, waiting, fingerprint, plannedAt`                                                                  |
+| `apply`     | `<phase>-<run>` | What an apply's phases write, with `scale`: `fingerprint, resumed, steps, pools, waiting, changes` (each with `out`, `tokens`, `drained` and `reason`). It is null in an apply |
 
 ## Apply one member
 
@@ -575,6 +662,7 @@ simulated and synthetic fields remain true even with real CLI execution.
 | `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness, then `setNetworkPaths` for a cluster with pools                                                                     |
 | `bootstrap` | `inspectMachine` before the first command and again when that answer is 30 seconds old                                                                                                                                 |
 | `worker`    | For its replica: the reads of `ensure`, `ensureMachine`, `inspectOperation`, SSH readiness                                                                                                                             |
+| `change`    | Of a scale. As `worker`, or to take one out: `inspectMachine`, `deleteMachine`, `inspectOperation` while it has an operation, `setNetworkPaths`                                                                        |
 | `place`     | `inspectMachine` of the serve, before its first command                                                                                                                                                                |
 | `smoke`     | The same                                                                                                                                                                                                               |
 
@@ -648,7 +736,8 @@ orchestrator.
   `read data:serve-measure`. When it has both, they must agree.
 - Each worker replica is a method of its own (`worker-<slot>`): its machine and
   its four worker package calls, each of which makes its own SSH calls. Each
-  pool's placement is one too (`place-<slot>`).
+  pool's placement is one too (`place-<slot>`), and so is each `change-<slot>`
+  of a scale, which takes a replaced worker out in one and makes it in the next.
 - The scenarios fail when one method causes more than 90 calls.
 
 The controller rechecks Hub visibility before each member command. A Hub outage
@@ -806,6 +895,7 @@ that machine. The live rows run real workers.
 | Repeat apply reuses every worker       | Two applies                                                                                                               | Every replica `reuse`. No create at the backend, the same delivered tokens, binary, unit and tokens `kept`, start `unchanged`, one start each                                    |
 | Step placed on the wrong pool          | An apply whose build step lands on a deploy worker                                                                        | The apply blocks, placement `failed`, `placement mismatch: ... another pool` for build, general verified                                                                         |
 | A worker that cannot reach the serve   | An apply over a provider that cannot set rules (where it manages the network), one with the path closed, one with it open | The first blocks in `ensure` before any worker. The second blocks at the worker's `connect` with the address it cannot reach. The last verifies: no new machine, token or rule   |
+| Scale through its workflow             | An apply, a scale to one worker more, one to two fewer that swamp cancels while a worker drains, the same command again   | A stale fingerprint changes nothing. The cancelled run leaves no claim. The same command verifies: each worker drained once, its machine, tokens and path gone, no new machine   |
 | Credential handling with worker tokens | Two applies, then the audit                                                                                               | Each worker's enrollment and server token in its 0600 file, and the audit, which looks for every one of them, finds none anywhere else                                           |
 
 The two rows that differ by provider:

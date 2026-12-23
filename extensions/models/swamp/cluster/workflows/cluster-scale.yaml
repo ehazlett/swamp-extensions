@@ -1,0 +1,168 @@
+id: b8d29bd3-9cd6-41b1-bc34-4979b7fc6844
+name: "@ehazlett/swamp/cluster-scale"
+description: >-
+  Change the number, size or labels of a cluster's workers in place, from a
+  reviewed plan (the cluster's scalePlan method gives the fingerprint). Its
+  serve and the workers it keeps are verified, new workers made, changed ones
+  replaced one at a time and those that leave drained, their tokens revoked
+  and their machines deleted; then one placed smoke per pool, verified where
+  it ran. A stale plan is refused before anything. A run that stopped goes on
+  with the same command. Every step runs on the orchestrator: none takes a
+  placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster, fingerprint]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to scale.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    fingerprint:
+      type: string
+      description: The reviewed scalePlan record's fingerprint.
+      pattern: "^[0-9a-f]{64}$"
+jobs:
+  - name: main
+    steps:
+      - name: validate
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: validate
+          inputs:
+            run: ${{ run.id }}
+      - name: claim
+        dependsOn:
+          - step: validate
+            condition: { type: always }
+        guard: ${{ !(has(steps.validate) && has(steps.validate.outputs) && steps.validate.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: claim
+          inputs:
+            run: ${{ run.id }}
+      - name: scale
+        dependsOn:
+          - step: claim
+            condition: { type: always }
+        guard: ${{ !(has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: scale
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            fingerprint: ${{ inputs.fingerprint }}
+      - name: ensure
+        dependsOn:
+          - step: scale
+            condition: { type: always }
+        guard: ${{ !(has(steps.scale) && has(steps.scale.outputs) && steps.scale.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: ensure
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: bootstrap
+        dependsOn:
+          - step: ensure
+            condition: { type: always }
+        guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: bootstrap
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      # One step per change, one at a time: a worker kept, made or taken out,
+      # and two for one that is replaced. Each is its own method execution
+      # (swamp's 100 runModel calls per method) and does the next change that
+      # is not done. forEach.in resolves when the job starts, so the slots
+      # are a fixed list: 8 replicas replaced and 8 workers that leave.
+      - name: change-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] }}
+        concurrency: 1
+        dependsOn:
+          - step: bootstrap
+            condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress" && self.slot < steps.bootstrap.outputs.scale.steps) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: change
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: workers
+        dependsOn:
+          - step: change-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: workers
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      # One placed smoke per pool, one at a time, each read back by run ID
+      # and held to an SSH measurement of the pool's workers.
+      - name: place-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: workers
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress" && self.slot < size(steps.workers.outputs.placements)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: place
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: smoke
+        dependsOn:
+          - step: place-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: smoke
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: finalize
+        dependsOn:
+          - step: smoke
+            condition: { type: always }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: finalize
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.claim) && has(steps.claim.outputs) && steps.claim.outputs.generation != null ? steps.claim.outputs.generation : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: finalize
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.finalize.outputs.status == "verified"'
+          message: Scale incomplete. Inspect the run-scoped phase observations.
+          severity: high
+version: 1

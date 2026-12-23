@@ -95,8 +95,9 @@ Deno.test({
 Deno.test("every scenario runs against both providers, but the create operation ones", () => {
   // The 17 scenarios of the guest-agent suite, 16 here and the evidence one
   // below, the unknown provider behavior, the login user serve refuses and
-  // the four worker pool scenarios, and the two destroy scenarios.
-  assert.equal(Object.keys(scenarios).length, 24);
+  // the four worker pool scenarios, the two destroy scenarios and the eight
+  // scale scenarios.
+  assert.equal(Object.keys(scenarios).length, 32);
   const missing = kinds.flatMap((kind) =>
     Object.keys(scenarios).filter((s) => !allNames.includes(caseName(kind, s)))
       .map((s) => caseName(kind, s))
@@ -109,8 +110,9 @@ Deno.test("every scenario runs against both providers, but the create operation 
     "ssh: create missing stops the member and never creates twice",
     "ssh: create cancelled stops the member and never creates twice",
     "ssh: create with a lost reply recovers the machine and never creates twice",
+    "ssh: scale: a create and a delete still pending are gone on with",
   ]);
-  assert.equal(allNames.length, 44);
+  assert.equal(allNames.length, 59);
 });
 
 Deno.test("no shipped file of the package names a provider package", async () => {
@@ -119,6 +121,7 @@ Deno.test("no shipped file of the package names a provider package", async () =>
     ...shipped["swamp/cluster"],
     "manifest.yaml",
     "workflows/cluster-apply.yaml",
+    "workflows/cluster-scale.yaml",
   ];
   assert(files.includes("controller.ts") && files.includes("setup.ts"));
   const named = /provider\/(nox|ssh)|@ehazlett\/provider|\bnox\b|\btart\b/i;

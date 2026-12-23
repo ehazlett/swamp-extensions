@@ -10,8 +10,8 @@
  */
 import assert from "node:assert/strict";
 import { distributed, ownPaths } from "./acceptance.ts";
-import { apply, type Fixture } from "./fixture.ts";
-import { inspect, plan } from "./controller.ts";
+import { apply, type Fixture, scale } from "./fixture.ts";
+import { inspect, plan, scalePlan } from "./controller.ts";
 import {
   destroy,
   destroyFinish,
@@ -19,7 +19,13 @@ import {
   destroyWorker,
 } from "./destroy.ts";
 import { revise } from "./setup.ts";
-import { load, locked, read, releaseReconciled } from "./state.ts";
+import {
+  load,
+  locked,
+  type Observation,
+  read,
+  releaseReconciled,
+} from "./state.ts";
 
 const equal: typeof assert.equal = assert.equal;
 const exists = (path: string) => Deno.lstat(path).then(() => true, () => false);
@@ -545,13 +551,14 @@ export const scenarios: Record<string, Scenario> = {
       ]);
       assert.deepEqual(seen.extra, []);
       // Another size for the pools: another plan, though the machines are the
-      // same. More than a machine has is refused by the plan, not by an apply.
+      // same. It takes a scale. More than a machine has is refused by the plan, not by an apply.
       const { name: _, ...size } = f.rig.poolClass;
       const settled = await plan(f.root, f.context);
       for (const w of settled.workers) assert.deepEqual(w.size, size, w.name);
       await f.addPools({ ...size, memoryMb: size.memoryMb / 2 });
-      const smaller = await plan(f.root, f.context);
-      assert.notEqual(smaller.fingerprint, settled.fingerprint);
+      await assert.rejects(() => plan(f.root, f.context), {
+        message: "worker general-0: its size changed, run cluster-scale",
+      });
       const larger = { ...size, memoryMb: size.memoryMb * 2 };
       if (f.rig.kind === "nox") {
         await f.addPools(larger);
@@ -656,7 +663,7 @@ export const scenarios: Record<string, Scenario> = {
         const first = await apply(f);
         equal(first.status, "verified", first.phase + ": " + first.reason);
         await ownPaths(f, ["build-0", "build-1"]);
-        // One replica less: its path goes, though its machine is left alone.
+        // One replica less: an apply leaves its machine and its path alone.
         const desired = await read(f.root + "/desired.json") as {
           clusters: { workerPools: { replicas: number }[] }[];
         };
@@ -664,7 +671,7 @@ export const scenarios: Record<string, Scenario> = {
         await revise(f.root, desired);
         const smaller = await apply(f);
         equal(smaller.status, "verified", smaller.phase + smaller.reason);
-        await ownPaths(f, ["build-0"]);
+        await ownPaths(f, ["build-0", "build-1"]);
         assert.deepEqual((await inspect(f.root, f.context)).extra, ["build-1"]);
 
         const { network } = f.rig;
@@ -674,7 +681,10 @@ export const scenarios: Record<string, Scenario> = {
           const stopped = await destroyed(f, reviewed.fingerprint);
           equal(stopped.status, "blocked", stopped.reason);
           assert.match(stopped.reason, /^provider: .*update Nox/);
-          await ownPaths(f, ["build-0"]);
+          await ownPaths(f, ["build-0", "build-1"]);
+          // A worker that had left the plan had its tokens revoked too.
+          const extra = stopped.machines.find((m) => m.worker === "build-1")!;
+          equal(extra.tokens, "revoked");
           // Its workers and member are gone; the serve is still to do.
           equal((await load(f.root)).destroyed, undefined);
           network.old(false);
@@ -710,3 +720,421 @@ export const scenarios: Record<string, Scenario> = {
     },
   },
 };
+
+/** A pool of `build` workers, with machines for up to `upTo` of them. */
+const building = (replicas: number, upTo: number): Scenario["workers"] => ({
+  execution: "remote-only",
+  pools: [{ name: "build", replicas, labels: {} }],
+  upTo: { build: upTo },
+});
+const did = (p: { changes: { name: string; action: string }[] }) =>
+  p.changes.map((w) => w.name + " " + w.action);
+/** The machines the provider holds for these workers: an ID each, or null. */
+const held = async (f: Fixture, names: string[]) =>
+  Object.fromEntries(
+    await Promise.all(
+      names.map(async (n) => [n, await f.rig.owned(await f.worker(n))]),
+    ),
+  ) as Record<string, string | null>;
+const verified = (o: Observation) =>
+  equal(o.status, "verified", o.phase + ": " + o.reason);
+
+const scaling: Record<string, Scenario> = {
+  "scale: more workers and fewer in place; an apply leaves the extra ones alone":
+    {
+      workers: building(1, 3),
+      async run(f) {
+        const all = ["build-0", "build-1", "build-2"];
+        verified(await apply(f));
+        const was = await held(f, all);
+        await f.respec([{ name: "build", replicas: 3 }]);
+        const journal = await read(f.root + "/controller.json");
+        const up = await scalePlan(f.root, f.context);
+        assert.deepEqual(did(up), [
+          "build-0 keep",
+          "build-1 add",
+          "build-2 add",
+        ]);
+        equal(up.status, "planned");
+        assert.deepEqual(up.pools.map((p) => [p.pool, p.gap]), [[
+          "build",
+          false,
+        ]]);
+        // The plan reads only, and a scale takes no other.
+        assert.deepEqual(await read(f.root + "/controller.json"), journal);
+        const stale = await scale(f, "0".repeat(64));
+        equal(stale.status, "blocked");
+        equal(stale.reason, "stale plan");
+        equal((await f.rig.creates()).length, 2);
+        const more = await scale(f, up.fingerprint);
+        verified(more);
+        equal(more.scale!.resumed, false);
+        const grown = await held(f, all);
+        equal(grown["build-0"], was["build-0"]);
+        assert(grown["build-1"] && grown["build-2"]);
+        await ownPaths(f, all);
+
+        // Fewer: a plain apply says nothing of the two, and leaves them and
+        // their paths as they are.
+        await f.respec([{ name: "build", replicas: 1 }]);
+        verified(await apply(f));
+        assert.deepEqual(await held(f, all), grown);
+        await ownPaths(f, all);
+        assert.deepEqual((await inspect(f.root, f.context)).extra, [
+          "build-1",
+          "build-2",
+        ]);
+        const down = await scalePlan(f.root, f.context);
+        assert.deepEqual(did(down), [
+          "build-0 keep",
+          "build-1 remove",
+          "build-2 remove",
+        ]);
+        // The plan of before is not this one.
+        equal((await scale(f, up.fingerprint)).reason, "stale plan");
+        equal(f.count("provider:deleteMachine"), 0);
+        // Nor does a scale start under someone else's claim.
+        const run = crypto.randomUUID();
+        const claim = await f.step("claim", { run });
+        equal((await scale(f, down.fingerprint)).reason, "controller busy");
+        await releaseReconciled(f.root, run, claim.generation!);
+
+        const less = await scale(f, down.fingerprint);
+        verified(less);
+        assert.deepEqual(await held(f, all), {
+          ...grown,
+          "build-1": null,
+          "build-2": null,
+        });
+        await ownPaths(f, ["build-0"]);
+        for (const w of less.scale!.changes.slice(1)) {
+          assert.deepEqual([w.out, w.tokens, w.drained], [
+            "done",
+            "revoked",
+            true,
+          ]);
+          const state = await f.workerState(w.name);
+          equal(state.removed, 1);
+          assert(!state.token && !state.serverToken);
+        }
+        assert.deepEqual((await inspect(f.root, f.context)).extra, []);
+        // The same command once more: verified again, nothing done twice.
+        const creates = await f.rig.creates();
+        const deletes = f.count("provider:deleteMachine");
+        const again = await scale(f, down.fingerprint);
+        verified(again);
+        assert(again.scale!.resumed);
+        assert.deepEqual(await f.rig.creates(), creates);
+        equal(f.count("provider:deleteMachine"), deletes);
+        equal((await scalePlan(f.root, f.context)).status, "nothing");
+      },
+    },
+
+  "scale: changed labels and sizes replace one worker at a time": {
+    workers: {
+      execution: "remote-only",
+      pools: [
+        { name: "build", replicas: 2, labels: {} },
+        { name: "general", replicas: 1, labels: {} },
+      ],
+    },
+    async run(f) {
+      const all = ["build-0", "build-1", "general-0"];
+      verified(await apply(f));
+      const was = await held(f, all);
+      const labels = { tier: "new" };
+      const sized = f.rig.kind === "nox"
+        ? { cpus: 1, memoryMb: 4096, diskGb: 40 }
+        : {};
+      await f.respec([
+        { name: "build", replicas: 2, labels, ...sized },
+        { name: "general", replicas: 1, labels },
+      ]);
+      // An apply does not do it halfway: it says what does.
+      const refused = await apply(f);
+      equal(refused.status, "blocked");
+      equal(refused.phase, "propose");
+      assert.match(
+        refused.reason,
+        /^worker build-0: its (size and )?labels changed, run cluster-scale$/,
+      );
+      const plan = await scalePlan(f.root, f.context);
+      assert.deepEqual(did(plan), all.map((n) => n + " replace"));
+      assert.deepEqual(plan.pools.map((p) => [p.pool, p.gap, p.reason]), [
+        ["build", false, ""],
+        ["general", true, "without a worker while its only one is replaced"],
+      ]);
+      assert.deepEqual(plan.changes[0].from!.labels, { pool: "build" });
+      assert.deepEqual(plan.changes[0].to!.labels, {
+        tier: "new",
+        pool: "build",
+      });
+      const before = (await f.workerCalls()).length;
+      const o = await scale(f, plan.fingerprint);
+      verified(o);
+      // One of the two always served: the calls, in order.
+      const serving = new Set(["build-0", "build-1"]);
+      for (const line of (await f.workerCalls()).slice(before)) {
+        const [, name, method] = /^(.*)@\S+ (\w+)$/.exec(line)!;
+        if (!name.startsWith("build")) continue;
+        if (method === "remove") serving.delete(name);
+        if (method === "connect") serving.add(name);
+        assert(serving.size >= 1, "no build worker served at: " + line);
+      }
+      for (const name of all) {
+        const state = await f.workerState(name);
+        equal(state.labels!.tier, "new", name);
+        equal(state.starts >= 1, true);
+      }
+      const now = await held(f, all);
+      for (const n of all) assert(now[n], n);
+      if (f.rig.backend) {
+        for (const n of all) assert.notEqual(now[n], was[n], n);
+        equal(f.rig.backend(await f.worker("build-1"))!.cpus, 1);
+        equal(f.rig.backend(await f.worker("general-0"))!.cpus, 2);
+      }
+      await ownPaths(f, all);
+      // An apply agrees with what it left.
+      verified(await apply(f));
+    },
+  },
+
+  "scale: a worker still draining stops it and the same command goes on": {
+    workers: building(2, 2),
+    async run(f) {
+      verified(await apply(f));
+      await f.respec([{ name: "build", replicas: 1 }]);
+      const { fingerprint } = await scalePlan(f.root, f.context);
+      await failWorker(f, { "build-1:remove": "still-draining" });
+      const slow = await scale(f, fingerprint);
+      equal(slow.status, "pending", slow.reason);
+      equal(
+        slow.reason,
+        "worker build-1: still draining: its steps did not end in time",
+      );
+      // It has its machine, its path and its tokens for as long as it drains.
+      equal(f.count("provider:deleteMachine"), 0);
+      assert((await f.workerState("build-1")).token);
+      await ownPaths(f, ["build-0", "build-1"]);
+      equal((await load(f.root)).owner, null);
+      await failWorker(f, {});
+      const o = await scale(f, fingerprint);
+      verified(o);
+      assert(o.scale!.resumed);
+      equal((await f.workerState("build-1")).removed, 1);
+      equal(await f.rig.owned(await f.worker("build-1")), null);
+      await ownPaths(f, ["build-0"]);
+    },
+  },
+
+  "scale: a create or delete that fails or is not answered is done once in the end":
+    {
+      workers: building(1, 2),
+      async run(f) {
+        verified(await apply(f));
+        await f.respec([{ name: "build", replicas: 2 }]);
+        const up = await scalePlan(f.root, f.context);
+        // No room for the machine, then the answer to its create is lost.
+        await f.rig.limit(2);
+        const full = await scale(f, up.fingerprint);
+        equal(full.status, "blocked");
+        assert.match(full.reason, f.rig.limited);
+        equal((await f.rig.creates()).length, 2);
+        await f.rig.limit(null);
+        verified(await scale(f, up.fingerprint));
+        equal((await f.rig.creates()).length, 3);
+
+        await f.respec([{ name: "build", replicas: 1 }]);
+        const down = await scalePlan(f.root, f.context);
+        f.refuse = "provider:deleteMachine";
+        const failed = await scale(f, down.fingerprint);
+        equal(failed.status, "blocked");
+        assert.match(failed.reason, /^worker build-1: provider: refused/);
+        equal(failed.scale!.changes[1].tokens, "revoked");
+        assert(await f.rig.owned(await f.worker("build-1")));
+        // Its tokens are gone and its machine is not: an apply still leaves
+        // it alone, and a pool that has it back is for a scale.
+        verified(await apply(f));
+        await f.respec([{ name: "build", replicas: 2 }]);
+        assert.match(
+          (await apply(f)).reason,
+          /^worker build-1: a scale began to replace it, run cluster-scale$/,
+        );
+        await f.respec([{ name: "build", replicas: 1 }]);
+        // This time the delete takes effect and its answer is lost.
+        f.dropAfter = "provider:deleteMachine";
+        const lost = await scale(f, down.fingerprint);
+        equal(lost.status, "blocked");
+        const o = await scale(f, down.fingerprint);
+        verified(o);
+        equal(await f.rig.owned(await f.worker("build-1")), null);
+        // Drained once, in the first of the three.
+        equal((await f.workerState("build-1")).removed, 1);
+        equal((await f.workerState("build-1")).revoked, undefined);
+        await ownPaths(f, ["build-0"]);
+        equal((await f.rig.creates()).length, f.rig.kind === "nox" ? 3 : 2);
+      },
+    },
+
+  "scale: a create and a delete still pending are gone on with": {
+    needs: "operation",
+    workers: building(1, 2),
+    async run(f) {
+      verified(await apply(f));
+      const vm = await f.worker("build-1");
+      const pending = async (fingerprint: string, reason: string) => {
+        for (let i = 0; i < 2; i++) {
+          const o = await scale(f, fingerprint);
+          equal(o.status, "pending", o.reason);
+          equal(o.reason, "worker build-1: " + reason);
+        }
+      };
+      await f.respec([{ name: "build", replicas: 2 }]);
+      const up = await scalePlan(f.root, f.context);
+      f.rig.operations!(vm, "running");
+      await pending(up.fingerprint, "machine creation pending");
+      f.rig.operations!(vm, "succeeded");
+      verified(await scale(f, up.fingerprint));
+      equal((await f.rig.creates()).length, 3);
+
+      await f.respec([{ name: "build", replicas: 1 }]);
+      const down = await scalePlan(f.root, f.context);
+      f.rig.operations!(vm, "running");
+      await pending(down.fingerprint, "machine deletion still running");
+      f.rig.operations!(vm, "failed");
+      const failed = await scale(f, down.fingerprint);
+      equal(failed.status, "blocked");
+      assert.match(failed.reason, /delete/);
+      f.rig.operations!(vm, "succeeded");
+      verified(await scale(f, down.fingerprint));
+      equal(await f.rig.owned(vm), null);
+      equal((await f.workerState("build-1")).removed, 1);
+
+      // Wanted no more while it is being made: what the create the journal
+      // holds makes is this cluster's, and goes.
+      await f.respec([{ name: "build", replicas: 2 }]);
+      f.rig.operations!(vm, "running");
+      const again = await scalePlan(f.root, f.context);
+      await pending(again.fingerprint, "machine creation pending");
+      await f.respec([{ name: "build", replicas: 1 }]);
+      const back = await scalePlan(f.root, f.context);
+      equal(back.changes[1].machine, "making");
+      await pending(back.fingerprint, "machine creation pending");
+      f.rig.operations!(vm, "succeeded");
+      verified(await scale(f, back.fingerprint));
+      equal(await f.rig.owned(vm), null);
+      equal((await load(f.root)).workers!["build-1"], undefined);
+    },
+  },
+
+  "scale: a worker whose machine is already gone": {
+    workers: building(3, 3),
+    async run(f) {
+      verified(await apply(f));
+      await f.respec([{ name: "build", replicas: 2 }]);
+      const seen = await scalePlan(f.root, f.context);
+      equal(seen.changes[2].machine, "running");
+      await f.rig.lose(await f.worker("build-2"));
+      // It ran when the plan was made: that plan drains it.
+      equal((await scale(f, seen.fingerprint)).reason, "stale plan");
+      const plan = await scalePlan(f.root, f.context);
+      equal(plan.changes[2].machine, f.rig.lost);
+      const o = await scale(f, plan.fingerprint);
+      verified(o);
+      const [, , w] = o.scale!.changes;
+      assert.deepEqual([w.out, w.tokens, w.drained], [
+        "done",
+        "revoked",
+        false,
+      ]);
+      const state = await f.workerState("build-2");
+      assert.deepEqual([state.removed, state.revoked], [undefined, 1]);
+      equal(await f.rig.owned(await f.worker("build-2")), null);
+      await ownPaths(f, ["build-0", "build-1"]);
+
+      // One the plan keeps: made again where the provider knows it is gone.
+      await f.rig.lose(await f.worker("build-1"));
+      const refused = await apply(f);
+      equal(refused.status, "blocked");
+      assert.match(refused.reason, /^worker build-1: machine /);
+      if (f.rig.lost === "unreachable") {
+        await assert.rejects(
+          () => scalePlan(f.root, f.context),
+          /^Error: worker build-1: machine failed/,
+        );
+        return;
+      }
+      const repair = await scalePlan(f.root, f.context);
+      assert.deepEqual(did(repair), ["build-0 keep", "build-1 replace"]);
+      equal(repair.changes[1].reason, "its machine is gone");
+      verified(await scale(f, repair.fingerprint));
+      assert(await f.rig.owned(await f.worker("build-1")));
+      equal((await f.workerState("build-1")).revoked, 1);
+    },
+  },
+
+  "scale: a run killed at any change goes on with the same command": {
+    workers: building(2, 3),
+    async run(f) {
+      verified(await apply(f));
+      const labels = { tier: "new" };
+      await f.respec([{ name: "build", replicas: 3, labels }]);
+      const { fingerprint } = await scalePlan(f.root, f.context);
+      // The new one made; the first taken out, then made again: a kill after
+      // each, and the operator's release of its claim.
+      for (const steps of [1, 2, 3]) {
+        const cut = await scale(f, fingerprint, steps);
+        equal(cut.status, "progress", cut.reason);
+        equal((await scale(f, fingerprint)).reason, "controller busy");
+        await releaseReconciled(f.root, cut.applyRunId, cut.generation!);
+      }
+      const o = await scale(f, fingerprint);
+      verified(o);
+      assert(o.scale!.resumed);
+      for (const name of ["build-0", "build-1"]) {
+        equal((await f.workerState(name)).removed, 1, name);
+      }
+      if (f.rig.kind === "nox") equal((await f.rig.creates()).length, 6);
+      await ownPaths(f, ["build-0", "build-1", "build-2"]);
+    },
+  },
+
+  "scale: to no workers needs a serve that runs steps itself": {
+    workers: building(1, 1),
+    async run(f) {
+      verified(await apply(f));
+      const files = await read(f.root + "/desired.json");
+      await assert.rejects(
+        () => f.respec([]),
+        /remote-only needs a worker pool/,
+      );
+      assert.deepEqual(await read(f.root + "/desired.json"), files);
+      // The serve takes steps itself first: an apply, then the last worker.
+      await f.respec([{ name: "build", replicas: 1 }], "local");
+      verified(await apply(f));
+      const unit = () => Deno.readTextFile(f.memberRoot + "/unit");
+      const listening = await unit();
+      await f.respec([], "local");
+      const plan = await scalePlan(f.root, f.context);
+      assert.deepEqual(did(plan), ["build-0 remove"]);
+      assert.deepEqual(plan.pools.map((p) => [p.pool, p.replicas, p.gap]), [
+        ["build", 0, true],
+      ]);
+      // While it drains the serve is not restarted under its steps.
+      await failWorker(f, { "build-0:remove": "still-draining" });
+      equal((await scale(f, plan.fingerprint)).status, "pending");
+      equal(await unit(), listening);
+      await failWorker(f, {});
+      const o = await scale(f, plan.fingerprint);
+      verified(o);
+      equal(o.placements.length, 0);
+      assert(o.smokeRunId);
+      assert.notEqual(await unit(), listening);
+      equal(await f.rig.owned(await f.worker("build-0")), null);
+      await ownPaths(f, []);
+      equal((await load(f.root)).networkPaths, undefined);
+      verified(await apply(f));
+    },
+  },
+};
+Object.assign(scenarios, scaling);

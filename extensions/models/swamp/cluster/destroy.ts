@@ -30,7 +30,6 @@ import {
   type Machine,
   type MachineIdentity,
   type OperationHandle,
-  sshTarget,
 } from "../../provider/contract/contract.ts";
 import { readHub, writeHub } from "../serve/federation.ts";
 import { federationHub, Unavailable } from "../serve/serve.ts";
@@ -55,10 +54,9 @@ import {
 import { serveIdentity, workerIdentity } from "./validation.ts";
 import {
   declarePaths,
-  replica,
+  leaverSettings,
   runWorker,
   workerBinding,
-  workerSettings,
 } from "./workers.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -166,23 +164,6 @@ async function owned(
   return JSON.stringify(b) === JSON.stringify(saved.binding);
 }
 
-/** The worker settings for its `remove`, when its tokens can be revoked. */
-function removeSettings(c: Controller, s: State, worker: string) {
-  const saved = s.workers?.[worker];
-  if (!saved?.target || !s.target || !s.listen || !c.workers) return null;
-  try {
-    replica(c, saved);
-  } catch {
-    return null;
-  }
-  return workerSettings(
-    c,
-    s,
-    { name: worker, pool: saved.pool, ordinal: saved.ordinal },
-    sshTarget.parse(saved.target),
-  );
-}
-
 async function computePlan(
   c: Controller,
   s: State,
@@ -222,9 +203,12 @@ async function computePlan(
   for (const m of machines) {
     if (m.role !== "worker" || m.action !== "delete") continue;
     m.revokeTokens = serveRunning && m.state === "running" &&
-      removeSettings(c, s, m.worker!) !== null;
+      !s.workers?.[m.worker!].retired &&
+      leaverSettings(c, s, m.worker!) !== null;
     if (!m.revokeTokens) {
-      m.reason = serveRunning
+      m.reason = s.workers?.[m.worker!].retired
+        ? "its tokens were revoked by a scale"
+        : serveRunning
         ? "worker not ready: its tokens go with the member"
         : "member not running: its tokens go with it";
     }
@@ -362,7 +346,7 @@ const recordOf = (c: Controller, d: NonNullable<State["destroying"]>) => {
  * Delete one machine and wait a little for it to go: `removed`, or
  * `pending` when the provider's operation is still running.
  */
-async function deleteOne(
+export async function deleteOne(
   c: Controller,
   context: Context,
   identity: MachineIdentity,
@@ -409,7 +393,7 @@ export async function destroyWorker(
     }
     try {
       if (w.tokens === "planned") {
-        const settings = removeSettings(c, s, w.worker!);
+        const settings = leaverSettings(c, s, w.worker!);
         requireApply(settings, "worker " + w.worker + " is not ready");
         try {
           await runWorker(c, context, "remove", settings);
@@ -490,7 +474,7 @@ export async function destroyFinish(
       }
       // Before the serve's machine: while that stands, a destroy that stops
       // here has something to go on with.
-      await declarePaths(c, s, context, true);
+      await declarePaths(c, s, context, { none: true });
       if (serve.result === "planned" || serve.result === "pending") {
         serve.result = await deleteOne(
           c,

@@ -305,6 +305,20 @@ function owned(config: Settings, vm: Vm | null, binding: Binding) {
   return { status: "owned" as const, runId, machineId, vm };
 }
 
+/**
+ * Read the machine for a report. As `look`, but a bound machine whose VM is
+ * gone from Nox, by whatever means, is absent: that is no error of the read.
+ * Its state stays until a delete, and an ensure makes no second one.
+ */
+export async function survey(client: Client, s: Session): Promise<View> {
+  const { state, config } = s;
+  if (state.status !== "bound") return await look(client, s);
+  const vm = await located(client, state.machineId);
+  return vm
+    ? { ...owned(config, vm, state), action: state.action }
+    : { status: "absent" };
+}
+
 /** Read the machine. GETs only, and the checkpoint is not changed. */
 export async function look(client: Client, s: Session): Promise<View> {
   const { state, config } = s;

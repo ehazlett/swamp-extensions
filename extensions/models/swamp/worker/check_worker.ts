@@ -494,6 +494,42 @@ export const scenarios: Record<string, Scenario> = {
     assert(again.success, again.out.slice(-2000));
     assert.equal(summary(again.record).stop, "inactive");
   },
+
+  async "a removed worker takes other labels, and revoke ends its tokens from the member alone"(
+    b,
+  ) {
+    const other = {
+      ...structuredClone(b.settings),
+      labels: { pool: "deploy" },
+    };
+    await b.define("w1-again", other);
+    for (const method of ["install", "deliverToken"]) {
+      const ran = await b.run("w1-again", method);
+      assert(ran.success, method + ": " + ran.out.slice(-3000));
+    }
+    await b.learnTokens();
+    const row = await tokenRow(b);
+    assert.deepEqual(row?.labels, { pool: "deploy" });
+    assert.notEqual(row?.state, "revoked");
+    assert.equal((await serverTokens(b)).length, 1);
+    // The worker's machine is never asked: at this address there is none.
+    const l = workerSettings.parse(b.settings).layout;
+    const calls = (await b.calls()).length;
+    const lost = structuredClone(other) as WorkerSettingsInput;
+    (lost.target as Rec).host = "no-such-host";
+    await b.define("w1-lost", lost);
+    assert(!(await b.run("w1-lost", "health")).success);
+    const ran = await b.run("w1-lost", "revoke");
+    assert(ran.success, ran.out.slice(-3000));
+    assert.equal(ran.record?.phase, "revoked");
+    assert.equal(summary(ran.record).revokedServerTokens, 1);
+    assert.equal((await tokenRow(b))?.state, "revoked");
+    assert.equal((await serverTokens(b)).length, 0);
+    assert.equal((await b.calls()).length, calls);
+    await Deno.stat(l.root + "/secrets/token");
+    // Again: nothing left to revoke, and nothing fails.
+    assert((await b.run("w1-lost", "revoke")).success);
+  },
 };
 
 async function check(archive: string, names: string[]) {

@@ -34,9 +34,10 @@ import { generateTlsKey } from "./audit.ts";
 import { type Bench, Fixture, openBench } from "./fixture.ts";
 import { type RigKind } from "./rigs.ts";
 import { secretScan } from "./secret_scan.ts";
-import { type Observation, observation } from "./state.ts";
+import { type Observation, observation, type ScalePlan } from "./state.ts";
 
 const WORKFLOW = "@ehazlett/swamp/cluster-apply";
+const SCALE = "@ehazlett/swamp/cluster-scale";
 export const kinds: RigKind[] = ["nox", "ssh"];
 export const caseName = (kind: RigKind, name: string) => kind + ": " + name;
 /** Every scenario, for every rig: none is left out for a provider. */
@@ -256,14 +257,38 @@ async function check(names: string[]) {
       control.swamp = which;
       control.env = env;
     });
-    const run = (fingerprint?: string) => [
+    const run = (fingerprint?: string, workflow = WORKFLOW) => [
       "workflow",
       "run",
-      WORKFLOW,
+      workflow,
       "--input",
       "cluster=" + cluster,
       ...fingerprint ? ["--input", "fingerprint=" + fingerprint] : [],
     ];
+    const ended = async (fingerprint: string | undefined, workflow: string) => {
+      const validation = await cli(["workflow", "validate", workflow]);
+      assert(validation.passed, "the workflow is not valid");
+      // The workflow fails unless it ends verified.
+      const result = await cli(run(fingerprint, workflow), "any");
+      assert(result?.id, "the workflow run printed no result");
+      const history = await cli([
+        "workflow",
+        "history",
+        "get",
+        result.id,
+      ]);
+      const final =
+        history.jobs[0].steps.find((s: { name: string }) =>
+          s.name === "finalize"
+        ).outputs;
+      const o = observation.parse(final);
+      assert.equal(o.applyRunId, result.id);
+      assert.equal(
+        history.status,
+        o.status === "verified" ? "succeeded" : "failed",
+      );
+      return o as Observation;
+    };
     return {
       f: fixture,
       async plan() {
@@ -280,29 +305,26 @@ async function check(names: string[]) {
         ]);
         return found.results as Proposal[];
       },
-      async apply(fingerprint) {
-        const validation = await cli(["workflow", "validate", WORKFLOW]);
-        assert(validation.passed, "the workflow is not valid");
-        // The workflow fails unless the apply is verified.
-        const result = await cli(run(fingerprint), "any");
-        assert(result?.id, "the workflow run printed no result");
-        const history = await cli([
-          "workflow",
-          "history",
-          "get",
-          result.id,
-        ]);
-        const final =
-          history.jobs[0].steps.find((s: { name: string }) =>
-            s.name === "finalize"
-          ).outputs;
-        const o = observation.parse(final);
-        assert.equal(o.applyRunId, result.id);
-        assert.equal(
-          history.status,
-          o.status === "verified" ? "succeeded" : "failed",
-        );
-        return o as Observation;
+      apply: (fingerprint) => ended(fingerprint, WORKFLOW),
+      async scalePlan() {
+        const result = await cli(["behavior", "run", cluster, "scalePlan"]);
+        return result.dataArtifacts[0].attributes as ScalePlan;
+      },
+      scale: (fingerprint) => ended(fingerprint, SCALE),
+      async cancelScale(fingerprint, when) {
+        const child = new Deno.Command("swamp", {
+          cwd: repo.dir,
+          args: [...run(fingerprint, SCALE), "--json"],
+          stdin: "null",
+          stdout: "piped",
+          stderr: "piped",
+        }).spawn();
+        const output = child.output();
+        const early = await Promise.race([when().then(() => null), output]);
+        if (!early) child.kill("SIGINT");
+        const result = await output;
+        printed.push(text(result.stdout), text(result.stderr));
+        assert(!early && !result.success, "the scale was not cancelled");
       },
       async interrupt(op) {
         const stalled = await fixture.stallAt(op);
@@ -350,10 +372,12 @@ async function check(names: string[]) {
   let plantedCount = 0;
   let failed = false;
   try {
-    await Deno.copyFile(
-      new URL("./workflows/cluster-apply.yaml", import.meta.url),
-      repo.dir + "/workflows/workflow-cluster-apply.yaml",
-    );
+    for (const name of ["cluster-apply", "cluster-scale"]) {
+      await Deno.copyFile(
+        new URL("./workflows/" + name + ".yaml", import.meta.url),
+        repo.dir + "/workflows/workflow-" + name + ".yaml",
+      );
+    }
     for (const name of names) {
       const kind = kinds.find((k) => name.startsWith(k + ": "))!;
       const scenario = acceptance[name.slice(kind.length + 2)];

@@ -15,7 +15,12 @@ import {
   networkPathsRecord,
 } from "../../provider/contract/contract.ts";
 import type { Fixture } from "./fixture.ts";
-import { load, type Observation, releaseReconciled } from "./state.ts";
+import {
+  load,
+  type Observation,
+  releaseReconciled,
+  type ScalePlan,
+} from "./state.ts";
 import { workerIdentity } from "./validation.ts";
 
 const equal: typeof assert.equal = assert.equal;
@@ -59,6 +64,12 @@ export interface Bed {
   apply(fingerprint?: string): Promise<Observation>;
   /** Start an apply and kill its swamp process when the member reaches `op`. */
   interrupt(op: string): Promise<void>;
+  /** `swamp behavior run <cluster> scalePlan`. */
+  scalePlan(): Promise<ScalePlan>;
+  /** One `swamp workflow run` of `cluster-scale`, to its end. */
+  scale(fingerprint: string): Promise<Observation>;
+  /** Start a scale and, once `when` resolves, have swamp cancel its run. */
+  cancelScale(fingerprint: string, when: () => Promise<void>): Promise<void>;
   /** The logins the sshd has accepted so far. */
   logins(): Promise<number>;
   /** A run's history, read on the member with its own CLI. */
@@ -711,6 +722,66 @@ export const acceptance: Record<string, Acceptance> = {
       assert.deepEqual(await f.workerTokens(), tokens);
       equal(network?.writes(), rules);
       await ownPaths(f, ["general-0"]);
+    },
+  },
+
+  "scale through its workflow and cancelled midway": {
+    row: "A scale cancelled while a worker drains leaves no claim, and the " +
+      "same command ends it: nothing made or taken out twice",
+    workers: {
+      execution: "remote-only",
+      pools: [{ name: "build", replicas: 2, labels: {} }],
+      upTo: { build: 3 },
+    },
+    async run({ f, apply, scalePlan, scale, cancelScale }) {
+      const all = ["build-0", "build-1", "build-2"];
+      verified(await apply(), "first apply");
+      await f.respec([{ name: "build", replicas: 3 }]);
+      const up = await scalePlan();
+      assert.deepEqual(up.changes.map((w) => w.action), [
+        "keep",
+        "keep",
+        "add",
+      ]);
+      const stale = await scale("0".repeat(64));
+      equal(stale.reason, "stale plan");
+      verified(await scale(up.fingerprint), "scale up");
+      await ownPaths(f, all);
+      const creates = await f.rig.creates();
+      equal(creates.length, 4);
+
+      await f.respec([{ name: "build", replicas: 1 }]);
+      const down = await scalePlan();
+      const control = f.workersDir + "/control.json";
+      await Deno.writeTextFile(
+        control,
+        JSON.stringify({ hold: { "build-1:remove": 15000 } }),
+      );
+      await cancelScale(down.fingerprint, async () => {
+        for (let i = 0; i < 1200; i++) {
+          if (await Deno.stat(f.workersDir + "/held").catch(() => null)) return;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error("the drain never began");
+      });
+      await Deno.remove(control);
+      const cut = await load(f.root);
+      equal(cut.owner, null, "the cancelled scale kept its claim");
+      assert.notEqual(cut.attempt!.status, "verified");
+      const o = await scale(down.fingerprint);
+      verified(o, "the same command");
+      equal(o.scale!.resumed, true);
+      for (const name of all.slice(1)) {
+        equal(await f.rig.owned(await f.worker(name)), null, name);
+        const state = await f.workerState(name);
+        assert(!state.token && !state.serverToken, name + " kept a token");
+        equal(state.revoked, undefined, name + " was not drained");
+      }
+      await ownPaths(f, ["build-0"]);
+      if (f.rig.kind === "nox") {
+        assert.deepEqual(await f.rig.creates(), creates);
+      }
+      verified(await apply(), "an apply after it");
     },
   },
 

@@ -22,6 +22,7 @@ import {
   deliverToken,
   memberPaths,
   memberSettings,
+  revoke,
   type WorkerRuntime,
   workerSettings,
   workerUnit,
@@ -263,6 +264,18 @@ function recording(member: unknown) {
   };
   return { rt, execs, captures };
 }
+
+Deno.test("worker: revoke asks the member only, and names no secret", async () => {
+  const { rt, execs, captures } = recording({ state: "revoked" });
+  const record = await revoke(settings, rt);
+  assertEquals(record.phase, "revoked");
+  assertEquals(record.ok, true);
+  assertEquals(record.summary.token, "revoked");
+  assertEquals(record.summary.revokedServerTokens, 0);
+  assertEquals(captures, []);
+  assert(execs.length > 0);
+  for (const argv of execs) assert(argv.includes("swamp-worker-member"));
+});
 
 Deno.test("worker: the secret script goes as one argument and decodes back", async () => {
   const argv = memberSecretArgv(["reveal", "x"]);
