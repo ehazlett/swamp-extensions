@@ -327,6 +327,21 @@ export function machineCounts(
   };
 }
 
+/**
+ * What became of a machine, in words. A result only says whether the machine
+ * is there: a cluster that refused one still records it as reused, so unless
+ * the cluster verified, its status goes with it.
+ */
+export function machineOutcome(
+  cluster: { status: string },
+  machine: MachineOutcome,
+): string | null {
+  if (!machine.result || machine.result === "missing") return machine.result;
+  return cluster.status === "verified"
+    ? machine.result
+    : `${machine.result}, cluster ${cluster.status.replaceAll("_", " ")}`;
+}
+
 /** `2 of 3 verified`: how far a run or a plan got. */
 export function progress(
   clusters: readonly { status: string }[],

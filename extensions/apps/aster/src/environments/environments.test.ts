@@ -27,6 +27,7 @@ import {
   environmentOperations,
   findRun,
   machineCounts,
+  machineOutcome,
   newestPlan,
   planView,
   progress,
@@ -207,6 +208,28 @@ describe("an environment's apply, cluster by cluster", () => {
     // the same apply again, without the fingerprint its machines made stale
     expect(whyNotRetry(e, v)).toBeNull();
     expect(retryInputs(v)).toEqual({ environment: ENV });
+  });
+
+  test("a machine its cluster refused is not shown as fine", async () => {
+    const { models, environments } = await load([
+      ...three,
+      environmentRun(ENV, RUN, "failed", [{
+        cluster: "east",
+        status: "blocked",
+        runId: own.east,
+        phase: "propose",
+        reason: "worker build-1: machine is below its pool's size",
+        machines: outcomes("east", "reused", "missing"),
+      }]),
+    ]);
+    const c = runView(environments.get(ENV)!.runs[0]!, models).clusters[0]!;
+    expect(c.reason).toContain("worker build-1");
+    expect(c.machines.map((m) => machineOutcome(c, m))).toEqual([
+      "reused, cluster blocked",
+      "missing",
+    ]);
+    expect(machineOutcome({ status: "verified" }, c.machines[0]!))
+      .toBe("reused");
   });
 
   test("until it settles, each cluster by its own run record of this run", async () => {

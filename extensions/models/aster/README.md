@@ -542,14 +542,17 @@ clusters, its last apply (how many clusters verified) and its last plan.
   workflow without the fingerprint (see [Environments](#environments)). It is
   offered only while the environment is what that apply tried: the same clusters
   at the same revisions, none refused. Otherwise the view says what changed, and
-  to plan again.
+  to plan again. It frees no claim: after an apply whose swamp was killed, a
+  cluster says `controller busy` until the operator releases it.
 
 **An environment's run** (`/environments/<environment>/runs/<runId>`): the same
 table for one apply, and the run's own steps followed live; a reload attaches
-again. Until the run settles, each cluster shows its own run record, and machine
-outcomes are not known. A cancelled run writes no outcome: the view takes its
-end from the workflow run, and marks a cluster whose apply had started and
-recorded none `unrecorded`. That needs `read` on the environment workflows;
+again. A machine that is there in a cluster that did not verify is listed with
+the cluster's status (`reused, cluster blocked`): its reason says whether it was
+refused. Until the run settles, each cluster shows its own run record, and
+machine outcomes are not known. A cancelled run writes no outcome: the view
+takes its end from the workflow run, and marks a cluster whose apply had started
+and recorded none `unrecorded`. That needs `read` on the environment workflows;
 without it the run shows as recorded, `running`.
 
 **Operations** (`/operations`, `/runs/<runId>`): every run Aster recorded, of a

@@ -32,6 +32,7 @@ import {
   type EnvironmentPlan,
   type EnvironmentRun,
   machineCounts,
+  machineOutcome,
   newestPlan,
   planView,
   progress,
@@ -243,7 +244,10 @@ function RunClusters(
               <Count n={counts?.missing} bad />
               <TableCell>
                 <Machines
-                  items={c.machines.map((m) => ({ ...m, is: m.result }))}
+                  items={c.machines.map((m) => ({
+                    ...m,
+                    is: machineOutcome(c, m),
+                  }))}
                 />
               </TableCell>
               <RunLink runId={c.runId} />
@@ -323,7 +327,9 @@ function Retry(
             </Button>
             <span className="text-muted-foreground text-sm">
               Applies every cluster again at these revisions. A machine that is
-              there is reused; a missing one is made.
+              there and still fits is reused; a missing one is made. A cluster
+              that is blocked or whose controller is busy stays so until what
+              its reason names is cleared.
             </span>
           </div>
         )}
@@ -710,7 +716,8 @@ export function EnvironmentRunView(
                   : "Of the revisions that were authoritative as it started."}
                 {" "}
                 One cluster's failure stops no other. Machine outcomes are
-                written when the run ends.
+                written when the run ends, and say whether a machine is there,
+                not that its cluster accepted it: the reason says that.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
