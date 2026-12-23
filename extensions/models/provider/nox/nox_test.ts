@@ -732,7 +732,6 @@ Deno.test("the binding is the VM's id and create key: a rename or a migration ke
     f.vm.state = "running";
     for (
       const patch of [
-        { id: crypto.randomUUID() },
         { createRequestId: "another-request-key-0" },
         { createRequestId: null },
         { project: "other" },
@@ -751,7 +750,6 @@ Deno.test("the binding is the VM's id and create key: a rename or a migration ke
       ]
     ) {
       Object.assign(f.vm, original, patch);
-      // A new id is another VM: by its own id, this machine is gone.
       for (const act of [p.ensure, p.inspect]) {
         await assert.rejects(
           act(),
@@ -771,10 +769,25 @@ Deno.test("the binding is the VM's id and create key: a rename or a migration ke
       Object.assign(f.vm, original, patch);
       await assert.rejects(p.inspect(), /SSH target changed/);
     }
-    // Gone, by whatever means: the binding is missing.
-    Object.assign(f.vm, original);
-    f.visible = f.completed = false;
-    await assert.rejects(p.ensure(), /binding missing or changed/);
+    // Gone, by whatever means, or another VM under its name: by its own id
+    // this machine is absent, which is no error of a read. An ensure does not
+    // make it again.
+    const checkpoint = structuredClone(f.checkpoint());
+    for (
+      const gone of [
+        () => f.vm.id = crypto.randomUUID(),
+        () => f.visible = f.completed = false,
+      ]
+    ) {
+      Object.assign(f.vm, original);
+      gone();
+      const seen = await p.inspect();
+      assert.equal(seen.state, "absent");
+      assert.equal(seen.providerId, undefined);
+      assert.equal(seen.ssh, undefined);
+      await assert.rejects(p.ensure(), /binding missing or changed/);
+      assert.deepEqual(f.checkpoint(), checkpoint);
+    }
     assert.equal(f.posts.length, 1);
     assert.equal(f.count("DELETE "), 0);
   }));
