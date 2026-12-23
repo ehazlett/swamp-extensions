@@ -419,15 +419,14 @@ class Run {
   /**
    * One metadata operation of member_script.ts. Never a secret one. The
    * member's serve rate-limits bursts of connections from one address, and
-   * its CLI then reports a failed sign-in: an operation that is safe to
-   * repeat (every one but `rotate`) is tried again, up to three more times,
-   * after 2, 5 and 10 s. A refusal for rights or sign-in is final.
+   * its CLI then reports a failed sign-in: every operation is safe to repeat
+   * and is tried again, up to three more times, after 2, 5 and 10 s. A refusal for rights or sign-in is final.
    */
   async member(name: string, ...args: string[]): Promise<unknown> {
     if ((secretOps as readonly string[]).includes(name)) {
       throw new WorkerStepError("member " + name, "secret");
     }
-    const waits = name === "rotate" ? [] : [2000, 5000, 10000];
+    const waits = [2000, 5000, 10000];
     for (let attempt = 0;; attempt++) {
       const stdout = await this.#exec(
         "member",
@@ -615,6 +614,29 @@ class Run {
       ? "worker machine cannot reach the serve at " + host + ":" + port +
         " (" + reach + ")"
       : "not-connected";
+  }
+  /**
+   * The new server token is taken and the one from before is not, asked from
+   * the worker's machine; the old file then goes. `none`: it had no other.
+   */
+  async refusal() {
+    const url = this.s.url.replace(/^wss:/, "https:") + "/api/v1/health";
+    for (let attempt = 0;; attempt++) {
+      const r = await this.op("refusal", this.l.root, this.l.owner, url);
+      this.summary.newServerToken = String(r.now);
+      this.summary.oldServerToken = String(r.old);
+      if (r.now === "accepted" && (r.old === "refused" || r.old === "none")) {
+        return;
+      }
+      if (attempt === 4) {
+        throw new RecordedFailure(this.record(
+          "rotated",
+          false,
+          r.old === "accepted" ? "old-token-accepted" : "tokens-unclear",
+        ));
+      }
+      await this.sleep();
+    }
   }
   record(phase: WorkerRecord["phase"], ok = true, reason?: string) {
     return workerRecord.parse({
@@ -828,7 +850,7 @@ async function runDigest(
   }));
 }
 
-async function needsFiles(run: Run, s: WorkerSettings) {
+async function needsFiles(run: Run, s: WorkerSettings, tokens = true) {
   const probe = await run.probe();
   expectInstalled(probe, s);
   if (
@@ -838,7 +860,7 @@ async function needsFiles(run: Run, s: WorkerSettings) {
     throw new WorkerStepError("probe", "not-installed");
   }
   if (probe.ca === "none") throw new WorkerStepError("probe", "not-installed");
-  if (probe.token !== true || probe.serverToken !== true) {
+  if (tokens && (probe.token !== true || probe.serverToken !== true)) {
     throw new WorkerStepError("probe", "no-token");
   }
   return probe;
@@ -945,46 +967,41 @@ async function stop(run: Run) {
 }
 
 /**
- * Rotate both tokens before they expire. The enrollment token with
- * `swamp worker token rotate` on the member: swamp hands the new one to the
- * connected worker, which rewrites its token file (a worker that is not
- * connected gets it delivered instead). The server access token cannot be
- * swapped under a running worker, so a new one is minted and delivered, the
- * worker is drained and started again on it, and the old ones are revoked.
+ * Replace both tokens, whatever state they are in, and end the old ones. The
+ * worker is drained first: revoking its enrollment token cuts it off, and
+ * swamp's own `worker token rotate` would leave the old one valid until its
+ * date. Then the token is revoked and made again under its name, a new server
+ * token is minted, and the worker starts on both. Only then are the old
+ * server tokens revoked, and the one the worker had is shown to be refused.
+ *
+ * Stopped anywhere, the worker has at worst no working token: the same call
+ * again makes both anew.
  */
 export async function rotate(input: unknown, rt: WorkerRuntime) {
   const s = settingsOf(input);
   const run = new Run(s, rt);
   const f = files(s.layout);
   await run.verify(true);
-  const probe = await needsFiles(run, s);
-  const before = (await run.op("sha", s.layout.root)).token;
-
-  const r = await run.member("rotate", s.name, s.tokenDuration);
-  const rotated = z.object({
-    expiresAt: z.string(),
-    delivered: z.boolean(),
-    persisted: z.number(),
-    notRotatedEmpty: z.boolean(),
-  }).safeParse(r);
-  if (!rotated.success) throw new WorkerStepError("member rotate", "reply");
-  run.steps.push({ step: "member rotate", result: rotated.data });
-  run.summary.tokenExpiresAt = rotated.data.expiresAt;
-  let rewritten = false;
-  if (rotated.data.persisted > 0) {
-    for (let i = 0; i < 10 && !rewritten; i++) {
-      rewritten = (await run.op("sha", s.layout.root)).token !== before;
-      if (!rewritten) await run.sleep();
-    }
+  const probe = await needsFiles(run, s, false);
+  if (await stop(run) === "stopping") {
+    throw new RecordedFailure(run.record("rotated", false, "still-draining"));
   }
-  if (rewritten) run.summary.token = "rewritten-by-worker";
-  else {
-    // Not connected, or the worker did not keep it: deliver the new one.
-    await run.deliverFrom("reveal", [s.name], f.token, "rotated");
-    run.summary.token = "delivered";
+  // The server token it has, kept beside the new one to be tried at the end.
+  await run.op("hold", s.layout.root, s.layout.owner);
+  const row = await run.token();
+  const state = row ? live(row) : "absent";
+  if (state === "unused" || state === "enrolled") {
+    await run.member("revoke", s.name);
+  } else if (!["absent", "revoked", "expired"].includes(state)) {
+    throw new WorkerStepError("token", "state-" + state);
   }
-
-  const old = await run.serverTokens();
+  await run.deliverFrom(
+    "create",
+    [s.name, s.tokenDuration, ...labelArgs(s.labels)],
+    f.token,
+    "rotated",
+  );
+  run.summary.token = "replaced";
   const name = serverTokenName(s);
   await run.deliverFrom(
     "mint-server",
@@ -992,26 +1009,27 @@ export async function rotate(input: unknown, rt: WorkerRuntime) {
     f.serverToken,
     "rotated",
   );
-  if (probe.active === "active") {
-    if (await stop(run) === "stopping") {
-      throw new RecordedFailure(run.record("rotated", false, "still-draining"));
-    }
-    const started = await run.op(
-      "start",
-      s.layout.root,
-      s.layout.owner,
-      s.layout.unit,
-      await runDigest(s, probe),
-    );
-    run.summary.start = String(started.start);
-    await run.connected();
-    await bound(run);
+  const started = await run.op(
+    "start",
+    s.layout.root,
+    s.layout.owner,
+    s.layout.unit,
+    await runDigest(s, probe),
+  );
+  run.summary.start = String(started.start);
+  run.summary.status = (await run.connected()).status;
+  await bound(run);
+  if (run.summary.bound !== true) {
+    throw new RecordedFailure(run.record("rotated", false, "not-bound"));
   }
-  for (const t of old) {
-    if (t.name !== name) await run.member("revoke-server", t.name);
-  }
+  const servers = await run.serverTokens();
+  const old = servers.filter((t) => t.name !== name);
+  for (const t of old) await run.member("revoke-server", t.name);
   run.summary.serverToken = name;
-  run.summary.revokedServerTokens = old.filter((t) => t.name !== name).length;
+  run.summary.serverTokenExpiresAt =
+    servers.find((t) => t.name === name)?.expiresAt ?? null;
+  run.summary.revokedServerTokens = old.length;
+  await run.refusal();
   return run.record("rotated");
 }
 
@@ -1140,7 +1158,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.23.4",
+    version: "2026.12.23.5",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1178,8 +1196,8 @@ export function workerModel(
         drain,
       ),
       rotate: method(
-        "Rotate the enrollment token in place and replace the server token " +
-          "with a drained restart",
+        "Replace both tokens over a drained restart, revoke the old ones " +
+          "and show that the serve refuses them",
         rotate,
       ),
       remove: method(
@@ -1198,7 +1216,7 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.23.4",
+  version: "2026.12.23.5",
   // Every version so far: the global arguments have not changed, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
@@ -1210,6 +1228,7 @@ export const model = {
     "2026.12.23.2",
     "2026.12.23.3",
     "2026.12.23.4",
+    "2026.12.23.5",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",

@@ -85,6 +85,18 @@ export {
   mendMember,
 } from "./repair.ts";
 export {
+  checkCertificate,
+  compareMember,
+  type Exchange,
+  exchangeBack,
+  type Exchanged,
+  exchangeDone,
+  ExchangeError,
+  exchangeFiles,
+  type MemberCredentials,
+  type SecretFile,
+} from "./exchange.ts";
+export {
   discardBuild,
   switchBack,
   switchBuild,

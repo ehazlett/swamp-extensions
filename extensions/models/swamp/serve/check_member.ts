@@ -62,6 +62,11 @@ import {
 import {
   bootstrap,
   boundMember,
+  checkCertificate,
+  compareMember,
+  exchangeBack,
+  exchangeDone,
+  exchangeFiles,
   federationHub,
   initializeSimulation,
   lookAtMember,
@@ -261,6 +266,9 @@ enable|start)
   wd=$(sed -n 's/^WorkingDirectory=//p' "$f")
   ef=$(sed -n 's/^EnvironmentFile=//p' "$f")
   cmd=$(sed -n 's/^ExecStart=//p' "$f")
+  # A fault of the tests: no start with this certificate.
+  cert=$(echo "$cmd" | sed -n 's/.*--cert-file \\([^ ]*\\).*/\\1/p')
+  if cmp -s "$state/refused-cert" "$cert"; then exit 1; fi
   set --
   for e in $(sed -n 's/^Environment=//p' "$f"); do set -- "$@" "$e"; done
   setsid env -i PATH=/usr/bin:/bin "$@" /bin/sh -c '
@@ -424,6 +432,7 @@ async function check(
       await repo.installSsh();
       await repo.addFiles("provider/contract", [
         here("../../provider/contract/contract.ts"),
+        here("../../provider/contract/ssh_session.ts"),
       ]);
       await repo.addFiles(
         "swamp/serve",
@@ -440,6 +449,7 @@ async function check(
           "seal.ts",
           "repair.ts",
           "upgrade.ts",
+          "exchange.ts",
           "serve.ts",
           "measure.ts",
           "lab.ts",
@@ -750,6 +760,7 @@ async function check(
           assert.equal(options?.sudo === true, sudo);
           return harnessDelivery(keyFile)(t, file, data, ms, options);
         },
+        sshKey: () => Deno.readTextFile(keyFile),
         withVerifiedTarget: (_expected, dispatch) => dispatch(),
         sources: {
           archive: () => Promise.resolve(archive),
@@ -1370,6 +1381,138 @@ version: 1
         assert(switchCalls < 80, "switch made " + switchCalls + " calls");
       });
 
+      await step(
+        "new credentials: back when the serve does not start, and exchanged",
+        async () => {
+          const at = (name: string) => layout.root + "/" + name;
+          const read = (name: string) => Deno.readTextFile(at(name));
+          /** What the serve says to a token, over the member's own CA. */
+          const says = async (token: string) => {
+            const file = base + "/try-token";
+            await Deno.writeTextFile(
+              file,
+              'header = "Authorization: Bearer ' + token.trim() + '"\n',
+              { mode: 0o600 },
+            );
+            const r = await run("curl", [
+              "-s",
+              "-o",
+              "/dev/null",
+              "-w",
+              "%{http_code}",
+              "--cacert",
+              at("ca"),
+              "-K",
+              file,
+              "https://localhost:9443/api/v1/health",
+            ], { keep: false });
+            await Deno.remove(file);
+            return r.out;
+          };
+          const same = await compareMember(request(), remoteRig);
+          assert.deepEqual(same.differ, []);
+          assert.equal(same.ca, secrets.ca);
+
+          const before = {
+            cert: secrets.cert,
+            access: await read("access"),
+            admin: await read("admin"),
+          };
+          await certificates(tls + "/new");
+          secrets.key = await Deno.readTextFile(tls + "/new/member.key");
+          secrets.cert = await Deno.readTextFile(tls + "/new/member.pem");
+          // The member trusts the Hub with this file too: its CA stays in it.
+          secrets.ca = await Deno.readTextFile(tls + "/new/ca.pem") +
+            secrets.ca;
+          audit.add("new member TLS key", secrets.key);
+          await checkCertificate(remoteRig.sources.secret, LISTEN);
+          const { differ } = await compareMember(request(), remoteRig);
+          assert.deepEqual(differ, ["key", "cert", "ca"]);
+
+          // The serve does not start with the new certificate.
+          const rotation = {
+            run: crypto.randomUUID(),
+            files: differ,
+            tokens: true,
+          };
+          const refused = member + "/systemd/refused-cert";
+          await Deno.writeTextFile(refused, secrets.cert);
+          const failed = await exchangeFiles(request(), remoteRig, rotation);
+          assert.deepEqual([failed.exchanged, failed.running], [false, true]);
+          assert.equal(await read("cert"), before.cert);
+          const access = await read("access"), admin = await read("admin");
+          audit.add("access token 2", access);
+          audit.add("admin token 2", admin);
+          assert.notEqual(access, before.access);
+          assert.notEqual(admin, before.admin);
+          // The new tokens stay with the old files.
+          assert.deepEqual(
+            [await says(before.access), await says(before.admin)],
+            ["401", "401"],
+          );
+          assert.equal(await says(access), "200");
+          await Deno.remove(refused);
+
+          // Again, and it does. The tokens are not replaced twice.
+          const done = await exchangeFiles(request(), remoteRig, rotation);
+          assert.deepEqual([done.exchanged, done.running], [true, true]);
+          assert.equal(await read("cert"), secrets.cert);
+          assert.equal(await read("access"), access);
+          assert.equal(await says(access), "200");
+          const calls = await Deno.readTextFile(member + "/systemd/calls");
+          assert((await exchangeFiles(request(), remoteRig, rotation)).running);
+          assert.equal(
+            await Deno.readTextFile(member + "/systemd/calls"),
+            calls,
+            "a finished exchange was made again",
+          );
+          await assert.rejects(
+            () =>
+              exchangeFiles(request(), remoteRig, {
+                ...rotation,
+                run: crypto.randomUUID(),
+              }),
+            /member credentials: other-run/,
+          );
+
+          // Back later on, when something after it fails, and there again.
+          assert(
+            (await exchangeBack(request(), remoteRig, rotation.run))
+              .running,
+          );
+          assert.equal(await read("cert"), before.cert);
+          assert(
+            (await exchangeFiles(request(), remoteRig, rotation))
+              .exchanged,
+          );
+          assert.equal(await read("ca"), secrets.ca);
+          assert.equal(
+            await exchangeDone(request(), remoteRig, rotation.run),
+            "refused",
+          );
+          assert.equal(
+            await exchangeDone(request(), remoteRig, rotation.run),
+            "none",
+          );
+          for await (const entry of Deno.readDir(layout.root)) {
+            assert(!/^\.previous|\.next$|^\.stopped$/.test(entry.name));
+          }
+          assert.deepEqual(
+            (await compareMember(request(), remoteRig)).differ,
+            [],
+          );
+          let out = await bootstrap(request(), remoteRig);
+          // The Hub has not seen the last of the restarts yet.
+          for (let n = 0; out.status === "pending" && n < 6; n++) {
+            await new Promise((r) => setTimeout(r, 5000));
+            out = await bootstrap(request(), remoteRig);
+          }
+          assert.equal(out.status, "ready", JSON.stringify(out));
+          assert.equal(out.memberId, first!.memberId);
+          console.error("exchange seconds: " + done.seconds);
+        },
+      );
+
       try {
         worker?.kill("SIGTERM");
         await worker?.status;
@@ -1380,8 +1523,12 @@ version: 1
       await step("a damaged member is looked at and put back", async () => {
         const look = () => lookAtMember(request(), rig);
         const whole = await look();
+        // swamp's own thirty days.
+        const left = Date.parse(whole.tokens.probe!) - Date.now();
+        assert(left > 28 * 86400000 && left < 31 * 86400000, String(left));
+        assert.equal(whole.tokens.admin, null);
         assert.deepEqual(
-          { ...whole, instanceId: null },
+          { ...whole, instanceId: null, tokens: null },
           {
             reach: "answers",
             running: true,
@@ -1393,6 +1540,7 @@ version: 1
             staged: false,
             serve: "ready",
             instanceId: null,
+            tokens: null,
           },
         );
         // Everything a reinstall puts back, gone or changed under a serve

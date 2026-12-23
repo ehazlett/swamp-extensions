@@ -405,16 +405,17 @@ function noPower(kind: "start" | "stop") {
 
 export const model = {
   type: "@ehazlett/provider/ssh",
-  version: "2026.12.23.2",
+  version: "2026.12.23.3",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
-  upgrades: ["2026.12.18.2", "2026.12.23.1", "2026.12.23.2"].map((
-    toVersion,
-  ) => ({
-    toVersion,
-    description: "Global arguments unchanged",
-    upgradeAttributes: (old: Record<string, unknown>) => old,
-  })),
+  upgrades: ["2026.12.18.2", "2026.12.23.1", "2026.12.23.2", "2026.12.23.3"]
+    .map((
+      toVersion,
+    ) => ({
+      toVersion,
+      description: "Global arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    })),
   globalArguments: globals,
   resources: {
     // No sshHost: the hosts are already in the operator's fleet.
@@ -560,6 +561,8 @@ export const model = {
         const handles: unknown[] = [];
         if (kind === "start" || kind === "stop") {
           diagnostic = "this provider cannot " + kind + " a host";
+        } else if (kind === "rotate-key") {
+          diagnostic = "the fleet's keys are the operator's to rotate";
         } else if (kind === "delete") {
           if (mine) diagnostic = "the machine still holds " + mine.host;
         } else if (!mine) {
@@ -619,6 +622,20 @@ export const model = {
           }
           return await absent(context, args.machine);
         }),
+    },
+    rotateKey: {
+      description: "Refused: the hosts and their keys are the operator's",
+      arguments: methodArguments.rotateKey,
+      execute: (
+        _args: z.infer<typeof methodArguments.rotateKey>,
+        _context: Context,
+      ): Promise<never> =>
+        Promise.reject(
+          new ProviderRefusal(
+            "unsupported",
+            "the fleet's keys are the operator's to rotate",
+          ),
+        ),
     },
     setNetworkPaths: {
       description:

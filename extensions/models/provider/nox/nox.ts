@@ -46,10 +46,12 @@ import {
   absent,
   deleteSecret,
   type Keys,
+  type Stores,
   vaultKeys,
   type Vaults,
 } from "./keys.ts";
 import { type Client, DEADLINE, STOPPED } from "./client.ts";
+import { rotate, type Rotating, rotating } from "./rotate.ts";
 import { currentName, hasOwnedRules, setOwnedRules } from "./network.ts";
 import {
   exists,
@@ -115,6 +117,8 @@ interface Call {
   name: string;
   dir: string;
   keys: Keys;
+  /** Every place its private keys can be, besides its host record's. */
+  stores: Stores;
   /** A client of this call's Nox, with its deadline. */
   client: () => Client;
 }
@@ -152,6 +156,9 @@ async function call(context: Context, identity: MachineIdentity) {
   const name = await machineName(identity);
   const staged = ("ssh-" + context.definition.name + "-" + name)
     .replace(/[^A-Za-z0-9_.-]/g, "-");
+  const store = (key: string) =>
+    vaultKeys(context.vaultService, g.keyVault, key);
+  const keys = store(staged);
   return {
     context,
     g,
@@ -159,7 +166,12 @@ async function call(context: Context, identity: MachineIdentity) {
     identity,
     name,
     dir: machineDir(g.stateDir, name),
-    keys: vaultKeys(context.vaultService, g.keyVault, staged),
+    keys,
+    stores: {
+      own: keys,
+      next: store(staged + "-next"),
+      old: store(staged + "-old"),
+    },
     client: () => clientOf(g, token, context.signal),
   } satisfies Call;
 }
@@ -309,6 +321,31 @@ async function sshFor(
   return { ssh, handles: [handle] };
 }
 
+/** What a key rotation of this machine works with. */
+function rotationOf(c: Call, s: Session): Rotating {
+  return {
+    client: c.client(),
+    s,
+    stores: c.stores,
+    async reach(vm) {
+      const { state } = s;
+      requireSafe(state.status === "bound", "machine not owned");
+      const { runId, machineId } = state;
+      const { ssh } = await sshFor(
+        c,
+        { status: "owned", runId, machineId, vm },
+        s,
+      );
+      requireSafe(ssh, "machine has no SSH target yet");
+      const { vault, key } = ssh.key;
+      return {
+        target: ssh,
+        live: vaultKeys(c.context.vaultService, vault, key),
+      };
+    },
+  };
+}
+
 /**
  * Remove the host record of a machine that is gone, and then its vault key.
  * In this order: the fleet is made of every machine's host record, so a
@@ -375,7 +412,7 @@ async function record(c: Call, view: View | Gone, s?: Session) {
       };
       break;
     case "owned": {
-      const { vm, action } = view;
+      const { vm, action, rotation } = view;
       const found = await sshFor(c, view, s!);
       handles = found.handles;
       const moving = action && !action.done;
@@ -383,7 +420,11 @@ async function record(c: Call, view: View | Gone, s?: Session) {
         ...base,
         state: moving ? "pending" : STATES[vm.state] ?? "pending",
         providerId: view.machineId,
-        ...moving ? { operation: handle(c, action.runId, action.kind) } : {},
+        ...moving
+          ? { operation: handle(c, action.runId, action.kind) }
+          : rotation
+          ? { operation: handle(c, rotation.id, "rotate-key") }
+          : {},
         addresses: vm.overlay?.ip ? [vm.overlay.ip] : [],
         resources: {
           cpus: vm.vcpus,
@@ -500,6 +541,19 @@ function pathsMethod(
   };
 }
 
+/** Whether this key rotation is the machine's open one. */
+async function rotationOpen(c: Call, id: string) {
+  return await exists(c.dir) &&
+    await withState(
+      c.dir,
+      c.live,
+      ({ state }) =>
+        Promise.resolve(
+          state.status === "bound" && state.rotation?.id === id,
+        ),
+    );
+}
+
 // These stop the method: the operation itself has not failed.
 const TRANSIENT = new Set([
   DEADLINE,
@@ -521,7 +575,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.23.4",
+  version: "2026.12.23.5",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
   upgrades: [
@@ -530,6 +584,7 @@ export const model = {
     "2026.12.23.2",
     "2026.12.23.3",
     "2026.12.23.4",
+    "2026.12.23.5",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",
@@ -634,7 +689,14 @@ export const model = {
               const client = c.client();
               const { state } = s;
               if (kind === "delete") {
-                return await removed(client, s, id, c.keys);
+                return await removed(client, s, id, c.stores);
+              }
+              if (kind === "rotate-key") {
+                const ended = await rotating(rotationOf(c, s), id);
+                if (!ended) return false;
+                left = ended.left;
+                requireSafe(!ended.reason, ended.reason ?? "");
+                return true;
               }
               if (kind !== "ensure") {
                 requireSafe(
@@ -665,8 +727,8 @@ export const model = {
           let diagnostic: string | undefined;
           try {
             status = await step() ? "succeeded" : "pending";
-            if (status === "succeeded" && kind === "delete") {
-              report(c, left);
+            if (status === "succeeded" && kind === "delete") report(c, left);
+            if (status === "succeeded") {
               if (left.length) {
                 diagnostic = ("left in the vault: " + left.join(", "))
                   .slice(0, 200);
@@ -676,6 +738,11 @@ export const model = {
             if (!(e instanceof ProviderError) || TRANSIENT.has(e.message)) {
               throw e;
             }
+            // A rotation has failed only once its new key is gone again. Any
+            // other stop leaves it open: the same one goes on.
+            if (
+              kind === "rotate-key" && await rotationOpen(c, id)
+            ) throw e;
             status = "failed";
             diagnostic = e.message;
           }
@@ -704,13 +771,40 @@ export const model = {
             ? await withState(
               c.dir,
               c.live,
-              (s) => remove(c.client(), s, c.keys),
+              (s) => remove(c.client(), s, c.stores),
             )
             : { ...await unknown(c), left: await c.keys.discard() };
           if ("left" in view) {
             report(c, [...(view as Gone).left, ...await forgetHost(c)]);
           }
           return record(c, view);
+        }),
+    },
+    rotateKey: {
+      description:
+        "Give a running machine a new SSH key: added and proven with a login " +
+        "before the old one is taken away and shown to be refused",
+      arguments: methodArguments.rotateKey,
+      execute: (
+        args: z.infer<typeof methodArguments.rotateKey>,
+        context: Context,
+      ) =>
+        guarded(async () => {
+          const c = await call(context, args.machine);
+          if (!await exists(c.dir)) {
+            await unknown(c);
+            throw new ProviderError("machine not found");
+          }
+          return await withState(c.dir, c.live, async (s) => {
+            const ended = await rotate(rotationOf(c, s), args.rotation);
+            requireSafe(!ended?.reason, ended?.reason ?? "");
+            if (ended?.left.length) {
+              context.logger.info("Left in the vault: {left}", {
+                left: ended.left.join(", "),
+              });
+            }
+            return record(c, await look(c.client(), s), s);
+          });
         }),
     },
     setNetworkPaths: pathsMethod(

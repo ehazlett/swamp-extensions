@@ -34,6 +34,8 @@ import {
   type Observation,
   releaseReconciled,
   type RestoreRecord,
+  type RotationPlan,
+  type RotationRecord,
   type UpgradeRecord,
 } from "./state.ts";
 import { serveIdentity } from "./validation.ts";
@@ -67,6 +69,11 @@ export interface LiveBed {
     fingerprint: string,
     back?: boolean,
   ): Promise<UpgradeRecord & { passed: boolean }>;
+  /** One run of `cluster-rotate`: its last record. */
+  rotate(
+    fingerprint: string,
+    kinds?: string[],
+  ): Promise<RotationRecord & { passed: boolean }>;
   /** One method through the Hub serve: its record. */
   method(
     name: string,
@@ -275,6 +282,68 @@ const pair: Acceptance["workers"] = {
   execution: "remote-only",
   pools: [{ name: "build", replicas: 2, labels: {} }],
 };
+
+/** What a rotation of these kinds would do. */
+const rotation = (bed: LiveBed, kinds: string[] = []) =>
+  bed.method(bed.c.cluster, "rotatePlan", { kinds }) as unknown as Promise<
+    RotationPlan
+  >;
+/** "kind of": its result, for every part. */
+const results = (r: { parts: RotationPlan["parts"] }) =>
+  Object.fromEntries(r.parts.map((p) => [p.kind + " " + p.of, p.result]));
+/** Every credential there is, by name, as it is where it is used. */
+async function held(c: LiveCase, workers: string[]) {
+  const out: Record<string, string> = {};
+  for (const f of ["key", "cert", "ca", "access", "admin"]) {
+    out[f] = await Deno.readTextFile(c.memberRoot + "/" + f);
+  }
+  for (const w of workers) {
+    const { token, server } = await c.workerTokens(w);
+    out[w + " token"] = token;
+    out[w + " server token"] = server;
+    out[w + " ca"] = await Deno.readTextFile(
+      await c.workerDir(w) + "/root/ca.pem",
+    );
+  }
+  return out;
+}
+/** What the member serve says to one of its tokens: 200 or 401. */
+async function says(c: LiveCase, token: string) {
+  const file = c.dir + "/try-token";
+  await Deno.writeTextFile(
+    file,
+    'header = "Authorization: Bearer ' + token.trim() + '"\n',
+    { mode: 0o600 },
+  );
+  try {
+    return (await run("curl", [
+      "-s",
+      "-o",
+      "/dev/null",
+      "-w",
+      "%{http_code}",
+      "--cacert",
+      c.memberRoot + "/ca",
+      "-K",
+      file,
+      "https://localhost:9443/api/v1/health",
+    ])).out;
+  } finally {
+    await Deno.remove(file);
+  }
+}
+/** Nothing of a rotation is left, and an apply finds the cluster whole. */
+async function rotatedWhole({ c, apply }: LiveBed, what: string) {
+  const s = await load(c.root);
+  equal(s.rotating, undefined, what);
+  for await (const e of Deno.readDir(c.memberRoot)) {
+    assert(
+      !/^\.previous|\.next$|^\.stopped$|^\.back$/.test(e.name),
+      what + ": " + e.name + " is left",
+    );
+  }
+  verified(await apply(), what);
+}
 
 export const liveAcceptance: Record<string, LiveAcceptance> = {
   "plan on an empty environment": {
@@ -1233,6 +1302,307 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
       const returned = await upgrade(fingerprint, true);
       equal(returned.status, "rolled-back", returned.reason);
       await allRun(bed, OLD, "gone back");
+    },
+  },
+
+  "rotate every credential": {
+    row: "New SSH keys, certificate, CA and tokens on the running machines, " +
+      "one worker at a time; every old token refused; a backup from before " +
+      "says that it brings them back",
+    workers: one,
+    async run(bed) {
+      const { c, apply, audit, backup, restore, rotate } = bed;
+      const first = await apply();
+      verified(first, "first apply");
+      const older = await backup();
+      equal(older.status, "stored", older.reason);
+
+      // Nothing new in the vault: that is said, and what is not needed for it.
+      const bare = await rotation(bed);
+      assert.deepEqual(results(bare), {
+        "ssh-keys serve": "planned",
+        "ssh-keys build-0": "planned",
+        "swamp-club serve": "skipped",
+        "certificate serve": "skipped",
+        "member-tokens serve": "planned",
+        "worker-tokens build-0": "planned",
+      });
+      equal(bare.newCa, false);
+      equal(bare.backups, 1);
+      const none = await rotation(bed, ["certificate"]);
+      equal(none.rotates, false);
+      const idle = await rotate(none.fingerprint, ["certificate"]);
+      equal(idle.status, "refused");
+      assert.match(idle.reason, /nothing to rotate/);
+
+      const before = await held(c, ["build-0"]);
+      const keys = c.bench.keys;
+      // The audit knows the old ones too from here on.
+      await audit();
+      const fresh = await c.bench.newCertificate();
+      const p = await rotation(bed);
+      equal(results(p)["certificate serve"], "planned");
+      equal(p.newCa, true);
+      assert.deepEqual(p.restarts.workers, [{ name: "build-0", restarts: 2 }]);
+      equal(p.restarts.serve, 1);
+      const stale = await rotate(bare.fingerprint);
+      equal(stale.status, "refused");
+      equal(stale.reason, "stale plan");
+      const starts = await c.workerStarts("build-0");
+      const creates = await c.rig.creates();
+
+      const done = await rotate(p.fingerprint);
+      equal(done.status, "rotated", done.reason + JSON.stringify(done.parts));
+      assert(done.passed);
+      equal(await c.workerStarts("build-0"), starts + 2);
+      const after = await held(c, ["build-0"]);
+      for (const [name, value] of Object.entries(before)) {
+        assert(value !== after[name], name + " is the old one");
+      }
+      equal(after.cert, fresh.cert);
+      equal(after["build-0 ca"], fresh.ca);
+      // A new key each, and both old ones gone.
+      const now = c.bench.keys;
+      equal(now.length, keys.length);
+      equal(now.filter((k) => !keys.includes(k)).length, 2);
+      for (const t of ["access", "admin", "build-0 server token"]) {
+        equal(await says(c, before[t]), "401", t);
+        equal(await says(c, after[t]), "200", t);
+      }
+      assert(done.notes.some((n) => n.includes("cannot be revoked")));
+      assert(done.notes.some((n) => n.startsWith("1 backup(s) hold")));
+      equal((await load(c.root)).trust, undefined);
+      assert.deepEqual(await c.rig.creates(), creates);
+      const again = await apply();
+      equal(again.memberId, first.memberId);
+      equal(again.machineId, first.machineId);
+      await rotatedWhole(bed, "after the rotation");
+
+      const restored = await restore(older.backup!.id);
+      equal(restored.status, "restored", restored.reason);
+      assert.match(restored.reason, /from before a rotation/);
+      equal(await says(c, before.access), "200");
+    },
+  },
+
+  "a rotation whose serve fails goes back": {
+    row: "On its old certificate again when it does not start or does not " +
+      "check in at the Hub; the new tokens stay; then again, and it does",
+    workers: one,
+    async run(bed) {
+      const { c, apply, audit, rotate } = bed;
+      verified(await apply(), "first apply");
+      const kinds = ["certificate", "member-tokens"];
+      await audit();
+      const before = await held(c, ["build-0"]);
+      const fresh = await c.bench.newCertificate();
+      // The key of another certificate: refused before anything is touched.
+      const other = await c.bench.newCertificate();
+      await c.bench.vaultPut("serve-key", fresh.key);
+      await assert.rejects(
+        () => rotation(bed, kinds),
+        /the vault's TLS key is not the certificate's/,
+      );
+      await c.bench.vaultPut("serve-key", other.key);
+
+      let last = before;
+      for (const fault of ["no-start", "no check-in"] as const) {
+        if (fault === "no-start") await c.arm(fault);
+        // A CA file without the Hub's: the serve starts, and does not find it.
+        else {await c.bench.vaultPut(
+            "serve-ca",
+            other.ca.replace(before.ca, ""),
+          );}
+        const p = await rotation(bed, kinds);
+        equal(
+          p.notes.some((n) => n.includes("leaves out a CA")),
+          fault !== "no-start",
+        );
+        const o = await rotate(p.fingerprint, kinds);
+        equal(o.status, "partly", fault + ": " + o.reason);
+        assert(!o.passed);
+        assert.deepEqual(results(o), {
+          "certificate serve": "rolled-back",
+          "member-tokens serve": "rotated",
+        });
+        const now = await held(c, ["build-0"]);
+        for (const f of ["key", "cert", "ca"]) equal(now[f], before[f], f);
+        equal(await says(c, last.access), "401", fault);
+        equal(await says(c, now.access), "200", fault);
+        // The worker trusts both CAs, and keeps doing so.
+        assert(now["build-0 ca"].includes(before.ca.trim()), fault);
+        assert(
+          now["build-0 ca"].includes(other.ca.replace(before.ca, "").trim()),
+          fault,
+        );
+        await audit();
+        await rotatedWhole(bed, fault);
+        last = now;
+      }
+      await c.bench.vaultPut("serve-ca", other.ca);
+      const p = await rotation(bed, kinds);
+      const done = await rotate(p.fingerprint, kinds);
+      equal(done.status, "rotated", done.reason);
+      const now = await held(c, ["build-0"]);
+      equal(now.cert, other.cert);
+      equal(now["build-0 ca"], other.ca);
+      await rotatedWhole(bed, "on the new certificate");
+    },
+  },
+
+  "a rotation with a worker that is offline": {
+    row: "Left with what it has and named, the others rotated, one of them " +
+      "with a token that had ended; rotated once it is back",
+    workers: pair,
+    async run(bed) {
+      const { c, apply, audit, rotate } = bed;
+      verified(await apply(), "first apply");
+      const kinds = ["ssh-keys", "worker-tokens", "member-tokens"];
+      const workers = ["build-0", "build-1"];
+      await audit();
+      // The token of the one that is there ends.
+      await c.memberCli(["worker", "token", "revoke", "build-0"], "admin");
+      const short = await c.memberCli([
+        "worker",
+        "token",
+        "create",
+        "build-0",
+        "--max-enrollments",
+        "1",
+        "--duration",
+        "1m",
+        "--label",
+        "pool=build",
+      ], "admin");
+      assert(short.success, short.err.slice(-1000));
+      // The other one's machine lets nobody in, and its worker is gone.
+      const dir = await c.workerDir("build-1");
+      const address = Object.keys(c.machineDirs).find((a) =>
+        c.machineDirs[a] === dir
+      )!;
+      await c.bench.offline(address);
+      Deno.kill(
+        Number(await Deno.readTextFile(dir + "/systemd/swamp-worker.pid")),
+        "SIGKILL",
+      );
+      await new Promise((r) => setTimeout(r, 61000));
+      const before = await held(c, workers);
+
+      const p = await rotation(bed, kinds);
+      const o = await rotate(p.fingerprint, kinds);
+      equal(o.status, "partly", o.reason + JSON.stringify(o.parts));
+      assert(!o.passed);
+      assert.deepEqual(results(o), {
+        "ssh-keys serve": "rotated",
+        "ssh-keys build-0": "rotated",
+        "ssh-keys build-1": "left",
+        "member-tokens serve": "rotated",
+        "worker-tokens build-0": "rotated",
+        "worker-tokens build-1": "left",
+      });
+      assert.match(o.reason, /build-1/);
+      const now = await held(c, workers);
+      equal(now["build-1 server token"], before["build-1 server token"]);
+      assert(now["build-0 server token"] !== before["build-0 server token"]);
+      equal(await says(c, before["build-0 server token"]), "401");
+      equal(await says(c, before["build-1 server token"]), "200");
+      await audit();
+
+      await c.bench.offline(address, false);
+      const next = await rotation(bed, kinds);
+      const done = await rotate(next.fingerprint, kinds);
+      equal(done.status, "rotated", done.reason + JSON.stringify(done.parts));
+      equal(await says(c, before["build-1 server token"]), "401");
+      await rotatedWhole(bed, "with both workers");
+    },
+  },
+
+  "a rotation stopped at each step goes on": {
+    row: "Killed after any step, the same command takes it from there; " +
+      "nothing else starts over it",
+    workers: one,
+    async run(bed) {
+      const { c, apply, audit, backup, destroy, method, rotate } = bed;
+      verified(await apply(), "first apply");
+      const before = await held(c, ["build-0"]);
+      const keys = c.bench.keys;
+      await audit();
+      await c.bench.newCertificate();
+      const { fingerprint } = await rotation(bed);
+      /** A run of these steps, and then no more of it. */
+      const cut = async (steps: string[]) => {
+        const run = crypto.randomUUID();
+        const start = await method(c.cluster, "rotateStart", {
+          run,
+          fingerprint,
+          kinds: [],
+        });
+        equal(start.status, "progress", String(start.reason));
+        const generation = String(start.generation);
+        for (const step of steps) {
+          const [name, slot] = step.split(" ");
+          const o = await method(c.cluster, name, {
+            run,
+            generation,
+            ...slot ? { slot: Number(slot) } : {},
+          });
+          equal(o.status, "progress", step + ": " + o.reason);
+        }
+        await releaseReconciled(c.root, run, generation);
+      };
+      const all = [
+        "rotateKey 0",
+        "rotateKey 1",
+        "ensure",
+        "rotateTrust 0",
+        "rotateServe",
+        "bootstrap",
+        "rotateCheck",
+        "worker 0",
+        "workers",
+        "place 0",
+        "smoke",
+      ];
+      for (let n = 0; n < all.length; n++) {
+        await cut(all.slice(0, n));
+        if (n !== 5) continue;
+        // Between the exchange and its check: what was replaced is kept, for
+        // the member's account alone, and nothing else goes on.
+        const kept = await Deno.stat(c.memberRoot + "/.previous");
+        equal(kept.mode! & 0o777, 0o700);
+        await audit();
+        equal((await apply()).status, "blocked");
+        const refused = await backup();
+        equal(refused.reason, "rotation in progress");
+        for (const m of ["validate", "driftReport"]) {
+          const o = await method(c.cluster, m, { run: crypto.randomUUID() });
+          equal(o.reason, "rotation in progress", m);
+        }
+        const doom = (choice = {}) =>
+          method(c.cluster, "destroyPlan", choice) as Promise<
+            Record<string, unknown> & DestroyPlan
+          >;
+        const doomed = await doom();
+        assert.match(doomed.refusals[0], /a rotation is open/);
+        equal((await destroy(doomed.fingerprint)).status, "refused");
+        assert.deepEqual((await doom({ finalBackup: false })).refusals, []);
+        const other = await rotate("0".repeat(64));
+        assert.match(other.reason, /another rotation is open/);
+      }
+      const done = await rotate(fingerprint);
+      equal(done.status, "rotated", done.reason + JSON.stringify(done.parts));
+      assert(done.passed);
+      assert(done.downSeconds, "the exchange's time was lost");
+      const after = await held(c, ["build-0"]);
+      for (const [name, value] of Object.entries(before)) {
+        assert(value !== after[name], name + " is the old one");
+      }
+      equal(await says(c, before.access), "401");
+      equal(await says(c, before["build-0 server token"]), "401");
+      // One new key each, however often it was started.
+      equal(c.bench.keys.length, keys.length);
+      equal(c.bench.keys.filter((k) => !keys.includes(k)).length, 2);
+      await rotatedWhole(bed, "gone on");
     },
   },
 };

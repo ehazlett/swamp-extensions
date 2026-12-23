@@ -183,6 +183,7 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
   fake.guestKey = sshd.hostKey;
   // A VM gets the key the provider registered for it.
   fake.keyHook = (publicKey) => bench.authorize(publicKey);
+  fake.dropHook = (publicKey) => bench.revoke?.(publicKey);
   // Every other VM is its machine's sshd: its address, user and host key.
   const machines = new Map([...c.serves ?? [], ...c.workers ?? []]);
   fake.multi = machines.size > 0;

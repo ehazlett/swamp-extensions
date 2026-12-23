@@ -231,8 +231,13 @@ export class Fake {
   postHook = () => {};
   /** How long a create waits for its answer. */
   createDelayMs = 0;
-  /** Called with each public key the library takes, as a VM would get it. */
+  /** Called with each public key a VM gets, and each one it loses. */
   keyHook: (publicKey: string) => void | Promise<void> = () => {};
+  dropHook: (publicKey: string) => void | Promise<void> = () => {};
+  /** The public keys the guest lets in, as its runs left them. */
+  readonly authorized = new Set<string>();
+  /** A VM's guest does not take the next key: its run ends as asked. */
+  keyRun: "ok" | "failed" | "ignored" = "ok";
   listHook = () => {};
   hold: Promise<void> | undefined;
   /**
@@ -287,6 +292,7 @@ export class Fake {
       peer.createDelayMs = this.createDelayMs;
       peer.admit = () => this.admit();
       peer.keyHook = (publicKey) => this.keyHook(publicKey);
+      peer.dropHook = (publicKey) => this.dropHook(publicKey);
       this.onPeer(peer);
       this.peers.set(name, peer);
     }
@@ -359,8 +365,18 @@ export class Fake {
     res.destroy();
     return true;
   }
+  private admitKey(publicKey: string) {
+    this.authorized.add(publicKey);
+    return this.keyHook(publicKey);
+  }
+  /** The open run of a key change: it ends whether anyone asks or not. */
+  private keysDone: (() => Promise<void>) | undefined;
+  private keysReads = 0;
   /** The VM as the reads show it, host keys included once Nox read them. */
   private async shown() {
+    if (this.keysDone && this.keyRun === "ok" && ++this.keysReads > 3) {
+      await this.keysDone();
+    }
     if (
       this.completed && this.vm.state === "running" &&
       this.vm.sshHostKeys === null
@@ -498,7 +514,6 @@ export class Fake {
         publicKey: input.publicKey,
         vms: [],
       });
-      await this.keyHook(input.publicKey);
       if (this.gone(this.drop, route, res)) return;
       return send(shownKeys());
     }
@@ -517,6 +532,68 @@ export class Fake {
         await new Promise((r) => setTimeout(r, this.createDelayMs));
       }
       return this.create(res, body);
+    }
+    const vmKeys = /^(POST|DELETE) \/vms\/([a-z0-9-]+)\/keys(?:\/(.+))?$/
+      .exec(route);
+    if (vmKeys) {
+      const adding = vmKeys[1] === "POST";
+      if (!this.visible || vmKeys[2] !== this.vm.name) {
+        return problem("unknown_vm", 404);
+      }
+      if (this.gone(this.lose, vmKeys[1] + " vm key", res)) return;
+      const { keys } = this.vm;
+      const runId = crypto.randomUUID();
+      const run = (inputs: Record<string, unknown>, act: () => unknown) =>
+        this.runs.set(runId, {
+          workflow: "vm-keys",
+          inputs: { name: this.vm.name, host: "node-1", ...inputs },
+          done: this.keysDone = async () => {
+            this.keysDone = undefined;
+            this.keysReads = 0;
+            await act();
+            keys.status = "in-sync";
+          },
+        });
+      if (adding) {
+        const key = this.library.find((k) => k.id === JSON.parse(body).keyId);
+        if (!key) return problem("unknown_key", 404);
+        if (keys.keys.some((k) => k.fingerprint === key.fingerprint)) {
+          return problem("key_exists", 409);
+        }
+        const label = key.name + "@aster";
+        if (keys.keys.some((k) => k.label === label)) {
+          return problem("key_label_taken", 409);
+        }
+        const { publicKey, fingerprint } = key;
+        keys.keys.push({ label, publicKey, fingerprint });
+        key.vms.push(this.vm.name);
+        const ignored = this.keyRun === "ignored";
+        this.keyRun = this.keyRun === "ignored" ? "ok" : this.keyRun;
+        run(
+          { action: "add", label, publicKey, addedBy: "aster" },
+          () => ignored ? undefined : this.admitKey(publicKey),
+        );
+      } else {
+        const label = decodeURIComponent(vmKeys[3]);
+        const key = keys.keys.find((k) => k.label === label);
+        if (!key) return problem("unknown_key", 404);
+        keys.keys = keys.keys.filter((k) => k !== key);
+        for (const k of this.library) {
+          if (k.fingerprint === key.fingerprint) {
+            k.vms = k.vms.filter((vm) => vm !== this.vm.name);
+          }
+        }
+        run(
+          { action: "remove", key: label },
+          () => {
+            this.authorized.delete(key.publicKey);
+            return this.dropHook(key.publicKey);
+          },
+        );
+      }
+      keys.status = "pending";
+      if (this.gone(this.drop, vmKeys[1] + " vm key", res)) return;
+      return send({ runId }, 202);
     }
     const action = /^POST \/vms\/([a-z0-9-]+)\/actions\/([a-z]+)$/.exec(route);
     if (action) {
@@ -572,7 +649,13 @@ export class Fake {
       const run = this.runs.get(poll[1]);
       if (!create && !run) return problem("not_found", 404);
       if (create) this.phases.push(this.checkpoint().runId);
-      const status = this.statuses.shift() ?? this.runStatus;
+      let status = this.statuses.shift() ?? this.runStatus;
+      if (run?.workflow === "vm-keys" && this.keyRun === "failed") {
+        this.keyRun = "ok";
+        this.keysDone = undefined;
+        this.vm.keys.status = "error";
+        status = "failed";
+      }
       if (status === "throttle") return send({}, 429);
       if (status === "unavailable") return problem("owner_elsewhere", 503);
       // A delete that failed left the VM as it was.
@@ -581,7 +664,9 @@ export class Fake {
       }
       if (status === "succeeded" && this.runCode === 200) {
         if (create) this.completed = true;
-        else await run!.done();
+        else if (run!.workflow !== "vm-keys") await run!.done();
+        // A key change that ended by itself does not happen again.
+        else if (run!.done === this.keysDone) await this.keysDone();
       }
       return send({
         id: poll[1],
@@ -672,10 +757,11 @@ export class Fake {
       path: "/x",
     };
     this.vm.keys.keys = [{
-      label: key.name,
+      label: key.name + "@aster",
       publicKey: key.publicKey,
       fingerprint: key.fingerprint,
     }];
+    await this.admitKey(key.publicKey);
     if (this.createResponse === "drop") return res.destroy();
     if (this.createResponse === "bad-gateway") {
       // Once: the same key then gets the create's own answer.

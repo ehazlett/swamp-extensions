@@ -314,6 +314,15 @@ async function lookAtServe(
       "how the serve runs is not what the plan says now: run cluster-apply",
     ]);
   }
+  // The ones the member's own commands and its workers' setup use.
+  for (const [kind, expiresAt] of Object.entries(look.tokens)) {
+    if (kind === "admin" && !s.listen) continue;
+    out.credentials.push({
+      of: "serve",
+      kind: kind === "admin" ? "admin-token" : "probe-token",
+      expiresAt,
+    });
+  }
   out.serveReady = look.serve === "ready" || look.serve === "joining";
   await lookAtHub(c, s, context, out, look.instanceId);
   return out;
@@ -870,6 +879,7 @@ async function idle<T>(
     // Nor is what an open restore has: that one is run again.
     requireApply(!s.restoring, "restore in progress");
     requireApply(!s.upgrading, "upgrade in progress");
+    requireApply(!s.rotating, "rotation in progress");
     requireApply(
       !s.destroyed && !s.destroying,
       s.destroying ? "destroy in progress" : "cluster destroyed",

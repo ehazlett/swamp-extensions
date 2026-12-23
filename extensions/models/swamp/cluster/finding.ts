@@ -103,6 +103,8 @@ export const credential = z.strictObject({
   kind: z.enum([
     "tls-certificate",
     "tls-ca",
+    "probe-token",
+    "admin-token",
     "enrollment-token",
     "server-token",
     "join-token",

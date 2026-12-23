@@ -233,6 +233,7 @@ export async function takeClusterBackup(
   requireApply(!s.restoring, "restore in progress");
   // An upgrade takes its own, before it switches.
   requireApply(!s.upgrading || upgrade, "upgrade in progress");
+  requireApply(!s.rotating, "rotation in progress");
   const secret = await vaultKey(c, context, true);
   const dir = directory(c.root);
   await Deno.mkdir(dir, { mode: 0o700, recursive: true });
@@ -397,6 +398,7 @@ export async function restoreStart(
       requireApply(!s.destroying, "destroy in progress");
       requireApply(!s.destroyed, "cluster destroyed");
       requireApply(!s.upgrading, "upgrade in progress");
+      requireApply(!s.rotating, "rotation in progress");
       requireApply(
         s.initialization === "ready" && s.memberId,
         "no enrolled member to restore",
@@ -576,9 +578,17 @@ export async function restoreFinish(
       ).then(() => true, () => false);
       // The report a stopped repair accepted was of the serve before this.
       delete s.repairing;
+      const from = (await listBackups(root)).backups
+        .find((b) => b.id === restoring.backup)?.createdAt;
       return await finish(
         "restored",
-        cleared ? "" : "the replaced state is still on the machine",
+        [
+          ...cleared ? [] : ["the replaced state is still on the machine"],
+          // Its state has the tokens a rotation revoked since, as good as new.
+          ...s.rotatedAt && !(from && from > s.rotatedAt)
+            ? ["it is from before a rotation: run cluster-rotate again"]
+            : [],
+        ].join("; "),
       );
     }
     if (o.status === "progress") {

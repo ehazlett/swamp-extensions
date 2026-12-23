@@ -199,6 +199,8 @@ export async function deliverFiles(
   c: Channel,
   sources: Sources,
   names: readonly typeof files[number][],
+  /** Beside the ones in place: what their names end with. */
+  suffix = "",
 ) {
   for (const name of names) {
     const secret = (await sources.secret(name)).slice();
@@ -209,11 +211,11 @@ export async function deliverFiles(
         check(/^[A-Za-z0-9._~+/=-]+$/.test(value));
         const line = bytes("SWAMP_SIGNIN_TOKEN=" + value + "\n");
         try {
-          await c.putSecret(name, line);
+          await c.putSecret(name + suffix, line);
         } finally {
           line.fill(0);
         }
-      } else await c.putSecret(name, secret);
+      } else await c.putSecret(name + suffix, secret);
     } finally {
       secret.fill(0);
     }
@@ -286,8 +288,18 @@ const listing = z.object({
     name: z.string(),
     principalId: z.string(),
     effectiveState: z.string(),
+    expiresAt: z.string().optional(),
   })),
 });
+/** When the tokens of the serve's own principals end, by its listing. */
+export function tokenEnds(value: unknown) {
+  const { tokens } = listing.parse(value);
+  const end = (name: string) => {
+    const at = Date.parse(tokens.find((t) => t.name === name)?.expiresAt ?? "");
+    return Number.isNaN(at) ? null : new Date(at).toISOString();
+  };
+  return { probe: end(client), admin: end("serve-admin") };
+}
 export function inventory(value: unknown) {
   const l = listing.parse(value);
   const token = l.tokens.filter((t) => t.name === client);

@@ -2,7 +2,7 @@
  * The member helper: the one program every remote command of `bootstrap`
  * and of the bound member runs, installed at `layout.helper`. It is a POSIX
  * sh script with the layout written into it, so it needs nothing on the
- * member but sh, coreutils, findutils, grep, tar, gzip, flock, awk, sed, curl,
+ * member but sh, coreutils, findutils, diffutils, grep, tar, gzip, flock, awk, sed, curl,
  * systemctl and (as root) runuser and useradd.
  *
  * Called as `<helper> <scope> <operation> [fixed arguments]`. It prints one
@@ -12,7 +12,8 @@
  * exit 0). `@swamp/ssh` records every argument and every reply, so
  * no secret is in either: the access token is minted, revealed and written
  * here, on the member, and never printed. `send` and `receive` carry a backup,
- * every secret of the member in it: only `ssh` itself runs those (backup.ts).
+ * every secret of the member in it, and `digests` says what its secret files
+ * are: only `ssh` itself runs those (backup.ts, exchange.ts).
  *
  * As root it does what needs root (the service account, the systemd unit,
  * starting it) itself, and everything in the serve's private directory as
@@ -232,6 +233,51 @@ put_back() {
       systemctl daemon-reload || return 1
   fi
   as rm -rf -- "$ROOT/.replaced"
+}
+
+# A credential exchange. What it replaced waits in .previous, under its run,
+# until the caller says that it may go.
+PREVIOUS=$ROOT/.previous
+# The files an exchange replaced, back in place. They stay in .previous: a
+# helper that is killed here can do it again.
+give_back() {
+  for n in club signin key cert ca; do
+    [ -e "$PREVIOUS/$n" ] || continue
+    as cp -p -- "$PREVIOUS/$n" "$ROOT/.back" &&
+      as mv -f -- "$ROOT/.back" "$ROOT/$n" || return 1
+  done
+  as rm -f -- "$PREVIOUS/.done"
+  # A token replaced in swamp whose file was not written yet.
+  for n in access admin; do
+    [ ! -e "$PREVIOUS/.$n" ] || [ -e "$PREVIOUS/.$n.written" ] ||
+      token "$n" || return 1
+  done
+}
+# The token of one of the serve's own principals, from swamp into its file, on
+# the member only.
+token() {
+  case $1 in access) name=$CLIENT ;; admin) name=$ADMINTOKEN ;; esac
+  tok=$(sw "$ROOT/repo" access token reveal "$name" --yes --json |
+    sed -n "s/^  \"token\": \"\($name\.[A-Za-z0-9_-]*\)\",\{0,1\}$/\1/p" |
+    head -n 1)
+  [ -n "$tok" ] || return 1
+  printf %s "$tok" | as /bin/sh -c 'umask 077; cat > "$1.new" &&
+    mv -f -- "$1.new" "$1" && : > "$2"' sh "$ROOT/$1" \
+    "$PREVIOUS/.$1.written" || { tok=; return 1; }
+  tok=
+}
+# New tokens for the serve's own principals, each made once per exchange. The
+# serve is stopped: a local change needs the datastore.
+renew() {
+  for n in access admin; do
+    [ -e "$PREVIOUS/$n" ] || continue
+    case $n in access) name=$CLIENT ;; admin) name=$ADMINTOKEN ;; esac
+    if [ ! -e "$PREVIOUS/.$n" ]; then
+      sw "$ROOT/repo" access token rotate "$name" --json >/dev/null || return 1
+      as /bin/sh -c ': > "$1"' sh "$PREVIOUS/.$n" || return 1
+    fi
+    [ -e "$PREVIOUS/.$n.written" ] || token "$n" || return 1
+  done
 }
 
 if [ "$op" != inspect ] && [ "$op" != prepare ]; then mine || fail scope; fi
@@ -670,7 +716,8 @@ snapshot)
   [ -f "$UNITS/$UNIT" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
     refuse not-installed
   # A restore that is not accepted or reverted yet keeps its state there.
-  [ ! -e "$ROOT/.replaced" ] || refuse unfinished
+  # So does an exchange of its credentials.
+  [ ! -e "$ROOT/.replaced" ] && [ ! -e "$PREVIOUS" ] || refuse unfinished
   trap : HUP INT TERM PIPE
   trap bring_up EXIT
   as rm -rf -- "$ROOT/.backup" "$ROOT/.incoming"
@@ -818,6 +865,127 @@ accept)
   as rm -rf -- "$ROOT/.replaced" "$ROOT/.incoming" "$ROOT/.stopped" ||
     refuse clear
   ok
+  ;;
+digests)
+  # digests: what the member's secret files are, for the caller to hold the
+  # vault's against: the digests of the secrets, and the certificate and its
+  # CA, which are public. Only for ssh itself, never through @swamp/ssh.
+  [ $# -eq 0 ] || fail arguments
+  printf '{"club":"%s","signin":"%s","key":"%s","cert":"%s","ca":"%s"}\n' \
+    "$(sum "$ROOT/club")" "$(sum "$ROOT/signin")" "$(sum "$ROOT/key")" \
+    "$(as cat -- "$ROOT/cert" | base64 | tr -d '\n')" \
+    "$(as cat -- "$ROOT/ca" | base64 | tr -d '\n')"
+  ;;
+exchange)
+  # exchange <run> <file|tokens>...: the staged files (<file>.next) in place
+  # of the serve's, which are kept in .previous under the run, and with
+  # "tokens" new tokens for the serve's own principals. The serve is stopped
+  # for it and started again. One that does not come up gets its old files
+  # back: "exchanged" is then false. Safe to repeat after it stopped anywhere.
+  [ $# -ge 2 ] && uuid "$1" || fail arguments
+  run=$1; shift
+  names= tokens=false
+  for n in "$@"; do
+    case $n in
+      club|signin|key|cert|ca) names="$names $n" ;;
+      tokens) tokens=true ;;
+      *) fail arguments ;;
+    esac
+  done
+  hold
+  [ -f "$UNITS/$UNIT" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
+    refuse not-installed
+  [ ! -e "$ROOT/.replaced" ] || refuse unfinished
+  trap : HUP INT TERM PIPE
+  if [ ! -e "$PREVIOUS/.done" ]; then
+    for n in $names; do plain "$ROOT/$n.next" || refuse not-staged; done
+  fi
+  if [ -e "$PREVIOUS" ]; then
+    [ "$(as cat -- "$PREVIOUS/.run")" = "$run" ] || refuse other-run
+  else
+    as rm -rf -- "$PREVIOUS.new"
+    as mkdir -m 0700 -- "$PREVIOUS.new" || refuse space
+    as /bin/sh -c 'umask 077; printf %s "$2" > "$1/.run"' sh \
+      "$PREVIOUS.new" "$run" || refuse space
+    old=$names
+    if $tokens; then old="$old access admin"; fi
+    for n in $old; do
+      [ ! -e "$ROOT/$n" ] || as cp -p -- "$ROOT/$n" "$PREVIOUS.new/$n" ||
+        refuse space
+    done
+    as mv -T -- "$PREVIOUS.new" "$PREVIOUS" || refuse space
+  fi
+  from=$(date +%s)
+  if [ ! -e "$PREVIOUS/.done" ]; then
+    take_down || { bring_up; refuse stop; }
+    as /bin/sh -c ': > "$1"' sh "$ROOT/.stopped" || { bring_up; refuse space; }
+    swapped=true
+    for n in $names; do
+      as mv -f -- "$ROOT/$n.next" "$ROOT/$n" || swapped=false
+    done
+    if $swapped && $tokens; then renew || swapped=false; fi
+    if $swapped && bring_up && running; then
+      as /bin/sh -c ': > "$1"' sh "$PREVIOUS/.done" || refuse space
+    else
+      # It may run, and not answer: only a start reads the files again.
+      take_down
+      give_back
+      up=$(bring_up && bool running) || up=false
+      printf '{"exchanged":false,"running":%s,"seconds":%s}\n' "$up" \
+        "$(($(date +%s) - from))"
+      exit
+    fi
+  fi
+  printf '{"exchanged":true,"running":%s,"seconds":%s}\n' "$(bool running)" \
+    "$(($(date +%s) - from))"
+  ;;
+exchange-back)
+  # exchange-back <run>: the files that run's exchange replaced, in place
+  # again, and the serve started with them. New tokens stay: swamp has no
+  # way back to an old one. Safe to repeat.
+  [ $# -eq 1 ] && uuid "$1" || fail arguments
+  hold
+  trap : HUP INT TERM PIPE
+  if [ -e "$PREVIOUS" ]; then
+    [ "$(as cat -- "$PREVIOUS/.run")" = "$1" ] || refuse other-run
+    take_down || refuse stop
+    as /bin/sh -c ': > "$1"' sh "$ROOT/.stopped" || refuse space
+    give_back || refuse revert
+  fi
+  bring_up
+  printf '{"running":%s}\n' "$(bool running)"
+  ;;
+exchange-done)
+  # exchange-done <run>: the replaced tokens are shown to be refused by the
+  # running serve, and what the exchange kept goes. Says "accepted" or
+  # "unclear", and keeps them, when they are not. Safe to repeat.
+  [ $# -eq 1 ] && uuid "$1" || fail arguments
+  hold
+  old=none
+  if [ -e "$PREVIOUS" ]; then
+    [ "$(as cat -- "$PREVIOUS/.run")" = "$1" ] || refuse other-run
+    for n in access admin; do
+      [ -f "$PREVIOUS/$n" ] || continue
+      # A token that was not replaced is the serve's own still.
+      ! as cmp -s -- "$PREVIOUS/$n" "$ROOT/$n" || continue
+      code=$(as cat -- "$PREVIOUS/$n" |
+        sed 's/^/header = "Authorization: Bearer /; s/$/"/' |
+        curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+          --cacert "$ROOT/ca" -K - "$SERVER/api/v1/health")
+      case $code in
+        401|403) [ "$old" != none ] || old=refused ;;
+        2??) old=accepted; break ;;
+        *) old=unclear; break ;;
+      esac
+    done
+  fi
+  case $old in none|refused)
+    as rm -rf -- "$PREVIOUS" "$PREVIOUS.new" || refuse clear
+    for n in club signin key cert ca; do
+      as rm -f -- "$ROOT/$n.next" || refuse clear
+    done ;;
+  esac
+  printf '{"tokens":"%s"}\n' "$old"
   ;;
 measure)
   # measure: the machine and boot identity, measured here, as the smoke

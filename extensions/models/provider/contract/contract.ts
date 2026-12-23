@@ -149,10 +149,12 @@ export async function proxyCommandDigest(command: string) {
   )).toHex();
 }
 
+const operationId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
+
 /** An operation the provider has started and not yet finished. */
 export const operationHandle = z.strictObject({
-  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/),
-  kind: z.enum(["ensure", "start", "stop", "delete"]),
+  id: operationId,
+  kind: z.enum(["ensure", "start", "stop", "delete", "rotate-key"]),
   machine: machineIdentity,
 });
 export type OperationHandle = z.infer<typeof operationHandle>;
@@ -235,7 +237,7 @@ export const capabilities = z.strictObject({
   /** The largest machine the provider makes. */
   limits: machineResources,
   networks: z.array(name),
-  /** Optional features, such as `stop` or `host-key-injection`. */
+  /** Optional features: `stop`, and `rotate-key` ({@link methodArguments}). */
   features: z.array(name),
 });
 export type Capabilities = z.infer<typeof capabilities>;
@@ -281,6 +283,15 @@ export const methodArguments = {
   startMachine: target,
   stopMachine: target,
   deleteMachine: target,
+  /**
+   * Give a running machine a new SSH key and take the old one away, for a
+   * provider with the `rotate-key` feature; any other refuses. `rotation` is
+   * the caller's name for it and the operation's id: the same one again goes
+   * on with it, or says that it is done. The SSH target stays the same: the
+   * new private key replaces the old one under the target's `key`. At every
+   * moment the key found there opens the machine.
+   */
+  rotateKey: z.object({ machine: machineIdentity, rotation: operationId }),
   setNetworkPaths: z.object({
     cluster: clusterIdentity,
     /** As `ensureMachine` was given it for the cluster's machines. */
@@ -311,6 +322,7 @@ export const methodRecords: Record<
   startMachine: "machine",
   stopMachine: "machine",
   deleteMachine: "machine",
+  rotateKey: "machine",
   setNetworkPaths: "networkPaths",
   inspectNetworkPaths: "networkPaths",
 };
