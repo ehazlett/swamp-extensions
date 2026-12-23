@@ -415,6 +415,8 @@ export class LiveBench {
       );
     }
     b.sshd = await Sshd.start(base, {
+      // Not the Hub's own machine: a destroy refuses that one.
+      machineId: crypto.randomUUID().replaceAll("-", ""),
       config: ["SetEnv PATH=" + b.fake + ":" + Deno.env.get("PATH")],
     });
     b.#keys.push(...await b.sshd.authorizedKeys());
@@ -443,7 +445,7 @@ export class LiveBench {
       here("../serve/claim_service.ts"),
     ]);
     await repo.define("@ehazlett/swamp/worker", WORKERS, {});
-    for (const w of ["apply", "backup", "restore"]) {
+    for (const w of ["apply", "backup", "restore", "destroy"]) {
       await Deno.copyFile(
         here("./workflows/cluster-" + w + ".yaml"),
         repo.dir + "/workflows/workflow-cluster-" + w + ".yaml",

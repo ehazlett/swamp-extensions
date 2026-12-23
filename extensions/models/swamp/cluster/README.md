@@ -378,7 +378,7 @@ a Hub creates clusters without a broad behavior-create grant.
 
 ## The narrow destroy
 
-Three methods and one workflow, `@ehazlett/swamp/cluster-destroy`, remove a
+Five methods and one workflow, `@ehazlett/swamp/cluster-destroy`, remove a
 cluster's own machines and its Hub membership, and nothing else.
 
 ```sh
@@ -387,24 +387,85 @@ swamp workflow run @ehazlett/swamp/cluster-destroy \
   --input cluster=<cluster> --input fingerprint=<destroy-plan's fingerprint>
 ```
 
-`destroyPlan` lists every machine the journal knows (the serve and each worker)
-with what the destroy would do with it: `delete` when the provider's machine is
-the one the journal binds (the provider id matches), `gone` when the provider
-has none, `left` when it is not this cluster's to delete. It also lists the
-federation member (`remove` when the Hub lists it), the unused join tokens to
-revoke, and what is `kept` (the state directory, the cluster's records,
-persistent data, shared infrastructure, the Hub). Its `fingerprint` covers all
-of it; `status` is `nothing` when there is nothing to do.
+### What is kept
 
-The workflow runs `destroyStart` (refuses a fingerprint that is not what a plan
-would say now, `stale destroy plan`, or a claim held by an apply,
-`controller busy`), then one `destroyWorker` step per worker slot (the worker
-package's `remove`, which drains it and revokes its tokens on the member, then
-the provider's `deleteMachine`), then `destroyFinish` (revokes the member's join
-tokens and removes the member through serve's `writeHub`, takes the network
-paths of the workers away, then deletes the serve machine). Each delete
-operation is in the journal before it is polled. A `pending` delete is finished
-by running the workflow again with a new plan.
+`destroyPlan` takes two choices. The fingerprint covers them, so the workflow
+needs only the fingerprint: it does what was reviewed.
+
+| Input         | Default | Says                                                                                                                   |
+| ------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `finalBackup` | `true`  | Back up the member before anything is removed. A simulated member has nothing to back up: `false` there                |
+| `backups`     | `keep`  | `delete` deletes the backups there are, last of all. A final backup is always kept, and deletes no older one by itself |
+
+- **A final backup that fails stops the destroy** before anything is removed:
+  `blocked`, `final backup: ...`. Run it again, or plan with
+  `finalBackup=false`: what is not in a backup is then lost.
+- A destroy that stopped after its final backup takes a new one while the member
+  still runs, as it may have written since. Once the member is removed or does
+  not answer, the one that was taken counts (`taken`).
+- Backups are what is left of the cluster's data. The key that opens them
+  (`backup-<member>` in the Hub's vault) is kept with every other vault key.
+  `cluster-restore` does not bring a destroyed cluster back: the Hub has removed
+  the member, and its credential is void.
+- The backups of a destroyed cluster can go later: plan with `backups=delete`
+  and run the workflow with that fingerprint.
+
+### The plan
+
+- `machines`: every machine the journal knows, the serve and each worker, those
+  that left the plan too (`inPlan` false). `delete` when the provider's machine
+  is the one the journal binds, or is being made by a create the journal holds;
+  `gone` when the provider has none; `left` when it is not this cluster's to
+  delete. One destroy takes 11 workers: more are in `waiting`, for the next.
+- `member` (`remove` when the Hub lists it), its unused join tokens, the
+  `networkPaths` the provider set, the `backups` by file, the `finalBackup`.
+- `notRevoked`: what stays valid because the member's serve does not answer. A
+  cluster whose serve is unreachable can be destroyed; this says at what cost.
+  The member's own access and admin tokens end with its serve, so they stay
+  valid on a lent host that still runs it.
+- `kept`: what is kept, and why.
+- `refusals`: why a destroy of this plan would be refused. Empty in most plans.
+
+`status` is `nothing` when nothing is left and the journal says `destroyed`.
+
+### The Hub's own infrastructure is refused
+
+Whatever the journal and the provider say, a destroy never deletes the machine
+the workflow runs on, and never removes the Hub's own member record. One such
+machine refuses the whole plan. It is checked in the plan and again right before
+each delete:
+
+- A machine that answers over SSH says which it is: its machine id and boot id
+  are held to this machine's.
+- One that does not is held to its addresses and host key, as the provider and
+  the journal have them, against this machine's addresses, the address in the
+  Hub's origin and the host keys in `/etc/ssh`.
+- When this machine's own id cannot be read, nothing is planned or deleted.
+
+A scale deletes machines through the same check.
+
+### The run
+
+1. `destroyStart` refuses a fingerprint that is no plan of now
+   (`stale destroy plan`) and a claim held by an apply (`controller busy`).
+2. `destroyBackup` takes the final backup. In a workflow without this step the
+   next one takes it.
+3. One `destroyWorker` step per worker: the worker package's `remove`, which
+   drains it and revokes its tokens on the member (`revoke` alone when its
+   machine is out of reach), then the provider's `deleteMachine`.
+4. `destroyFinish` revokes the member's join tokens and removes the member
+   through serve's `writeHub`, takes the network paths away, deletes the serve's
+   machine, then the backups that are to go. It removes nothing while a worker
+   is still to be removed.
+
+**What stopped goes on** from a new plan and its fingerprint, whatever stopped
+it: a failure (`blocked`), a killed or cancelled run, or `pending`. A new run
+takes the place of one that was killed, and the old one's steps are refused from
+then on.
+
+**`pending`** is something that is not over: a deletion the provider took and
+has not ended, or did not answer about in time, or a worker that still drains.
+The workflow succeeds; the record says `pending`. Plan and run it again.
 
 When nothing is left the journal says `destroyed`: the binding, provider id and
 operation are cleared, and apply, plan and revise refuse with
@@ -412,10 +473,10 @@ operation are cleared, and apply, plan and revise refuse with
 The method is not named `destroy`: swamp reads a method of that name as a delete
 and would mark every record of the cluster deleted.
 
-| Record        | Name            | Holds                                                                                                                                                    |
-| ------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `destroyPlan` | `destroy-plan`  | `simulated, environment, cluster, destroyed, status, machines, member, kept, fingerprint, plannedAt`                                                     |
-| `destroy`     | `destroy-<run>` | `status (refused, progress, pending, blocked, destroyed, nothing), phase, reason, machines (each with result and tokens), member, startedAt, finishedAt` |
+| Record        | Name            | Holds                                                                                                                                                                                                             |
+| ------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `destroyPlan` | `destroy-plan`  | `simulated, environment, cluster, destroyed, status, refusals, retention, machines, waiting, member, finalBackup, backups, networkPaths, notRevoked, kept, fingerprint, plannedAt`                                |
+| `destroy`     | `destroy-<run>` | `status (refused, progress, pending, blocked, destroyed, nothing), phase, reason, machines (each with result and tokens), member, finalBackup, backups, networkPaths, waiting, notRevoked, startedAt, finishedAt` |
 
 ## Backup and restore
 

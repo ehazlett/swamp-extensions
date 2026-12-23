@@ -113,6 +113,7 @@ export const shipped: Record<string, string[]> = {
     "hub.ts",
     "workers.ts",
     "destroy.ts",
+    "machines.ts",
     "backup.ts",
     "scale.ts",
     "finding.ts",
@@ -127,7 +128,11 @@ export async function openBench(
   /** Secrets to use in place of the made-up ones, by name. */
   given: Record<string, string> = {},
 ): Promise<Bench> {
-  const sshd = await Sshd.start(base);
+  // A machine of its own, as every member's is: a destroy refuses the one the
+  // controller runs on.
+  const sshd = await Sshd.start(base, {
+    machineId: crypto.randomUUID().replaceAll("-", ""),
+  });
   try {
     const repo = await Repo.init(base);
     await repo.installSsh();
@@ -251,6 +256,8 @@ export class Fixture {
   hubStatus = "online";
   /** The provider answers no call. */
   providerDown = false;
+  /** What the Hub's list says the member is. */
+  hubRole = "member";
   /** The narrow destroy removed the member at the Hub. */
   memberRemoved = false;
   /** The narrow destroy revoked the member's unused join token. */
@@ -871,6 +878,15 @@ export class Fixture {
     for (let slot = 1; slot < parts; slot++) await look(slot);
     return await driftReport(this.root, { run, expiresWithinDays });
   }
+  /** One method execution of the cluster, its `runModel` calls counted. */
+  async counted<T>(method: () => Promise<T>): Promise<T> {
+    this.#spent = 0;
+    try {
+      return await method();
+    } finally {
+      this.budget = Math.max(this.budget, this.#spent);
+    }
+  }
   /** One controller method, as one swamp method execution would run it. */
   async step(op: Parameters<typeof transition>[1], args: {
     run: string;
@@ -920,7 +936,7 @@ export class Fixture {
               name: member,
               memberId: this.memberId,
               status: this.hubStatus,
-              role: "member",
+              role: this.hubRole,
               fingerprint: {
                 swampVersion: release.version,
                 tls: true,

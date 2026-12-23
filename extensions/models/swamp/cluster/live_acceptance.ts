@@ -20,7 +20,7 @@ import {
   type Proposal,
 } from "./acceptance.ts";
 import type { LiveCase } from "./live_fixture.ts";
-import { keyIdOf, readManifest } from "../serve/backup.ts";
+import { keyIdOf, readManifest, verifySeal } from "../serve/backup.ts";
 import { seal } from "../serve/seal.ts";
 import { digest } from "../serve/state.ts";
 import { backupKey } from "./backup.ts";
@@ -28,6 +28,8 @@ import { json, run } from "./live_fixture.ts";
 import { current } from "./setup.ts";
 import {
   type BackupRecord,
+  type DestroyPlan,
+  type DestroyRecord,
   load,
   type Observation,
   releaseReconciled,
@@ -51,6 +53,8 @@ export interface LiveBed {
   apply(fingerprint?: string): Promise<Observation>;
   /** One run of `cluster-backup`: its record, and whether the run passed. */
   backup(): Promise<BackupRecord & { passed: boolean }>;
+  /** One run of `cluster-destroy`: its last record. */
+  destroy(fingerprint: string): Promise<DestroyRecord & { passed: boolean }>;
   /** One run of `cluster-restore`: its last record. */
   restore(
     backup: string,
@@ -857,6 +861,82 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
       ], "admin");
       assert.match(JSON.stringify(after), /build-0/);
       equal((await c.rig.creates()).length, 3);
+    },
+  },
+
+  "destroy with a final backup": {
+    row: "A last backup before anything goes, or nothing goes; the worker, " +
+      "the member and the machines gone, the backups kept until told otherwise",
+    workers: {
+      execution: "remote-only",
+      pools: [{ name: "build", replicas: 1, labels: {} }],
+    },
+    async run({ c, apply, backup, destroy, method }) {
+      const first = await apply();
+      verified(first, "first apply");
+      const before = await backup();
+      equal(before.status, "stored", before.reason);
+      const plan = async (choice = {}) =>
+        await method(c.cluster, "destroyPlan", choice) as DestroyPlan;
+      const reviewed = await plan();
+      assert.deepEqual(reviewed.refusals, []);
+      assert.deepEqual(reviewed.notRevoked, []);
+      // Persistent data is kept without being asked for.
+      assert.deepEqual(reviewed.retention, {
+        finalBackup: true,
+        backups: "keep",
+      });
+      equal(reviewed.finalBackup.action, "take");
+      equal(reviewed.machines.length, 2);
+
+      // No room for the backup: nothing is removed, and the serve runs.
+      await c.arm("disk-full");
+      const failed = await destroy(reviewed.fingerprint);
+      assert(!failed.passed);
+      equal(failed.status, "blocked");
+      assert.match(failed.reason, /^final backup: the copy on the member/);
+      equal(failed.machines[0].tokens, "planned");
+      equal((await c.hubMember())?.memberId, first.memberId);
+      assert(await c.rig.owned());
+      equal((await load(c.root)).destroyed, undefined);
+
+      const done = await destroy((await plan()).fingerprint);
+      equal(done.status, "destroyed", done.phase + ": " + done.reason);
+      assert(done.passed);
+      equal(done.machines[0].tokens, "revoked");
+      equal(done.networkPaths, "removed");
+      equal(done.finalBackup.result, "taken");
+      equal(await c.rig.owned(), null);
+      const gone = await c.hubMember() as { removedAt?: string } | null;
+      assert(!gone || gone.removedAt, "the Hub still has the member");
+      // The last one is whole, and the one before it is still there.
+      const s = await load(c.root);
+      const at = backupKey(await current(c.root, s.scope));
+      const read = await run("swamp", [
+        "vault",
+        "read-secret",
+        at.vault,
+        at.key,
+        "--force",
+        "--json",
+      ], { cwd: c.bench.repo.dir, keep: false });
+      const last = done.finalBackup.id!;
+      const m = await verifySeal(
+        c.root + "/backups/" + last + ".backup",
+        json(read.out).value,
+      );
+      equal(m.memberId, first.memberId);
+      const ids = async () =>
+        ((await method(c.cluster, "listBackups")).backups as { id: string }[])
+          .map((b) => b.id);
+      assert.deepEqual(await ids(), [last, before.backup!.id]);
+
+      equal((await plan()).status, "nothing");
+      // The earlier ones go when that is chosen; the last one stays.
+      const purge = await plan({ backups: "delete" });
+      assert.deepEqual(purge.backups.map((b) => b.action), ["keep", "delete"]);
+      equal((await destroy(purge.fingerprint)).status, "destroyed");
+      assert.deepEqual(await ids(), [last]);
     },
   },
 };
