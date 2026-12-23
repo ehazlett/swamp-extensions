@@ -9,7 +9,7 @@
  * step can say why. Anything else fails the step.
  *
  * It never reads a token file's content: `probe` says whether one is there,
- * `sha` gives its SHA-256 (to see swamp rewrite it on rotation).
+ * `sha` gives the SHA-256 of both (to see swamp rewrite one on rotation).
  *
  * The release itself is installed by serve-hub's `binary` operation
  * (../serve/hub_script.ts), run the same way.
@@ -141,9 +141,11 @@ reach)
   esac
   ;;
 sha)
-  # sha <root>: the token file's SHA-256, to see swamp rewrite it
+  # sha <root>: the token files' SHA-256, to see swamp rewrite the first,
+  # and whether either still is what the member has
   root=$1
-  printf '{"token":"%s"}\n' "$(fsum "$root/secrets/token")"
+  printf '{"token":"%s","serverToken":"%s"}\n' \
+    "$(fsum "$root/secrets/token")" "$(fsum "$root/secrets/server-token")"
   ;;
 remove)
   # remove <root> <unitdir> <unit>: the unit and the token files. The

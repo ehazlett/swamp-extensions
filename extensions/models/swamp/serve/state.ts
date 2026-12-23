@@ -256,11 +256,8 @@ export interface Journal {
    */
   renew(expires: number): Promise<void>;
 }
-export async function locked<T>(
-  dir: string,
-  config: Settings,
-  run: (j: Journal) => Promise<T>,
-) {
+/** The journal's lock and its one record, checked but for whose it is. */
+async function journalOf(dir: string) {
   const info = await Deno.lstat(dir);
   check(info.isDirectory && (info.mode! & 0o777) === 0o700);
   for (const path of ["lock", "state.json"]) {
@@ -270,16 +267,42 @@ export async function locked<T>(
         (stat.mode! & 0o777) === 0o600 && stat.size <= 4096,
     );
   }
-  using lock = await Deno.open(dir + "/lock", { read: true });
-  check(lock.tryLock(true));
+  const lock = await Deno.open(dir + "/lock", { read: true });
+  try {
+    check(lock.tryLock(true));
+    const r = record.parse(
+      JSON.parse(await Deno.readTextFile(dir + "/state.json")),
+    );
+    check(
+      r.checksum === await digest(bytes(JSON.stringify([r.scope, r.state]))),
+    );
+    return { r, lock };
+  } catch (error) {
+    lock.close();
+    throw error;
+  }
+}
+/**
+ * A confirmed member's journal, bound to the machine its state is restored
+ * onto: the same member, the settings with the new binding and target. A
+ * journal that already is changes nothing.
+ */
+export async function rebind(dir: string, config: Settings, member: string) {
+  const { r, lock } = await journalOf(dir);
+  using _ = lock;
+  check(r.state.phase === "confirmed" && r.state.memberId === member);
   const scope = await scopeOf(config);
-  const r = record.parse(
-    JSON.parse(await Deno.readTextFile(dir + "/state.json")),
-  );
-  check(
-    r.scope === scope &&
-      r.checksum === await digest(bytes(JSON.stringify([scope, r.state]))),
-  );
+  if (r.scope !== scope) await save(dir, scope, r.state);
+}
+export async function locked<T>(
+  dir: string,
+  config: Settings,
+  run: (j: Journal) => Promise<T>,
+) {
+  const { r, lock } = await journalOf(dir);
+  using _ = lock;
+  const scope = await scopeOf(config);
+  check(r.scope === scope);
   return await run({
     scope,
     get state() {

@@ -4,7 +4,7 @@
  */
 import { z } from "npm:zod@4";
 import { sshTarget } from "../../provider/contract/contract.ts";
-import { sshDeliverSecret } from "./deliver.ts";
+import { sshDeliverSecret, type Tools } from "./deliver.ts";
 import type { Hub, HubAccess } from "./federation.ts";
 import type { Sources } from "./install.ts";
 import {
@@ -45,6 +45,11 @@ export interface Runtime {
    * `sources.join`.
    */
   hubAccess?: HubAccess;
+  /**
+   * The programs a backup or a restore streams through, for tests that
+   * inject faults around the real `ssh`.
+   */
+  tools?: Partial<Tools>;
   now?: () => number;
   deadlineMs?: number;
 }

@@ -69,7 +69,7 @@ export interface Tools {
   sshAgent: string;
   sshAdd: string;
 }
-const defaultTools: Tools = {
+export const defaultTools: Tools = {
   ssh: "ssh",
   sshAgent: "ssh-agent",
   sshAdd: "ssh-add",
@@ -79,7 +79,8 @@ const path = z.string().regex(/^(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/).max(200);
 const account = z.string().regex(/^[a-z_][a-z0-9_-]{0,31}$/);
 const decode = (data: Uint8Array) => new TextDecoder().decode(data);
 const encode = (text: string) => new TextEncoder().encode(text);
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+export const quote = (value: string) =>
+  "'" + value.replaceAll("'", "'\\''") + "'";
 
 /**
  * What runs on the machine, as `/bin/sh -c 'eval "$0"' <this> <directory>
@@ -142,7 +143,10 @@ export function remoteCommand(file: string, owner: string, sudo = false) {
       .join(" ");
 }
 
-async function collect(stream: ReadableStream<Uint8Array>, limit: number) {
+export async function collect(
+  stream: ReadableStream<Uint8Array>,
+  limit: number,
+) {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -178,13 +182,16 @@ async function tool(
   return { success: result.success, stdout: decode(result.stdout) };
 }
 
-type Ssh = (command: string, stdin: "piped" | "null") => Deno.ChildProcess;
+export type Ssh = (
+  command: string,
+  stdin: "piped" | "null",
+) => Deno.ChildProcess;
 
 /**
  * One target, one private agent that holds its key, one known_hosts file
  * that holds its host key. All of it is gone when `use` returns.
  */
-async function session<T>(
+export async function session<T>(
   target: SshTarget,
   key: string,
   signal: AbortSignal,
@@ -315,7 +322,7 @@ function sshFailure(stderr: string): Failure {
   return "unreachable";
 }
 
-async function ended(
+export async function ended(
   child: Deno.ChildProcess,
   stderr: Promise<string>,
   signal: AbortSignal,

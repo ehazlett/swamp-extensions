@@ -1,0 +1,190 @@
+id: 7c1e4b0a-3f52-4d8e-9a67-0b8d2c5f1e93
+name: "@ehazlett/swamp/cluster-restore"
+description: >-
+  Restore a cluster's member serve from one of its backups on the Hub's disk
+  (the cluster's listBackups method names them): the backup is proved, the
+  state it replaces is kept on the machine, and the restored serve has to
+  pass readiness, its check-in at the Hub, its workers and the smoke run, or
+  the replaced state is put back. With newMachine the serve's machine is
+  gone at its provider, and the state goes onto the one made in its place.
+  Every step runs on the orchestrator: none takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster, backup]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to restore.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    backup:
+      type: string
+      description: The backup's ID.
+      pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    newMachine:
+      type: boolean
+      description: The serve's machine is gone; restore onto a new one.
+      default: false
+jobs:
+  - name: main
+    steps:
+      - name: start
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: restoreStart
+          inputs:
+            run: ${{ run.id }}
+            backup: ${{ inputs.backup }}
+            newMachine: ${{ inputs.newMachine }}
+      - name: propose
+        dependsOn:
+          - step: start
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: propose
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+            fingerprint: ""
+      - name: ensure
+        dependsOn:
+          - step: propose
+            condition: { type: always }
+        guard: ${{ !(has(steps.propose) && has(steps.propose.outputs) && steps.propose.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: ensure
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # The state in place, the serve stopped: bootstrap starts it.
+      - name: state
+        dependsOn:
+          - step: ensure
+            condition: { type: always }
+        guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: restoreState
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: bootstrap
+        dependsOn:
+          - step: state
+            condition: { type: always }
+        guard: ${{ !(has(steps.state) && has(steps.state.outputs) && steps.state.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: bootstrap
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # One step per worker replica, one at a time: each is its own method
+      # execution (swamp's 100 runModel calls per method), and the
+      # controller takes one claim at a time. Slots past the plan's
+      # replicas are skipped. forEach.in resolves when the job starts, so
+      # the slots are a fixed list (validation allows 8 replicas).
+      - name: worker-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: bootstrap
+            condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress" && self.slot < size(steps.bootstrap.outputs.workers)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: worker
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: workers
+        dependsOn:
+          - step: worker-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.bootstrap) && has(steps.bootstrap.outputs) && steps.bootstrap.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: workers
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # One placed smoke per pool, one at a time, each read back by run ID
+      # and held to an SSH measurement of the pool's workers.
+      - name: place-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: workers
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress" && self.slot < size(steps.workers.outputs.placements)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: place
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: smoke
+        dependsOn:
+          - step: place-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: smoke
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # Whatever the steps before it said: a verified restore is accepted,
+      # any other is put back.
+      - name: finish
+        dependsOn:
+          - step: smoke
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: restoreFinish
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: finalize
+        dependsOn:
+          - step: finish
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: finalize
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: finalize
+            condition: { type: always }
+        task:
+          type: assert
+          expr: 'has(steps.finish) && has(steps.finish.outputs) && steps.finish.outputs.status == "restored"'
+          message: The restore was not verified. Read the cluster's restore record.
+          severity: high
+version: 1

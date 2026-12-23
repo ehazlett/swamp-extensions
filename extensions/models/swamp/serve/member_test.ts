@@ -123,10 +123,11 @@ Deno.test("the helpers earlier releases shipped are frozen, and none is the curr
     helper: "/usr/local/libexec/swamp-serve-helper",
   };
   const digests = await previousHelperDigests(layout);
-  // 2026.12.19.1, and 2026.12.20.1 to 2026.12.21.2.
+  // 2026.12.19.1; 2026.12.20.1 to 2026.12.21.2; 2026.12.22.1 and .2.
   assertEquals(digests, [
     "b4f883154065fe46487aeffcddbedfbad6fda281ae8949c5b9f7fdeffa51ef65",
     "38e6288bd404068e0217786473b0e6ff66862c11557afdfefba82316639855fd",
+    "31ab8f7f35fe3065a8a7620a7514664b070615b84f7ab04e2622d258cef15238",
   ]);
   // A changed helper needs the one it replaces added there, or no member
   // that runs it can be reached again.

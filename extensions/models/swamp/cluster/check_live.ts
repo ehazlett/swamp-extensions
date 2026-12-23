@@ -297,6 +297,38 @@ async function check(archive: string, names: string[]) {
       try {
         await c.begin();
         await bench.relay.up();
+        /** One run of a cluster workflow: the first of these steps' output. */
+        const step = async (
+          workflow: string,
+          inputs: Record<string, string>,
+          ...steps: string[]
+        ) => {
+          const r = await hub([
+            "workflow",
+            "run",
+            "@ehazlett/swamp/cluster-" + workflow,
+            ...Object.entries({ cluster: c.cluster, ...inputs }).flatMap((
+              [k, v],
+            ) => ["--input", k + "=" + v]),
+          ]);
+          const id = json(r.out)?.id;
+          assert(id, r.out.slice(-2000) + r.err.slice(-2000));
+          const history = json(
+            (await bench.hub(["workflow", "history", "get", id])).out,
+          );
+          const all = history.jobs[0].steps as {
+            name: string;
+            outputs?: Record<string, unknown>;
+          }[];
+          for (const name of steps) {
+            const out = all.find((s) => s.name === name)?.outputs;
+            if (!out) continue;
+            line.evidence!.push({ workflow, passed: r.success, ...out });
+            // deno-lint-ignore no-explicit-any
+            return { passed: r.success, ...out } as any;
+          }
+          throw new Error("no output: " + JSON.stringify(history).slice(-3000));
+        };
         const bed: LiveBed = {
           c,
           async plan() {
@@ -338,6 +370,27 @@ async function check(archive: string, names: string[]) {
             equalRun(o, result.id);
             line.evidence!.push(evidence(o));
             return o as Observation;
+          },
+          backup: () => step("backup", {}, "backup"),
+          restore: (backup, newMachine = false) =>
+            step(
+              "restore",
+              { backup, newMachine: String(newMachine) },
+              "finish",
+              "start",
+            ),
+          async method(name, method, input = {}) {
+            const r = await bench.hub([
+              "behavior",
+              "run",
+              name,
+              method,
+              ...Object.entries(input).flatMap(([k, v]) => [
+                "--input",
+                k + ":json=" + JSON.stringify(v),
+              ]),
+            ]);
+            return json(r.out).dataArtifacts[0].attributes;
           },
           async interrupt() {
             await Deno.writeTextFile(c.memberDir + "/stall", "start");

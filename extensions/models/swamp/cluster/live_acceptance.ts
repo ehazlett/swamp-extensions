@@ -20,7 +20,20 @@ import {
   type Proposal,
 } from "./acceptance.ts";
 import type { LiveCase } from "./live_fixture.ts";
-import { load, type Observation, releaseReconciled } from "./state.ts";
+import { keyIdOf, readManifest } from "../serve/backup.ts";
+import { seal } from "../serve/seal.ts";
+import { digest } from "../serve/state.ts";
+import { backupKey } from "./backup.ts";
+import { json, run } from "./live_fixture.ts";
+import { current } from "./setup.ts";
+import {
+  type BackupRecord,
+  load,
+  type Observation,
+  releaseReconciled,
+  type RestoreRecord,
+} from "./state.ts";
+import { serveIdentity } from "./validation.ts";
 
 const equal: typeof assert.equal = assert.equal;
 
@@ -36,6 +49,19 @@ export interface LiveBed {
   proposals(): Promise<LiveProposal[]>;
   /** One `swamp workflow run` of `cluster-apply` through the Hub serve. */
   apply(fingerprint?: string): Promise<Observation>;
+  /** One run of `cluster-backup`: its record, and whether the run passed. */
+  backup(): Promise<BackupRecord & { passed: boolean }>;
+  /** One run of `cluster-restore`: its last record. */
+  restore(
+    backup: string,
+    newMachine?: boolean,
+  ): Promise<RestoreRecord & { passed: boolean }>;
+  /** One method through the Hub serve: its record. */
+  method(
+    name: string,
+    method: string,
+    input?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
   /**
    * Start an apply, and kill the Hub serve (and with it the run) once the
    * member has joined and its serve is being started. Then start the Hub
@@ -501,6 +527,242 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
         assert.deepEqual(await c.workerTokens(w.name), tokens[w.name], w.name);
       }
       await poolsVerified(c, again);
+    },
+  },
+
+  "backup and restore on the same machine": {
+    row: "One consistent encrypted copy, the newest three kept; the member " +
+      "back at it after a verified restore, or as it was after any other",
+    async run({ c, apply, backup, restore, method }) {
+      const early = await backup();
+      equal(early.status, "failed", early.reason);
+      assert.match(early.reason, /no enrolled member/);
+      const first = await apply();
+      verified(first, "first apply");
+      const good = await backup();
+      equal(good.status, "stored", good.reason);
+      assert(good.passed && good.backup);
+      equal(good.serve, "running");
+      equal(good.backup.memberId, first.memberId);
+      equal(good.backup.version, release.version);
+      const file = (id: string) => c.root + "/backups/" + id + ".backup";
+      equal((await Deno.stat(file(good.backup.id))).mode! & 0o777, 0o600);
+      // What comes after the backup is what a restore takes back.
+      const second = await apply();
+      verified(second, "apply after the backup");
+      assert.notEqual(second.instanceId, first.instanceId);
+      const now = async (what: string) => {
+        assert(await c.hasRun(first.smokeRunId!), what);
+        assert(await c.hasRun(second.smokeRunId!), what);
+        const names = [];
+        for await (const e of Deno.readDir(c.memberRoot)) {
+          if (e.name.startsWith(".") && e.name !== ".scope") names.push(e.name);
+        }
+        assert.deepEqual(names, [], what);
+        equal((await load(c.root)).restoring, undefined, what);
+      };
+
+      // Backups that fail: no file, and the serve runs again.
+      for (
+        const [fault, reason] of [
+          ["disk-full", /copy on the member failed/],
+          ["cut", /connection to the member ended/],
+        ] as const
+      ) {
+        await c.arm(fault);
+        const o = await backup();
+        equal(o.status, "failed", fault);
+        assert(!o.passed);
+        assert.match(o.reason, reason);
+        assert.deepEqual(o.kept, [good.backup.id], fault);
+        await now(fault);
+      }
+
+      // Backups that are not to be restored: refused before the member is
+      // touched.
+      const systemd = await c.systemd();
+      const bytes = await Deno.readFile(file(good.backup.id));
+      const damaged = bytes.slice();
+      damaged[damaged.length - 100] ^= 1;
+      await Deno.writeFile(file(good.backup.id), damaged);
+      const refused = await restore(good.backup.id);
+      equal(refused.status, "refused");
+      assert.match(refused.reason, /damaged/);
+      await Deno.writeFile(file(good.backup.id), bytes);
+      const s = await load(c.root);
+      const at = backupKey(await current(c.root, s.scope));
+      const read = await run("swamp", [
+        "vault",
+        "read-secret",
+        at.vault,
+        at.key,
+        "--force",
+        "--json",
+      ], { cwd: c.bench.repo.dir, keep: false });
+      const secret = json(read.out).value;
+      const m = await readManifest(file(good.backup.id));
+      equal(await keyIdOf(secret), m.keyId);
+      const foreign = crypto.randomUUID();
+      const other = new Uint8Array(100);
+      await seal(
+        file(foreign),
+        secret,
+        {
+          ...m,
+          id: foreign,
+          memberId: crypto.randomUUID(),
+          createdAt: "2020-01-01T00:00:00.000Z",
+          size: other.length,
+          sha256: await digest(other),
+        },
+        (write) => write(other),
+      );
+      const theirs = await restore(foreign);
+      equal(theirs.status, "refused");
+      assert.match(theirs.reason, /another member/);
+      await Deno.remove(file(foreign));
+      const none = await restore(crypto.randomUUID());
+      assert.match(none.reason, /no such backup/);
+      assert.deepEqual(await c.systemd(), systemd);
+      await now("refused");
+
+      // A restored serve that does not start: the replaced state is back.
+      await c.arm("no-start");
+      const failed = await restore(good.backup.id);
+      equal(failed.status, "reverted", failed.reason);
+      assert(!failed.passed);
+      await now("reverted");
+      verified(await apply(), "apply after a restore that was put back");
+
+      const restored = await restore(good.backup.id);
+      equal(restored.status, "restored", restored.reason);
+      equal(restored.reason, "");
+      assert(restored.passed);
+      equal(restored.memberId, first.memberId);
+      assert(await c.hasRun(first.smokeRunId!), "not the backup's state");
+      assert(!await c.hasRun(second.smokeRunId!), "the state after it");
+      const hub = await c.hubMember();
+      equal(hub?.memberId, first.memberId);
+      equal(hub?.status, "online");
+      await oneJoin(c);
+      equal(await c.rig.made(), 1);
+      verified(await apply(), "apply after the restore");
+
+      // The newest three stay.
+      const kept = [];
+      for (let i = 0; i < 3; i++) {
+        const o = await backup();
+        equal(o.status, "stored", o.reason);
+        kept.unshift(o.backup!.id);
+        if (i === 2) {
+          assert.deepEqual(o.kept, kept);
+          assert.deepEqual(o.pruned, [good.backup.id]);
+        }
+      }
+      const list = await method(c.cluster, "listBackups");
+      assert.deepEqual(
+        (list.backups as { id: string }[]).map((b) => b.id),
+        kept,
+      );
+    },
+  },
+
+  "restore onto a new machine": {
+    row: "The same member on the machine made in place of a lost one, " +
+      "without a second join",
+    async run({ c, apply, backup, restore, method }) {
+      const first = await apply();
+      verified(first, "first apply");
+      const good = await backup();
+      equal(good.status, "stored", good.reason);
+      // Its machine is still there.
+      const there = await restore(good.backup!.id, true);
+      equal(there.status, "refused");
+      assert.match(there.reason, /still there/);
+      const { plan } = await current(c.root, (await load(c.root)).scope);
+      await c.lose();
+      await method(c.rig.behavior, "deleteMachine", {
+        machine: serveIdentity(plan),
+      });
+      const old = await restore(good.backup!.id);
+      equal(old.status, "unchanged", old.reason);
+      assert.match(old.reason, /machine (binding changed|is being deleted)/);
+      // A serve that does not start leaves the restore open: no apply runs
+      // on the half-made member, and the same restore goes on.
+      await c.arm("no-start");
+      const open = await restore(good.backup!.id, true);
+      equal(open.status, "blocked", open.reason);
+      // Not short of it: the backup's state was in place by then.
+      assert((await load(c.root)).restoring?.replaced, open.reason);
+      const barred = await apply();
+      equal(barred.status, "blocked");
+      const why = await method(c.cluster, "validate", {
+        run: crypto.randomUUID(),
+      });
+      equal(why.reason, "restore in progress");
+      const drift = await method(c.cluster, "driftReport", {
+        run: crypto.randomUUID(),
+      });
+      equal(drift.status, "refused");
+      equal(drift.reason, "restore in progress");
+      const restored = await restore(good.backup!.id);
+      equal(restored.status, "restored", restored.reason);
+      equal(restored.newMachine, true);
+      equal(restored.memberId, first.memberId);
+      assert(await c.hasRun(first.smokeRunId!));
+      const after = await apply();
+      verified(after, "apply after the restore");
+      equal(after.memberId, first.memberId);
+      assert.notEqual(after.providerId, first.providerId);
+      assert.notEqual(after.machineId, first.machineId);
+      equal((await c.hubMember())?.status, "online");
+      await oneJoin(c);
+    },
+  },
+
+  "restore with worker pools": {
+    row: "Every worker verified on the restored member, a token replaced " +
+      "since the backup included",
+    workers: {
+      execution: "remote-only",
+      pools: [
+        { name: "general", replicas: 1, labels: {} },
+        { name: "build", replicas: 1, labels: { role: "build" } },
+      ],
+    },
+    async run({ c, apply, backup, restore }) {
+      const first = await apply();
+      verified(first, "first apply");
+      const good = await backup();
+      equal(good.status, "stored", good.reason);
+      assert.deepEqual([...good.backup!.workers].sort(), [
+        "build-0",
+        "general-0",
+      ]);
+      // One worker's server token is revoked and made anew after it: the
+      // worker then holds one the backup does not know.
+      const before = await c.workerTokens("build-0");
+      const tokens = await c.memberSwamp(["access", "token", "list"], "admin");
+      const mine = (tokens.tokens ?? tokens).find((t: {
+        name: string;
+      }) => t.name.startsWith("build-0-c"));
+      assert(mine, JSON.stringify(tokens).slice(0, 1000));
+      await c.memberSwamp(["access", "token", "revoke", mine.name], "admin");
+      await Deno.remove(
+        await c.workerDir("build-0") + "/root/secrets/server-token",
+      );
+      verified(await apply(), "apply with a new token");
+      assert.notEqual((await c.workerTokens("build-0")).server, before.server);
+      const restored = await restore(good.backup!.id);
+      equal(restored.status, "restored", restored.reason);
+      equal((await c.workerTokens("build-0")).server, before.server);
+      equal(await c.workerStarts("general-0"), 1, "it was started again");
+      const after = await c.memberSwamp([
+        "worker",
+        "list",
+      ], "admin");
+      assert.match(JSON.stringify(after), /build-0/);
+      equal((await c.rig.creates()).length, 3);
     },
   },
 };

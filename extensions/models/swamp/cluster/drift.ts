@@ -858,6 +858,8 @@ async function idle<T>(
   return await locked(root, async (s) => {
     // What an apply, a scale or a repair has half done is no drift.
     requireApply(!s.owner, "controller busy");
+    // Nor is what an open restore has: that one is run again.
+    requireApply(!s.restoring, "restore in progress");
     requireApply(
       !s.destroyed && !s.destroying,
       s.destroying ? "destroy in progress" : "cluster destroyed",

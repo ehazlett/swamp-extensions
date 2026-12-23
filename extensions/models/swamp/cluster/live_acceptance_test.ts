@@ -54,6 +54,7 @@ for (const [scenario, { row }] of Object.entries(liveAcceptance)) {
       assert(line.audit && line.audit.files > 100, "no audit after " + name);
       // Every apply it made says live, with the pinned release.
       for (const e of line.evidence ?? []) {
+        if ("workflow" in e) continue;
         assert.equal(e.simulated, false);
         assert.equal(e.synthetic, false);
       }
@@ -96,7 +97,13 @@ Deno.test({
           assert(
             summary.secrets.filter((s) =>
               s.startsWith("worker ") && s.endsWith(kind)
-            ).length >= 4,
+            ).length >=
+              // The restore's row has two workers, the others four.
+              (summary.names.some((n) =>
+                  n.includes("worker pools") && !n.includes("restore")
+                )
+                ? 4
+                : 2),
             "worker" + kind + "s were not looked for",
           );
         }

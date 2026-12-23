@@ -254,7 +254,9 @@ async function proposeServe(c: Controller, s: State, context: Context) {
   );
   if (action !== "reuse" || s.initialization === "new") {
     requireApply(
-      !members.member && !members.reservations.length,
+      // A restore's member is there already: the backup's own.
+      (!members.member || (s.restoring && members.member === s.memberId)) &&
+        !members.reservations.length,
       "Hub name reserved",
     );
   }
@@ -1124,6 +1126,8 @@ export async function transition(
             !s.destroyed && !s.destroying,
             s.destroying ? "destroy in progress" : "cluster destroyed",
           );
+          // An open restore (backup.ts) is finished by another one.
+          requireApply(!s.restoring, "restore in progress");
           const c = await current(root, s.scope);
           Object.assign(o, publicPlan(c));
           // Before the claim, the first write: the provider behavior exists,

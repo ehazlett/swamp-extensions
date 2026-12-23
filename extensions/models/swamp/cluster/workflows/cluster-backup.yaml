@@ -1,0 +1,36 @@
+id: 2b9d6e18-5c47-4f0a-8e31-6d7a9c0b4f25
+name: "@ehazlett/swamp/cluster-backup"
+description: >-
+  Back up a cluster's member serve (its repo, datastore, vaults and config)
+  to the Hub's disk, encrypted with a key in the Hub's vault. The serve stops
+  for the copy on its own disk and is started again whatever happens. The
+  newest three backups are kept. It runs on the orchestrator: no placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to back up.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+jobs:
+  - name: main
+    steps:
+      - name: backup
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: backup
+          inputs:
+            run: ${{ run.id }}
+      - name: verdict
+        dependsOn:
+          - step: backup
+            condition: { type: always }
+        task:
+          type: assert
+          expr: 'has(steps.backup) && has(steps.backup.outputs) && steps.backup.outputs.status == "stored" && steps.backup.outputs.serve != "down"'
+          message: No backup, or the serve is down. Read the cluster's backup record.
+          severity: high
+version: 1
