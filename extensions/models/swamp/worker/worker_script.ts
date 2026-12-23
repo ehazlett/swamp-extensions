@@ -127,6 +127,19 @@ stop)
   done
   printf '{"stop":"stopping","seconds":%s}\n' "$i"
   ;;
+reach)
+  # reach <host> <port>: one TCP connection from this machine, closed at once
+  if ! command -v bash >/dev/null || ! command -v timeout >/dev/null; then
+    printf '{"reach":"unknown"}\n'; exit 0
+  fi
+  rc=0
+  timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" || rc=$?
+  case $rc in
+  0) printf '{"reach":"open"}\n' ;;
+  124) printf '{"reach":"timeout"}\n' ;;
+  *) printf '{"reach":"refused"}\n' ;;
+  esac
+  ;;
 sha)
   # sha <root>: the token file's SHA-256, to see swamp rewrite it
   root=$1

@@ -16,7 +16,8 @@
  *   100 `runModel` calls in one method) revokes one worker's tokens and
  *   deletes its machine.
  * - `destroyFinish` revokes the member's unused join token, removes the
- *   member and deletes the serve's machine. When every machine is gone the
+ *   member, has the provider take away the network paths it set for the
+ *   workers and deletes the serve's machine. When every machine is gone the
  *   journal says `destroyed`, and an apply is refused from then on.
  *
  * A machine whose deletion the provider answers with an operation leaves
@@ -53,6 +54,7 @@ import {
 } from "./state.ts";
 import { serveIdentity, workerIdentity } from "./validation.ts";
 import {
+  declarePaths,
   replica,
   runWorker,
   workerBinding,
@@ -238,7 +240,7 @@ async function computePlan(
     cluster: c.plan.cluster,
     destroyed: s.destroyed === true,
     status: machines.some((m) => m.action === "delete") || listed ||
-        joinReservations > 0
+        joinReservations > 0 || s.networkPaths
       ? "planned" as const
       : "nothing" as const,
     machines,
@@ -486,6 +488,9 @@ export async function destroyFinish(
         d.member.result = "removed";
         await save(root, s);
       }
+      // Before the serve's machine: while that stands, a destroy that stops
+      // here has something to go on with.
+      await declarePaths(c, s, context, true);
       if (serve.result === "planned" || serve.result === "pending") {
         serve.result = await deleteOne(
           c,

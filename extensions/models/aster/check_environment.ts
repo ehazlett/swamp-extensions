@@ -308,6 +308,12 @@ async function fourMore(
   const now = await bed.rig.creates();
   equal(now.length, MACHINES);
   assert(creates.every((c) => now.includes(c)), "a machine was made again");
+  // One rule set per cluster, written once: the retry adds none.
+  const { network } = bed.rig;
+  if (network) {
+    equal(Object.keys(network.owned()).length, CLUSTERS.length);
+    equal(network.writes(), CLUSTERS.length);
+  }
 }
 
 const ROWS: Record<string, { title: string; kinds: RigKind[]; run: Row }> = {

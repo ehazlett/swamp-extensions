@@ -40,6 +40,7 @@ import {
 import { executeSmoke } from "./smoke.ts";
 import {
   applyWorker,
+  declarePaths,
   measureMachine,
   observeWorker,
   placedOn,
@@ -530,6 +531,7 @@ async function ensure(
     }
     await save(c.root, s);
     o.guest = "verified";
+    await declarePaths(c, s, context);
     return;
   }
   o.guest = "pending";

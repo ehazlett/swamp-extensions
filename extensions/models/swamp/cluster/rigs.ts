@@ -9,7 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { fleetHosts } from "../../provider/contract/contract.ts";
-import { Fake, TOKEN } from "../../provider/nox/nox_fixture.ts";
+import { Fake, type FakeRule, TOKEN } from "../../provider/nox/nox_fixture.ts";
 import type { Sshd } from "../../provider/contract/ssh_harness.ts";
 import type { Bench } from "./fixture.ts";
 
@@ -102,6 +102,19 @@ export interface ProviderRig {
   backend?(vmName: string): { id: string | null; cpus: number } | null;
   /** Its owner gives the machine another number of CPUs, behind the provider. */
   resize?(vmName: string, cpus: number): void;
+  /**
+   * The network between the machines lets no worker through, whatever its
+   * rules say, or follows them again. Workers of the double heed it.
+   */
+  cut(off: boolean): Promise<void>;
+  /** Only where the provider manages the network: its rules, by owner. */
+  readonly network?: {
+    owned(): Record<string, FakeRule[]>;
+    /** How many times a rule set was written. */
+    writes(): number;
+    /** Hold it to a provider that cannot write rule sets, or let go. */
+    old(on: boolean): void;
+  };
   /** Write the backend's own log where the secret scan reads it. */
   flush(): Promise<void>;
   readonly operation?: {
@@ -132,6 +145,16 @@ interface Case {
   serves?: Map<string, Sshd>;
 }
 
+/**
+ * What the network between the machines lets through, for the worker double:
+ * lines of `<from> <to> tcp <port>`, or null for everything.
+ */
+async function openPaths(dir: string, lines: string[] | null) {
+  const file = dir + "/network.json";
+  if (lines) await Deno.writeTextFile(file, JSON.stringify(lines));
+  else await Deno.remove(file).catch(() => {});
+}
+
 async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
   const { sshd, repo } = bench;
   const behavior = "nox-" + c.n;
@@ -158,6 +181,32 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
   };
   const vmOf = (vmName: string) =>
     vmName === c.vmName ? fake : fake.peers.get(vmName);
+  // Rules of a person and of another owner: no cluster may touch them.
+  const theirs = {
+    rules: [{ from: "web", to: "db", ports: "tcp 5432" }],
+    owned: [{
+      owner: "gateway",
+      rules: [{ from: "edge", to: "web", ports: "tcp 443" }],
+    }],
+  };
+  Object.assign(fake.network, structuredClone(theirs));
+  // The network drops what no rule allows: the worker double reads this.
+  let severed = false;
+  const address = (vm: string) =>
+    vm === "vm:" + c.vmName
+      ? sshd.address
+      : machines.get(vm.replace("vm:", ""))?.address;
+  const connect = () =>
+    openPaths(
+      c.dir,
+      severed ? [] : fake.network.owned.flatMap((o) => o.rules).flatMap((r) => {
+        const from = address(r.from);
+        const to = address(r.to);
+        return from && to ? [`${from} ${to} ${r.ports}`] : [];
+      }),
+    );
+  fake.rulesHook = connect;
+  await connect();
   const kept = () =>
     [fake, ...fake.peers.values()].reduce((n, f) => n + f.kept.size, 0);
   const baseUrl = await fake.open();
@@ -304,8 +353,30 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
         fake.createResponse = lost ? "drop" : "ok";
       },
     },
+    cut(off) {
+      severed = off;
+      return connect();
+    },
+    network: {
+      owned: () =>
+        Object.fromEntries(
+          fake.network.owned.filter((o) => o.owner !== "gateway").map((
+            o,
+          ) => [o.owner, o.rules]),
+        ),
+      writes: () => fake.ruleWrites.length,
+      old(on) {
+        fake.rulesResponse = on ? "old" : "ok";
+      },
+    },
     async close() {
       assert(!fake.error && !fake.badAuth.length, "the fake Nox was misused");
+      const { rules, owned } = fake.network;
+      assert.deepEqual(
+        { rules, owned: owned.filter((o) => o.owner === "gateway") },
+        theirs,
+        "someone else's network rules changed",
+      );
       for (const body of fake.sent) {
         assert(!/PRIVATE KEY|b3BlbnNzaC1rZXkt/.test(body), "key sent to Nox");
       }
@@ -503,6 +574,8 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
       held: 1,
     }],
     flush: () => Promise.resolve(),
+    // The operator's network: open, until something closes it.
+    cut: (off) => openPaths(c.dir, off ? [] : null),
     occupy,
     occupied: /no-free-host/,
     async replace() {

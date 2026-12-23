@@ -82,7 +82,7 @@ other's claims.
 
 ## Methods
 
-The seven contract methods, with the contract's arguments and records.
+The eight contract methods, with the contract's arguments and records.
 
 | Method             | Answers                                                                                                                                             |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -93,6 +93,20 @@ The seven contract methods, with the contract's arguments and records.
 | `startMachine`     | Refused (`unsupported`)                                                                                                                             |
 | `stopMachine`      | Refused (`unsupported`)                                                                                                                             |
 | `deleteMachine`    | `absent`. Deletes the claim record. No fleet call, no connection, nothing on the host changes                                                       |
+| `setNetworkPaths`  | `unmanaged`, always: the paths are recorded and nothing is called. See below                                                                        |
+
+### Network paths are the operator's
+
+This provider manages no network. `setNetworkPaths` records the paths a cluster
+needs and answers `unmanaged`; it calls nothing. For a cluster with worker
+pools, let every worker host open TCP connections to the serve's host on port
+9443 yourself. A worker that cannot reach the serve stops the apply at its
+`connect`, with that reason. This lists the paths:
+
+```sh
+swamp data query 'behavior("<this behavior>") && specName == "networkPaths"' \
+  --select content
+```
 
 ### Claims
 

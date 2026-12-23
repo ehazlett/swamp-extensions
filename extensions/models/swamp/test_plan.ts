@@ -196,6 +196,8 @@ export const costs: Record<Suite, Record<string, number>> = {
       239,
     "destroy: a reviewed plan removes only owned machines and revokes the member and worker tokens; a repeat changes nothing":
       189,
+    "worker pools: the network paths follow the replicas and are gone before the serve":
+      230,
     "destroy: refused while an apply holds the claim": 82,
   },
   /** cluster/acceptance.ts, over the offline rigs */
@@ -215,6 +217,7 @@ export const costs: Record<Suite, Record<string, number>> = {
     "two clusters in parallel over shared behaviors": 400,
     "three clusters in parallel with calls longer than the lock wait": 300,
     "credential handling with worker tokens": 333,
+    "a worker that cannot reach the serve": 250,
   },
   /** serve/scenarios.ts and serve/deliver_scenarios.ts */
   serve: {

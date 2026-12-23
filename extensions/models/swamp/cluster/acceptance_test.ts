@@ -103,11 +103,12 @@ Deno.test("every row runs against both providers, and the live rows cover the fi
     "step placed on the wrong pool",
     "two clusters in parallel over shared behaviors",
     "three clusters in parallel with calls longer than the lock wait",
+    "a worker that cannot reach the serve",
     "credential handling with worker tokens",
   ]);
   assert.deepEqual(kinds, ["nox", "ssh"]);
   // No row is left out for a provider.
-  assert.equal(allNames.length, 30);
+  assert.equal(allNames.length, 32);
   // Live: the eight, and the pool rows that need real workers.
   assert.deepEqual(Object.keys(liveAcceptance), [
     ...milestone,

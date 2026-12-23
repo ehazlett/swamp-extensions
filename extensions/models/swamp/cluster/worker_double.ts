@@ -13,6 +13,10 @@
  * `{"hold": {"<worker>:<method>": <ms>}}`. `<worker>@<address>` in place of
  * `<worker>` is that one machine's.
  *
+ * `<stateDir>/../network.json`, when there, lists the paths the network lets
+ * through as `<from address> <to address> tcp <port>`. A worker that starts and
+ * has none to its serve does not connect, as with the worker package.
+ *
  * The cluster passes every setting as a global argument of the call; the
  * definition holds only `stateDir`.
  */
@@ -28,7 +32,9 @@ const settings = z.object({
   ca: z.unknown().optional(),
   release: z.unknown().optional(),
   layout: z.unknown().optional(),
-  member: z.object({ target: z.object({}).passthrough() }).passthrough()
+  member: z.object({
+    target: z.object({ address: z.string() }).passthrough(),
+  }).passthrough()
     .optional(),
   tokenDuration: z.string().optional(),
   drainTimeoutSec: z.number().optional(),
@@ -164,6 +170,22 @@ async function act(
       break;
     case "connect":
       if (!w.token || !w.serverToken) throw new Failed("no-token");
+      {
+        const open = JSON.parse(
+          await Deno.readTextFile(s.stateDir + "/../network.json").catch(() =>
+            "null"
+          ),
+        ) as string[] | null;
+        const port = new URL(s.url.replace("wss:", "https:")).port;
+        const path =
+          `${s.target.address} ${s.member.target.address} tcp ${port}`;
+        if (open && !open.includes(path)) {
+          throw new Failed(
+            "worker machine cannot reach the serve at " + s.url.slice(6) +
+              " (timeout)",
+          );
+        }
+      }
       rec.summary.start = w.started && w.url === s.url
         ? "unchanged"
         : w.started

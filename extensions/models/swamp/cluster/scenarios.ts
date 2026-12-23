@@ -9,7 +9,7 @@
  * the reason.
  */
 import assert from "node:assert/strict";
-import { distributed } from "./acceptance.ts";
+import { distributed, ownPaths } from "./acceptance.ts";
 import { apply, type Fixture } from "./fixture.ts";
 import { inspect, plan } from "./controller.ts";
 import {
@@ -18,6 +18,7 @@ import {
   destroyPlan,
   destroyWorker,
 } from "./destroy.ts";
+import { revise } from "./setup.ts";
 import { load, locked, read, releaseReconciled } from "./state.ts";
 
 const equal: typeof assert.equal = assert.equal;
@@ -500,6 +501,8 @@ export const scenarios: Record<string, Scenario> = {
       const first = await apply(f);
       equal(first.status, "verified", first.phase + ": " + first.reason);
       equal(first.workers.length, 0);
+      // Without workers there is no path to ask for.
+      equal(f.count("provider:setNetworkPaths"), 0);
       await f.addPools();
       // The same reconfigure again changes nothing.
       const journal0 = await read(f.root + "/controller.json");
@@ -523,6 +526,7 @@ export const scenarios: Record<string, Scenario> = {
       }
       equal(f.count("join"), 1);
       equal(again.workers.length, 4);
+      await ownPaths(f, ["general-0", "build-0", "build-1", "deploy-0"]);
       for (const p of again.placements) equal(p.status, "verified", p.pool);
       const unit = await Deno.readTextFile(f.memberRoot + "/unit");
       assert(unit.includes(" --remote-only"), "not remote-only");
@@ -598,6 +602,7 @@ export const scenarios: Record<string, Scenario> = {
         assert.deepEqual(await read(f.root + "/controller.json"), journal);
         equal(f.count("provider:deleteMachine"), 0);
 
+        await ownPaths(f, ["general-0", "build-0", "build-1", "deploy-0"]);
         const done = await destroyed(f, reviewed.fingerprint);
         equal(done.status, "destroyed", done.phase + ": " + done.reason);
         equal(done.member.result, "removed");
@@ -611,6 +616,10 @@ export const scenarios: Record<string, Scenario> = {
           equal(w.removed, 1, m.worker!);
           assert(!w.token && !w.serverToken, m.worker! + " kept a token");
         }
+        // Its network rules are gone, and asked to go once.
+        await ownPaths(f, []);
+        equal(f.count("provider:setNetworkPaths"), 2);
+        equal((await load(f.root)).networkPaths, undefined);
         // The state directory is kept, and says destroyed.
         assert(await exists(f.root + "/desired.json"));
         equal((await load(f.root)).destroyed, true);
@@ -634,6 +643,49 @@ export const scenarios: Record<string, Scenario> = {
         const refused = await apply(f);
         equal(refused.status, "blocked");
         equal(refused.reason, "cluster destroyed");
+      },
+    },
+
+  "worker pools: the network paths follow the replicas and are gone before the serve":
+    {
+      workers: {
+        execution: "remote-only",
+        pools: [{ name: "build", replicas: 2, labels: {} }],
+      },
+      async run(f) {
+        const first = await apply(f);
+        equal(first.status, "verified", first.phase + ": " + first.reason);
+        await ownPaths(f, ["build-0", "build-1"]);
+        // One replica less: its path goes, though its machine is left alone.
+        const desired = await read(f.root + "/desired.json") as {
+          clusters: { workerPools: { replicas: number }[] }[];
+        };
+        desired.clusters[0].workerPools[0].replicas = 1;
+        await revise(f.root, desired);
+        const smaller = await apply(f);
+        equal(smaller.status, "verified", smaller.phase + smaller.reason);
+        await ownPaths(f, ["build-0"]);
+        assert.deepEqual((await inspect(f.root, f.context)).extra, ["build-1"]);
+
+        const { network } = f.rig;
+        if (network) {
+          network.old(true);
+          const reviewed = await destroyPlan(f.root, f.context);
+          const stopped = await destroyed(f, reviewed.fingerprint);
+          equal(stopped.status, "blocked", stopped.reason);
+          assert.match(stopped.reason, /^provider: .*update Nox/);
+          await ownPaths(f, ["build-0"]);
+          // Its workers and member are gone; the serve is still to do.
+          equal((await load(f.root)).destroyed, undefined);
+          network.old(false);
+        }
+        const plan = await destroyPlan(f.root, f.context);
+        equal(plan.status, "planned");
+        const done = await destroyed(f, plan.fingerprint);
+        equal(done.status, "destroyed", done.reason);
+        await ownPaths(f, []);
+        equal(await f.rig.owned(), null);
+        equal((await destroyPlan(f.root, f.context)).status, "nothing");
       },
     },
 

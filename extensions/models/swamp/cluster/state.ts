@@ -272,6 +272,11 @@ export const journal = z.strictObject({
   /** Each worker's machine, by worker name. Absent before worker pools. */
   workers: z.record(name, workerMachine).optional(),
   /**
+   * The provider was asked for network paths for the workers: saved before
+   * the first call, gone once they are taken away. Absent before that.
+   */
+  networkPaths: z.literal(true).optional(),
+  /**
    * The scope a `reconfigure` is writing: set before its first file, gone
    * with its last. Only the same reconfigure finishes one that stopped.
    */
