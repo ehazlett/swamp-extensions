@@ -589,10 +589,10 @@ there is none). A missing helper is copied there, 0700, owned by the login user
 rename), and read again. A helper with any other content is someone else's: the
 run ends `foreign-installation` and nothing is written over it, with one
 exception: the helpers earlier releases shipped for this layout (2026.12.19.1,
-and 2026.12.20.1 to 2026.12.21.2; `member_helper_previous.ts`, frozen byte for
-byte) are ours and are replaced (with `sudo`, only after the root shell has
-checked the old file's SHA-256). A change to `member_helper.ts` adds the helper
-it replaces there.
+2026.12.20.1 to 2026.12.21.2, and 2026.12.22.1 and .2;
+`member_helper_previous.ts`, frozen byte for byte) are ours and are replaced
+(with `sudo`, only after the root shell has checked the old file's SHA-256). A
+change to `member_helper.ts` adds the helper it replaces there.
 
 `member_fixture.ts` is a test double of the same contract. The simulation
 scenarios use it for faults a real member cannot make on demand (lost replies,
@@ -620,6 +620,21 @@ patched probes, foreign owners).
 | `member <flags> workflow validate\|run\|history get …` | The smoke workflow through the member's own serve, with the access token. Only these words, the smoke workflow, a URL-safe challenge (and for the placed smoke `--input pool=<pool>`), or a run UUID               |
 | `measure`                                              | SHA-256 of `<machine-id>\n<boot_id>`, measured by the helper, as the smoke behavior does                                                                                                                           |
 
+Backup and restore (see [Backup and restore](#backup-and-restore)) add
+operations of their own. They answer a refusal with exit 0, so that the word
+that says why gets back, and take a lock on the private directory:
+
+| Operation                        | Does                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snapshot`                       | Room checked first, then the serve stopped, the state in one archive in `.backup`, the serve started again and `/ready` waited for. Replies with sizes and a digest |
+| `resume`                         | Starts a serve that one of these operations stopped and did not get to start again                                                                                  |
+| `send`                           | The archive on standard output. Only `ssh` itself runs it, never `@swamp/ssh`                                                                                       |
+| `clear`                          | Deletes what a backup or a settled restore left                                                                                                                     |
+| `receive <size> <size> <sha256>` | An archive from standard input into `.incoming`: room and digest checked, only the state's own names in it, unpacked. Only `ssh` itself runs it                     |
+| `swap <run>`                     | The serve stopped, its state and unit moved to `.replaced` under the run's ID, the received state in its place                                                      |
+| `revert <run>`                   | The state in `.replaced` back in place, and started. Repeatable, also after a swap that stopped half way                                                            |
+| `accept <run>`                   | `.replaced` deleted                                                                                                                                                 |
+
 How it runs:
 
 - **As root** it does what needs root itself (the account, the unit,
@@ -644,10 +659,10 @@ How it runs:
   and `read data:serve-measure`. The last one makes the run's history carry the
   proof's attributes: through a serve, `workflow history get` has no step
   outputs.
-- **Needs on the member**: sh, coreutils, tar, awk, sed, curl, systemd; as root
-  `runuser` and `useradd`. swamp bundles the smoke behavior the first time it
-  loads it, and `deno bundle` downloads esbuild from npm once for that: the
-  member needs outbound HTTPS to `registry.npmjs.org` at install.
+- **Needs on the member**: sh, coreutils, tar, gzip, flock, awk, sed, curl,
+  systemd; as root `runuser` and `useradd`. swamp bundles the smoke behavior the
+  first time it loads it, and `deno bundle` downloads esbuild from npm once for
+  that: the member needs outbound HTTPS to `registry.npmjs.org` at install.
 - Replies never hold a secret: `@swamp/ssh` records every argument and every
   reply.
 
@@ -667,6 +682,54 @@ independent machine and boot measurement. Each call is four `@swamp/ssh` calls.
 Keep responses private. The caller must validate before submission and verify
 the exact run, challenge, machine identity and local placement independently of
 Hub membership. Instance ID alone cannot prove placement.
+
+## Backup and restore
+
+`backup.ts` copies a member's state to the Hub and back over SSH, whatever the
+provider. The cluster package wraps it in `cluster-backup` and
+`cluster-restore`; its README says what a restore does to the member's
+federation membership and its workers.
+
+```ts
+takeBackup(input, runtime, { id, path, secret, about }); // -> manifest, running, down
+restoreMember(input, runtime, { path, secret, run, unfinished, replacing });
+acceptRestore(input, runtime, run); // the replaced state is deleted
+revertRestore(input, runtime, run); // or put back, and started
+```
+
+`input` and `runtime` are what `bootstrap` takes, under the caller's claim. Only
+a confirmed member can be backed up.
+
+- **What is in it**: the repo with its datastore and vaults, the configuration
+  (`serve.yaml` with the Hub link), `home`, the secret files and the access and
+  admin tokens. Not the swamp binary (its version and digest are recorded) nor
+  what swamp downloads again (`deno`, `deno-cache`, `cache` and `source` under
+  `home`).
+- **One consistent copy**: the serve is stopped while the archive is written on
+  its own disk, and only then. The helper starts it again by itself, after a
+  failed copy, a full disk or a lost connection too, before a byte goes to the
+  Hub. A helper killed outright leaves a mark, and the next backup, `resume` or
+  revert starts the serve. The member's disk needs room for the state twice.
+- **The bytes** hold every secret of the member. They go through `ssh` itself,
+  with the pinned host key and a private agent, as secret files do. `@swamp/ssh`
+  sees fixed arguments, sizes, digests and one-word refusals.
+- **The file** (`seal.ts`) is one line of manifest in the clear, with no secret
+  in it, then the archive in 1 MiB frames under AES-256-GCM. Each file has a key
+  of its own, derived from the caller's key, a salt and the manifest, so a
+  changed manifest, a changed, moved or missing frame, or another key opens
+  nothing. A file counts once it was synced, read back and proved.
+- **A restore** proves the whole file and that it is this member's, of this
+  swamp build, before it touches the member. The archive is received and
+  unpacked beside the running serve; then it takes the state's place and the
+  serve is left stopped. `club`, `signin`, `key`, `cert` and `ca` are delivered
+  from the Hub's vaults as they are now, not as they were. `bootstrap` then
+  starts and verifies the member. What was replaced stays in `.replaced` until
+  `acceptRestore` or `revertRestore`.
+- **On a new machine** the same call prepares the directory and installs the
+  pinned release and the unit first, and binds the journal to the machine.
+
+`backup_test.ts` runs all of it against the real helper with shims for `ssh`,
+`systemctl`, `df` and `tar`; the cluster's live rows run it with a real member.
 
 ## Checks
 
@@ -691,6 +754,7 @@ The tests need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 | `check_serve.ts`              | Inside the sandbox: sshd, scratch swamp repo, three fleets, the scenarios, the scan |
 | `scenarios.ts`                | The bootstrap scenarios                                                             |
 | `deliver_scenarios.ts`        | The `deliverSecret` scenarios, against the same sshd                                |
+| `backup_test.ts`              | Backup and restore: the file, and the real helper with shims, run locally           |
 | `deliver_test.ts`             | The script a delivery runs on the machine, run locally with no SSH                  |
 | `lab.ts`                      | One member, its Hub and the runtime, with the real delivery                         |
 | `relay.ts`, `lab_behavior.ts` | Make each SSH call inside swamp with `sshRemote(context)`                           |

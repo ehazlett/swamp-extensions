@@ -289,3 +289,64 @@ Deno.test("worker: token output never goes through @swamp/ssh", async () => {
   assertEquals(record.secrets.map((s) => s.source), ["minted", "minted"]);
   assert(!JSON.stringify(record).includes("tok.secret"));
 });
+
+Deno.test("worker: files the member does not know are sent again, and a worker that read them is drained", async () => {
+  const sha = async (text: string) =>
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+    ).toHex();
+  const same = await sha("tok.secret\n");
+  const later = new Date(Date.now() + 3600000).toISOString();
+  for (
+    const [token, serverToken, expected, stops] of [
+      [same, same, ["kept", "kept"], 0],
+      [same, "0".repeat(64), ["kept", "revealed"], 1],
+      ["0".repeat(64), same, ["revealed", "kept"], 1],
+    ] as const
+  ) {
+    const { rt } = recording({});
+    const ops: string[] = [];
+    rt.remote.exec = (_t, argv) => {
+      const [, , , who, op] = argv;
+      const reply = (value: unknown) => Promise.resolve(JSON.stringify(value));
+      if (who === "swamp-worker-member") {
+        return reply([
+          op === "tokens"
+            ? {
+              name: settings.name,
+              state: "enrolled",
+              expiresAt: later,
+              labels: settings.labels,
+              bindings: [],
+            }
+            : {
+              name: settings.name + "-c1",
+              state: "active",
+              principalId: "worker:" + settings.name,
+              effectiveState: "active",
+              createdAt: later,
+              expiresAt: later,
+            },
+        ]);
+      }
+      ops.push(op);
+      if (op === "sha") return reply({ token, serverToken });
+      if (op === "stop") return reply({ stop: "stopped" });
+      return reply({
+        arch: "x86_64",
+        uid: 0,
+        root: "swamp-worker:700",
+        secrets: "swamp-worker:700",
+        token: true,
+        serverToken: true,
+        active: "active",
+      });
+    };
+    const record = await deliverToken(settings, rt);
+    assertEquals(
+      [record.summary.token, record.summary.serverToken],
+      [...expected],
+    );
+    assertEquals(ops.filter((op) => op === "stop").length, stops);
+  }
+});

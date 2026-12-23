@@ -12,11 +12,21 @@ import {
   transition,
 } from "./controller.ts";
 import {
+  backupList,
+  backupRecord,
   destroyPlanRecord,
   destroyRecord,
   observation,
   Refusal,
+  restoreRecord,
 } from "./state.ts";
+import {
+  backup,
+  listBackups,
+  restoreFinish,
+  restoreStart,
+  restoreState,
+} from "./backup.ts";
 import { initializeFrom, revise, simulatedAt } from "./setup.ts";
 import {
   destroy,
@@ -76,6 +86,30 @@ function method(op: Operation, args: z.ZodType<Args>) {
     },
   };
 }
+const restoreInput = run.extend({
+  backup: id,
+  newMachine: z.boolean().default(false),
+});
+function restoreStep(step: typeof restoreState, description: string) {
+  return {
+    description,
+    arguments: run.extend({ generation: id }),
+    async execute(input: unknown, ctx: Context) {
+      const args = run.extend({ generation: id }).parse(input);
+      const { stateDir } = globals.parse(ctx.globalArgs);
+      try {
+        const record = await step(stateDir, args, ctx);
+        return {
+          dataHandles: [
+            await ctx.writeResource("restore", "restore-" + args.run, record),
+          ],
+        };
+      } catch (error) {
+        throw new Error(reason(error));
+      }
+    },
+  };
+}
 /** The type's versions: the global arguments are unchanged by each. */
 const upgrades = [
   "2026.12.16.1",
@@ -95,6 +129,7 @@ const upgrades = [
   "2026.12.21.2",
   "2026.12.22.1",
   "2026.12.23.1",
+  "2026.12.23.2",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -102,7 +137,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.23.1",
+  version: "2026.12.23.2",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -152,6 +187,25 @@ export const model = {
     destroy: {
       description: "One destroy, phase by phase: what it removed or left",
       schema: destroyRecord,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    backup: {
+      description:
+        "One backup of the member serve: what it holds, and what is kept",
+      schema: backupRecord,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    backups: {
+      description: "The cluster's backups on the Hub's disk, newest first",
+      schema: backupList,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    restore: {
+      description: "One restore, phase by phase: what the member runs now",
+      schema: restoreRecord,
       lifetime: "infinite",
       garbageCollection: 25,
     },
@@ -365,6 +419,72 @@ export const model = {
         }
       },
     },
+    backup: {
+      description:
+        "Back up the member serve to the Hub's disk, encrypted: the serve " +
+        "stops for the copy on its own disk and starts again. Keeps the " +
+        "newest three. A refusal or a failure is a record",
+      arguments: run,
+      async execute(input: unknown, ctx: Context) {
+        const args = run.parse(input);
+        const record = await backup(
+          globals.parse(ctx.globalArgs).stateDir,
+          args,
+          ctx,
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource("backup", "backup-" + args.run, record),
+          ],
+        };
+      },
+    },
+    listBackups: {
+      description: "List the cluster's backups on the Hub's disk. Reads only",
+      arguments: z.object({}),
+      async execute(_: unknown, ctx: Context) {
+        const { stateDir } = globals.parse(ctx.globalArgs);
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "backups",
+              "backups",
+              await listBackups(stateDir),
+            ),
+          ],
+        };
+      },
+    },
+    restoreStart: {
+      description:
+        "Start a restore: check the backup, then claim the cluster. " +
+        "Refused (a record) for a damaged or foreign backup, before the " +
+        "member is touched",
+      arguments: restoreInput,
+      async execute(input: unknown, ctx: Context) {
+        const args = restoreInput.parse(input);
+        const record = await restoreStart(
+          globals.parse(ctx.globalArgs).stateDir,
+          args,
+          ctx,
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource("restore", "restore-" + args.run, record),
+          ],
+        };
+      },
+    },
+    restoreState: restoreStep(
+      restoreState,
+      "Put the backup's state in place of the member's, which is kept " +
+        "beside it. The serve is left stopped: bootstrap starts it",
+    ),
+    restoreFinish: restoreStep(
+      restoreFinish,
+      "The end of a restore: a verified one is accepted, any other is put " +
+        "back",
+    ),
     validate: method("validate", run),
     claim: method("claim", run),
     propose: method(

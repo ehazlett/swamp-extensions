@@ -100,6 +100,10 @@ ends short of its goal (`not-bound`, `still-draining`) writes its record with
   credential (a rotate that stopped short) gets the current one. Only a missing,
   revoked or expired token is minted. Labels that differ from the token's refuse
   the run (`labels-changed`).
+- **A restored member.** A member put back to a backup knows its tokens as they
+  were then. Both files are compared, the current credentials are sent where
+  they differ, and a running worker that read the old ones is drained, for
+  `connect` to start it again.
 - **The server token.** A serve in token auth mode admits no WebSocket without a
   server token, workers included. `deliverToken` mints one for the principal
   `worker:<name>`, which holds no grants (it cannot read or run anything), as

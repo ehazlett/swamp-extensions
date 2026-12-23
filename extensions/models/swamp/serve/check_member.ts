@@ -425,6 +425,7 @@ async function check(
           "federation.ts",
           "member_helper.ts",
           "member_helper_previous.ts",
+          "runtime.ts",
           "serve.ts",
           "measure.ts",
           "lab.ts",

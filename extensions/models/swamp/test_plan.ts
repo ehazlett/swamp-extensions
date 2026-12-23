@@ -266,6 +266,9 @@ export const costs: Record<Suite, Record<string, number>> = {
     "credential handling": 401,
     "first apply with worker pools": 635,
     "repeat apply reuses every worker": 974,
+    "backup and restore on the same machine": 724,
+    "restore onto a new machine": 450,
+    "restore with worker pools": 900,
   },
   /** ../aster/check_environment.ts: a sandbox each, some on one rig only */
   environment: {

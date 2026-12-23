@@ -102,7 +102,7 @@ export const proposal = z.strictObject({
   })).default([]),
   fingerprint: hash,
 });
-function publicPlan(c: Controller) {
+export function publicPlan(c: Controller) {
   const { provider, vmName, resolvedVersion } = c.plan;
   return {
     provider,
@@ -113,7 +113,7 @@ function publicPlan(c: Controller) {
   };
 }
 /** The live setting: the Hub's own federation behavior. */
-function hubAccess(c: Controller, context: Context) {
+export function hubAccess(c: Controller, context: Context) {
   return c.live && c.federation
     ? federationHub(context, {
       behavior: c.federation.behavior,
@@ -134,7 +134,7 @@ const MACHINE_VIEW_MS = 30000;
 const OPERATION_POLLS = 8;
 
 /** What the request needs from the provider, checked against what it offers. */
-function offered(c: Controller, caps: Capabilities) {
+export function offered(c: Controller, caps: Capabilities) {
   const { target, plan } = c;
   const image = target.image ??
     (caps.images.length === 1 ? caps.images[0] : undefined);
@@ -226,7 +226,9 @@ async function propose(c: Controller, s: State, context: Context) {
   const members = await inventory(c, hubAccess(c, context));
   if (action !== "reuse" || s.initialization === "new") {
     requireApply(
-      !members.member && !members.reservations.length,
+      // A restore's member is there already: the backup's own.
+      (!members.member || (s.restoring && members.member === s.memberId)) &&
+        !members.reservations.length,
       "Hub name reserved",
     );
   }
@@ -538,11 +540,16 @@ async function ensure(
   o.status = "pending";
   o.reason = "SSH readiness pending";
 }
-async function runtime(
+export async function runtime(
   c: Controller,
   s: State,
   o: Observation,
   context: Context,
+  /**
+   * In place of the apply's claim: that the journal still says what the
+   * caller, which holds its lock, goes by.
+   */
+  own?: (actual: State) => boolean,
 ): Promise<Runtime> {
   const {
     root,
@@ -602,8 +609,8 @@ async function runtime(
   requireApply(settings.safeParse(config).success, "invalid serve settings");
   const checkOwner = async () => {
     const actual = await load(root);
-    return owns(actual, o.applyRunId, o.generation) &&
-      actual.attempt?.phase === o.phase &&
+    return (own ? own(actual) : owns(actual, o.applyRunId, o.generation) &&
+      actual.attempt?.phase === o.phase) &&
       actual.binding?.providerBinding === config.expected.providerBinding;
   };
   // The provider's view of the machine, read at the first command of this
@@ -923,7 +930,7 @@ function fail(o: Observation, error: unknown) {
   }
   return o;
 }
-function attempt(s: State, run: string, phase: Operation): Observation {
+export function attempt(s: State, run: string, phase: Operation): Observation {
   return {
     ...empty(run),
     phase,
@@ -957,6 +964,8 @@ export async function transition(
             !s.destroyed && !s.destroying,
             s.destroying ? "destroy in progress" : "cluster destroyed",
           );
+          // An open restore (backup.ts) is finished by another one.
+          requireApply(!s.restoring, "restore in progress");
           const c = await current(root, s.scope);
           Object.assign(o, publicPlan(c));
           // Before the claim, the first write: the provider behavior exists,

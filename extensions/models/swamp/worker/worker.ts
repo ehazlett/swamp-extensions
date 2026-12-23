@@ -738,9 +738,11 @@ const sameLabels = (a: Record<string, string>, b: Record<string, string>) =>
  * Put the worker's two tokens in place: the enrollment token (single
  * machine, the configured lifetime, the labels bound) and the server access
  * token of principal `worker:<name>`, both made on the member against its
- * own serve. A token that exists and whose file is there is kept; one whose
- * file is missing is revealed again; only a missing, revoked or expired one
- * is minted.
+ * own serve. A token that exists and that the file there holds is kept; one
+ * whose file is missing or holds another (the member was restored from a
+ * backup since) is revealed again; only a missing, revoked or expired one is
+ * minted. A running worker whose files changed is drained: it read the old
+ * ones, and `connect` starts it on the new.
  */
 export async function deliverToken(input: unknown, rt: WorkerRuntime) {
   const s = settingsOf(input);
@@ -752,21 +754,22 @@ export async function deliverToken(input: unknown, rt: WorkerRuntime) {
 
   const row = await run.token();
   const state = row ? live(row) : "absent";
+  // The files there may hold a credential the member does not know (a rotate
+  // that stopped short, a restored member): read the current ones and send
+  // only what differs.
+  const held = probe.token === true || probe.serverToken === true
+    ? await run.op("sha", s.layout.root)
+    : {};
   if (row && (state === "unused" || state === "enrolled")) {
     if (!sameLabels(row.labels ?? {}, s.labels)) {
       throw new WorkerStepError("token", "labels-changed");
     }
-    // The file there may hold an old credential (a rotate that stopped
-    // short): read the current one and send it only when it differs.
-    const present = probe.token === true
-      ? String((await run.op("sha", s.layout.root)).token)
-      : undefined;
     const sent = await run.deliverFrom(
       "reveal",
       [s.name],
       f.token,
       "revealed",
-      present,
+      String(held.token),
     );
     run.summary.token = sent ? "revealed" : "kept";
   } else if (state === "absent" || state === "revoked" || state === "expired") {
@@ -781,15 +784,15 @@ export async function deliverToken(input: unknown, rt: WorkerRuntime) {
 
   const servers = await run.serverTokens();
   const newest = servers.at(-1);
-  if (newest && probe.serverToken === true) run.summary.serverToken = "kept";
-  else if (newest) {
-    await run.deliverFrom(
+  if (newest) {
+    const sent = await run.deliverFrom(
       "reveal-server",
       [newest.name],
       f.serverToken,
       "revealed",
+      String(held.serverToken),
     );
-    run.summary.serverToken = "revealed";
+    run.summary.serverToken = sent ? "revealed" : "kept";
   } else {
     await run.deliverFrom(
       "mint-server",
@@ -799,6 +802,11 @@ export async function deliverToken(input: unknown, rt: WorkerRuntime) {
     );
     run.summary.serverToken = "minted";
   }
+  if (
+    probe.active === "active" &&
+    (run.summary.token !== "kept" || run.summary.serverToken !== "kept") &&
+    await stop(run) === "stopping"
+  ) throw new RecordedFailure(run.record("token", false, "still-draining"));
   return run.record("token");
 }
 
@@ -1102,7 +1110,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.23.1",
+    version: "2026.12.23.2",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1155,11 +1163,17 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.23.1",
+  version: "2026.12.23.2",
   // Every version so far: the global arguments have not changed, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
-  upgrades: ["2026.12.20.1", "2026.12.20.2", "2026.12.21.1", "2026.12.23.1"]
+  upgrades: [
+    "2026.12.20.1",
+    "2026.12.20.2",
+    "2026.12.21.1",
+    "2026.12.23.1",
+    "2026.12.23.2",
+  ]
     .map((
       toVersion,
     ) => ({

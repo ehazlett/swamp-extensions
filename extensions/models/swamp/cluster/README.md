@@ -417,6 +417,105 @@ and would mark every record of the cluster deleted.
 | `destroyPlan` | `destroy-plan`  | `simulated, environment, cluster, destroyed, status, machines, member, kept, fingerprint, plannedAt`                                                     |
 | `destroy`     | `destroy-<run>` | `status (refused, progress, pending, blocked, destroyed, nothing), phase, reason, machines (each with result and tokens), member, startedAt, finishedAt` |
 
+## Backup and restore
+
+```sh
+swamp workflow run @ehazlett/swamp/cluster-backup --input cluster=<cluster>
+swamp behavior run <cluster> listBackups          # writes backups
+swamp workflow run @ehazlett/swamp/cluster-restore \
+  --input cluster=<cluster> --input backup=<id> [--input newMachine=true]
+```
+
+A backup is the member serve's whole state (repo, datastore, vaults, config,
+tokens, TLS key) as one consistent copy. The serve is down while its own machine
+writes the copy, and is started again whatever happens. What it holds and how it
+travels is serve's: see
+[Backup and restore](../serve/README.md#backup-and-restore) there.
+
+- **Where**: `<stateDir>/backups/<id>.backup` on the Hub's disk, 0600, encrypted
+  with the key `backup-<member>` in the Hub's vault (the federation vault, or in
+  the simulation the one of the member's TLS key). The first backup makes the
+  key. **Without that key no backup opens**: a backup of the Hub has to hold its
+  vault. A cluster that has backups and no key refuses, and makes no new one.
+- **How many**: the newest three. A fourth deletes the oldest, after it is
+  itself written, read back and proved.
+- **When not**: while an apply, a destroy or a restore has the cluster
+  (`controller busy`, `restore in progress`). An apply that meets a running
+  backup is refused the same way; run it again.
+
+### What a restore does
+
+`restoreStart` proves the backup (whole, this member's, of the pinned swamp
+build) and that the Hub still has the member, then claims the cluster as an
+apply does. After `propose` and `ensure`, `restoreState` puts the state in
+place. The apply's own steps then verify it: `bootstrap` (readiness and the
+check-in at the Hub), every worker, every pool's placed smoke, `smoke`.
+`restoreFinish` ends it:
+
+| `status`             | The member                                                                          | Next                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `restored`           | Runs the backup's state, verified. What it replaced is deleted                      |                                                                         |
+| `reverted`           | The restored serve fell short (`reason`). The state it replaced is back and started | With worker pools, `cluster-apply`: it gives workers their tokens again |
+| `unchanged`          | It stopped before the state was replaced                                            | Read `reason`                                                           |
+| `refused`            | Nothing was touched                                                                 | Read `reason`                                                           |
+| `blocked`, `pending` | The restore is open: applies are refused (`restore in progress`)                    | Run `cluster-restore` again                                             |
+
+A restore whose Hub died with it holds its claim, as an apply's does: see
+[Recovery](#recovery), then run `cluster-restore` again. It first puts back what
+the last one replaced.
+
+- **Everything after the backup is gone** on the member: runs, data,
+  definitions, vault values, users and grants. The Hub's own records stay.
+- **Federation membership.** The member's credential at the Hub is in the
+  backup, and the Hub issues it once, at the join. So the restored serve is the
+  same member, with the same member ID, and checks in without a join token, on
+  the same machine or on a new one. Its start is a new instance to the Hub. If
+  the member was removed at the Hub since, that credential is void: the restore
+  is refused before anything is touched. Two serves of one member must never run
+  at once, which is why `newMachine` wants the old machine gone.
+- **Workers.** Enrollments and tokens are in the member's datastore, so they are
+  as they were at the backup. A worker whose tokens have not changed since
+  reconnects by itself. For any other, the restore's worker steps give it the
+  tokens the restored member knows, or new ones, and start it again. A cluster's
+  replicas are the plan's of today, not the backup's.
+- **Revoked tokens come back.** An access or worker token that was revoked or
+  rotated after the backup is valid again on the restored member until it
+  expires. If one was revoked because it leaked, revoke it again
+  (`swamp access token revoke`, `swamp worker token revoke`), and check for
+  workers that are no longer in the plan.
+- **The secret files** (Swamp Club key and sign-in, TLS key, certificate and CA)
+  are the Hub's vaults' of today, not the backup's.
+
+### Onto a new machine
+
+With `newMachine` the serve's machine has to be gone, as its provider sees it:
+the cluster deletes no machine for a restore. If the provider still reports it,
+delete it there first (one call; the restore waits a little for a deletion that
+is still running). For `@ehazlett/provider/nox`, do that also when the VM was
+deleted behind the provider's back:
+
+```sh
+swamp behavior run <provider behavior> deleteMachine --input \
+  'machine:json={"environment":"<environment>","cluster":"<cluster>","role":"serve","pool":"serve","ordinal":0}'
+```
+
+`ensure` then makes the machine again, and the member is installed and restored
+there. Workers are pointed at its address. The TLS certificate in the vault has
+to name that address (see
+[The member's secret files](#the-members-secret-files)); replace it first when
+the address changes. There is no older state to go back to on a new machine, so
+a restore that falls short stays open, and running it again goes on from there.
+
+| Record    | Name            | Holds                                                                                                                  |
+| --------- | --------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `backup`  | `backup-<run>`  | `status (stored, refused, failed), reason, backup, serve (running, stopped, down, unknown), downSeconds, kept, pruned` |
+| `backups` | `backups`       | Each backup: `id, createdAt, version, memberId, machineId, size, sha256, keyId, workers`                               |
+| `restore` | `restore-<run>` | `status, phase, reason, newMachine, backup, memberId`. The apply's steps in it write `apply` records of the same run   |
+
+For another operation that holds the cluster's lock and claim (an upgrade, a
+destroy), `takeClusterBackup` in `backup.ts` is the backup alone, and a method
+of `cluster.ts` for each phase of the restore can be a step of its workflow.
+
 ## Worker pools
 
 A cluster may have up to 8 pools and 8 replicas in all. Its serve's `execution`
@@ -855,11 +954,11 @@ of the places above.
 
 ### The live rows
 
-`deno task acceptance` also runs the eight rows and two worker pool rows over
-live mode (`live_acceptance_test.ts`, `live_acceptance.ts`, `check_live.ts`,
-`live_fixture.ts`), spread over `SWAMP_TEST_SHARDS` sandboxes, each with a Hub
-of its own. `ACCEPTANCE_LIVE=0` leaves them out;
-`ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
+`deno task acceptance` also runs the eight rows, two worker pool rows and three
+backup and restore rows over live mode (`live_acceptance_test.ts`,
+`live_acceptance.ts`, `check_live.ts`, `live_fixture.ts`), spread over
+`SWAMP_TEST_SHARDS` sandboxes, each with a Hub of its own. `ACCEPTANCE_LIVE=0`
+leaves them out; `ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
 
 - **The Hub** is a real swamp serve of the pinned build
   (`federation.role:
@@ -886,18 +985,21 @@ of its own. `ACCEPTANCE_LIVE=0` leaves them out;
   Each worker gets the sandbox's cached sign-in and esbuild in its directory
   beforehand (an online member vouches for its workers; this one is offline).
 
-| Row                                | What differs from the simulation                                                                                                                                                                               |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plan on an empty environment       | The proposal says `simulated: false` and carries the pinned release's digests                                                                                                                                  |
-| First apply                        | The Hub's own view: the member online, TLS, token auth, local, no workers, the instance. The smoke run read back with the member's own CLI                                                                     |
-| Repeat apply                       | Nothing restarted (the member's systemd log) or reinstalled (the binary's mtime)                                                                                                                               |
-| Lost create response               | As the simulation's Nox form: the keyed create recovers the VM                                                                                                                                                 |
-| Interrupted bootstrap              | The Hub serve itself is killed, with the run in it, as the member's serve is being started. The token is delivered and unused. After the release the same token joins: no second mint                          |
-| Unowned machine with the same name | A VM of the name that Nox did not make, then a member whose helper is another program: `collision`, nothing written                                                                                            |
-| Hub unavailable                    | The Hub's address goes away for members and the federation behavior once the machine is reached: enrollment pending, then visibility pending, nothing minted while away                                        |
-| Credential handling                | The audit reads every key of every vault of the Hub, the join token the member received, the shared member token, the TLS key, the access token, the Hub's admin token; and it finds them planted in each form |
-| First apply with worker pools      | Four real workers, the Hub sees the member remote-only with 4 workers, each pool's placed run read back by run ID with the member's own CLI, and an unplaced `serve-measure` run refused by the member's swamp |
-| Repeat apply reuses every worker   | Every worker unit started once (the fake systemd), each worker's token files byte for byte the same, binary, unit and tokens `kept`                                                                            |
+| Row                                | What differs from the simulation                                                                                                                                                                                 |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan on an empty environment       | The proposal says `simulated: false` and carries the pinned release's digests                                                                                                                                    |
+| First apply                        | The Hub's own view: the member online, TLS, token auth, local, no workers, the instance. The smoke run read back with the member's own CLI                                                                       |
+| Repeat apply                       | Nothing restarted (the member's systemd log) or reinstalled (the binary's mtime)                                                                                                                                 |
+| Lost create response               | As the simulation's Nox form: the keyed create recovers the VM                                                                                                                                                   |
+| Interrupted bootstrap              | The Hub serve itself is killed, with the run in it, as the member's serve is being started. The token is delivered and unused. After the release the same token joins: no second mint                            |
+| Unowned machine with the same name | A VM of the name that Nox did not make, then a member whose helper is another program: `collision`, nothing written                                                                                              |
+| Hub unavailable                    | The Hub's address goes away for members and the federation behavior once the machine is reached: enrollment pending, then visibility pending, nothing minted while away                                          |
+| Credential handling                | The audit reads every key of every vault of the Hub, the join token the member received, the shared member token, the TLS key, the access token, the Hub's admin token; and it finds them planted in each form   |
+| First apply with worker pools      | Four real workers, the Hub sees the member remote-only with 4 workers, each pool's placed run read back by run ID with the member's own CLI, and an unplaced `serve-measure` run refused by the member's swamp   |
+| Repeat apply reuses every worker   | Every worker unit started once (the fake systemd), each worker's token files byte for byte the same, binary, unit and tokens `kept`                                                                              |
+| Backup and restore, same machine   | A full disk and a cut connection leave no file and a running serve; damaged and foreign files are refused; a serve that does not start puts the replaced state back; a restore has the old runs only; three kept |
+| Restore onto a new machine         | The machine and all on it are gone. The same member ID on a new VM with no second join; an unfinished restore bars the apply and goes on                                                                         |
+| Restore with worker pools          | A worker whose server token was replaced since the backup gets the backup's again; the others are not started again                                                                                              |
 
 After every row the audit also looks for the member serve's admin token and each
 worker's enrollment and server token, read from their files.

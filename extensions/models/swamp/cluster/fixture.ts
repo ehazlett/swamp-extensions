@@ -93,6 +93,9 @@ export const shipped: Record<string, string[]> = {
     "member_helper.ts",
     "member_helper_previous.ts",
     "serve.ts",
+    "runtime.ts",
+    "backup.ts",
+    "seal.ts",
     "measure.ts",
   ],
   "swamp/cluster": [
@@ -106,6 +109,7 @@ export const shipped: Record<string, string[]> = {
     "hub.ts",
     "workers.ts",
     "destroy.ts",
+    "backup.ts",
     "payloads.ts",
   ],
 };

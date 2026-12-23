@@ -201,11 +201,19 @@ is-active)
   shift; q=; [ "$1" = --quiet ] && { q=1; shift; }
   if alive "$1"; then [ -n "$q" ] || echo active; exit 0; fi
   [ -n "$q" ] || echo inactive; exit 3 ;;
+stop)
+  echo "stop $2" >> "$state/calls"
+  p=$(cat "$state/$2.pid" 2>/dev/null) || exit 0
+  kill "$p" 2>/dev/null
+  for i in $(seq 1 60); do alive "$2" || exit 0; sleep 0.3; done
+  kill -9 "$p" 2>/dev/null; exit 0 ;;
 enable)
   [ "$2" = --now ] || exit 1
   u=$3 f=$units/$3
   echo "enable --now $u" >> "$state/calls"
   alive "$u" && exit 0
+  # A test can have this start fail, once.
+  if [ -f "$cur/no-start" ]; then rm -f "$cur/no-start"; exit 1; fi
   wd=$(sed -n 's/^WorkingDirectory=//p' "$f")
   # The join token, kept for the test's secret audit only: the file the
   # audit leaves out, as it leaves out the member's own join file.
@@ -232,8 +240,13 @@ esac
  * release, its deno cache gets esbuild from the local one (a real member
  * downloads it from npm the first time swamp bundles the smoke behavior).
  */
-function fakeTar(cache: string) {
+function fakeTar(cache: string, pointer: string) {
   return `#!/bin/sh
+# A test can have the disk fill up while a backup is written, once.
+cur=$(cat '${pointer}')
+if [ "$1" = -czf ] && [ -f "$cur/disk-full" ]; then
+  rm -f "$cur/disk-full"; head -c 4096 /dev/zero > "$2"; exit 2
+fi
 /usr/bin/tar "$@"; status=$?
 case "$1 $2" in
 "-tzf "*/release.tar.gz)
@@ -244,6 +257,23 @@ case "$1 $2" in
   fi ;;
 esac
 exit $status
+`;
+}
+
+/**
+ * cat, with one addition: a test can have the connection end while a backup
+ * is on its way to the Hub, once. The helper that sends it is killed.
+ */
+function fakeCat(pointer: string) {
+  return `#!/bin/sh
+case "$*" in
+*"/.backup/archive")
+  cur=$(/usr/bin/cat '${pointer}')
+  if [ -f "$cur/cut" ]; then
+    rm -f "$cur/cut"; /usr/bin/head -c 100000 "$2"; kill -9 "$PPID"; exit 1
+  fi ;;
+esac
+exec /usr/bin/cat "$@"
 `;
 }
 
@@ -358,9 +388,12 @@ export class LiveBench {
     });
     await Deno.writeTextFile(
       b.fake + "/tar",
-      fakeTar(Deno.env.get("SWAMP_HOME") + "/deno-cache"),
+      fakeTar(Deno.env.get("SWAMP_HOME") + "/deno-cache", b.pointer),
       { mode: 0o755 },
     );
+    await Deno.writeTextFile(b.fake + "/cat", fakeCat(b.pointer), {
+      mode: 0o755,
+    });
     await Deno.writeTextFile(b.pointer, base + "/nobody");
     await Deno.mkdir(b.machinePath, { mode: 0o700 });
     await Deno.mkdir(b.workerFake);
@@ -410,10 +443,12 @@ export class LiveBench {
       here("../serve/claim_service.ts"),
     ]);
     await repo.define("@ehazlett/swamp/worker", WORKERS, {});
-    await Deno.copyFile(
-      here("./workflows/cluster-apply.yaml"),
-      repo.dir + "/workflows/workflow-cluster-apply.yaml",
-    );
+    for (const w of ["apply", "backup", "restore"]) {
+      await Deno.copyFile(
+        here("./workflows/cluster-" + w + ".yaml"),
+        repo.dir + "/workflows/workflow-cluster-" + w + ".yaml",
+      );
+    }
     // The Hub: version 2, federation role hub.
     await Deno.writeTextFile(
       repo.dir + "/.swamp/serve.yaml",
@@ -782,7 +817,33 @@ export class LiveCase {
     };
   }
 
-  /** What the member's systemd was asked for, in order. */
+  /** One fault of the member's own tools: see the fakes above. */
+  arm(fault: "no-start" | "disk-full" | "cut") {
+    return Deno.writeTextFile(this.memberDir + "/" + fault, "");
+  }
+  /** The member's machine, gone: its serve stopped, nothing of it left. */
+  async lose() {
+    await run("pkill", ["-KILL", "-f", "^" + this.memberRoot + "/swamp "]);
+    for (const d of ["root", "units", "systemd", "libexec"]) {
+      await Deno.remove(this.memberDir + "/" + d, { recursive: true });
+      if (d !== "root") {
+        await Deno.mkdir(this.memberDir + "/" + d, { mode: 0o700 });
+      }
+    }
+  }
+  /** Whether the member's swamp has this run, by ID. */
+  async hasRun(id: string) {
+    const r = await this.memberCli(["workflow", "history", "get", id]);
+    if (r.success) return true;
+    // It looks up the grants of a run's workflow: a run it does not have is
+    // under its own ID, which no grant names.
+    assert(
+      (r.out + r.err).includes("does not have 'read' on workflow:" + id),
+      r.out + r.err,
+    );
+    return false;
+  }
+  /** What systemd was asked for, in order. */
   async systemd(): Promise<string[]> {
     return (await Deno.readTextFile(this.memberDir + "/systemd/calls").catch(
       () => "",
@@ -839,13 +900,13 @@ export class LiveCase {
     return (json(r.out).results?.[0] ?? null) as Record<string, unknown> | null;
   }
   /** The member's own swamp, as its account, against its own serve. */
-  async memberSwamp(args: string[]) {
-    const r = await this.memberCli(args);
+  async memberSwamp(args: string[], token?: "admin") {
+    const r = await this.memberCli(args, token);
     assert(r.success, r.out.slice(-2000) + r.err.slice(-2000));
     return json(r.out);
   }
   /** The same, whatever it answers. */
-  async memberCli(args: string[]) {
+  async memberCli(args: string[], token: "access" | "admin" = "access") {
     const root = this.memberRoot;
     const env = {
       PATH: "/usr/bin:/bin",
@@ -866,7 +927,7 @@ export class LiveCase {
       "--ca-cert",
       root + "/ca",
       "--token-file",
-      root + "/access",
+      root + "/" + token,
       "--json",
     ], {
       cwd: root + "/repo",

@@ -250,6 +250,94 @@ export const destroying = destroyRecord.omit({ simulated: true }).extend({
   joinReservations: z.int().min(0),
 });
 
+// Backup and restore (backup.ts): their records, and the journal's part
+// while a restore is open.
+/** What one backup holds. Never a secret. */
+export const backupContents = z.strictObject({
+  id,
+  createdAt: z.string(),
+  /** The state is of this swamp build. */
+  version: z.string().max(64),
+  memberId: id,
+  machineId: id,
+  /** The archive's bytes, before encryption, and their digest. */
+  size: z.int().positive(),
+  sha256: hash,
+  /** Which vault key it is encrypted with: a digest that names it. */
+  keyId: z.string().max(16),
+  /** The worker replicas the cluster had then. */
+  workers: z.array(z.string().max(128)),
+});
+export type BackupContents = z.infer<typeof backupContents>;
+export const backupRecord = z.strictObject({
+  simulated: z.boolean(),
+  run: id,
+  /**
+   * `stored`: written, read back and counted. `refused`: nothing was done.
+   * `failed`: there is no new backup; read `reason`, and `serve`.
+   */
+  status: z.enum(["stored", "refused", "failed"]),
+  reason: reasonText,
+  backup: backupContents.nullable(),
+  /**
+   * The member serve after it: `running`, `stopped` (it did not run before
+   * either), `down` (stopped for the copy, and did not come back) or
+   * `unknown`.
+   */
+  serve: z.enum(["running", "stopped", "down", "unknown"]),
+  /** Seconds the serve was down for the copy. */
+  downSeconds: z.int().min(0).nullable(),
+  /** The cluster's backups after it, newest first, and those deleted. */
+  kept: z.array(id),
+  pruned: z.array(id),
+  startedAt: z.string(),
+  finishedAt: z.string(),
+});
+export type BackupRecord = z.infer<typeof backupRecord>;
+export const backupList = z.strictObject({
+  backups: z.array(backupContents),
+  /** Files in the backup directory that are none, or damaged. */
+  unreadable: z.int().min(0),
+  listedAt: z.string(),
+});
+export const restoreRecord = z.strictObject({
+  simulated: z.boolean(),
+  run: id,
+  generation: id.nullable(),
+  /**
+   * `refused`: nothing was done. `progress`: under way. `restored`: the
+   * member runs the backup's state, and passed readiness, check-in and
+   * smoke. `reverted`: it did not, and the state it replaced is back.
+   * `unchanged`: it stopped before the state was replaced. `pending` and
+   * `blocked`: the restore is still open; run it again.
+   */
+  status: z.enum([
+    "refused",
+    "progress",
+    "restored",
+    "reverted",
+    "unchanged",
+    "pending",
+    "blocked",
+  ]),
+  phase: z.enum(["start", "state", "finish"]),
+  reason: reasonText,
+  newMachine: z.boolean(),
+  backup: backupContents.nullable(),
+  memberId: id.nullable(),
+  at: z.string(),
+});
+export type RestoreRecord = z.infer<typeof restoreRecord>;
+/** The open restore. While it is there, an apply is refused. */
+export const restoring = z.strictObject({
+  run: id,
+  backup: id,
+  /** Onto a machine made for it: there is no replaced state to put back. */
+  newMachine: z.boolean(),
+  /** The member may hold a replaced state, kept under this run. */
+  replaced: id.nullable(),
+});
+
 export const journal = z.strictObject({
   version: z.literal(2),
   scope: hash,
@@ -283,6 +371,8 @@ export const journal = z.strictObject({
   reconfiguring: hash.optional(),
   /** The destroy under way: its accepted plan and progress. */
   destroying: destroying.optional(),
+  /** The open restore, until it is verified or put back. */
+  restoring: restoring.optional(),
   /** Every machine this cluster owned is gone: an apply is refused. */
   destroyed: z.boolean().optional(),
 });

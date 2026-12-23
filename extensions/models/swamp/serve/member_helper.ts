@@ -2,15 +2,17 @@
  * The member helper: the one program every remote command of `bootstrap`
  * and of the bound member runs, installed at `layout.helper`. It is a POSIX
  * sh script with the layout written into it, so it needs nothing on the
- * member but sh, coreutils, tar, awk, sed, curl, systemctl and (as root)
- * runuser and useradd.
+ * member but sh, coreutils, tar, gzip, flock, awk, sed, curl, systemctl and
+ * (as root) runuser and useradd.
  *
  * Called as `<helper> <scope> <operation> [fixed arguments]`. It prints one
  * JSON value on standard output, nothing on standard error, and exits 0.
  * A refusal prints `{"error": <word>}` and exits 1: the run stops there and
- * the word says why. `@swamp/ssh` records every argument and every reply, so
+ * the word says why (the backup and restore operations answer the same with
+ * exit 0). `@swamp/ssh` records every argument and every reply, so
  * no secret is in either: the access token is minted, revealed and written
- * here, on the member, and never printed.
+ * here, on the member, and never printed. `send` and `receive` carry a backup,
+ * every secret of the member in it: only `ssh` itself runs those (backup.ts).
  *
  * As root it does what needs root (the service account, the systemd unit,
  * starting it) itself, and everything in the serve's private directory as
@@ -122,6 +124,67 @@ uuid() {
 }
 hash64() { case $1 in *[!0-9a-f]*|'') return 1 ;; esac; [ \${#1} -eq 64 ]; }
 ok() { printf '{"ok":true}\n'; }
+number() { case $1 in *[!0-9]*|'') return 1 ;; esac; [ \${#1} -le 15 ]; }
+
+# Backup and restore. What a serve's state is, by name in the private
+# directory: all of it but the binary, the scope and scratch files.
+STATE="repo home config club signin key cert ca access admin"
+# These operations say why they refuse: the word is the reply, and the exit
+# is 0, since @swamp/ssh keeps the reply of a command that failed to itself.
+refuse() { printf '{"error":"%s"}\n' "$1"; exit 0; }
+# One of them at a time, held on the private directory itself for as long as
+# this helper runs. Nothing it starts may inherit descriptor 9.
+hold() { exec 9<"$ROOT"; flock -w 120 9 || refuse busy; }
+running() { systemctl is-active --quiet "$UNIT" 9<&-; }
+# Stop the serve, and say so in .stopped first: bring_up starts only a serve
+# that was stopped here, now or by a helper that was killed since.
+take_down() {
+  running || return 0
+  as /bin/sh -c ': > "$1"' sh "$ROOT/.stopped" || return 1
+  systemctl stop "$UNIT" >/dev/null 9<&-
+}
+bring_up() {
+  [ -e "$ROOT/.stopped" ] || return 0
+  systemctl enable --now "$UNIT" >/dev/null 9<&- || return 1
+  i=0
+  until curl -fsS --max-time 5 --cacert "$ROOT/ca" "$SERVER/ready" >/dev/null; do
+    i=$((i + 1)); [ "$i" -lt 90 ] || return 1; sleep 1
+  done
+  as rm -f -- "$ROOT/.stopped"
+}
+# KiB of the state, without what a backup leaves out.
+weigh() {
+  set --
+  for e in $STATE; do [ ! -e "$ROOT/$e" ] || set -- "$@" "$ROOT/$e"; done
+  as du -sck --exclude="$ROOT/home/deno" --exclude="$ROOT/home/deno-cache" \
+    --exclude="$ROOT/home/cache" --exclude="$ROOT/home/source" -- "$@" |
+    awk 'END { print $1 + 0 }'
+}
+# Room for this many KiB, with 64 MiB to spare.
+room() {
+  free=$(df -Pk -- "$ROOT" | awk 'NR == 2 { print $4 + 0 }')
+  [ "\${free:-0}" -gt $(($1 + 65536)) ]
+}
+# .replaced back in place, from wherever a swap or an earlier put_back
+# stopped: a name still in .replaced is the serve's own; one that is not,
+# and that the serve did not have, came with the restore.
+put_back() {
+  for e in $STATE; do
+    if [ -e "$ROOT/.replaced/$e" ]; then
+      as rm -rf -- "$ROOT/$e" || return 1
+      as mv -T -- "$ROOT/.replaced/$e" "$ROOT/$e" || return 1
+    elif ! as grep -qx "$e" "$ROOT/.replaced/.had"; then
+      as rm -rf -- "$ROOT/$e" || return 1
+    fi
+  done
+  if [ -f "$ROOT/.replaced/.unit" ]; then
+    as cat -- "$ROOT/.replaced/.unit" > "$UNITS/.$UNIT.new" &&
+      chmod 0644 -- "$UNITS/.$UNIT.new" &&
+      mv -f -- "$UNITS/.$UNIT.new" "$UNITS/$UNIT" &&
+      systemctl daemon-reload || return 1
+  fi
+  as rm -rf -- "$ROOT/.replaced"
+}
 
 if [ "$op" != inspect ] && [ "$op" != prepare ]; then mine || fail scope; fi
 case $op in
@@ -340,11 +403,12 @@ admin)
   ;;
 reconfigure)
   # reconfigure swamp-serve.service <unit sha>: an installed serve's unit
-  # replaced in place (its listener, remote-only), and a running serve
-  # restarted with it and with the repo as it is now. serve.yaml, with the
-  # Hub link in it, stays as it is.
+  # replaced in place (its listener, remote-only), or put there for a state
+  # restored onto a new machine, and a running serve restarted with it and
+  # with the repo as it is now. serve.yaml, with the Hub link in it, stays
+  # as it is.
   [ $# -eq 2 ] && [ "$1" = "$UNIT" ] && hash64 "$2" || fail arguments
-  [ -f "$UNITS/$UNIT" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
+  [ -d "$UNITS" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
     fail not-installed
   tmp="$UNITS/.$UNIT.new"
   rm -f -- "$tmp"
@@ -505,6 +569,164 @@ member)
     --token-file "$ROOT/access" --json | json1)
   [ -n "$out" ] || fail member
   printf '%s\n' "$out"
+  ;;
+snapshot)
+  # snapshot: the serve's state as one archive in .backup, taken with the
+  # serve stopped. Whatever happens here, a serve this stopped is started
+  # again: it does not wait for the Hub, and a lost connection ends nothing.
+  [ $# -eq 0 ] || fail arguments
+  hold
+  [ -f "$UNITS/$UNIT" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
+    refuse not-installed
+  # A restore that is not accepted or reverted yet keeps its state there.
+  [ ! -e "$ROOT/.replaced" ] || refuse unfinished
+  trap : HUP INT TERM PIPE
+  trap bring_up EXIT
+  as rm -rf -- "$ROOT/.backup" "$ROOT/.incoming"
+  as mkdir -m 0700 -- "$ROOT/.backup" || refuse space
+  need=$(weigh)
+  # No smaller than the state is unpacked: checked before the serve stops.
+  room "$need" || { as rm -rf -- "$ROOT/.backup"; refuse space; }
+  from=$(date +%s)
+  take_down || { as rm -rf -- "$ROOT/.backup"; refuse stop; }
+  set --
+  for e in $STATE; do [ ! -e "$ROOT/$e" ] || set -- "$@" "$e"; done
+  copied=true
+  as tar -czf "$ROOT/.backup/archive" -C "$ROOT" --anchored \
+    --exclude=home/deno --exclude=home/deno-cache --exclude=home/cache \
+    --exclude=home/source -- "$@" || copied=false
+  back=true
+  bring_up || back=false
+  down=$(($(date +%s) - from))
+  if ! $copied; then
+    as rm -rf -- "$ROOT/.backup"
+    $back || refuse copy-and-start
+    refuse copy
+  fi
+  printf '{"size":%s,"sha256":"%s","unpacked":%s,"seconds":%s,"back":%s,"running":%s}\n' \
+    "$(size "$ROOT/.backup/archive")" "$(sum "$ROOT/.backup/archive")" \
+    "$((need * 1024))" "$down" "$back" "$(bool running)"
+  ;;
+resume)
+  # resume: a serve that snapshot, swap or revert stopped and did not get
+  # to start again.
+  [ $# -eq 0 ] || fail arguments
+  hold
+  bring_up || refuse not-ready
+  printf '{"running":%s}\n' "$(bool running)"
+  ;;
+send)
+  # send: the archive's bytes on standard output. It holds every secret of
+  # the member: only for ssh itself, never through @swamp/ssh.
+  [ $# -eq 0 ] || fail arguments
+  [ -f "$ROOT/.backup/archive" ] && [ ! -L "$ROOT/.backup/archive" ] || exit 1
+  as cat -- "$ROOT/.backup/archive"
+  exit
+  ;;
+clear)
+  # clear: what a backup or a restore left behind.
+  [ $# -eq 0 ] || fail arguments
+  hold
+  as rm -rf -- "$ROOT/.backup" "$ROOT/.incoming" "$ROOT/.replaced" ||
+    refuse clear
+  ok
+  ;;
+receive)
+  # receive <size> <unpacked size> <sha256>: an archive from standard input,
+  # checked and unpacked beside the serve's state, which stays as it is.
+  [ $# -eq 3 ] && number "$1" && number "$2" && hash64 "$3" || fail arguments
+  hold
+  [ ! -e "$ROOT/.replaced" ] || refuse unfinished
+  in=$ROOT/.incoming
+  as rm -rf -- "$in" "$ROOT/.backup"
+  room $((($1 + $2) / 1024)) || refuse space
+  as mkdir -m 0700 -- "$in" "$in/state" || refuse space
+  printf 'ready\n'
+  as /bin/sh -c 'umask 077; head -c "$1" > "$2"' sh "$1" "$in/archive" ||
+    { as rm -rf -- "$in"; refuse copy; }
+  [ "$(sum "$in/archive")" = "$3" ] || { as rm -rf -- "$in"; refuse digest; }
+  # Only the state's own names, and nothing that climbs out of them.
+  as tar -tzf "$in/archive" | awk -F/ -v names=" $STATE " '
+    index(names, " " $1 " ") == 0 || /(^|\/)\.\.(\/|$)/ { bad = 1 }
+    END { exit bad || NR == 0 }' || { as rm -rf -- "$in"; refuse contents; }
+  as tar -xzpf "$in/archive" --no-same-owner -C "$in/state" ||
+    { as rm -rf -- "$in"; refuse unpack; }
+  [ -f "$in/state/repo/.swamp/serve.yaml" ] && [ -f "$in/state/access" ] ||
+    { as rm -rf -- "$in"; refuse contents; }
+  as rm -f -- "$in/archive"
+  as /bin/sh -c ': > "$1"' sh "$in/.ok" || refuse space
+  ok
+  ;;
+swap)
+  # swap <run>: the unpacked state in place of the serve's, which goes to
+  # .replaced with its unit, under the run that may put it back. The serve
+  # is left stopped.
+  [ $# -eq 1 ] && uuid "$1" || fail arguments
+  hold
+  [ -f "$ROOT/.incoming/.ok" ] || refuse not-staged
+  [ ! -e "$ROOT/.replaced" ] || refuse unfinished
+  trap : HUP INT TERM PIPE
+  as rm -rf -- "$ROOT/.replaced.new"
+  as mkdir -m 0700 -- "$ROOT/.replaced.new" || refuse space
+  had=
+  for e in $STATE; do [ ! -e "$ROOT/$e" ] || had="$had$e "; done
+  as /bin/sh -c 'umask 077; printf %s "$2" > "$1/.run" &&
+    for e in $3; do echo "$e"; done > "$1/.had"' sh \
+    "$ROOT/.replaced.new" "$1" "$had" || refuse space
+  if [ -f "$UNITS/$UNIT" ]; then
+    as /bin/sh -c 'umask 077; cat > "$1"' sh "$ROOT/.replaced.new/.unit" \
+      < "$UNITS/$UNIT" || refuse space
+  fi
+  as mv -T -- "$ROOT/.replaced.new" "$ROOT/.replaced" || refuse swap
+  undo() { put_back; bring_up; refuse "$1"; }
+  take_down || undo stop
+  for e in $STATE; do
+    if [ -e "$ROOT/$e" ]; then
+      as mv -T -- "$ROOT/$e" "$ROOT/.replaced/$e" || undo swap
+    fi
+    if [ -e "$ROOT/.incoming/state/$e" ]; then
+      as mv -T -- "$ROOT/.incoming/state/$e" "$ROOT/$e" || undo swap
+    fi
+  done
+  # What a backup leaves out of home, swamp makes or downloads again:
+  # linked from the replaced state, it need not.
+  for e in deno deno-cache cache; do
+    if [ -d "$ROOT/.replaced/home/$e" ] && [ -d "$ROOT/home" ] &&
+      [ ! -e "$ROOT/home/$e" ]; then
+      as cp -al -- "$ROOT/.replaced/home/$e" "$ROOT/home/$e"
+    fi
+  done
+  as rm -rf -- "$ROOT/.incoming"
+  ok
+  ;;
+revert)
+  # revert <run>: the state that run's swap replaced, put back and started.
+  # Safe to repeat after a revert or a swap that stopped anywhere.
+  [ $# -eq 1 ] && uuid "$1" || fail arguments
+  hold
+  trap : HUP INT TERM PIPE
+  if [ ! -e "$ROOT/.replaced" ]; then
+    bring_up
+    printf '{"reverted":false,"running":%s}\n' "$(bool running)"
+    exit
+  fi
+  [ "$(as cat -- "$ROOT/.replaced/.run")" = "$1" ] || refuse other-run
+  take_down || refuse stop
+  put_back || refuse revert
+  as rm -rf -- "$ROOT/.incoming"
+  bring_up
+  printf '{"reverted":true,"running":%s}\n' "$(bool running)"
+  ;;
+accept)
+  # accept <run>: the restored state stays; what it replaced goes.
+  # Safe to repeat.
+  [ $# -eq 1 ] && uuid "$1" || fail arguments
+  hold
+  [ -e "$ROOT/.replaced" ] || { ok; exit; }
+  [ "$(as cat -- "$ROOT/.replaced/.run")" = "$1" ] || refuse other-run
+  as rm -rf -- "$ROOT/.replaced" "$ROOT/.incoming" "$ROOT/.stopped" ||
+    refuse clear
+  ok
   ;;
 measure)
   # measure: the machine and boot identity, measured here, as the smoke

@@ -52,8 +52,14 @@ export interface Context {
   >;
   /** swamp's data query, for a record's exact version. */
   queryData?: (predicate: string) => Promise<unknown[]>;
-  /** swamp's vaults. Serve reads from them. This package never does. */
-  vaultService?: { get(vault: string, key: string): Promise<string> };
+  /**
+   * swamp's vaults. Serve reads from them. This package reads and writes one
+   * key of its own: the one its member's backups are encrypted with.
+   */
+  vaultService?: {
+    get(vault: string, key: string): Promise<string>;
+    put?(vault: string, key: string, value: string): Promise<void>;
+  };
 }
 
 /** One printable line of what a provider said, or nothing of it. */
