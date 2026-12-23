@@ -1159,6 +1159,7 @@ async function whole(f: Fixture) {
   const d = await f.drift();
   equal(d.status, "clean", JSON.stringify(d.findings));
   equal(d.repair, "nothing");
+  return d;
 }
 
 const drifting: Record<string, Scenario> = {
@@ -1347,6 +1348,29 @@ const drifting: Record<string, Scenario> = {
         ]);
         equal(exposed.repair, "blocked");
         await Deno.chmod(f.memberRoot + "/key", 0o600);
+        // A user's own workflows are counted, and are nothing to repair. One
+        // in the place of the smoke is a person's to move.
+        const theirs = { workflows: 2, definitions: 1 };
+        const plain = await f.drift();
+        await f.editMember((s) => s.guest.userContent = theirs);
+        const kept = await whole(f);
+        assert.deepEqual(kept.machines[0].userContent, theirs);
+        equal(kept.fingerprint, plain.fingerprint);
+        await f.editMember((s) => s.guest.shadow = "workflows/workflow-0.yaml");
+        const shadowed = await f.drift();
+        assert.deepEqual(found(shadowed), [
+          "serve files-shadowed permanent person",
+        ]);
+        assert.match(
+          shadowed.findings[0].reason,
+          /remove: workflows\/workflow-0\.yaml$/,
+        );
+        equal(shadowed.repair, "blocked");
+        const inPlace = await apply(f);
+        equal(inPlace.status, "blocked");
+        equal(inPlace.reason, "install unverified");
+        await f.editMember((s) => s.guest.shadow = null);
+        verified(await apply(f));
         // It runs and does not answer.
         await f.editMember((s) => s.probePatch = { ready: false });
         assert.deepEqual(found(await f.drift()), [

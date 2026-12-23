@@ -140,6 +140,55 @@ async function oneJoin(c: LiveCase) {
   assert.match(String(record.sha256), /^[a-f0-9]{64}$/);
 }
 
+/** What a user keeps on a member: a workflow, and the definition it runs. */
+const userFiles = {
+  "workflows/workflow-drain-probe.yaml":
+    `id: 5c0a4d6e-3a1b-4a52-9d57-0f6a1f0c7e11
+name: drain-probe
+jobs:
+  - name: main
+    steps:
+      - name: probe
+        task:
+          type: behavior
+          behavior: drain-probe
+          methodName: execute
+          inputs:
+            run: echo probed
+version: 1
+`,
+  "models/command/shell/drain-probe.yaml": `type: command/shell
+typeVersion: 2026.02.09.1
+id: 5c0a4d6e-3a1b-4a52-9d57-0f6a1f0c7e12
+name: drain-probe
+version: 1
+tags: {}
+globalArguments: {}
+methods: {}
+`,
+};
+const userContent = {
+  async write(root: string) {
+    for (const [name, text] of Object.entries(userFiles)) {
+      const path = root + "/repo/" + name;
+      await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), {
+        recursive: true,
+      });
+      await Deno.writeTextFile(path, text);
+    }
+  },
+  async remove(root: string) {
+    for (const name of Object.keys(userFiles)) {
+      await Deno.remove(root + "/repo/" + name);
+    }
+  },
+  async whole(root: string) {
+    for (const [name, text] of Object.entries(userFiles)) {
+      equal(await Deno.readTextFile(root + "/repo/" + name), text, name);
+    }
+  },
+};
+
 export const liveAcceptance: Record<string, LiveAcceptance> = {
   "plan on an empty environment": {
     row: "Exactly one machine proposed and zero writes",
@@ -226,7 +275,8 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
 
   "repeat apply": {
     row: "Same machine and member identity, no create or claim, " +
-      "no duplicate enrollment",
+      "no duplicate enrollment; a user's workflow and definition on the " +
+      "member are left alone, the serve's own have to be whole",
     async run({ c, apply }) {
       const first = await apply();
       verified(first, "first apply");
@@ -257,6 +307,46 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
         binary.mtime?.getTime(),
       );
       assert.notEqual(again.smokeRunId, first.smokeRunId);
+
+      // A user's own workflow, with its definition, on the member: an apply
+      // neither minds nor touches it. (check_member.ts runs one there.)
+      await userContent.write(c.memberRoot);
+      verified(await apply(), "apply over a user's workflow");
+      await userContent.whole(c.memberRoot);
+      assert.deepEqual(await c.systemd(), systemd);
+
+      // One that takes the smoke's name would run in its place.
+      const flows = c.memberRoot + "/repo/workflows/";
+      const own = flows + "workflow-a8268400-ba69-4cb8-9b6f-985f8a536561.yaml";
+      const smoke = await Deno.readTextFile(own);
+      const refused = async (reason: string, what: string) => {
+        const o = await apply();
+        equal(o.status, "blocked", what);
+        equal(o.reason, reason, what);
+      };
+      await Deno.writeTextFile(
+        flows + "workflow-0.yaml",
+        smoke.replace(/^id: .*/m, "id: " + crypto.randomUUID()),
+      );
+      await refused("install unverified", "a workflow in the smoke's place");
+      await Deno.remove(flows + "workflow-0.yaml");
+      // The serve's own, changed or gone, beside the user's.
+      await Deno.writeTextFile(own, smoke + "# changed\n");
+      await refused("guest unverified", "a changed smoke");
+      await Deno.remove(own);
+      await refused("install unverified", "a missing smoke");
+      await Deno.writeTextFile(own, smoke);
+      const definition = c.memberRoot +
+        "/repo/models/@ehazlett/swamp/measure/serve-measure.yaml";
+      const defined = await Deno.readTextFile(definition);
+      await Deno.writeTextFile(
+        definition,
+        defined.replace("tags: {}", "tags:\n  changed: yes"),
+      );
+      await refused("install unverified", "a changed definition");
+      await Deno.writeTextFile(definition, defined);
+      verified(await apply(), "apply with the serve's own files back");
+      await userContent.whole(c.memberRoot);
     },
   },
 
@@ -539,6 +629,7 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
       assert.match(early.reason, /no enrolled member/);
       const first = await apply();
       verified(first, "first apply");
+      await userContent.write(c.memberRoot);
       const good = await backup();
       equal(good.status, "stored", good.reason);
       assert(good.passed && good.backup);
@@ -634,8 +725,11 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
       await now("reverted");
       verified(await apply(), "apply after a restore that was put back");
 
+      // A user's workflow and definition come back with the rest.
+      await userContent.remove(c.memberRoot);
       const restored = await restore(good.backup.id);
       equal(restored.status, "restored", restored.reason);
+      await userContent.whole(c.memberRoot);
       equal(restored.reason, "");
       assert(restored.passed);
       equal(restored.memberId, first.memberId);
