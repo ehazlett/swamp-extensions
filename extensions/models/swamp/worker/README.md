@@ -82,10 +82,11 @@ HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
 | `drain`        | `systemctl stop`: one SIGTERM to the worker (`KillMode=mixed`), on which swamp finishes in-flight dispatches. Waits the stop | A stopped worker: `inactive` |
 | `rotate`       | Rotates the enrollment token in place, replaces the server token with a drained restart, revokes the old server tokens       | Rotates again                |
 | `remove`       | Drains, disables and deletes the unit and token files, revokes the enrollment token and the server tokens                    | Nothing left: succeeds as is |
+| `revoke`       | Revokes both kinds of token on the member and asks nothing of the worker's machine: for one that is gone. Nothing is drained | Nothing left: succeeds as is |
 
 Every method writes one `worker` record, named by its phase (`installed`,
-`token`, `connected`, `health`, `drained`, `rotated`, `removed`) and the
-machine's fleet host (`health-<host>`), so workers of one name in different
+`token`, `connected`, `health`, `drained`, `rotated`, `removed`, `revoked`) and
+the machine's fleet host (`health-<host>`), so workers of one name in different
 clusters can share a definition: each step's reply, the files' paths and
 digests, the delivered tokens' paths, digests and how they were made (`minted`,
 `revealed`, `rotated`), the worker's machine id and a summary. A method that
@@ -122,6 +123,8 @@ ends short of its goal (`not-bound`, `still-draining`) writes its record with
   when its server token is revoked, and the worker reads the token file only at
   start, so the server token is replaced: a new one is minted and delivered, the
   worker is drained and started on it, and the older ones are revoked.
+- **`revoke`** is for a worker whose machine is gone or cannot be reached. One
+  that still runs loses its connection and the step it had: use `remove` for it.
 - **`remove`** leaves the account, the binary and the cache. The member's record
   of the disconnected worker stays until swamp's own worker GC drops it (24 h by
   default): `swamp worker prune` acts on the whole pool, not on one worker.
@@ -200,8 +203,8 @@ In the sandbox:
   their lifetime and labels, a repeat that mints nothing, a lost or stale token
   file revealed again, connect bound to the machine id, a repeat that restarts
   nothing, health, a restart that keeps the identity on the same token, drain by
-  one SIGTERM, rotate of both tokens, changed labels refused, remove, and a
-  repeat remove.
+  one SIGTERM, rotate of both tokens, changed labels refused, remove, a repeat
+  remove, other labels after it, and revoke.
 - The scan looks for every token, the member's admin token, its Swamp Club key
   and sign-in token and the TLS key (raw, by line and base64 encoded) in
   everything swamp printed and every file the run left, except the worker's
