@@ -428,6 +428,11 @@ if (outcome.status === "ready") {
   status pending or blocked must stop downstream steps even when written
   successfully. A confirmed member can have pending visibility during a Hub
   outage.
+- `lookAtMember(request, runtime)` reads a member that was confirmed once and
+  says everything that is wrong with it: files gone or changed, state lost, not
+  running, not answering. `mendMember(request, runtime, { reinstall })` stops
+  its serve and, with `reinstall`, puts its files back. It never makes a repo or
+  joins the Hub. Run `bootstrap` after it: that starts and verifies the serve.
 
 ## Simulated and live
 

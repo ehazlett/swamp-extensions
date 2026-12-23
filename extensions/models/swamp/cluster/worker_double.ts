@@ -68,6 +68,10 @@ interface Worker {
   starts: number;
   machineId: string;
   url: string | null;
+  /** Its token is bound to its machine id, since it first connected. */
+  bound?: boolean;
+  /** When its enrollment token ends. */
+  ends?: string;
   /** How many times `remove` ran, and `revoke`. */
   removed?: number;
   revoked?: number;
@@ -125,6 +129,7 @@ async function act(
       deliverToken: "token",
       connect: "connected",
       health: "health",
+      drain: "drained",
       remove: "removed",
       revoke: "revoked",
     }[method] ?? method,
@@ -173,9 +178,14 @@ async function act(
         throw new Failed("labels-changed");
       }
       w.labels = s.labels;
+      if (w.ends && Date.parse(w.ends) <= Date.now()) w.token = false;
       rec.summary.token = w.token ? "kept" : "minted";
       rec.summary.serverToken = w.serverToken ? "kept" : "minted";
-      if (!w.token) await deliver("token");
+      if (!w.token) {
+        await deliver("token");
+        w.bound = false;
+        w.ends = new Date(Date.now() + 90 * 86400000).toISOString();
+      }
       if (!w.serverToken) await deliver("server-token");
       w.token = w.serverToken = true;
       break;
@@ -203,7 +213,7 @@ async function act(
         ? "restarted"
         : "started";
       if (rec.summary.start !== "unchanged") w.starts++;
-      w.started = true;
+      w.started = w.bound = true;
       w.url = s.url;
       rec.machineId = w.machineId;
       rec.summary.bound = true;
@@ -214,8 +224,23 @@ async function act(
       rec.summary.status = w.started ? "idle" : "absent";
       rec.summary.tokenState = w.token ? "enrolled" : "absent";
       rec.summary.labels = true;
-      rec.summary.bound = w.started;
-      rec.summary.healthy = w.started && w.token && w.serverToken;
+      // As the member has it: a worker that stops keeps its binding.
+      rec.summary.bound = w.started || w.bound === true;
+      rec.summary.installed = w.installed;
+      rec.summary.tokenFiles = w.token && w.serverToken;
+      rec.summary.serverTokens = w.serverToken ? 1 : 0;
+      if (w.token && w.ends) {
+        rec.summary.tokenExpiresAt = w.ends;
+        if (Date.parse(w.ends) <= Date.now()) {
+          rec.summary.tokenState = "expired";
+        }
+      }
+      rec.summary.healthy = w.started && w.token && w.serverToken &&
+        rec.summary.tokenState === "enrolled";
+      break;
+    case "drain":
+      rec.summary.stop = w.started ? "stopped" : "inactive";
+      w.started = false;
       break;
     case "remove":
       // Drain, delete the unit and token files, revoke both tokens.
@@ -304,6 +329,7 @@ export const model = {
     deliverToken: method("deliverToken"),
     connect: method("connect"),
     health: method("health"),
+    drain: method("drain"),
     remove: method("remove"),
     revoke: method("revoke"),
   },

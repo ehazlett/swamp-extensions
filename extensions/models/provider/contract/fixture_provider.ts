@@ -281,5 +281,22 @@ export const model = {
         return { dataHandles: [handle] };
       },
     },
+    inspectNetworkPaths: {
+      description: "Say nothing of the paths: this fixture manages no network",
+      arguments: methodArguments.inspectNetworkPaths,
+      async execute(
+        args: z.infer<typeof methodArguments.inspectNetworkPaths>,
+        context: Context,
+      ) {
+        assertOwnPaths(args);
+        const { cluster, paths } = args;
+        const handle = await context.writeResource(
+          "networkPaths",
+          await networkPathsRecord(cluster),
+          { cluster, status: "unmanaged", paths },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
   },
 };

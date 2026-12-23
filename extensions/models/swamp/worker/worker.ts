@@ -884,7 +884,8 @@ export async function connect(input: unknown, rt: WorkerRuntime) {
 /**
  * Read, change nothing: the unit's state, and on the member the worker's
  * status and labels, its token's state, expiry and binding, and its server
- * tokens. `healthy` says whether all of them are as `connect` left them.
+ * tokens. `healthy` says whether all of them are as `connect` left them;
+ * `installed` and `tokenFiles` whether the files a restart needs are there.
  */
 export async function health(input: unknown, rt: WorkerRuntime) {
   const s = settingsOf(input);
@@ -894,6 +895,13 @@ export async function health(input: unknown, rt: WorkerRuntime) {
   const w = await run.worker();
   const servers = await run.serverTokens();
   run.summary.active = String(probe.active);
+  // Whether `install` and `deliverToken` left what is there: a file changed
+  // or gone since is found here, before a restart needs it.
+  run.summary.installed = probe.binary === s.release.binary &&
+    probe.unit === await sha256(workerUnit(s)) && probe.ca !== "none" &&
+    probe.root === s.layout.owner + ":700" &&
+    probe.secrets === s.layout.owner + ":700";
+  run.summary.tokenFiles = probe.token === true && probe.serverToken === true;
   run.summary.status = w?.status ?? "absent";
   run.summary.labels = w ? sameLabels(w.labels ?? {}, s.labels) : false;
   run.summary.serverTokens = servers.length;
@@ -1124,7 +1132,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.23.2",
+    version: "2026.12.23.3",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1182,7 +1190,7 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.23.2",
+  version: "2026.12.23.3",
   // Every version so far: the global arguments have not changed, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
@@ -1192,6 +1200,7 @@ export const model = {
     "2026.12.21.1",
     "2026.12.23.1",
     "2026.12.23.2",
+    "2026.12.23.3",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",

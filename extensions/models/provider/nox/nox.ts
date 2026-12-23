@@ -50,7 +50,7 @@ import {
   type Vaults,
 } from "./keys.ts";
 import { type Client, DEADLINE, STOPPED } from "./client.ts";
-import { currentName, setOwnedRules } from "./network.ts";
+import { currentName, hasOwnedRules, setOwnedRules } from "./network.ts";
 import {
   exists,
   initializeMachine,
@@ -434,6 +434,72 @@ function powerMethod(kind: "start" | "stop", description: string) {
   };
 }
 
+/** A method over a cluster's owned rule set: written, or only read. */
+function pathsMethod(
+  method: "setNetworkPaths" | "inspectNetworkPaths",
+  description: string,
+  act: (
+    ...set: Parameters<typeof hasOwnedRules>
+  ) => Promise<"set" | "unchanged" | "differs">,
+) {
+  return {
+    description,
+    arguments: methodArguments[method],
+    execute: (
+      args: z.infer<typeof methodArguments.setNetworkPaths>,
+      context: Context,
+    ) =>
+      guarded(async () => {
+        try {
+          assertOwnPaths(args);
+        } catch (e) {
+          throw new ProviderError((e as Error).message);
+        }
+        const { cluster, paths } = args;
+        const g = globals.parse(context.globalArgs);
+        requireSafe(
+          (args.network ?? g.target.network) === g.target.network,
+          "network not offered",
+        );
+        const client = clientOf(g, await credential(context, g));
+        const live = { target: g.target, policy: g.policy };
+        const names = new Map<string, string>();
+        const vmOf = async (identity: MachineIdentity) => {
+          const name = await machineName(identity);
+          let vm = names.get(name);
+          if (!vm) {
+            const dir = machineDir(g.stateDir, name);
+            vm = await exists(dir)
+              ? await withState(dir, live, (s) => currentName(client, s))
+              : name;
+            names.set(name, vm);
+          }
+          return vm;
+        };
+        const rules = [];
+        for (const p of paths) {
+          rules.push({
+            from: "vm:" + await vmOf(p.from),
+            to: "vm:" + await vmOf(p.to),
+            ports: "tcp " + p.port,
+          });
+        }
+        const status = await act(
+          client,
+          g.target.network,
+          await clusterName(cluster),
+          rules,
+        );
+        const written = await context.writeResource(
+          "networkPaths",
+          await networkPathsRecord(cluster),
+          { cluster, status, paths },
+        );
+        return { dataHandles: [written] };
+      }),
+  };
+}
+
 // These stop the method: the operation itself has not failed.
 const TRANSIENT = new Set([
   DEADLINE,
@@ -455,7 +521,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.23.3",
+  version: "2026.12.23.4",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
   upgrades: [
@@ -463,6 +529,7 @@ export const model = {
     "2026.12.23.1",
     "2026.12.23.2",
     "2026.12.23.3",
+    "2026.12.23.4",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",
@@ -646,63 +713,17 @@ export const model = {
           return record(c, view);
         }),
     },
-    setNetworkPaths: {
-      description:
-        "Make a cluster's owned rule set on the Nox network exactly the paths " +
+    setNetworkPaths: pathsMethod(
+      "setNetworkPaths",
+      "Make a cluster's owned rule set on the Nox network exactly the paths " +
         "it needs. Without paths the set is removed. No other rule is touched",
-      arguments: methodArguments.setNetworkPaths,
-      execute: (
-        args: z.infer<typeof methodArguments.setNetworkPaths>,
-        context: Context,
-      ) =>
-        guarded(async () => {
-          try {
-            assertOwnPaths(args);
-          } catch (e) {
-            throw new ProviderError((e as Error).message);
-          }
-          const { cluster, paths } = args;
-          const g = globals.parse(context.globalArgs);
-          requireSafe(
-            (args.network ?? g.target.network) === g.target.network,
-            "network not offered",
-          );
-          const client = clientOf(g, await credential(context, g));
-          const live = { target: g.target, policy: g.policy };
-          const names = new Map<string, string>();
-          const vmOf = async (identity: MachineIdentity) => {
-            const name = await machineName(identity);
-            let vm = names.get(name);
-            if (!vm) {
-              const dir = machineDir(g.stateDir, name);
-              vm = await exists(dir)
-                ? await withState(dir, live, (s) => currentName(client, s))
-                : name;
-              names.set(name, vm);
-            }
-            return vm;
-          };
-          const rules = [];
-          for (const p of paths) {
-            rules.push({
-              from: "vm:" + await vmOf(p.from),
-              to: "vm:" + await vmOf(p.to),
-              ports: "tcp " + p.port,
-            });
-          }
-          const changed = await setOwnedRules(
-            client,
-            g.target.network,
-            await clusterName(cluster),
-            rules,
-          );
-          const written = await context.writeResource(
-            "networkPaths",
-            await networkPathsRecord(cluster),
-            { cluster, status: changed ? "set" : "unchanged", paths },
-          );
-          return { dataHandles: [written] };
-        }),
-    },
+      async (...set) => await setOwnedRules(...set) ? "set" : "unchanged",
+    ),
+    inspectNetworkPaths: pathsMethod(
+      "inspectNetworkPaths",
+      "Say whether a cluster's owned rule set on the Nox network is exactly " +
+        "these paths. Reads only",
+      async (...set) => await hasOwnedRules(...set) ? "unchanged" : "differs",
+    ),
   },
 };

@@ -314,8 +314,11 @@ export async function checkProvider(
   const { environment, cluster } = identity;
   const own = { environment, cluster };
   const paths = [{ from: other, to: identity, port: 9443 }];
-  const declare = async (wanted: typeof paths) => {
-    const result = await recorder.run<NetworkPaths>("setNetworkPaths", {
+  const declare = async (
+    wanted: typeof paths,
+    method: MethodName = "setNetworkPaths",
+  ) => {
+    const result = await recorder.run<NetworkPaths>(method, {
       cluster: own,
       ...request.network === undefined ? {} : { network: request.network },
       paths: wanted,
@@ -325,10 +328,21 @@ export async function checkProvider(
     assert(recorder.records.has(await networkPathsRecord(own)));
     return result.status;
   };
+  // The read says whether they are there, and changes nothing.
+  const look = (wanted: typeof paths) => declare(wanted, "inspectNetworkPaths");
   const answers = [];
+  const seen = [await look(paths)];
   for (const wanted of [paths, paths, [], []]) {
     answers.push(await declare(wanted));
+    seen.push(await look(wanted), await look(wanted.length ? [] : paths));
   }
+  assert.deepEqual(
+    seen,
+    answers[0] === "unmanaged"
+      ? Array(9).fill("unmanaged")
+      : ["differs", ...Array(4).fill(["unchanged", "differs"]).flat()],
+    "the read of the network paths says what is there",
+  );
   assert.deepEqual(
     answers,
     answers[0] === "unmanaged"
@@ -340,6 +354,11 @@ export async function checkProvider(
     () => declare([{ ...paths[0], to: { ...identity, cluster: "stranger" } }]),
     /network path of another cluster/,
     "a path to another cluster's machine is refused",
+  );
+  await assert.rejects(
+    () => look([{ ...paths[0], to: { ...identity, cluster: "stranger" } }]),
+    /network path of another cluster/,
+    "nor is one looked at",
   );
 
   if (offer.features.includes("stop")) {

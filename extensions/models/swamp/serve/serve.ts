@@ -8,17 +8,9 @@ import {
   sshTarget,
   type VaultRef,
 } from "../../provider/contract/contract.ts";
-import {
-  Channel,
-  type DeliverSecret,
-  type Guard,
-  type Remote,
-  sshRemote,
-} from "./remote.ts";
+import { type Channel, type Remote, sshRemote } from "./remote.ts";
 import {
   Federation,
-  type Hub,
-  type HubAccess,
   hubTransport,
   memberFlags,
   Reconcile,
@@ -33,13 +25,13 @@ import {
   type Sources,
 } from "./install.ts";
 import { helperPayload } from "./member_helper.ts";
+import { channel, type Runtime, validate } from "./runtime.ts";
 import { previousHelperDigests } from "./member_helper_previous.ts";
 import {
   deliverArguments,
   type DeliverContext,
   deliverSecret,
   deliveryRecord,
-  sshDeliverSecret,
   vaultValue,
 } from "./deliver.ts";
 import {
@@ -50,7 +42,6 @@ import {
   locked,
   pool as poolName,
   release,
-  type Settings,
   settings,
   smokeWorkflow,
 } from "./state.ts";
@@ -76,6 +67,15 @@ export {
   Waiting,
 } from "./federation.ts";
 export type { Sources } from "./install.ts";
+export {
+  certificateDates,
+  certificateEnd,
+  lookAtMember,
+  type MemberLook,
+  MendError,
+  mendMember,
+} from "./repair.ts";
+export type { Runtime } from "./runtime.ts";
 export { helperPayload, memberHelper } from "./member_helper.ts";
 export {
   deliver,
@@ -120,40 +120,6 @@ export function vaultSecrets(
   };
 }
 
-export interface Runtime {
-  dir: string;
-  config: Settings;
-  withVerifiedTarget: Guard;
-  /** The SSH work that holds no secret: `sshRemote(context)`. */
-  remote: Remote;
-  /**
-   * The target's private key, read at use. Every secret file goes to the
-   * member with it, through `sshDeliverSecret`: never through `@swamp/ssh`.
-   */
-  sshKey?: () => Promise<string>;
-  /**
-   * In place of `sshKey`, for tests that inject faults around the real
-   * delivery.
-   */
-  deliverSecret?: DeliverSecret;
-  sources: Sources;
-  /**
-   * In place of serve's own Hub transport, for simulation tests that inject
-   * faults. An application leaves it out: serve then makes every Hub request
-   * itself, to `config.hub`, and the join token reaches no caller's code.
-   */
-  hubTransport?: Hub;
-  /**
-   * Under the live setting, required: the Hub's own federation behavior,
-   * `federationHub(context, config.federation)`. It returns no token: the
-   * join token goes from the Hub's vault to the member through
-   * `sources.join`.
-   */
-  hubAccess?: HubAccess;
-  now?: () => number;
-  deadlineMs?: number;
-}
-
 type Verdict = "unchecked" | "pending" | "verified";
 export interface Outcome {
   /** False under the live setting: a real member and a real Hub. */
@@ -183,38 +149,6 @@ export interface Outcome {
   serve: Verdict;
   enrollment: Verdict;
   visibility: Verdict;
-}
-
-const bound = z.strictObject({ ...binding.shape, target: sshTarget });
-function validate(input: unknown, r: Runtime) {
-  const { target, ...expected } = bound.parse(input);
-  const config = settings.parse(r.config);
-  check(
-    JSON.stringify(expected) === JSON.stringify(config.expected) &&
-      JSON.stringify(target) === JSON.stringify(config.target) &&
-      typeof r.withVerifiedTarget === "function" &&
-      (typeof r.deliverSecret === "function" ||
-        typeof r.sshKey === "function") &&
-      r.remote,
-  );
-  // Live: the Hub's federation behavior and the join token's vault source.
-  check(
-    config.simulated ||
-      (r.hubAccess !== undefined && typeof r.sources.join === "function"),
-  );
-  return config;
-}
-async function channel(r: Runtime, config: Settings, scope: string) {
-  const c = new Channel(
-    config,
-    scope,
-    r.withVerifiedTarget,
-    r.remote,
-    r.deliverSecret ?? sshDeliverSecret(r.sshKey!),
-    r.deadlineMs ?? 120000,
-  );
-  await c.open();
-  return c;
 }
 
 /**

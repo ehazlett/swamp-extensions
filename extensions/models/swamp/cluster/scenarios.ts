@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { distributed, ownPaths } from "./acceptance.ts";
-import { apply, type Fixture, scale } from "./fixture.ts";
+import { apply, type Fixture, repair, scale } from "./fixture.ts";
 import { inspect, plan, scalePlan } from "./controller.ts";
 import {
   destroy,
@@ -26,6 +26,7 @@ import {
   read,
   releaseReconciled,
 } from "./state.ts";
+import type { Drift } from "./finding.ts";
 
 const equal: typeof assert.equal = assert.equal;
 const exists = (path: string) => Deno.lstat(path).then(() => true, () => false);
@@ -1138,3 +1139,423 @@ const scaling: Record<string, Scenario> = {
   },
 };
 Object.assign(scenarios, scaling);
+
+/** Every finding, in short. */
+const found = (d: Drift) =>
+  d.findings.map((f) =>
+    [f.subject.name, f.cause, f.lasting, f.action].join(" ")
+  );
+const pair: Scenario["workers"] = {
+  execution: "remote-only",
+  pools: [
+    { name: "build", replicas: 2, labels: {} },
+    { name: "general", replicas: 1, labels: {} },
+  ],
+};
+const calls = (f: Fixture, ...methods: string[]) =>
+  methods.reduce((n, m) => n + f.count("provider:" + m), 0);
+/** A repair makes the cluster whole: the next report has nothing. */
+async function whole(f: Fixture) {
+  const d = await f.drift();
+  equal(d.status, "clean", JSON.stringify(d.findings));
+  equal(d.repair, "nothing");
+}
+
+const drifting: Record<string, Scenario> = {
+  "drift: a report reads only and refuses while the cluster is changed": {
+    workers: pair,
+    async run(f) {
+      const none = await f.drift();
+      equal(none.status, "drift");
+      assert(
+        none.findings.every((x) =>
+          x.cause === "not-applied" || x.cause === "not-made" ||
+          x.subject.kind === "worker"
+        ),
+      );
+      equal(none.repair, "blocked");
+      verified(await apply(f));
+      const journal = await read(f.root + "/controller.json");
+      const starts = await f.workerCalls();
+      const d = await f.drift();
+      equal(d.status, "clean", JSON.stringify(d.findings));
+      equal(d.reason, "");
+      assert.deepEqual(
+        d.machines.map((m) => [m.name, m.machine, m.healthy]),
+        ["serve", "build-0", "build-1", "general-0"].map((
+          n,
+        ) => [n, "running", true]),
+      );
+      // Dates, and never a value.
+      const token = d.credentials.find((k) =>
+        k.of === "build-0" && k.kind === "enrollment-token"
+      )!;
+      equal(token.state, "ok");
+      assert(Date.parse(token.expiresAt!) > Date.now());
+      const text = JSON.stringify(d) +
+        await Deno.readTextFile(f.root + "/drift.json");
+      for (
+        const secret of [
+          ...Object.values(f.bench.secrets),
+          ...Object.values(await f.workerTokens()),
+        ]
+      ) assert(!text.includes(secret), "a secret in the report");
+      assert.deepEqual(await read(f.root + "/controller.json"), journal);
+      assert.deepEqual(
+        (await f.workerCalls()).slice(starts.length).map((l) =>
+          l.split(" ")[1]
+        ),
+        ["health", "health", "health"],
+      );
+      // Tokens that end soon are told, and are no reason for a repair.
+      const soon = await f.drift(3650);
+      assert(
+        found(soon).includes(
+          "build-0 enrollment-token expires-soon permanent rotate",
+        ),
+      );
+      equal(soon.repair, "nothing");
+      equal(soon.fingerprint, d.fingerprint);
+      equal(
+        (await repair(f, d.fingerprint!)).reason,
+        "nothing to repair",
+      );
+
+      // One the plan has no more is told, and is a scale's.
+      await f.respec([
+        { name: "build", replicas: 1 },
+        { name: "general", replicas: 1 },
+      ]);
+      const extra = await f.drift();
+      assert.deepEqual(found(extra), ["build-1 extra permanent scale"]);
+      equal(extra.repair, "nothing");
+
+      const run = crypto.randomUUID();
+      equal((await f.step("validate", { run })).status, "progress");
+      assert((await f.step("claim", { run })).generation);
+      const busy = await f.drift();
+      equal(busy.status, "refused");
+      equal(busy.reason, "controller busy");
+      equal(busy.fingerprint, null);
+    },
+  },
+
+  "drift: a stopped serve is started again; a stale check-in replaces nothing":
+    {
+      async run(f) {
+        verified(await apply(f));
+        const made = await f.rig.creates();
+        const id = await f.rig.owned();
+        f.hubStatus = "stale";
+        const stale = await f.drift();
+        assert.deepEqual(found(stale), [
+          "check-in check-in-stale transient wait",
+        ]);
+        equal(stale.repair, "wait");
+        const ensures = calls(f, "ensureMachine", "deleteMachine");
+        const none = await repair(f, stale.fingerprint!);
+        equal(none.status, "pending", none.reason);
+        equal(none.phase, "repair");
+        assert.match(none.reason, /nothing is replaced for it/);
+        equal(calls(f, "ensureMachine", "deleteMachine"), ensures);
+
+        await f.editMember((s) => {
+          s.guest.running = false;
+          s.stopped = true;
+        });
+        const down = await f.drift();
+        assert.deepEqual(found(down), [
+          "serve stopped permanent restart",
+          "check-in check-in-stale transient wait",
+        ]);
+        equal(down.repair, "available");
+        equal(
+          (await repair(f, "f".repeat(64))).reason,
+          "stale report",
+        );
+        assert(!(await f.memberState()).guest.running);
+        f.hubStatus = "online";
+        const o = await repair(f, down.fingerprint!);
+        verified(o);
+        equal(o.repair!.serve.action, "restart");
+        assert((await f.memberState()).guest.running);
+        await whole(f);
+        // The same command again verifies, and starts nothing again.
+        const { restarts } = await f.memberState();
+        const again = await repair(f, down.fingerprint!);
+        verified(again);
+        assert(again.repair!.resumed);
+        equal((await f.memberState()).restarts, restarts);
+        assert.deepEqual(await f.rig.creates(), made);
+        equal(await f.rig.owned(), id);
+        equal(calls(f, "deleteMachine"), 0);
+      },
+    },
+
+  "drift: a serve with missing files is reinstalled; one without its repo is not":
+    {
+      workers: building(1, 1),
+      async run(f) {
+        verified(await apply(f));
+        await f.editMember((s) => {
+          s.guest.binary = s.guest.version = null;
+          s.guest.client = "absent";
+          s.guest.workflow = "0".repeat(64);
+          s.guest.running = false;
+          s.stopped = true;
+        });
+        await Deno.remove(f.memberRoot + "/cert");
+        await Deno.remove(f.memberRoot + "/access");
+        const d = await f.drift();
+        assert.deepEqual(found(d), [
+          "serve files-changed permanent reinstall",
+        ]);
+        equal(
+          d.findings[0].reason,
+          "missing or changed: binary, secret files, smoke, client",
+        );
+        // The vault cannot be read: that is for a person, and is no loop.
+        const { sources } = JSON.parse(
+          await Deno.readTextFile(f.root + "/config.json"),
+        );
+        const { vaultService } = f.context;
+        f.context.vaultService = {
+          get: (vault, key) =>
+            key === sources.cert.key
+              ? Promise.reject(new Error("no such key"))
+              : vaultService!.get(vault, key),
+        };
+        const blind = await repair(f, d.fingerprint!);
+        equal(blind.status, "blocked");
+        equal(
+          blind.reason,
+          "serve: delivering its secret files failed: the vault has no such value",
+        );
+        equal(blind.repair!.serve.tries, 1);
+        f.context.vaultService = vaultService;
+        // Half done now: the same command goes on.
+        const o = await repair(f, d.fingerprint!);
+        verified(o);
+        assert(o.repair!.resumed);
+        await whole(f);
+
+        // One others can read is a person's to look at.
+        await Deno.chmod(f.memberRoot + "/key", 0o644);
+        const exposed = await f.drift();
+        assert.deepEqual(found(exposed), [
+          "serve files-exposed permanent person",
+        ]);
+        equal(exposed.repair, "blocked");
+        await Deno.chmod(f.memberRoot + "/key", 0o600);
+        // It runs and does not answer.
+        await f.editMember((s) => s.probePatch = { ready: false });
+        assert.deepEqual(found(await f.drift()), [
+          "serve not-answering permanent reinstall",
+        ]);
+        await f.editMember((s) => s.probePatch = {});
+        await whole(f);
+
+        await f.editMember((s) => s.guest.repo = false);
+        const lost = await f.drift();
+        assert.deepEqual(found(lost), ["serve state-lost permanent restore"]);
+        equal(lost.repair, "blocked");
+        const refused = await repair(f, lost.fingerprint!);
+        equal(refused.status, "blocked");
+        assert.match(refused.reason, /cluster-restore/);
+        equal(calls(f, "deleteMachine"), 0);
+      },
+    },
+
+  "drift: workers stopped or without files or with an expired token": {
+    workers: pair,
+    async run(f) {
+      verified(await apply(f));
+      const all = ["build-0", "build-1", "general-0"];
+      const was = await held(f, all);
+      await f.editWorker("build-0", (w) => w.started = false);
+      await f.editWorker(
+        "build-1",
+        (w) => w.ends = new Date(Date.now() - 1000).toISOString(),
+      );
+      await f.editWorker("general-0", (w) => w.installed = false);
+      const d = await f.drift();
+      assert.deepEqual(found(d), [
+        "build-0 stopped permanent restart",
+        "build-1 token-ended permanent enroll",
+        "general-0 files-changed permanent reinstall",
+      ]);
+      equal(
+        d.credentials.find((k) =>
+          k.of === "build-1" && k.kind === "enrollment-token"
+        )!.state,
+        "expired",
+      );
+      // What may pass is tried three times, then left for the same command.
+      await failWorker(f, { "build-1:connect": "timeout" });
+      const slow = await repair(f, d.fingerprint!);
+      equal(slow.status, "pending", slow.reason);
+      assert.match(slow.reason, /^worker build-1.*timeout.*, 3 tries$/);
+      equal((await load(f.root)).owner, null);
+      equal((await f.workerState("build-0")).starts, 2);
+      await failWorker(f, { "build-1:deliverToken": "labels-changed" });
+      const stopped = await repair(f, d.fingerprint!);
+      equal(stopped.status, "blocked");
+      equal(
+        stopped.repair!.workers.find((w) => w.name === "build-1")!.tries,
+        1,
+      );
+      await failWorker(f, {});
+      const o = await repair(f, d.fingerprint!);
+      verified(o);
+      assert(o.repair!.resumed);
+      await whole(f);
+      // The one that was done first is not started again.
+      equal((await f.workerState("build-0")).starts, 2);
+      assert(
+        Date.parse(
+          String((await f.workerState("build-1") as Entry).ends),
+        ) > Date.now(),
+      );
+      assert.deepEqual(await held(f, all), was);
+    },
+  },
+
+  "drift: a worker whose machine is gone": {
+    workers: building(2, 2),
+    async run(f) {
+      verified(await apply(f));
+      await f.editWorker("build-0", (w) => w.started = false);
+      const vm = await f.worker("build-1");
+      await f.rig.lose(vm);
+      const d = await f.drift();
+      equal(d.repair, "available");
+      const serve = await f.rig.owned();
+      if (f.rig.lost === "unreachable") {
+        // The provider cannot say it is gone: nothing replaces it.
+        assert.equal(d.findings[1].action === "replace", false);
+        const o = await repair(f, d.fingerprint!);
+        assert.notEqual(o.status, "verified");
+        assert.match(o.reason, /^left as it is: build-1: /);
+        equal((await f.workerState("build-0")).starts, 2);
+        equal(calls(f, "deleteMachine"), 0);
+        return;
+      }
+      assert.deepEqual(found(d), [
+        "build-0 stopped permanent restart",
+        "build-1 machine-gone permanent replace",
+      ]);
+      // Killed after it was taken out, and again after its create.
+      const cut = await repair(f, d.fingerprint!, "change2");
+      equal(cut.status, "progress", cut.reason);
+      equal((await repair(f, d.fingerprint!)).reason, "controller busy");
+      await releaseReconciled(f.root, cut.applyRunId, cut.generation!);
+      equal((await load(f.root)).workers!["build-1"], undefined);
+      f.rig.operations!(vm, "running");
+      const making = await repair(f, d.fingerprint!);
+      equal(making.status, "pending", making.reason);
+      assert.match(making.reason, /machine creation pending/);
+      f.rig.operations!(vm, "succeeded");
+      const o = await repair(f, d.fingerprint!);
+      verified(o);
+      assert(await f.rig.owned(vm));
+      equal((await f.workerState("build-1")).revoked, 1);
+      equal((await f.workerState("build-0")).starts, 2);
+      equal(await f.rig.owned(), serve);
+      await ownPaths(f, ["build-0", "build-1"]);
+      await whole(f);
+    },
+  },
+
+  "drift: the Hub or the provider does not answer": {
+    workers: building(1, 1),
+    async run(f) {
+      verified(await apply(f));
+      await f.editWorker("build-0", (w) => w.started = false);
+      const whenUp = await f.drift();
+      equal(whenUp.repair, "available");
+      f.down = true;
+      const hub = await f.drift();
+      assert.deepEqual(found(hub), [
+        "check-in hub-unreachable transient wait",
+        "build-0 stopped permanent restart",
+      ]);
+      equal(hub.repair, "wait");
+      const o = await repair(f, whenUp.fingerprint!);
+      equal(o.status, "pending", o.reason);
+      assert(!(await f.workerState("build-0")).started);
+      f.down = false;
+
+      f.providerDown = true;
+      const provider = await f.drift();
+      assert.deepEqual(found(provider), [
+        "serve provider-unreachable transient wait",
+        "build-0 provider-unreachable transient wait",
+      ]);
+      equal(provider.repair, "wait");
+      assert.notEqual(
+        (await repair(f, whenUp.fingerprint!)).status,
+        "verified",
+      );
+      f.providerDown = false;
+      equal((await load(f.root)).owner, null);
+      verified(await repair(f, whenUp.fingerprint!));
+      await whole(f);
+    },
+  },
+
+  "drift: an unknown machine in the way is a person's": {
+    workers: building(1, 1),
+    async run(f) {
+      verified(await apply(f));
+      if (f.rig.foreign) {
+        const vm = await f.worker("build-0");
+        await f.rig.lose(vm);
+        const id = f.rig.foreign(vm);
+        // The provider says of the bound machine that it is gone. What has
+        // its name now is found by the create, which takes nothing over.
+        const d = await f.drift();
+        assert.deepEqual(found(d), [
+          "build-0 machine-gone permanent replace",
+        ]);
+        const deletes = calls(f, "deleteMachine");
+        for (let i = 0; i < 2; i++) {
+          const o = await repair(f, d.fingerprint!);
+          equal(o.status, "blocked");
+          assert.match(o.reason, /build-0: .*VM name collision/);
+          equal(f.rig.backend!(vm)!.id, id);
+        }
+        assert(calls(f, "deleteMachine") - deletes <= 1);
+      }
+      await f.rig.replace();
+      const d = await f.drift();
+      const at = d.findings.find((x) => x.subject.kind === "serve")!;
+      assert(
+        ["person", "wait", "restore"].includes(at.action),
+        found(d).join("; "),
+      );
+      const ensures = calls(f, "ensureMachine", "deleteMachine");
+      assert.notEqual((await repair(f, d.fingerprint!)).status, "verified");
+      equal(calls(f, "ensureMachine", "deleteMachine"), ensures);
+    },
+  },
+
+  "drift: network paths someone changed are set again": {
+    needs: "operation",
+    workers: building(1, 1),
+    async run(f) {
+      verified(await apply(f));
+      const owned = f.rig.network!.owned();
+      const [owner] = Object.keys(owned);
+      owned[owner].pop();
+      const d = await f.drift();
+      assert.deepEqual(found(d), ["paths paths-differ permanent paths"]);
+      const writes = f.rig.network!.writes();
+      equal((await f.drift()).fingerprint, d.fingerprint);
+      equal(f.rig.network!.writes(), writes);
+      verified(await repair(f, d.fingerprint!));
+      await ownPaths(f, ["build-0"]);
+      await whole(f);
+    },
+  },
+};
+Object.assign(scenarios, drifting);

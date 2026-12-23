@@ -115,6 +115,9 @@ export function provider(context: Context, behavior: string) {
     /** Every path the cluster needs, or none: replaces what it had. */
     setNetworkPaths: (request: SetNetworkPaths) =>
       run("setNetworkPaths", request, networkPaths),
+    /** Whether it has exactly these. Changes nothing. */
+    inspectNetworkPaths: (request: SetNetworkPaths) =>
+      run("inspectNetworkPaths", request, networkPaths),
   };
 }
 export type Provider = ReturnType<typeof provider>;

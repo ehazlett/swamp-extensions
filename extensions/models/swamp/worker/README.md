@@ -73,16 +73,16 @@ HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
 
 ## Methods
 
-| Method         | Does                                                                                                                         | Repeat run                   |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `install`      | The pinned binary (digest-checked), the account and its 0700 `home`, `cache`, `secrets`, the CA, the unit. Starts nothing    | Changes nothing              |
-| `deliverToken` | Makes both tokens on the member and streams them into `secrets/token` and `secrets/server-token` on the worker               | Mints and delivers nothing   |
-| `connect`      | Starts the unit (restarts it when the binary, unit or CA changed), waits for the member to list the worker, checks binding   | Restarts nothing             |
-| `health`       | Reads the unit's state and, on the member, the worker's status and labels, its token's state, expiry and binding             | Reads only                   |
-| `drain`        | `systemctl stop`: one SIGTERM to the worker (`KillMode=mixed`), on which swamp finishes in-flight dispatches. Waits the stop | A stopped worker: `inactive` |
-| `rotate`       | Rotates the enrollment token in place, replaces the server token with a drained restart, revokes the old server tokens       | Rotates again                |
-| `remove`       | Drains, disables and deletes the unit and token files, revokes the enrollment token and the server tokens                    | Nothing left: succeeds as is |
-| `revoke`       | Revokes both kinds of token on the member and asks nothing of the worker's machine: for one that is gone. Nothing is drained | Nothing left: succeeds as is |
+| Method         | Does                                                                                                                                                                             | Repeat run                   |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `install`      | The pinned binary (digest-checked), the account and its 0700 `home`, `cache`, `secrets`, the CA, the unit. Starts nothing                                                        | Changes nothing              |
+| `deliverToken` | Makes both tokens on the member and streams them into `secrets/token` and `secrets/server-token` on the worker                                                                   | Mints and delivers nothing   |
+| `connect`      | Starts the unit (restarts it when the binary, unit or CA changed), waits for the member to list the worker, checks binding                                                       | Restarts nothing             |
+| `health`       | Reads the unit's state, whether its files are as installed (`installed`, `tokenFiles`) and, on the member, the worker's status and labels, its token's state, expiry and binding | Reads only                   |
+| `drain`        | `systemctl stop`: one SIGTERM to the worker (`KillMode=mixed`), on which swamp finishes in-flight dispatches. Waits the stop                                                     | A stopped worker: `inactive` |
+| `rotate`       | Rotates the enrollment token in place, replaces the server token with a drained restart, revokes the old server tokens                                                           | Rotates again                |
+| `remove`       | Drains, disables and deletes the unit and token files, revokes the enrollment token and the server tokens                                                                        | Nothing left: succeeds as is |
+| `revoke`       | Revokes both kinds of token on the member and asks nothing of the worker's machine: for one that is gone. Nothing is drained                                                     | Nothing left: succeeds as is |
 
 Every method writes one `worker` record, named by its phase (`installed`,
 `token`, `connected`, `health`, `drained`, `rotated`, `removed`, `revoked`) and
