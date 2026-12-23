@@ -324,8 +324,10 @@ On `aster-revisions`; `<runId>` is the environment workflow's run.
 
 Both are written when the clusters are selected and again when the run settles.
 `verified` (or `planned`) is every cluster, `partial` some, `failed` none. A
-workflow that is cancelled does not settle: its record stays `running` (or
-`planning`), and the workflow run says how it ended.
+cancelled workflow may settle while its clusters still stop: a cluster that
+records its end later settles the apply's record again. If the serve goes away
+before that, the record stays `running` (or `planning`), and the workflow run
+says how it ended.
 
 Each of `clusters[]`, in both:
 `cluster, revision, digest, runId, status,
@@ -351,6 +353,7 @@ A cluster in `environmentRun` also has `phase` (the last one it recorded),
 | --------- | -------------------------------------------------------------------------- |
 | `reused`  | It was there before the run (or being made by an earlier one) and still is |
 | `created` | This run made it                                                           |
+| `pending` | Its create was accepted, and not seen to end: apply again picks it up      |
 | `missing` | The provider has none, or one that is not the machine this cluster had     |
 
 The provider IDs are what the provider last recorded, not a fresh look: refresh

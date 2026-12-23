@@ -289,7 +289,7 @@ async function fourMore(
   await bed.verified(retry);
   const held = await bed.held(retry);
   equal(Object.keys(held).length, MACHINES);
-  const results = { reused: 0, created: 0, missing: 0 };
+  const results = { reused: 0, created: 0, pending: 0, missing: 0 };
   for (const m of bed.machines(retry)) {
     const at = m.cluster + " " + m.name;
     equal(m.providerId, held[m.vmName], at);
@@ -303,6 +303,7 @@ async function fourMore(
   assert.deepEqual(results, {
     reused: 5 + resumed,
     created: 4 - resumed,
+    pending: 0,
     missing: 0,
   });
   const now = await bed.rig.creates();

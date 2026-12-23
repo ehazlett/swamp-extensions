@@ -201,9 +201,9 @@ describe("an environment's apply, cluster by cluster", () => {
       ],
     ]);
     expect(v.clusters.map((c) => machineCounts(c.machines))).toEqual([
-      { reused: 1, created: 1, missing: 0 },
-      { reused: 0, created: 1, missing: 1 },
-      { reused: 0, created: 0, missing: 2 },
+      { reused: 1, created: 1, pending: 0, missing: 0 },
+      { reused: 0, created: 1, pending: 0, missing: 1 },
+      { reused: 0, created: 0, pending: 0, missing: 2 },
     ]);
     // the same apply again, without the fingerprint its machines made stale
     expect(whyNotRetry(e, v)).toBeNull();
@@ -230,6 +230,25 @@ describe("an environment's apply, cluster by cluster", () => {
     ]);
     expect(machineOutcome({ status: "verified" }, c.machines[0]!))
       .toBe("reused");
+  });
+
+  test("a machine still being made is not shown as missing", async () => {
+    const { models, environments } = await load([
+      ...three,
+      environmentRun(ENV, RUN, "failed", [{
+        cluster: "east",
+        status: "blocked",
+        runId: own.east,
+        phase: "worker",
+        reason: "worker build-0: provider: no answer in time",
+        machines: outcomes("east", "reused", "pending"),
+      }]),
+    ]);
+    const c = runView(environments.get(ENV)!.runs[0]!, models).clusters[0]!;
+    expect(machineCounts(c.machines))
+      .toEqual({ reused: 1, created: 0, pending: 1, missing: 0 });
+    expect(machineOutcome(c, c.machines[1]!))
+      .toBe("still being made when last seen");
   });
 
   test("until it settles, each cluster by its own run record of this run", async () => {

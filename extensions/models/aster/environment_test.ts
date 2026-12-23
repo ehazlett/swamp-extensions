@@ -476,7 +476,33 @@ Deno.test("settle: a serve an earlier run started, a machine replaced, a run cut
   const c = by(r.clusters, "c");
   assert.equal(c.status, "failed");
   assert.equal(c.runId, "r1-c");
-  assert.match(c.reason, /ended without recording an outcome/);
+  assert.match(c.reason, /recorded no outcome/);
+  // It ends after the environment settled, as a cancelled run's can: the
+  // environment's record follows, and a run that has not settled is left.
+  const machine = await vm("c", "build-0");
+  await applied(store, "c", "r1", {
+    status: "blocked",
+    phase: "worker",
+    reason: "worker build-0: provider: stopped",
+  }, [{ id: "c-serve" }, { id: null, action: "create" }, { id: null }]);
+  const late = runOf(store, "r1");
+  assert.deepEqual(
+    [by(late.clusters, "c").status, by(late.clusters, "c").reason],
+    ["blocked", "worker build-0: provider: stopped"],
+  );
+  assert.deepEqual(late.clusters.slice(0, 2), r.clusters.slice(0, 2));
+  assert.equal(late.status, r.status);
+  // A create that was accepted and not seen to end is not a missing machine.
+  store.put("lab-vms", "machine", machine, {
+    state: "pending",
+    operation: { id: "op-2", kind: "ensure" },
+  });
+  await settle(store, "apply", "r1");
+  assert.deepEqual(results(runOf(store, "r1"), "c"), [
+    "created",
+    "pending",
+    "missing",
+  ]);
 });
 
 Deno.test("settle: a revision replaced before its apply started is refused", async () => {

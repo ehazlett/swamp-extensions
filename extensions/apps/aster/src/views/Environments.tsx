@@ -207,6 +207,7 @@ function RunClusters(
           <TableHead>Reason</TableHead>
           <TableHead>Reused</TableHead>
           <TableHead>Created</TableHead>
+          <TableHead>Pending</TableHead>
           <TableHead>Missing</TableHead>
           <TableHead>Machines</TableHead>
           <TableHead>Run</TableHead>
@@ -241,6 +242,7 @@ function RunClusters(
               </TableCell>
               <Count n={counts?.reused} />
               <Count n={counts?.created} />
+              <Count n={counts?.pending} />
               <Count n={counts?.missing} bad />
               <TableCell>
                 <Machines

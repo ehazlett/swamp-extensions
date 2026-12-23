@@ -7,10 +7,12 @@
 import { z } from "npm:zod@4";
 import {
   Client,
+  DEADLINE,
   problem,
   refusedCredential,
   type Reply,
   retryable,
+  STOPPED,
 } from "./client.ts";
 import { ensureKey, type Keys, removeKey } from "./keys.ts";
 import {
@@ -69,8 +71,14 @@ const created = z.object({ runId: id, id });
 export function clientOf(
   config: { target: Target; policy: Policy },
   token: string,
+  signal?: AbortSignal,
 ) {
-  return new Client(config.target.baseUrl, token, config.policy.deadlineMs);
+  return new Client(
+    config.target.baseUrl,
+    token,
+    config.policy.deadlineMs,
+    signal,
+  );
 }
 
 /** Fail with a credential refusal; otherwise say whether the reply is one. */
@@ -370,7 +378,8 @@ async function post(client: Client, s: Session): Promise<View> {
         // The deadline ran out with the create in flight: it may have
         // reached Nox, and the next ensure sends it again.
         if (
-          e instanceof ProviderError && e.message === "Nox deadline exceeded"
+          e instanceof ProviderError &&
+          (e.message === DEADLINE || e.message === STOPPED)
         ) {
           throw new ProviderError("create reply lost");
         }

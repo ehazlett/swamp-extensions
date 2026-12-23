@@ -6,6 +6,13 @@ import { request as plain } from "node:http";
 import { request as secure } from "node:https";
 import { ProviderError, requireSafe } from "./state.ts";
 
+/** Nox may still be working on what was asked: every call can be repeated. */
+export const DEADLINE =
+  "Nox did not answer in time and may still be working: run it again, nothing is made twice";
+/** The run was cancelled while Nox was asked. As with a deadline. */
+export const STOPPED =
+  "stopped while waiting for Nox, which may still be working: run it again, nothing is made twice";
+
 export interface Reply {
   status: number;
   /** The JSON body. Null for a 429 or 5xx whose body is not JSON. */
@@ -22,8 +29,10 @@ function exchange(
   body?: string,
   method = body === undefined ? "GET" : "POST",
   headers: Record<string, string> = {},
+  signal?: AbortSignal,
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new ProviderError(STOPPED));
     const tls = origin.protocol === "https:";
     const req = (tls ? secure : plain)({
       hostname: origin.hostname,
@@ -73,10 +82,18 @@ function exchange(
     });
     req.on("error", reject);
     const timer = setTimeout(() => {
-      reject(new ProviderError("Nox deadline exceeded"));
+      reject(new ProviderError(DEADLINE));
       req.destroy();
     }, timeout);
-    req.on("close", () => clearTimeout(timer));
+    const stop = () => {
+      reject(new ProviderError(STOPPED));
+      req.destroy();
+    };
+    signal?.addEventListener("abort", stop, { once: true });
+    req.on("close", () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    });
     req.end(body);
   });
 }
@@ -112,13 +129,16 @@ export class Client {
     baseUrl: string,
     private readonly token: string,
     deadlineMs: number,
+    /** Aborted when the run is cancelled: nothing more is asked or awaited. */
+    private readonly signal?: AbortSignal,
   ) {
     this.origin = new URL(baseUrl);
     this.deadline = performance.now() + deadlineMs;
   }
   private remaining() {
+    requireSafe(!this.signal?.aborted, STOPPED);
     const left = Math.ceil(this.deadline - performance.now());
-    requireSafe(left > 0, "Nox deadline exceeded");
+    requireSafe(left > 0, DEADLINE);
     return left;
   }
   async pause(attempt: number) {
@@ -138,6 +158,10 @@ export class Client {
           this.token,
           path,
           this.remaining(),
+          undefined,
+          undefined,
+          undefined,
+          this.signal,
         );
         if (reply.status === 200) return reply;
         if (absent && reply.status === 404 && problem(reply) === absent) {
@@ -155,11 +179,15 @@ export class Client {
       await this.pause(attempt);
     }
   }
-  /** One read of a run, held by Nox until it ends or the wait is up. */
+  /**
+   * One read of a run, held by Nox until it ends or the wait is up. A fifth of
+   * the time left is kept for a slow answer and the reads after it: a run that
+   * outlasts the wait is still pending, not a failed call.
+   */
   operation(runId: string) {
     const wait = Math.max(
       0,
-      Math.min(60, Math.floor(this.remaining() / 1000) - 1),
+      Math.min(60, Math.floor(this.remaining() * 0.8 / 1000)),
     );
     return this.get("/runs/" + runId + "?wait=" + wait);
   }
@@ -181,6 +209,7 @@ export class Client {
       body === undefined ? undefined : JSON.stringify(body),
       method,
       headers,
+      this.signal,
     ).catch((e) => {
       if (e instanceof ProviderError && e.message !== "invalid Nox response") {
         throw e;
