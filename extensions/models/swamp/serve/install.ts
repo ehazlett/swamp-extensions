@@ -77,7 +77,8 @@ export interface Sources {
    */
   join?(): Promise<Uint8Array>;
 }
-const snapshot = z.object({
+/** What the helper's `inspect` says, not yet held to anything. */
+export const snapshot = z.object({
   arch: z.literal("x86_64"),
   os: z.literal("linux"),
   scope: hash.nullable(),
@@ -137,7 +138,7 @@ export const wanted = async (cfg: Settings) =>
  * Every unit an in-place change can start from, by digest: loopback, the
  * configured listener, or the one the installed unit names.
  */
-async function units(cfg: Settings, installed: string | null) {
+export async function units(cfg: Settings, installed: string | null) {
   const found: string[] = [];
   for (const listen of [undefined, cfg.listen, installed ?? undefined]) {
     for (const remoteOnly of [false, true]) {

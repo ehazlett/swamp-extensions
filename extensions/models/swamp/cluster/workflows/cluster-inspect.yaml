@@ -1,0 +1,76 @@
+id: f4d8432a-cda9-40c5-a0fb-194697c4853c
+name: "@ehazlett/swamp/cluster-inspect"
+description: >-
+  Report what differs between a cluster and its plan: the serve, its workers,
+  its check-in at the Hub, the network paths, workers the plan no longer has,
+  and credentials that end soon. Each finding has a cause, whether it may pass
+  by itself, and what cluster-repair would do. Reads only, and refuses while
+  the cluster is being changed. The drift record holds the report and its
+  fingerprint. It has no schedule: an operator who wants one gives it one
+  (examples/inspect-schedule.yaml). Every step runs on the orchestrator: none
+  takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to look at.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    expiresWithinDays:
+      type: integer
+      description: Report credentials that end within this many days.
+      minimum: 0
+      maximum: 3650
+      default: 14
+jobs:
+  - name: main
+    steps:
+      - name: look
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: driftLook
+          inputs:
+            run: ${{ run.id }}
+            slot: 0
+      # One step per worker: each is its own method execution (swamp's 100
+      # runModel calls per method). The first says how many parts there are.
+      - name: look-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [1, 2, 3, 4, 5, 6, 7, 8] }}
+        concurrency: 1
+        dependsOn:
+          - step: look
+            condition: { type: always }
+        guard: ${{ !(has(steps.look) && has(steps.look.outputs) && steps.look.outputs.status == "ok" && self.slot < steps.look.outputs.parts) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: driftLook
+          inputs:
+            run: ${{ run.id }}
+            slot: ${{ self.slot }}
+      - name: report
+        dependsOn:
+          - step: look-${{ self.slot }}
+            condition: { type: always }
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: driftReport
+          inputs:
+            run: ${{ run.id }}
+            expiresWithinDays: ${{ inputs.expiresWithinDays }}
+      - name: verdict
+        dependsOn:
+          - step: report
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: 'steps.report.outputs.status != "refused"'
+          message: No report was made. The drift record says why.
+          severity: high
+version: 1

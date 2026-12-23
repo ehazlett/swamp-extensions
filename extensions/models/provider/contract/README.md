@@ -29,6 +29,7 @@ definition, never method arguments.
 | `inspectOperation`                             | `operation`                           | `operation`: pending, succeeded or failed, with a one-line diagnostic |
 | `startMachine`, `stopMachine`, `deleteMachine` | `machine`                             | `machine`                                                             |
 | `setNetworkPaths`                              | `cluster`, `network`, `paths`         | `networkPaths`: set, unchanged or unmanaged                           |
+| `inspectNetworkPaths`                          | `cluster`, `network`, `paths`         | `networkPaths`: unchanged, differs or unmanaged. Reads only           |
 
 - `machine` is the logical identity: `environment`, `cluster`, `role` (`serve`
   or `worker`), `pool` and `ordinal`. `machineName(identity)` is its stable

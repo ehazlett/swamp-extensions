@@ -32,12 +32,15 @@ import {
 } from "./acceptance.ts";
 import { generateTlsKey } from "./audit.ts";
 import { type Bench, Fixture, openBench } from "./fixture.ts";
+import { driftRecord } from "./finding.ts";
 import { type RigKind } from "./rigs.ts";
 import { secretScan } from "./secret_scan.ts";
 import { type Observation, observation, type ScalePlan } from "./state.ts";
 
 const WORKFLOW = "@ehazlett/swamp/cluster-apply";
 const SCALE = "@ehazlett/swamp/cluster-scale";
+const INSPECT = "@ehazlett/swamp/cluster-inspect";
+const REPAIR = "@ehazlett/swamp/cluster-repair";
 export const kinds: RigKind[] = ["nox", "ssh"];
 export const caseName = (kind: RigKind, name: string) => kind + ": " + name;
 /** Every scenario, for every rig: none is left out for a provider. */
@@ -311,6 +314,24 @@ async function check(names: string[]) {
         return result.dataArtifacts[0].attributes as ScalePlan;
       },
       scale: (fingerprint) => ended(fingerprint, SCALE),
+      async drift() {
+        const validation = await cli(["workflow", "validate", INSPECT]);
+        assert(validation.passed, "the workflow is not valid");
+        const { id } = await cli(run(undefined, INSPECT), "any");
+        const history = await cli(["workflow", "history", "get", id]);
+        const report = driftRecord.parse(
+          history.jobs[0].steps.find((s: { name: string }) =>
+            s.name === "report"
+          ).outputs,
+        );
+        assert.equal(report.run, id);
+        assert.equal(
+          history.status,
+          report.status === "refused" ? "failed" : "succeeded",
+        );
+        return report;
+      },
+      repair: (fingerprint) => ended(fingerprint, REPAIR),
       async cancelScale(fingerprint, when) {
         const child = new Deno.Command("swamp", {
           cwd: repo.dir,
@@ -372,7 +393,14 @@ async function check(names: string[]) {
   let plantedCount = 0;
   let failed = false;
   try {
-    for (const name of ["cluster-apply", "cluster-scale"]) {
+    for (
+      const name of [
+        "cluster-apply",
+        "cluster-scale",
+        "cluster-inspect",
+        "cluster-repair",
+      ]
+    ) {
       await Deno.copyFile(
         new URL("./workflows/" + name + ".yaml", import.meta.url),
         repo.dir + "/workflows/workflow-" + name + ".yaml",

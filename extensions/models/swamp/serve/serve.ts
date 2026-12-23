@@ -67,6 +67,14 @@ export {
   Waiting,
 } from "./federation.ts";
 export type { Sources } from "./install.ts";
+export {
+  certificateDates,
+  certificateEnd,
+  lookAtMember,
+  type MemberLook,
+  MendError,
+  mendMember,
+} from "./repair.ts";
 export type { Runtime } from "./runtime.ts";
 export { helperPayload, memberHelper } from "./member_helper.ts";
 export {

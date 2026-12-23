@@ -700,6 +700,11 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
         run: crypto.randomUUID(),
       });
       equal(why.reason, "restore in progress");
+      const drift = await method(c.cluster, "driftReport", {
+        run: crypto.randomUUID(),
+      });
+      equal(drift.status, "refused");
+      equal(drift.reason, "restore in progress");
       const restored = await restore(good.backup!.id);
       equal(restored.status, "restored", restored.reason);
       equal(restored.newMachine, true);

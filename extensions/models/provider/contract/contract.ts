@@ -211,17 +211,18 @@ export const networkPath = z.strictObject({
 export type NetworkPath = z.infer<typeof networkPath>;
 
 /**
- * Where a cluster's network paths stand. Written by `setNetworkPaths`, named
- * {@link networkPathsRecord}.
+ * Where a cluster's network paths stand. Written by `setNetworkPaths` and
+ * `inspectNetworkPaths`, named {@link networkPathsRecord}.
  */
 export const networkPaths = z.strictObject({
   cluster: clusterIdentity,
   /**
    * `set`: the provider changed its network to exactly these. `unchanged`: it
    * had them already. `unmanaged`: the provider manages no network, so the
-   * operator has to let them through.
+   * operator has to let them through. `differs`: only from
+   * `inspectNetworkPaths`, the provider's network has others for the cluster.
    */
-  status: z.enum(["set", "unchanged", "unmanaged"]),
+  status: z.enum(["set", "unchanged", "unmanaged", "differs"]),
   paths: z.array(networkPath).max(64),
 });
 export type NetworkPaths = z.infer<typeof networkPaths>;
@@ -287,6 +288,12 @@ export const methodArguments = {
     /** Every path the cluster needs. None removes what was set for it. */
     paths: networkPaths.shape.paths,
   }),
+  /** The paths the cluster should have: whether it has exactly these. */
+  inspectNetworkPaths: z.object({
+    cluster: clusterIdentity,
+    network: name.optional(),
+    paths: networkPaths.shape.paths,
+  }),
 };
 export type MethodName = keyof typeof methodArguments;
 export type EnsureMachine = z.infer<typeof methodArguments.ensureMachine>;
@@ -305,6 +312,7 @@ export const methodRecords: Record<
   stopMachine: "machine",
   deleteMachine: "machine",
   setNetworkPaths: "networkPaths",
+  inspectNetworkPaths: "networkPaths",
 };
 
 const kept = { lifetime: "infinite" as const, garbageCollection: 20 };

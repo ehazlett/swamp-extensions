@@ -405,10 +405,12 @@ function noPower(kind: "start" | "stop") {
 
 export const model = {
   type: "@ehazlett/provider/ssh",
-  version: "2026.12.23.1",
+  version: "2026.12.23.2",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
-  upgrades: ["2026.12.18.2", "2026.12.23.1"].map((toVersion) => ({
+  upgrades: ["2026.12.18.2", "2026.12.23.1", "2026.12.23.2"].map((
+    toVersion,
+  ) => ({
     toVersion,
     description: "Global arguments unchanged",
     upgradeAttributes: (old: Record<string, unknown>) => old,
@@ -625,6 +627,24 @@ export const model = {
       arguments: methodArguments.setNetworkPaths,
       execute: async (
         args: z.infer<typeof methodArguments.setNetworkPaths>,
+        context: Context,
+      ) => {
+        assertOwnPaths(args);
+        const { cluster, paths } = args;
+        const written = await context.writeResource(
+          "networkPaths",
+          await networkPathsRecord(cluster),
+          { cluster, status: "unmanaged", paths },
+        );
+        return { dataHandles: [written] };
+      },
+    },
+    inspectNetworkPaths: {
+      description: "Say that the operator lets the paths through: this " +
+        "provider sees no network",
+      arguments: methodArguments.inspectNetworkPaths,
+      execute: async (
+        args: z.infer<typeof methodArguments.inspectNetworkPaths>,
         context: Context,
       ) => {
         assertOwnPaths(args);

@@ -32,6 +32,31 @@ export async function currentName(client: Client, s: Session) {
 }
 
 /**
+ * Whether Nox has exactly these rules for the owner. They only let things
+ * through, so their order says nothing.
+ */
+export async function hasOwnedRules(
+  client: Client,
+  name: string,
+  owner: string,
+  rules: Rule[],
+): Promise<boolean> {
+  const path = "/networks/" + encodeURIComponent(name);
+  const reply = await client.get(path, "unknown_network");
+  if (reply.status === 404) {
+    // No network, no rules: there is nothing to remove.
+    requireSafe(!rules.length, "network unavailable");
+    return true;
+  }
+  const net = network.safeParse(reply.body);
+  requireSafe(net.success && net.data.name === name, "invalid network");
+  const set = net.data.owned.find((o) => o.owner === owner)?.rules ?? [];
+  const lines = (all: Rule[]) =>
+    all.map((r) => [r.from, r.to, r.ports].join(" ")).toSorted().join("\n");
+  return lines(set) === lines(rules);
+}
+
+/**
  * Make `owner`'s set on a network exactly `rules`, and say whether that took a
  * write. The write is a whole replacement, so it is sent again after a lost
  * reply without adding anything. Returns once Nox shows the set.
@@ -43,19 +68,7 @@ export async function setOwnedRules(
   rules: Rule[],
 ): Promise<boolean> {
   const path = "/networks/" + encodeURIComponent(name);
-  /** Whether Nox has exactly these rules for the owner. */
-  const there = async () => {
-    const reply = await client.get(path, "unknown_network");
-    if (reply.status === 404) {
-      // No network, no rules: there is nothing to remove.
-      requireSafe(!rules.length, "network unavailable");
-      return true;
-    }
-    const net = network.safeParse(reply.body);
-    requireSafe(net.success && net.data.name === name, "invalid network");
-    const set = net.data.owned.find((o) => o.owner === owner)?.rules ?? [];
-    return JSON.stringify(set) === JSON.stringify(rules);
-  };
+  const there = () => hasOwnedRules(client, name, owner, rules);
   if (await there()) return false;
   let failures = 0;
   for (let attempt = 0;; attempt++) {

@@ -45,6 +45,16 @@ import {
   stillLeaving,
   takeOut,
 } from "./scale.ts";
+import { providerDown } from "./drift.ts";
+import {
+  acceptRepair,
+  mend,
+  patientBootstrap,
+  repairWorker,
+  review,
+  TRIES,
+  unrepaired,
+} from "./repair.ts";
 import { executeSmoke } from "./smoke.ts";
 import {
   applyWorker,
@@ -75,6 +85,7 @@ import {
   Refusal,
   requireApply,
   save,
+  type ScaleStep,
   type State,
 } from "./state.ts";
 export type { Context } from "./provider.ts";
@@ -203,7 +214,7 @@ function uuid(hex: string) {
   ].join("-");
 }
 /** The binding of the machine a provider reports for this plan. */
-async function bindingOf(c: Controller, m: Machine) {
+export async function bindingOf(c: Controller, m: Machine) {
   requireApply(m.name === c.plan.vmName && m.providerId, "unverified machine");
   const providerBinding = await checksum([
     c.target.behavior,
@@ -657,8 +668,9 @@ export async function runtime(
         ...c.placedWorkflowHash === undefined
           ? {}
           : { smoke: { workflowHash: c.placedWorkflowHash } },
-        // An apply leaves the workers of a pool that is gone alone.
-        ...!o.scale && leavers(c, s).length
+        // An apply and a repair leave the workers of a pool that is gone
+        // alone.
+        ...(!o.scale || o.repair) && leavers(c, s).length
           ? { listen: s.listen ?? undefined }
           : {},
       },
@@ -846,8 +858,21 @@ async function change(
 ) {
   const next = await nextChange(c, s, o, context);
   if (!next) return;
-  if ("bring" in next) return await workerSlot(c, s, o, next.bring, context);
-  const w = next.out;
+  const step = "bring" in next
+    ? () => workerSlot(c, s, o, next.bring, context)
+    : () => outSlot(c, s, o, next.out, context);
+  if (!o.repair) return await step();
+  const { name } = "bring" in next ? o.workers[next.bring] : next.out;
+  await repairWorker(c, s, o, context, name, step);
+}
+/** One worker taken out, as far as it goes in this step. */
+async function outSlot(
+  c: Controller,
+  s: State,
+  o: Observation,
+  w: ScaleStep,
+  context: Context,
+) {
   let done: boolean;
   try {
     done = await takeOut(c, s, w, context);
@@ -873,6 +898,7 @@ async function workersDone(
   o: Observation,
   context: Context,
 ) {
+  if (o.repair && unrepaired(o)) return;
   for (const w of o.workers) {
     requireApply(
       w.status === "verified",
@@ -1010,8 +1036,11 @@ async function smoke(
 const before: Record<string, readonly Observation["phase"][]> = {
   propose: ["claim"],
   scale: ["claim"],
-  ensure: ["propose", "scale"],
-  bootstrap: ["ensure"],
+  review: ["claim", "review"],
+  repair: ["review"],
+  ensure: ["propose", "scale", "repair"],
+  mend: ["ensure", "mend"],
+  bootstrap: ["ensure", "mend"],
   worker: ["bootstrap", "worker"],
   change: ["bootstrap", "change"],
   workers: ["bootstrap", "worker", "change"],
@@ -1025,7 +1054,10 @@ export type Operation =
   | "claim"
   | "propose"
   | "scale"
+  | "review"
+  | "repair"
   | "ensure"
+  | "mend"
   | "bootstrap"
   | "worker"
   | "change"
@@ -1037,7 +1069,7 @@ export type Args = {
   run: string;
   generation?: string;
   fingerprint?: string;
-  /** `worker`, `change` and `place`: the workflow's slot. */
+  /** The slotted phases: the workflow's slot. */
   slot?: number;
 };
 /** Every pool, its placed smoke still to run. */
@@ -1148,7 +1180,8 @@ export async function transition(
         await save(root, s);
         return o;
       }
-      const slotted = op === "worker" || op === "change" || op === "place";
+      const slotted = ["review", "mend", "worker", "change", "place"]
+        .includes(op);
       if (slotted) {
         requireApply(
           Number.isSafeInteger(slot) && slot! >= 0,
@@ -1156,11 +1189,14 @@ export async function transition(
         );
         // A slot past the plan's, or after an earlier slot stopped the
         // apply: nothing to do, and the apply stays as it is.
-        const slots = op === "worker"
-          ? o.workers.length
-          : op === "change"
-          ? o.scale?.steps ?? 0
-          : o.placements.length;
+        const slots = ({
+          // The first says how many there are.
+          review: o.repair?.parts ?? 1,
+          mend: o.repair ? TRIES : 0,
+          worker: o.workers.length,
+          change: o.scale?.steps ?? 0,
+          place: o.placements.length,
+        } as Record<string, number>)[op];
         if (o.status !== "progress" || slot! >= slots) return o;
       }
       requireApply(
@@ -1210,11 +1246,31 @@ export async function transition(
             o.placements = unplaced(c);
             break;
           }
+          case "review":
+            await review(c, s, o, slot!, context);
+            break;
+          case "repair":
+            await acceptRepair(
+              c,
+              s,
+              o,
+              fingerprint,
+              context,
+              async () =>
+                await checksum((await proposeServe(c, s, context)).found),
+            );
+            o.placements = unplaced(c);
+            break;
           case "ensure":
             await ensure(c, s, o, context);
             break;
+          case "mend":
+            await mend(s, o, c.live, () => runtime(c, s, o, context));
+            break;
           case "bootstrap":
-            await enroll(c, s, o, context);
+            await (o.repair
+              ? patientBootstrap(o, c.live, () => enroll(c, s, o, context))
+              : enroll(c, s, o, context));
             break;
           case "worker":
             await workerSlot(c, s, o, slot!, context);
@@ -1234,6 +1290,11 @@ export async function transition(
         }
       } catch (error) {
         fail(o, error);
+        if (
+          o.repair && error instanceof Refusal &&
+          error.message.startsWith("provider: ") &&
+          await providerDown(await current(root, s.scope), context)
+        ) o.status = "pending";
       }
       await save(root, s);
       return o;

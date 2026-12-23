@@ -526,6 +526,8 @@ export async function restoreFinish(
       const cleared = await reach().then(([at, r]) =>
         acceptRestore(at, r, input.run)
       ).then(() => true, () => false);
+      // The report a stopped repair accepted was of the serve before this.
+      delete s.repairing;
       return await finish(
         "restored",
         cleared ? "" : "the replaced state is still on the machine",

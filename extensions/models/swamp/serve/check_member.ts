@@ -64,6 +64,9 @@ import {
   boundMember,
   federationHub,
   initializeSimulation,
+  lookAtMember,
+  MendError,
+  mendMember,
   type Remote,
   type Runtime,
   type Settings,
@@ -426,6 +429,7 @@ async function check(
           "member_helper.ts",
           "member_helper_previous.ts",
           "runtime.ts",
+          "repair.ts",
           "serve.ts",
           "measure.ts",
           "lab.ts",
@@ -1311,6 +1315,89 @@ async function check(
         worker?.kill("SIGTERM");
         await worker?.status;
       } catch { /* gone */ }
+    }
+
+    if (!remote) {
+      await step("a damaged member is looked at and put back", async () => {
+        const look = () => lookAtMember(request(), rig);
+        const whole = await look();
+        assert.deepEqual(
+          { ...whole, instanceId: null },
+          {
+            reach: "answers",
+            running: true,
+            broken: [],
+            lost: [],
+            exposed: [],
+            staged: false,
+            serve: "ready",
+            instanceId: null,
+          },
+        );
+        // Everything a reinstall puts back, gone or changed under a serve
+        // that still runs.
+        const at = (name: string) => layout.root + "/" + name;
+        for (const name of ["swamp", "cert", "access"]) {
+          await Deno.remove(at(name));
+        }
+        await Deno.writeTextFile(at("ca"), "changed");
+        const unitFile = layout.units + "/swamp-serve.service";
+        const unitText = await Deno.readTextFile(unitFile);
+        await Deno.writeTextFile(unitFile, unitText + "# changed\n");
+        const measure = at("repo/extensions/models/serve/measure.ts");
+        await Deno.writeTextFile(measure, "// changed\n");
+        const broken = await look();
+        assert.equal(broken.running, true);
+        assert.deepEqual(broken.lost, []);
+        assert.deepEqual(broken.broken, [
+          "binary",
+          "secret files",
+          "smoke",
+          "unit",
+          "client",
+        ]);
+        const before = relay!.calls;
+        await mendMember(request(), rig, { reinstall: true });
+        const calls = relay!.calls - before;
+        assert(calls < 60, "the repair made " + calls + " calls");
+        const stopped = await look();
+        assert.equal(stopped.running, false);
+        assert.deepEqual([stopped.broken, stopped.lost], [[], []]);
+        const out = await bootstrap(request(), rig);
+        assert.equal(out.status, "ready", JSON.stringify(out));
+        assert.equal(out.memberId, first!.memberId);
+        assert.notEqual(out.instanceId, whole.instanceId);
+        assert.equal(await Deno.readTextFile(unitFile), unitText);
+        // A restart alone, on a member that has everything.
+        await mendMember(request(), rig, { reinstall: false });
+        assert.equal((await look()).running, false);
+        const again = await bootstrap(request(), rig);
+        assert.equal(again.status, "ready", JSON.stringify(again));
+        assert.equal((await look()).serve, "ready");
+        // One that others can read is for a person: it is not written over.
+        await Deno.chmod(at("key"), 0o644);
+        const exposed = await look();
+        assert.deepEqual([exposed.exposed, exposed.broken], [["key"], []]);
+        await assert.rejects(
+          () => mendMember(request(), rig, { reinstall: true }),
+          MendError,
+        );
+        assert.equal((await Deno.stat(at("key"))).mode! & 0o777, 0o644);
+        await Deno.chmod(at("key"), 0o600);
+        assert.equal(
+          (await bootstrap(request(), rig)).status,
+          "ready",
+        );
+        // Its repo cannot be made again: that is said, and nothing is done.
+        await mendMember(request(), rig, { reinstall: false });
+        await Deno.rename(at("repo"), at("repo-away"));
+        assert.deepEqual((await look()).lost, ["repo"]);
+        await assert.rejects(
+          () => mendMember(request(), rig, { reinstall: true }),
+          (e) => e instanceof MendError && e.permanent,
+        );
+        await Deno.rename(at("repo-away"), at("repo"));
+      });
     }
 
     await step(

@@ -625,3 +625,26 @@ Deno.test("a helper killed in a swap is put right by revert, wherever it stopped
     }
   });
 });
+
+// All of it gone, as on a new machine, takes the release's archive too: the
+// cluster's live rows have it.
+Deno.test("a restore brings back what a repair cannot: the repo and the unit file", async () => {
+  for (const lost of ["repo", "unit"]) {
+    await rig(async (r) => {
+      await back(r);
+      const unit = r.dir + "/units/swamp-serve.service";
+      if (lost === "unit") await Deno.remove(unit);
+      else {
+        await r.flag("running", false);
+        await Deno.remove(r.root + "/repo", { recursive: true });
+      }
+      const run = crypto.randomUUID();
+      await put(r, run);
+      assertEquals(await Deno.readTextFile(data(r)), "before", lost);
+      assert(await exists(unit), lost);
+      assert(!await exists(r.dir + "/rig/running"), lost);
+      await acceptRestore(r.input, r.runtime, run);
+      assertEquals(await leftovers(r), [], lost);
+    });
+  }
+});
