@@ -551,7 +551,9 @@ the last one replaced.
   restore is open.
 - **Revoked tokens come back.** An access or worker token that was revoked or
   rotated after the backup is valid again on the restored member until it
-  expires. If one was revoked because it leaked, revoke it again
+  expires, and the ones made since are not known there. After a restore of a
+  backup from before a rotation the reason says so: run `cluster-rotate` again.
+  If one was revoked because it leaked, revoke it again
   (`swamp access token revoke`, `swamp worker token revoke`), and check for
   workers that are no longer in the plan.
 - **The secret files** (Swamp Club key and sign-in, TLS key, certificate and CA)
@@ -641,6 +643,72 @@ The record is `upgrade-<run>`:
 `status, phase, reason, from, to, direction,
 resumed, serve, workers, backup`.
 The apply's steps in it write `apply` records of the same run.
+
+## Rotate the credentials
+
+```sh
+# For a new certificate or Swamp Club key: put it in the Hub's vault first.
+swamp behavior run <cluster> rotatePlan --json      # parts, restarts, notes, fingerprint
+swamp workflow run @ehazlett/swamp/cluster-rotate \
+  --input cluster=<cluster> --input fingerprint=<fingerprint> \
+  [--input 'kinds:json=["ssh-keys","worker-tokens"]']
+```
+
+A person starts it: no workflow of this package has a schedule. The
+[drift report](#drift-and-repair) says what ends soon (`rotate`). The plan reads
+only. With `kinds`, give the plan and the workflow the same ones; none is all.
+
+| Kind            | New one                                                                                | Old one                                                    |
+| --------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `ssh-keys`      | The provider's `rotateKey`, one machine at a time. Skipped when it has no such feature | Refused by the machine, shown with a login                 |
+| `swamp-club`    | The key and sign-in token in the Hub's vault. Skipped when the member has them         | Works until a person revokes it at Swamp Club              |
+| `certificate`   | The TLS key, certificate and CA in the vault. Skipped when the member has them         | Cannot be revoked: valid until its end. Its key is deleted |
+| `member-tokens` | The serve's own probe and admin tokens, made on the member                             | Revoked, and refused by the serve                          |
+| `worker-tokens` | Each worker's enrollment and server token, one worker at a time, drained               | Revoked. The server token is shown to be refused           |
+
+1. The SSH keys, the serve's machine first.
+2. **With another CA**, each worker is restarted once to trust both, so that it
+   finds the serve before and after. That is left out when the certificate in
+   use has already ended.
+3. The serve's files and tokens are delivered beside the old ones, with the
+   serve running, and exchanged in one restart. `bootstrap` verifies it, then
+   the smoke run. A certificate that does not fit its key, its CA, its names or
+   the clock is refused before that.
+4. **If any of that fails**, the old files come back and the serve is verified
+   again. New probe and admin tokens stay: the old ones are revoked by then.
+5. The workers, then every pool's placed smoke, then `smoke`.
+
+| `status`             | The cluster                                                                       | Next                            |
+| -------------------- | --------------------------------------------------------------------------------- | ------------------------------- |
+| `rotated`            | Everything the plan said, verified                                                |                                 |
+| `partly`             | Verified, and `parts` says what was `rolled-back` or `left`, each with its reason | Put that right, then a new plan |
+| `unchanged`          | It stopped before anything was changed                                            | Read `reason`                   |
+| `refused`            | Nothing was touched                                                               | Read `reason`                   |
+| `blocked`, `pending` | The rotation is open                                                              | The same command                |
+
+- **The `ca` file is also what the member trusts the Hub with.** For a Hub with
+  a certificate from a private CA, a new `ca` holds the member's new CA and the
+  Hub's. Without the Hub's the member cannot check in, and the rotation puts the
+  old files back. The plan's notes say when a CA of the old file is not in the
+  new one.
+- **A worker that is offline** keeps what it has and is named (`left`). The
+  others go on. After a new CA it does not find the serve until it is rotated or
+  repaired.
+- **While one is open**, applies, backups, restores, scales, upgrades and
+  repairs are refused (`rotation in progress`), and so is a destroy, unless it
+  is planned without a final backup.
+- **Interrupted.** As an upgrade: see [Recovery](#recovery), then run the same
+  command.
+- **Backups from before a rotation hold the old tokens.** Restoring one brings
+  them back: rotate again after it. The notes say how many there are.
+- **No value is recorded.** The plan, the record and the journal have names,
+  dates and results. While the workers trust the old and the new CA, the two are
+  in the Hub's vault, as `trust-<member>`: next to the backups' key.
+
+The record is `rotation-<run>`:
+`status, phase, reason, parts, resumed, workers, downSeconds, notes`. The
+apply's steps in it write `apply` records of the same run. It needs `diff` and
+`cmp` (diffutils) and `curl` on the member, and `curl` on each worker's machine.
 
 ## Worker pools
 
@@ -848,7 +916,7 @@ and an `action`:
 | `wait`           | The provider, the Hub or a machine does not answer, a machine is still being made, or the Hub has not seen the serve lately                                                                                                                          | Nothing. Look again later                                                            |
 | `apply`, `scale` | The staged plan is another one, or a worker is not in it any more                                                                                                                                                                                    | Nothing: `cluster-apply` or `cluster-scale` does that                                |
 | `restore`        | The serve's machine is gone, or it lost its repo, its Hub link or its unit file                                                                                                                                                                      | Nothing: `cluster-restore` does that, with `newMachine` when the machine is gone     |
-| `rotate`         | A credential ends soon, or has ended                                                                                                                                                                                                                 | Nothing: it needs a new credential                                                   |
+| `rotate`         | A credential ends soon, or has ended                                                                                                                                                                                                                 | Nothing: `cluster-rotate` does that                                                  |
 | `person`         | An unknown machine is in the place of one of the cluster's, a machine is stopped, its address or host key changed, a secret file is not private any more, a file of a user's takes the place of the serve's own smoke, or the Hub removed the member | Nothing. The reason says what to look at                                             |
 
 - **Your own workflows on the member are no drift.** The serve's row in
@@ -863,10 +931,10 @@ and an `action`:
 - **While the serve is down** its workers cannot be asked for. Their machines
   are looked at, and a repair of the serve verifies every worker after it.
 - `credentials` lists what has an end: each worker's enrollment and server
-  token, the serve's TLS certificate and CA (the vault's copies) and an unused
-  join token, with their dates and never a value. `expiresWithinDays` (default
-  14) says how soon is `soon`. The certificate of an unreadable value is
-  `unknown`.
+  token, the serve's TLS certificate and CA (the vault's copies), its own probe
+  and admin tokens and an unused join token, with their dates and never a value.
+  `expiresWithinDays` (default 14) says how soon is `soon`. The certificate of
+  an unreadable value is `unknown`.
 - `repair` says what a repair would do with the report: `available`, `nothing`,
   `wait` or `blocked`, with `repairReason`.
 
@@ -1302,6 +1370,10 @@ leaves them out; `ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
 | Upgrade to another build           | Both real builds. A stale plan and a wrong archive change nothing; then the new build with the same member, runs and user content, and an apply, backup and restore on it                                        |
 | An upgrade whose serve fails       | The new serve does not start, does not check in, or fails its smoke run: the old build on the backup's state each time                                                                                           |
 | A worker that does not come back   | It has the old build again and the upgrade is open; the same command goes back, and another time on                                                                                                              |
+| Rotate every credential            | A new key per machine, certificate, CA and tokens; each old token and key refused; a stale plan and an empty one refused; a restore of a backup from before says what it brings back                             |
+| A rotation whose serve fails       | It does not start with the new certificate, or does not check in at the Hub: the old files again, the new tokens kept, then the same certificate goes through                                                    |
+| A rotation with an offline worker  | That one left and named, the other's ended token replaced; both rotated once it is back                                                                                                                          |
+| A rotation stopped at each step    | As the upgrade's, with everything else refused in between                                                                                                                                                        |
 | An upgrade stopped at each step    | Every step in both directions cut off and its claim released; the same command takes it from there                                                                                                               |
 
 After every row the audit also looks for the member serve's admin token and each

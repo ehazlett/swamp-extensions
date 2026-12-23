@@ -62,6 +62,12 @@ const schemas = {
 };
 const VAULT = "conformance";
 
+interface Vaults {
+  get(vault: string, key: string): Promise<string>;
+  put(vault: string, key: string, value: string): Promise<void>;
+  delete?(vault: string, key: string): Promise<void>;
+}
+
 /** A stand-in for swamp's method context that records what a method writes. */
 export class Recorder {
   readonly records = new Map<
@@ -117,6 +123,31 @@ export class Recorder {
             ),
         ),
       ...options.context,
+      ...options.context?.vaultService
+        ? { vaultService: this.#vault(options.context.vaultService as Vaults) }
+        : {},
+    };
+  }
+
+  /** The caller's vaults, and the one that holds the records' secrets. */
+  #vault(given: Vaults): Vaults {
+    const { secrets } = this;
+    return {
+      get: (vault, key) => {
+        if (vault !== VAULT) return given.get(vault, key);
+        const value = secrets.get(key);
+        return value === undefined
+          ? Promise.reject(new Error("Secret '" + key + "' not found"))
+          : Promise.resolve(value);
+      },
+      put: (vault, key, value) => {
+        if (vault !== VAULT) return given.put(vault, key, value);
+        secrets.set(key, value);
+        return Promise.resolve();
+      },
+      get delete() {
+        return given.delete;
+      },
     };
   }
 
@@ -375,6 +406,23 @@ export async function checkProvider(
     );
     assert.equal(started.providerId, made.providerId);
     assert(started.ssh, "a restarted machine has an SSH target");
+  }
+
+  // A new key under the same reference. A provider without it refuses.
+  const rotate = { machine: identity, rotation: "conformance-rotation" };
+  if (offer.features.includes("rotate-key")) {
+    for (const again of [false, true]) {
+      const rotated = await recorder.run<Machine>("rotateKey", rotate);
+      if (again) assert.equal(rotated.operation, undefined, "it is done");
+      const after = await finish(rotated, "rotate-key", "running");
+      assert.equal(after.providerId, made.providerId);
+      assert.deepEqual(after.ssh, ssh, "a new key keeps the SSH target");
+    }
+  } else {
+    await assert.rejects(
+      () => recorder.run<Machine>("rotateKey", rotate),
+      "a provider without rotate-key refuses it",
+    );
   }
 
   const gone = await finish(

@@ -68,8 +68,8 @@ HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
   its gate offline, or on a sign-in token alone, cannot, and the worker stops
   with `auth gate blocked`.
 - The member's serve rate-limits bursts of connections from one address. Every
-  member command but `rotate` is tried again after 2, 5 and 10 s when it fails
-  for any reason but rights or sign-in.
+  member command is tried again after 2, 5 and 10 s when it fails for any reason
+  but rights or sign-in.
 
 ## Methods
 
@@ -80,7 +80,7 @@ HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
 | `connect`      | Starts the unit (restarts it when the binary, unit or CA changed), waits for the member to list the worker, checks binding                                                       | Restarts nothing             |
 | `health`       | Reads the unit's state, whether its files are as installed (`installed`, `tokenFiles`) and, on the member, the worker's status and labels, its token's state, expiry and binding | Reads only                   |
 | `drain`        | `systemctl stop`: one SIGTERM to the worker (`KillMode=mixed`), on which swamp finishes in-flight dispatches. Waits the stop                                                     | A stopped worker: `inactive` |
-| `rotate`       | Rotates the enrollment token in place, replaces the server token with a drained restart, revokes the old server tokens                                                           | Rotates again                |
+| `rotate`       | Replaces both tokens over a drained restart, revokes the old ones and shows that the serve refuses them                                                                          | Rotates again                |
 | `remove`       | Drains, disables and deletes the unit and token files, revokes the enrollment token and the server tokens                                                                        | Nothing left: succeeds as is |
 | `revoke`       | Revokes both kinds of token on the member and asks nothing of the worker's machine: for one that is gone. Nothing is drained                                                     | Nothing left: succeeds as is |
 
@@ -98,9 +98,9 @@ ends short of its goal (`not-bound`, `still-draining`) writes its record with
   run on the member against its own serve. One that exists, unused or enrolled,
   is revealed (`swamp worker token reveal`) and compared, by digest, with the
   worker's file: the same credential is kept, and a missing file or another
-  credential (a rotate that stopped short) gets the current one. Only a missing,
-  revoked or expired token is minted. Labels that differ from the token's refuse
-  the run (`labels-changed`).
+  credential (after a restore) gets the current one. Only a missing, revoked or
+  expired token is minted. Labels that differ from the token's refuse the run
+  (`labels-changed`).
 - **A restored member.** A member put back to a backup knows its tokens as they
   were then. Both files are compared, the current credentials are sent where
   they differ, and a running worker that read the old ones is drained, for
@@ -120,13 +120,15 @@ ends short of its goal (`not-bound`, `still-draining`) writes its record with
   `worker machine cannot reach the serve at
   <host>:<port>` with `timeout` (a
   firewall or a network rule drops it) or `refused`, else `not-connected`.
-- **`rotate`.** `swamp worker token rotate <name> --duration <tokenDuration>`
-  hands the new token to the connected worker, which rewrites its token file
-  itself; the method waits for the file to change, and delivers the new token
-  itself when the worker was not connected. swamp drops a worker's connection
-  when its server token is revoked, and the worker reads the token file only at
-  start, so the server token is replaced: a new one is minted and delivered, the
-  worker is drained and started on it, and the older ones are revoked.
+- **`rotate`** drains the worker, revokes its enrollment token and makes it
+  again under the same name, mints another server token, delivers both and
+  starts the worker. Then the older server tokens are revoked. swamp's own
+  `worker token rotate` is not used: it leaves the old token valid until its
+  date. It works the same with a token that has ended. The worker's machine then
+  asks the serve with the server token it had: `oldServerToken` is `refused`
+  (`none` when it had no other), `newServerToken` is `accepted`, or the method
+  fails (`old-token-accepted`, `tokens-unclear`). Stopped anywhere, the same
+  call makes both anew. It needs `curl` and `cp` on the worker's machine.
 - **`revoke`** is for a worker whose machine is gone or cannot be reached. One
   that still runs loses its connection and the step it had: use `remove` for it.
 - **`remove`** leaves the account, the binary and the cache. The member's record
@@ -154,9 +156,9 @@ through it:
   0600 file in the 0700 `secrets` directory, owned by the account, renamed into
   place after both sides agreed on its SHA-256. See serve's README,
   [How it delivers](../serve/README.md#how-it-delivers).
-- `rotate` runs `swamp worker token rotate` through `@swamp/ssh`, but its reply,
-  which holds the new token, stays in a shell variable on the member: the script
-  prints only the expiry and counts.
+- `rotate` makes and delivers its tokens the same way. The old server token
+  stays on the worker's machine, 0600 in `secrets`, until the serve refused it,
+  and `curl` reads it from standard input: only the answer's status is printed.
 - Each target's private key is read from the vault it names, inside the method.
   The method runs on the serve or in a local run, not on a remote worker.
 
@@ -207,7 +209,8 @@ In the sandbox:
   their lifetime and labels, a repeat that mints nothing, a lost or stale token
   file revealed again, connect bound to the machine id, a repeat that restarts
   nothing, health, a restart that keeps the identity on the same token, drain by
-  one SIGTERM, rotate of both tokens, changed labels refused, remove, a repeat
+  one SIGTERM, rotate of both tokens with the old ones refused, rotate of an
+  enrollment token that had ended, changed labels refused, remove, a repeat
   remove, other labels after it, and revoke.
 - The scan looks for every token, the member's admin token, its Swamp Club key
   and sign-in token and the TLS key (raw, by line and base64 encoded) in

@@ -324,6 +324,7 @@ export async function reconfigure(
     requireApply(!s.owner, "controller busy");
     // It is from one build to another: neither changes under it.
     requireApply(!s.upgrading, "upgrade in progress");
+    requireApply(!s.rotating, "rotation in progress");
     // A reconfigure that stopped part way left its files half written:
     // only the same one, sent again, finishes it (its scope is in the
     // journal). Otherwise the cluster's files are what its scope says.

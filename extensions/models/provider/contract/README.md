@@ -8,6 +8,7 @@ each package's bundle carries its own copy.
 | ------------------------------------------ | -------------------------------------------------------------------------------- |
 | `contract.ts`                              | The contract: method arguments, records, the SSH target, and the helpers below   |
 | `conformance.ts`                           | `checkProvider`, a test helper that runs a provider `model` through the contract |
+| `ssh_session.ts`                           | `ssh` itself, with no record: a key in an agent, an answer in memory, one login  |
 | `ssh_harness.ts`                           | The offline SSH harness: sandbox, sshd, scratch swamp repo, key audit            |
 | `check_ssh.ts`, `check_ssh.sh`             | The offline SSH check, as a script                                               |
 | `fixture_provider.ts`, `fixture_caller.ts` | Test behaviors the check and the tests use                                       |
@@ -16,9 +17,9 @@ Nothing here imports a provider, Aster or Nox.
 
 ## The contract
 
-Every provider behavior has the same eight methods. `methodArguments` holds
-their argument schemas, and a provider uses them as they are. Provider settings
-(API address, credentials, project) are global arguments of the provider's
+Every provider behavior has the same ten methods. `methodArguments` holds their
+argument schemas, and a provider uses them as they are. Provider settings (API
+address, credentials, project) are global arguments of the provider's
 definition, never method arguments.
 
 | Method                                         | Arguments                             | Writes                                                                |
@@ -28,6 +29,7 @@ definition, never method arguments.
 | `inspectMachine`                               | `machine`                             | `machine`                                                             |
 | `inspectOperation`                             | `operation`                           | `operation`: pending, succeeded or failed, with a one-line diagnostic |
 | `startMachine`, `stopMachine`, `deleteMachine` | `machine`                             | `machine`                                                             |
+| `rotateKey`                                    | `machine`, `rotation`                 | `machine`, with a `rotate-key` operation while it is under way        |
 | `setNetworkPaths`                              | `cluster`, `network`, `paths`         | `networkPaths`: set, unchanged or unmanaged                           |
 | `inspectNetworkPaths`                          | `cluster`, `network`, `paths`         | `networkPaths`: unchanged, differs or unmanaged. Reads only           |
 
@@ -42,6 +44,13 @@ definition, never method arguments.
   again. A method that finishes at once writes the end state and no `operation`.
   The caller never branches on the provider.
 - A machine that does not exist is `absent`. It is not an error.
+- `rotateKey` gives a machine another SSH key under the same target: its vault
+  reference stays and holds the new key at the end. The old key goes only after
+  a login with the new one worked, and is then shown to be refused, so a
+  rotation cut off anywhere leaves a key that opens the machine. `rotation` is
+  the caller's id for it: the same one again goes on, or answers with the
+  finished one. A provider that can lists the `rotate-key` feature. One whose
+  keys are not its own does not, and refuses the call.
 - `setNetworkPaths` takes every path one cluster needs, each `from` a machine
   `to` a machine of that cluster on one TCP `port`, and replaces what it set for
   that cluster before. No paths removes it. A provider that manages a network
@@ -177,8 +186,9 @@ Limits to know:
   of one provider queues. Pass several hosts to one call where the work is the
   same, or create more fleet definitions over the same records (one per cluster:
   add a `.filter` on the cluster tag) so each has its own lock.
-- The fleet reads the latest version of each record. A key rotation writes a new
-  version, and the next run uses the new key.
+- The fleet reads the latest version of each record. After a `rotateKey` it
+  still names the same vault key, which then holds the new private key: the next
+  run uses that.
 - A provider for hosts that already exist (bring your own) writes no host
   records. Its targets name the fleet and host the operator already has.
 

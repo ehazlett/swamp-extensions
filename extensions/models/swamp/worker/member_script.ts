@@ -14,11 +14,10 @@
  *
  * Two kinds of operation:
  *
- * - **Metadata** (`tokens`, `workers`, `servers`, `rotate`, `revoke`,
+ * - **Metadata** (`tokens`, `workers`, `servers`, `revoke`,
  *   `revoke-server`) go through `@swamp/ssh` `exec`, which records the output
  *   verbatim. They print one JSON value and exit 0; a refusal is
- *   `{"error": <word>}`. `rotate` keeps swamp's reply, which holds the new
- *   token, in a shell variable and prints only its expiry and counts.
+ *   `{"error": <word>}`.
  * - **Secret sources** (`create`, `reveal`, `mint-server`, `reveal-server`)
  *   never go through `@swamp/ssh`: they are the `member` source of serve's
  *   secret delivery (../serve/deliver.ts `capture`), run over `ssh` itself.
@@ -68,9 +67,6 @@ token() {
   [ -n "$t" ] || die
   printf '%s\n' "$t"
 }
-field() {
-  printf '%s\n' "$1" | sed -n 's/^  "'"$2"'": "\{0,1\}\([A-Za-z0-9:.-]*\)"\{0,1\},\{0,1\}$/\1/p'
-}
 `;
 
 /** The metadata operations: through `@swamp/ssh`. */
@@ -86,18 +82,6 @@ workers)
 servers)
   out=$(sw access token list) || why "$out" list
   printf '%s\n' "$out"
-  ;;
-rotate)
-  # rotate <name> <duration>
-  out=$(sw worker token rotate "$1" --duration "$2") || why "$out" rotate
-  d=$(field "$out" delivered)
-  case $d in true|false) ;; *) d=false ;; esac
-  persisted=$(printf '%s\n' "$out" | grep -c '"persisted": true' || true)
-  none=false
-  printf '%s\n' "$out" | grep -q '^  "notRotated": \[\],\{0,1\}$' && none=true
-  printf '{"expiresAt":"%s","delivered":%s,"persisted":%s,"notRotatedEmpty":%s}\n' \
-    "$(field "$out" expiresAt)" "$d" "\${persisted:-0}" "$none"
-  out=
   ;;
 revoke)
   # revoke <name>

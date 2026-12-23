@@ -151,6 +151,7 @@ export async function upgradeStart(
       requireApply(!s.destroying, "destroy in progress");
       requireApply(!s.destroyed, "cluster destroyed");
       requireApply(!s.restoring, "restore in progress");
+      requireApply(!s.rotating, "rotation in progress");
       requireApply(
         s.initialization === "ready" && s.memberId && s.binding,
         "no enrolled member to upgrade",

@@ -245,6 +245,7 @@ export async function patientBootstrap(
   o: Observation,
   live: boolean,
   enroll: () => Promise<void>,
+  after = "after its repair",
 ) {
   for (const wait of [...backoff(live), null]) {
     await enroll();
@@ -254,7 +255,7 @@ export async function patientBootstrap(
     await sleep(wait);
   }
   if (o.status === "blocked" && !o.reason.startsWith("collision")) {
-    o.reason = ("the serve does not verify after its repair (" + o.reason +
+    o.reason = ("the serve does not verify " + after + " (" + o.reason +
       "): look at it on its machine").slice(0, 160);
   }
 }

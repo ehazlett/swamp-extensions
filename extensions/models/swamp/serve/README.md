@@ -594,7 +594,7 @@ there is none). A missing helper is copied there, 0700, owned by the login user
 rename), and read again. A helper with any other content is someone else's: the
 run ends `foreign-installation` and nothing is written over it, with one
 exception: the helpers earlier releases shipped for this layout (2026.12.19.1,
-2026.12.20.1 to 2026.12.21.2, 2026.12.22.1 and .2, and 2026.12.23.2 to .4;
+2026.12.20.1 to 2026.12.21.2, 2026.12.22.1 and .2, and 2026.12.23.2 to .5;
 `member_helper_previous.ts`, frozen byte for byte) are ours and are replaced
 (with `sudo`, only after the root shell has checked the old file's SHA-256). A
 change to `member_helper.ts` adds the helper it replaces there.
@@ -688,10 +688,10 @@ How it runs:
   and `read data:serve-measure`. The last one makes the run's history carry the
   proof's attributes: through a serve, `workflow history get` has no step
   outputs.
-- **Needs on the member**: sh, coreutils, findutils, grep, tar, gzip, flock,
-  awk, sed, curl, systemd; as root `runuser` and `useradd`. swamp bundles the
-  smoke behavior the first time it loads it, and `deno bundle` downloads esbuild
-  from npm once for that: the member needs outbound HTTPS to
+- **Needs on the member**: sh, coreutils, findutils, diffutils, grep, tar, gzip,
+  flock, awk, sed, curl, systemd; as root `runuser` and `useradd`. swamp bundles
+  the smoke behavior the first time it loads it, and `deno bundle` downloads
+  esbuild from npm once for that: the member needs outbound HTTPS to
   `registry.npmjs.org` at install.
 - Replies never hold a secret: `@swamp/ssh` records every argument and every
   reply.
@@ -780,6 +780,28 @@ the backup from before it. The cluster's `cluster-upgrade` does all of this.
 `backup_test.ts` runs all of it against the real helper with shims for `ssh`,
 `systemctl`, `df` and `tar`; the cluster's live rows run it with a real member.
 
+### New credentials
+
+`exchange.ts` replaces a member's credentials with the ones the Hub's vault has
+now, and its probe and admin tokens with new ones:
+
+```ts
+compareMember(input, runtime); // which files differ, when the certificate ends
+checkCertificate(secret, listen); // the vault's: key, CA, names, clock
+exchangeFiles(input, runtime, { run, files, tokens }); // one restart
+exchangeBack(input, runtime, run); // the old files again
+exchangeDone(input, runtime, run); // "refused": the old tokens are
+```
+
+The new files are delivered beside the old ones with the serve running. The
+helper then stops the serve, exchanges them, makes the new tokens, revokes the
+old ones and starts it. A serve that does not come up gets its old files back in
+the same call; the new tokens stay. What was replaced waits in `.previous`,
+under the rotation's `run`, until `exchangeDone`; a backup is refused until then
+(`unfinished`). Every call can be repeated. The comparison's digests and the
+tokens' check go over `ssh` itself, in no record. The cluster's `cluster-rotate`
+does all of this, and `check_member.ts` runs it with a real member.
+
 ## Checks
 
 From the checkout, with `deno` and `swamp` on PATH:
@@ -804,6 +826,7 @@ The tests need what the SSH harness needs (`bwrap`, `sshd`, `ssh`, `ssh-agent`,
 | `scenarios.ts`                | The bootstrap scenarios                                                             |
 | `deliver_scenarios.ts`        | The `deliverSecret` scenarios, against the same sshd                                |
 | `backup_test.ts`              | Backup and restore: the file, and the real helper with shims, run locally           |
+| `exchange_test.ts`            | New credentials: what a certificate is held to                                      |
 | `deliver_test.ts`             | The script a delivery runs on the machine, run locally with no SSH                  |
 | `lab.ts`                      | One member, its Hub and the runtime, with the real delivery                         |
 | `relay.ts`, `lab_behavior.ts` | Make each SSH call inside swamp with `sshRemote(context)`                           |

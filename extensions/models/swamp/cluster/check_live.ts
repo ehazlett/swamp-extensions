@@ -106,7 +106,8 @@ async function check(archive: string, next: string, names: string[]) {
     );
     await bench.startHub();
 
-    const vaulted = new Set<string>();
+    /** By key, and by value: a rotation puts another one there. */
+    const vaulted = new Map<string, string[]>();
     const vaultSecrets = async () => {
       const listed = await run("swamp", ["vault", "list", "--json"], {
         cwd: bench.repo.dir,
@@ -124,7 +125,6 @@ async function check(archive: string, next: string, names: string[]) {
           "--json",
         ], { cwd: bench.repo.dir, keep: false });
         for (const key of json(keys.out).secretKeys as string[]) {
-          if (vaulted.has(vault + "/" + key)) continue;
           const read = await run("swamp", [
             "vault",
             "read-secret",
@@ -134,8 +134,16 @@ async function check(archive: string, next: string, names: string[]) {
             "--json",
           ], { cwd: bench.repo.dir, keep: false });
           assert(read.success, "a vault secret could not be read: " + key);
-          audit.add("vault " + vault + "/" + key, json(read.out).value);
-          vaulted.add(vault + "/" + key);
+          const { value } = json(read.out);
+          const seen = vaulted.get(vault + "/" + key) ?? [];
+          if (seen.includes(value)) continue;
+          seen.push(value);
+          vaulted.set(vault + "/" + key, seen);
+          audit.add(
+            "vault " + vault + "/" + key +
+              (seen.length > 1 ? " " + seen.length : ""),
+            value,
+          );
         }
       }
     };
@@ -177,8 +185,9 @@ async function check(archive: string, next: string, names: string[]) {
     };
     const fixtures = ["extensions/models/provider", "extensions/models/swamp"]
       .map((dir) => repoRoot() + dir);
+    // The member's own, and what an open rotation replaced of them.
     const own =
-      /\/members\/case-\d+\/root\/(club|signin|key|cert|ca|access|join|admin)$/;
+      /\/members\/case-\d+\/root\/(\.previous\/)?(club|signin|key|cert|ca|access|join|admin)$/;
     const kept = (path: string) =>
       own.test(path) ||
       /\/members\/case-\d+\/(captured-join)$/.test(path) ||
@@ -385,6 +394,13 @@ async function check(archive: string, next: string, names: string[]) {
             step(
               "upgrade",
               { fingerprint, back: String(back) },
+              "finish",
+              "start",
+            ),
+          rotate: (fingerprint, kinds = []) =>
+            step(
+              "rotate",
+              { fingerprint, "kinds:json": JSON.stringify(kinds) },
               "finish",
               "start",
             ),

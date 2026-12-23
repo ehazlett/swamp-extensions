@@ -577,6 +577,136 @@ export const upgrading = z.strictObject({
 });
 export type Upgrading = z.infer<typeof upgrading>;
 
+// The rotation (rotate.ts): its plan, its record, and the journal's part while
+// one is open.
+/** What can be rotated, in the order it is done. */
+export const rotationKinds = [
+  "ssh-keys",
+  "swamp-club",
+  "certificate",
+  "member-tokens",
+  "worker-tokens",
+] as const;
+export type RotationKind = typeof rotationKinds[number];
+export const rotationPart = z.strictObject({
+  kind: z.enum(rotationKinds),
+  /** `serve`, or the worker's name. */
+  of: name,
+  /**
+   * `planned`: to do. `skipped`: there is nothing to rotate, or it cannot be.
+   * `rotated`: the new one works, and what could be shown of the old one was.
+   * `rolled-back`: the serve did not work with the new one and has its old one
+   * again. `left`: it kept its old one, or needs a repair; read `reason`.
+   */
+  result: z.enum(["planned", "skipped", "rotated", "rolled-back", "left"]),
+  reason: reasonText,
+});
+export type RotationPart = z.infer<typeof rotationPart>;
+export const rotationPlan = z.strictObject({
+  simulated: z.boolean(),
+  /** What the person chose. */
+  kinds: z.array(z.enum(rotationKinds)),
+  parts: z.array(rotationPart),
+  /** There is something to rotate. */
+  rotates: z.boolean(),
+  /** What stops for it. Workers finish their running steps first. */
+  restarts: z.strictObject({
+    serve: z.int().min(0),
+    /** Each worker's, one worker at a time. */
+    workers: z.array(z.strictObject({ name, restarts: z.int().min(0) })),
+    /** How long one takes, about. */
+    seconds: z.strictObject({ serve: z.int(), worker: z.int() }),
+  }),
+  /** The CA is another one: workers trust both while the serve changes. */
+  newCa: z.boolean(),
+  /** When the certificate the serve runs with ends, and the vault's. */
+  certificateEnd: z.strictObject({
+    now: z.string().nullable(),
+    next: z.string().nullable(),
+  }),
+  /** Backups that hold the tokens from before it. */
+  backups: z.int().min(0),
+  notes: z.array(z.string().max(240)),
+  fingerprint: hash,
+});
+export type RotationPlan = z.infer<typeof rotationPlan>;
+export const rotationRecord = z.strictObject({
+  simulated: z.boolean(),
+  run: id,
+  generation: id.nullable(),
+  /**
+   * `refused`: nothing was done. `progress`: under way. `rotated`: every part
+   * of the plan is, and the cluster was verified as an apply does. `partly`:
+   * it is over, and some parts are not: read `parts`. `unchanged`: it stopped
+   * before anything was changed. `pending` and `blocked`: the rotation is
+   * still open; run it again.
+   */
+  status: z.enum([
+    "refused",
+    "progress",
+    "rotated",
+    "partly",
+    "unchanged",
+    "pending",
+    "blocked",
+  ]),
+  phase: z.enum(["start", "key", "trust", "serve", "check", "back", "finish"]),
+  reason: reasonText,
+  parts: z.array(rotationPart),
+  /** This goes on with a rotation that was open. */
+  resumed: z.boolean(),
+  /** Every worker of the plan: the workflow's slots. */
+  workers: z.array(name),
+  /** Seconds the serve was down, about. */
+  downSeconds: z.int().min(0).nullable(),
+  notes: z.array(z.string().max(240)),
+  at: z.string(),
+});
+export type RotationRecord = z.infer<typeof rotationRecord>;
+/** The open rotation. While it is there, every other change is refused. */
+export const rotating = z.strictObject({
+  run: id,
+  /** Its own ID, through every run of it: what the member keeps things under. */
+  id,
+  /** The plan the person reviewed: the same command goes on with it. */
+  fingerprint: hash,
+  parts: z.array(rotationPart),
+  /** The member's files that are exchanged. */
+  files: z.array(z.enum(["club", "signin", "key", "cert", "ca"])),
+  /** The CA is another one: workers that trust both by now. */
+  newCa: z.boolean(),
+  trusting: z.array(name),
+  /**
+   * `waiting`: not touched. `switching`: it may have the new files; saved
+   * before they go there. `switched`: it runs with them. `checked`: it passed
+   * its check with them. `back`: it has its old ones again, to be checked.
+   * `returned`: and passed. `none`: nothing of the serve is rotated.
+   */
+  serve: z.enum([
+    "none",
+    "waiting",
+    "switching",
+    "switched",
+    "checked",
+    "back",
+    "returned",
+  ]),
+  /** Why the serve went back. */
+  reason: reasonText,
+  /** The pool whose worker checks the exchanged serve. Null: none works. */
+  pool: name.nullable(),
+  /** Workers that are done, whatever their parts say. */
+  settled: z.array(name),
+  /** Workers that do not work now: no step is placed on them. */
+  away: z.array(name),
+  /** Something may have been changed. Saved before it is. */
+  touched: z.boolean(),
+  downSeconds: z.int().min(0).nullable(),
+  /** When the certificate it replaces ends. */
+  certificateEnd: z.string().nullable(),
+});
+export type Rotating = z.infer<typeof rotating>;
+
 export const journal = z.strictObject({
   version: z.literal(2),
   scope: hash,
@@ -635,6 +765,15 @@ export const journal = z.strictObject({
   build: buildVersion.optional(),
   /** The open upgrade, until it is verified or gone back from. */
   upgrading: upgrading.optional(),
+  /** The open rotation, until it is over. */
+  rotating: rotating.optional(),
+  /**
+   * Workers trust the serve's old and new CA. The two are in the Hub's vault
+   * (`trustKey` in workers.ts).
+   */
+  trust: z.literal(true).optional(),
+  /** When tokens were last rotated: a backup from before has the old ones. */
+  rotatedAt: z.string().optional(),
   /** Every machine this cluster owned is gone: an apply is refused. */
   destroyed: z.boolean().optional(),
 });

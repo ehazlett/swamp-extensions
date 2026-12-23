@@ -341,17 +341,61 @@ export class LiveBench {
       sshd: self.sshd,
       repo: self.repo,
       authorize: (publicKey: string) => self.authorize(publicKey),
+      revoke: (publicKey: string) => self.revoke(publicKey),
     } as unknown as Parameters<typeof rigs.nox>[0];
   }
 
   async authorize(publicKey: string) {
     this.#keys.push(publicKey);
+    await this.#allow();
+  }
+  async revoke(publicKey: string) {
+    this.#keys = this.#keys.filter((k) => k.trim() !== publicKey.trim());
+    await this.#allow();
+  }
+  /** Machines that let nobody in, as one that is offline does. */
+  #offline = new Set<string>();
+  async offline(address: string, on = true) {
+    if (on) this.#offline.add(address);
+    else this.#offline.delete(address);
+    await this.#allow();
+  }
+  /** The keys the machines take now. */
+  get keys() {
+    return [...this.#keys];
+  }
+  async #allow() {
     for (const s of [this.sshd, ...this.machines]) {
       await Deno.writeTextFile(
         s.authorizedKeysFile,
-        this.#keys.map((k) => k + "\n").join(""),
+        this.#offline.has(s.address)
+          ? ""
+          : this.#keys.map((k) => k + "\n").join(""),
       );
     }
+  }
+  #issued = 0;
+  /**
+   * A new key, certificate and CA for the members, from a CA of its own, in
+   * the Hub's vault: what the operator does before a rotation.
+   */
+  async newCertificate(from = this.tls + "/new-" + ++this.#issued) {
+    if (from !== this.tls) await certificates(from);
+    const values = {
+      key: await Deno.readTextFile(from + "/member.key"),
+      cert: await Deno.readTextFile(from + "/member.pem"),
+      // The member trusts the Hub with this file too: its CA stays in it.
+      ca: await Deno.readTextFile(from + "/ca.pem") +
+        await Deno.readTextFile(this.tls + "/ca.pem"),
+    };
+    for (const [name, value] of Object.entries(values)) {
+      await this.vaultPut("serve-" + name, value);
+    }
+    return values;
+  }
+  /** One value into the Hub's vault, through its serve. */
+  async vaultPut(key: string, value: string) {
+    await this.hub(["vault", "put", VAULT, key, "--yes"], "ok", value);
   }
 
   /**
@@ -479,7 +523,16 @@ export class LiveBench {
       here("../serve/claim_service.ts"),
     ]);
     await repo.define("@ehazlett/swamp/worker", WORKERS, {});
-    for (const w of ["apply", "backup", "restore", "upgrade", "destroy"]) {
+    for (
+      const w of [
+        "apply",
+        "backup",
+        "restore",
+        "upgrade",
+        "rotate",
+        "destroy",
+      ]
+    ) {
       await Deno.copyFile(
         here("./workflows/cluster-" + w + ".yaml"),
         repo.dir + "/workflows/workflow-cluster-" + w + ".yaml",
@@ -606,7 +659,7 @@ export class LiveBench {
   }
 
   /** `swamp <args>` against the Hub serve, as its admin. */
-  hub(args: string[], expect: "ok" | "any" = "ok") {
+  hub(args: string[], expect: "ok" | "any" = "ok", stdin?: string) {
     return run("swamp", [
       ...args,
       "--server",
@@ -616,7 +669,7 @@ export class LiveBench {
       "--token-file",
       this.adminFile,
       "--json",
-    ], { cwd: this.base }).then((r) => {
+    ], { cwd: this.base, stdin }).then((r) => {
       if (expect === "ok" && !r.success) {
         throw new Error(
           "swamp " + args.slice(0, 4).join(" ") + " via the Hub exited " +

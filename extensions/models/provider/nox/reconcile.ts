@@ -14,13 +14,14 @@ import {
   retryable,
   STOPPED,
 } from "./client.ts";
-import { ensureKey, type Keys, removeKey } from "./keys.ts";
+import { ensureKey, type Keys, removeKey, type Stores } from "./keys.ts";
 import {
   id,
   type LibraryKey,
   type Policy,
   ProviderError,
   requireSafe,
+  type Rotation,
   type Session,
   type Settings,
   type Target,
@@ -44,7 +45,12 @@ const machine = z.object({
   rootVolume: z.object({ sizeBytes: z.number() }).nullable(),
   keys: z.object({
     loginUser: z.string().nullable().optional(),
-    keys: z.array(z.object({ fingerprint: z.string() })),
+    /** `in-sync` once the guest has exactly these. */
+    status: z.string().optional(),
+    keys: z.array(z.object({
+      fingerprint: z.string(),
+      label: z.string().optional(),
+    })),
   }).nullable(),
   state: z.string(),
   // Read from the guest through nox-agent, once two reads agree.
@@ -61,6 +67,7 @@ const operation = z.object({
   inputs: z.object({
     name: z.string(),
     id: z.string().optional(),
+    label: z.string().optional(),
     action: z.string().optional(),
   }),
   status: z.string(),
@@ -216,7 +223,7 @@ export async function offer(client: Client, target: Target, policy: Policy) {
         net.data.members.some((m) => m.worker === policy.worker)
       ? [target.network]
       : [],
-    features: ["stop"],
+    features: ["stop", "rotate-key"],
   };
 }
 
@@ -262,6 +269,7 @@ type Binding = {
   runId: string;
   machineId: string;
   key: LibraryKey;
+  rotation?: Rotation;
 };
 
 /** What the provider knows of one machine after reading Nox. */
@@ -275,6 +283,7 @@ export type View =
     machineId: string;
     vm: Vm;
     action?: Action;
+    rotation?: Rotation;
   }
   | {
     status: "deleting";
@@ -286,11 +295,14 @@ export type View =
 /**
  * The VM is the one this provider made, with only its key: the id and
  * request key of its create, the project, network, image and size it was
- * made with. Its name and worker may change (rename, migration).
+ * made with. Its name and worker may change (rename, migration). While a key
+ * rotation is open, it may have that rotation's other key too.
  */
-function owned(config: Settings, vm: Vm | null, binding: Binding) {
+export function owned(config: Settings, vm: Vm | null, binding: Binding) {
   const { size, target } = config;
-  const { requestId, runId, machineId, key } = binding;
+  const { requestId, runId, machineId, key, rotation } = binding;
+  const prints = vm?.keys?.keys.map((k) => k.fingerprint) ?? [];
+  const mine = [key, rotation?.next, rotation?.old].map((k) => k?.fingerprint);
   requireSafe(
     vm && vm.id === machineId && vm.createRequestId === requestId &&
       (vm.project ?? null) === target.project &&
@@ -298,11 +310,18 @@ function owned(config: Settings, vm: Vm | null, binding: Binding) {
       (vm.image ?? config.image) === config.image &&
       vm.vcpus === size.cpus && vm.memoryMb === size.memoryMb &&
       vm.rootVolume?.sizeBytes === size.diskGb * 2 ** 30 &&
-      vm.keys?.keys.length === 1 &&
-      vm.keys.keys[0].fingerprint === key.fingerprint,
+      prints.includes(key.fingerprint) &&
+      new Set(prints).size === prints.length &&
+      prints.every((print) => mine.includes(print)),
     "VM binding missing or changed",
   );
-  return { status: "owned" as const, runId, machineId, vm };
+  return {
+    status: "owned" as const,
+    runId,
+    machineId,
+    vm,
+    ...rotation ? { rotation } : {},
+  };
 }
 
 /**
@@ -478,10 +497,15 @@ export function begin(
   }
 }
 
-type Expect = { workflow: string; name?: string; id?: string; action?: string };
+type Expect = {
+  workflow: string;
+  name?: string;
+  id?: string;
+  action?: string;
+};
 
 /** One read of a run. `label` names it in the fixed error texts. */
-async function poll(
+export async function poll(
   client: Client,
   runId: string,
   expect: Expect,
@@ -541,7 +565,7 @@ export async function settle(client: Client, s: Session): Promise<View | null> {
 const END = { start: "running", stop: "stopped" } as const;
 const MOVING = { start: "starting", stop: "stopping" } as const;
 
-function bound(s: Session) {
+export function bound(s: Session) {
   const { state } = s;
   requireSafe(state.status !== "empty", "machine not found");
   requireSafe(state.status !== "deleting", "machine is being deleted");
@@ -550,7 +574,7 @@ function bound(s: Session) {
 }
 
 /** The path of a VM by its current name. */
-const vmPath = (vm: Vm) => "/vms/" + encodeURIComponent(vm.name);
+export const vmPath = (vm: Vm) => "/vms/" + encodeURIComponent(vm.name);
 
 /**
  * Start or stop the machine, after verifying it is this provider's. Returns
@@ -565,6 +589,7 @@ export async function power(
   // Someone else's machine under the name is a collision, as everywhere.
   if (s.state.status === "empty") await vacant(client, s.config.name);
   const state = bound(s);
+  requireSafe(!state.rotation, "operation in progress");
   const view = owned(
     s.config,
     await located(client, state.machineId),
@@ -639,10 +664,22 @@ async function cleanup(
   client: Client,
   s: Session,
   key: LibraryKey | null,
-  keys: Keys,
+  stores: Stores,
 ): Promise<Gone> {
-  await removeKey(client, s.config.name, key, keys);
-  const left = await keys.discard();
+  const { state } = s;
+  await removeKey(client, s.config.name, key, stores.own);
+  // An open rotation has a second key.
+  if ("rotation" in state && state.rotation) {
+    for (const other of [state.rotation.next, state.rotation.old]) {
+      if (other && other.fingerprint !== key?.fingerprint) {
+        await removeKey(client, s.config.name, other, stores.own);
+      }
+    }
+  }
+  const left = [];
+  for (const store of [stores.own, stores.next, stores.old]) {
+    left.push(...await store.discard());
+  }
   await s.forget();
   return { status: "absent", left };
 }
@@ -650,7 +687,7 @@ async function cleanup(
 async function vanish(
   client: Client,
   s: Session,
-  keys: Keys,
+  keys: Stores,
 ): Promise<View | Gone> {
   const { state } = s;
   requireSafe(state.status === "deleting", "unknown operation");
@@ -687,7 +724,7 @@ async function vanish(
 export async function remove(
   client: Client,
   s: Session,
-  keys: Keys,
+  keys: Stores,
 ): Promise<View | Gone> {
   const { state, config } = s;
   switch (state.status) {
@@ -702,7 +739,7 @@ export async function remove(
         !state.action || state.action.done,
         "operation in progress",
       );
-      const { status: _, action: __, ...binding } = state;
+      const { status: _, action: __, rotated: ___, ...binding } = state;
       const vm = await located(client, state.machineId);
       // Gone already, by whatever means: only the key and state are left.
       if (!vm) return cleanup(client, s, state.key, keys);
@@ -718,7 +755,7 @@ export async function removed(
   client: Client,
   s: Session,
   runId: string,
-  keys: Keys,
+  keys: Stores,
 ): Promise<Gone | null> {
   const { state } = s;
   requireSafe(

@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/cluster"
-version: "2026.12.23.7"
+version: "2026.12.23.8"
 license: AGPL-3.0-only
 description: >-
   Plan and reconcile one serve on a machine from any provider behavior,
@@ -22,6 +22,7 @@ workflows:
   - workflows/cluster-backup.yaml
   - workflows/cluster-restore.yaml
   - workflows/cluster-upgrade.yaml
+  - workflows/cluster-rotate.yaml
 dependencies:
   - "@ehazlett/swamp/serve"
   - "@ehazlett/swamp/worker"

@@ -72,6 +72,7 @@ async function check(names: string[]) {
     await repo.installSsh();
     await repo.addFiles("provider/contract", [
       here("../../provider/contract/contract.ts"),
+      here("../../provider/contract/ssh_session.ts"),
     ]);
     await repo.addFiles(
       "swamp/serve",
@@ -88,6 +89,7 @@ async function check(names: string[]) {
         "seal.ts",
         "repair.ts",
         "upgrade.ts",
+        "exchange.ts",
         "serve.ts",
         "measure.ts",
         "lab.ts",

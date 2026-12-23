@@ -74,6 +74,7 @@ import {
   workerSettings,
 } from "./workers.ts";
 import { upgradeWorker } from "./upgrade.ts";
+import { placeable, rotateWorker } from "./rotate.ts";
 import { serveIdentity } from "./validation.ts";
 import {
   checksum,
@@ -520,7 +521,7 @@ async function ensure(
   // The plan again, under the claim. A scale's changes each look at their own
   // machine before they touch it: here the serve is enough.
   let request;
-  if (s.upgrading) {
+  if (s.upgrading || s.rotating) {
     // Its plan was held to before the claim. An open one goes on, or back,
     // with what is left of its workers.
     request = (await proposeServe(c, s, context)).request;
@@ -865,6 +866,7 @@ async function workerSlot(
   );
   let done: boolean;
   if (s.upgrading) return await upgradeWorker(c, s, o, w, request, context);
+  if (s.rotating) return await rotateWorker(c, s, o, w, request, context);
   try {
     done = await applyWorker(c, s, w, request, context);
   } catch (error) {
@@ -945,6 +947,11 @@ async function workersDone(
     o.placements = [];
     return;
   }
+  if (s.rotating) {
+    // Each worker's slot says how it went. A pool with none up runs no step.
+    o.placements = placeable(c, s, o);
+    return;
+  }
   for (const w of o.workers) {
     requireApply(
       w.status === "verified",
@@ -993,7 +1000,12 @@ export async function place(
     for (const w of o.workers) {
       const target = s.workers?.[w.name]?.target;
       requireApply(target, "worker " + w.name + " not ready");
-      w.digest = await measureMachine(context, sshTarget.parse(target));
+      w.digest = await measureMachine(context, sshTarget.parse(target))
+        .catch((error) => {
+          // A rotation goes on without a worker that is offline.
+          if (s.rotating) return null;
+          throw error;
+        });
     }
     // A worker that left the plan still serves its pool until a scale takes
     // it out, so a step may run there. One that does not answer ran none.
@@ -1049,8 +1061,12 @@ export async function smoke(
   if (c.plan.workerPools.length) {
     // With pools the member has the placed smoke: one run per pool, each
     // verified where it ran by `place`.
+    const pools = s.rotating
+      ? placeable(c, s, o).length
+      : c.plan.workerPools.length;
+    requireApply(pools, "no worker is up");
     requireApply(
-      o.placements.length === c.plan.workerPools.length &&
+      o.placements.length === pools &&
         o.placements.every((p) => p.status === "verified"),
       "placement unverified",
     );
@@ -1181,6 +1197,8 @@ export async function transition(
           requireApply(!s.restoring, "restore in progress");
           // So is an open upgrade (upgrade.ts), or it is gone back from.
           requireApply(!s.upgrading, "upgrade in progress");
+          // And an open rotation (rotate.ts).
+          requireApply(!s.rotating, "rotation in progress");
           const c = await current(root, s.scope);
           // Nothing is made yet: it is made with the build the plan names.
           if (!made(s)) setBuild(s, c.plan.resolvedVersion);
@@ -1325,8 +1343,13 @@ export async function transition(
             await mend(s, o, c.live, () => runtime(c, s, o, context));
             break;
           case "bootstrap":
-            await (o.repair
-              ? patientBootstrap(o, c.live, () => enroll(c, s, o, context))
+            await (o.repair || s.rotating
+              ? patientBootstrap(
+                o,
+                c.live,
+                () => enroll(c, s, o, context),
+                s.rotating && "after its credentials changed",
+              )
               : enroll(c, s, o, context));
             break;
           case "worker":

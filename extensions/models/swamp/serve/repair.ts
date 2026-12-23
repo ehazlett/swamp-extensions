@@ -30,6 +30,7 @@ import {
   service,
   snapshot,
   type Sources,
+  tokenEnds,
   units,
   type UserContent,
   wanted,
@@ -95,6 +96,11 @@ export interface MemberLook {
    */
   serve: "ready" | "joining" | "failed" | null;
   instanceId: string | null;
+  /**
+   * When the probe's and the admin's token end; null for one that is not
+   * there, or when the member does not say.
+   */
+  tokens: { probe: string | null; admin: string | null };
 }
 
 /** The parts of an installation that differ from the settings. */
@@ -163,6 +169,7 @@ export async function lookAtMember(
     userContent: { workflows: 0, definitions: 0 },
     serve: null,
     instanceId: null,
+    tokens: { probe: null, admin: null },
   };
   let c: Channel;
   try {
@@ -205,6 +212,8 @@ export async function lookAtMember(
   ) look.lost.push("Hub link");
   if (g.service === null && g.repo) look.lost.push("unit file");
   if (!g.running || look.lost.length || broken.includes("binary")) return look;
+  look.tokens = await c.exec("access", client).then(tokenEnds)
+    .catch(() => look.tokens);
   const f = new Federation(
     c,
     r.hubTransport ?? hubTransport,

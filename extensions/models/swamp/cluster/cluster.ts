@@ -21,6 +21,9 @@ import {
   Refusal,
   restoreRecord,
   retention,
+  rotationKinds,
+  rotationPlan,
+  rotationRecord,
   scalePlanRecord,
   upgradeRecord,
 } from "./state.ts";
@@ -40,6 +43,16 @@ import {
   upgradeServe,
   upgradeStart,
 } from "./upgrade.ts";
+import {
+  rotateBack,
+  rotateCheck,
+  rotateFinish,
+  rotateKey,
+  rotatePlan,
+  rotateServe,
+  rotateStart,
+  rotateTrust,
+} from "./rotate.ts";
 import { initializeFrom, revise, simulatedAt } from "./setup.ts";
 import {
   destroy,
@@ -160,6 +173,49 @@ function upgradeStep(step: typeof upgradeServe, description: string) {
     },
   };
 }
+const kinds = z.array(z.enum(rotationKinds)).max(rotationKinds.length)
+  .default([]);
+/** None chosen is every kind. */
+const chosen = (list: z.infer<typeof kinds>) =>
+  list.length ? list : rotationKinds;
+const rotateInput = run.extend({ fingerprint: hash, kinds });
+type RotateArgs = Parameters<typeof rotateKey>[1];
+function rotateStep(
+  step: (
+    root: string,
+    input: RotateArgs,
+    context: Calls,
+  ) => ReturnType<typeof rotateKey>,
+  description: string,
+  slots = 0,
+) {
+  const args = run.extend({
+    generation: id,
+    ...slots ? { slot: z.int().min(0).max(slots - 1) } : {},
+  });
+  return {
+    description,
+    arguments: args,
+    async execute(input: unknown, ctx: Context) {
+      const value = args.parse(input) as RotateArgs;
+      const { stateDir } = globals.parse(ctx.globalArgs);
+      try {
+        const record = await step(stateDir, value, ctx);
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "rotation",
+              "rotation-" + value.run,
+              record,
+            ),
+          ],
+        };
+      } catch (error) {
+        throw new Error(reason(error));
+      }
+    },
+  };
+}
 /** The type's versions: the global arguments are unchanged by each. */
 const upgrades = [
   "2026.12.16.1",
@@ -185,6 +241,7 @@ const upgrades = [
   "2026.12.23.5",
   "2026.12.23.6",
   "2026.12.23.7",
+  "2026.12.23.8",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -192,7 +249,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.23.7",
+  version: "2026.12.23.8",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -291,6 +348,21 @@ export const model = {
         "One upgrade, phase by phase: the builds the serve and the workers " +
         "run now",
       schema: upgradeRecord,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    rotatePlan: {
+      description:
+        "What a rotation would replace, what it cannot and why, what " +
+        "restarts and for how long, and its fingerprint",
+      schema: rotationPlan,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    rotation: {
+      description:
+        "One rotation, phase by phase: each credential's result, never a value",
+      schema: rotationRecord,
       lifetime: "infinite",
       garbageCollection: 25,
     },
@@ -701,6 +773,78 @@ export const model = {
       upgradeFinish,
       "The end of an upgrade: closed when verified or gone back, open " +
         "otherwise",
+    ),
+    rotatePlan: {
+      description:
+        "Plan a rotation of the cluster's credentials, all or the chosen " +
+        "kinds: what is replaced, what restarts and for how long. Reads only",
+      arguments: z.object({ kinds }),
+      async execute(input: unknown, ctx: Context) {
+        const args = z.object({ kinds }).parse(input);
+        try {
+          const plan = await rotatePlan(
+            globals.parse(ctx.globalArgs).stateDir,
+            chosen(args.kinds),
+            ctx,
+          );
+          return {
+            dataHandles: [
+              await ctx.writeResource("rotatePlan", "rotate-plan", plan),
+            ],
+          };
+        } catch (error) {
+          throw new Error(reason(error));
+        }
+      },
+    },
+    rotateStart: {
+      description:
+        "Start a rotation from a reviewed plan, or go on with an open one. " +
+        "Refused (a record) when the plan is stale",
+      arguments: rotateInput,
+      async execute(input: unknown, ctx: Context) {
+        const args = rotateInput.parse(input);
+        const record = await rotateStart(
+          globals.parse(ctx.globalArgs).stateDir,
+          { ...args, kinds: chosen(args.kinds) },
+          ctx,
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource("rotation", "rotation-" + args.run, record),
+          ],
+        };
+      },
+    },
+    rotateKey: rotateStep(
+      rotateKey,
+      "A new SSH key for one machine, through its provider: slot 0 the " +
+        "serve's, then one worker's each",
+      9,
+    ),
+    rotateTrust: rotateStep(
+      rotateTrust,
+      "One worker trusts the serve's old and new CA, when they differ",
+      8,
+    ),
+    rotateServe: rotateStep(
+      rotateServe,
+      "Exchange the member's files and its own tokens in one restart; a " +
+        "serve that does not come up gets its old files back",
+    ),
+    rotateCheck: rotateStep(
+      rotateCheck,
+      "The smoke run on the serve with its new credentials",
+    ),
+    rotateBack: rotateStep(
+      rotateBack,
+      "The member's old files in place again, when the serve failed with the " +
+        "new ones",
+    ),
+    rotateFinish: rotateStep(
+      rotateFinish,
+      "The end of a rotation: the old tokens are shown to be refused, and " +
+        "what was kept goes. Open when it stopped",
     ),
     validate: method("validate", run),
     claim: method("claim", run),
