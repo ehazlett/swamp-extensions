@@ -143,7 +143,7 @@ export async function workerBinding(c: Controller, vmName: string, m: Machine) {
     machineId: uuid(await checksum(["machine", providerBinding])),
   };
 }
-function uuid(hex: string) {
+export function uuid(hex: string) {
   return [
     hex.slice(0, 8),
     hex.slice(8, 12),
@@ -395,6 +395,27 @@ const workerRecord = z.object({
 });
 export type WorkerRecord = z.infer<typeof workerRecord>;
 
+/** Where both CAs are while the workers trust the old and the new one. */
+export const trustKey = (c: Controller) => ({
+  vault: c.federation?.vault ?? c.sources.key.vault,
+  key: "trust-" + c.member,
+});
+export async function putTrust(c: Controller, context: Context, pem: string) {
+  const { vault, key } = trustKey(c);
+  const v = context.vaultService;
+  requireApply(v?.put, "the Hub's vault cannot be written here");
+  await v.put(vault, key, pem);
+  requireApply(
+    (await v.get(vault, key).catch(() => "")).trim() === pem.trim(),
+    "the CAs were not stored in the Hub's vault",
+  );
+}
+/** They are public: a vault that does not delete them keeps no secret. */
+export async function dropTrust(c: Controller, context: Context) {
+  const { vault, key } = trustKey(c);
+  await context.vaultService?.delete?.(vault, key).catch(() => {});
+}
+
 /** The worker's settings: the global arguments of one call. Never a secret. */
 export function workerSettings(
   c: Controller,
@@ -411,8 +432,10 @@ export function workerSettings(
     name: w.name,
     labels,
     url: "wss://" + s.listen + ":" + MEMBER_PORT,
-    // The member serve's CA: the cluster's own `ca` source. Not a secret.
-    ca: c.sources.ca,
+    // The member serve's CA: the cluster's own `ca` source. Not a secret. While
+    // the serve changes to another one, and after it went back to the old one,
+    // the workers trust both.
+    ca: s.trust && s.rotating?.serve !== "checked" ? trustKey(c) : c.sources.ca,
     layout: c.workers.layout ?? { sudo: c.layout.sudo === true },
     member: {
       target: sshTarget.parse(s.target),
@@ -456,6 +479,7 @@ export async function runWorker(
     | "connect"
     | "health"
     | "drain"
+    | "rotate"
     | "remove"
     | "revoke",
   settings: ReturnType<typeof workerSettings>,

@@ -81,6 +81,7 @@ import { serveIdentity, workerIdentity, workerName } from "./validation.ts";
 import {
   bindWorker,
   declarePaths,
+  dropTrust,
   finishCreate,
   leaverSettings,
   pathsOf,
@@ -315,7 +316,12 @@ type Found = Awaited<ReturnType<typeof look>>;
 export function lastBackup(
   s: Pick<
     State,
-    "initialization" | "memberId" | "finalBackup" | "restoring" | "upgrading"
+    | "initialization"
+    | "memberId"
+    | "finalBackup"
+    | "restoring"
+    | "upgrading"
+    | "rotating"
   >,
   f: Pick<Found, "machines" | "files" | "answers" | "member">,
   wanted: boolean,
@@ -353,6 +359,8 @@ export function lastBackup(
       ? { refusal: "a restore is open, finish it first" + without }
       : s.upgrading
       ? { refusal: "an upgrade is open, finish it or go back" + without }
+      : s.rotating
+      ? { refusal: "a rotation is open, finish it first" + without }
       : !f.answers
       ? { refusal: "no final backup: the member does not answer" + without }
       : {},
@@ -831,6 +839,9 @@ export async function destroyFinish(
     s.destroyed = true;
     delete s.restoring;
     delete s.upgrading;
+    delete s.rotating;
+    if (s.trust) await dropTrust(c, context);
+    delete s.trust;
     delete s.repairing;
     delete s.scaling;
     if (serve.result !== "left") {

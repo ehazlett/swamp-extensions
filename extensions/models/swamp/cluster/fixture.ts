@@ -54,6 +54,8 @@ export interface Bench {
   secretsFile: string;
   /** The keys that may log in. `ssh(false)` hides them from the sshd. */
   authorize(publicKey: string): Promise<void>;
+  /** The machines take this key no more. Not on every bench. */
+  revoke?(publicKey: string): Promise<void>;
   ssh(open: boolean): Promise<void>;
   /** A swamp context whose calls happen inside swamp. Not in the CLI check. */
   context?: Required<Context>;
@@ -101,6 +103,7 @@ export const shipped: Record<string, string[]> = {
     "runtime.ts",
     "backup.ts",
     "upgrade.ts",
+    "exchange.ts",
     "seal.ts",
     "measure.ts",
   ],
@@ -118,6 +121,7 @@ export const shipped: Record<string, string[]> = {
     "machines.ts",
     "backup.ts",
     "upgrade.ts",
+    "rotate.ts",
     "scale.ts",
     "finding.ts",
     "drift.ts",

@@ -307,6 +307,10 @@ export const costs: Record<Suite, Record<string, number>> = {
     "an upgrade with a worker that does not come back": 731,
     "an upgrade stopped at each step goes on": 450,
     "an upgrade stopped at each step on its way back": 450,
+    "rotate every credential": 450,
+    "a rotation whose serve fails goes back": 770,
+    "a rotation with a worker that is offline": 560,
+    "a rotation stopped at each step goes on": 510,
   },
   /** ../aster/check_environment.ts: a sandbox each, some on one rig only */
   environment: {

@@ -53,12 +53,14 @@ export interface Context {
   /** swamp's data query, for a record's exact version. */
   queryData?: (predicate: string) => Promise<unknown[]>;
   /**
-   * swamp's vaults. Serve reads from them. This package reads and writes one
-   * key of its own: the one its member's backups are encrypted with.
+   * swamp's vaults. Serve reads from them. This package reads and writes two
+   * keys of its own: the one its member's backups are encrypted with, and both
+   * CAs while its workers trust the old and the new one.
    */
   vaultService?: {
     get(vault: string, key: string): Promise<string>;
     put?(vault: string, key: string, value: string): Promise<void>;
+    delete?(vault: string, key: string): Promise<void>;
   };
 }
 
@@ -118,6 +120,9 @@ export function provider(context: Context, behavior: string) {
     /** Only for a machine the journal binds: the narrow destroy. */
     deleteMachine: (identity: MachineIdentity) =>
       run("deleteMachine", { machine: identity }, machine),
+    /** A new SSH key, for a provider with that feature. */
+    rotateKey: (identity: MachineIdentity, rotation: string) =>
+      run("rotateKey", { machine: identity, rotation }, machine),
     /** Every path the cluster needs, or none: replaces what it had. */
     setNetworkPaths: (request: SetNetworkPaths) =>
       run("setNetworkPaths", request, networkPaths),
