@@ -155,6 +155,8 @@ esac
 /** curl for the worker: the pinned archive for any HTTPS URL. */
 export function fakeCurl(archive: string, log: string) {
   return `#!/bin/sh
+# A request with its settings on standard input is a real one, to the serve.
+case " $* " in *" -K - "*) exec /usr/bin/curl "$@" ;; esac
 out= url=
 while [ $# -gt 0 ]; do
   case $1 in
@@ -439,8 +441,11 @@ export const scenarios: Record<string, Scenario> = {
     const ran = await b.run(NAME, "rotate");
     assert(ran.success, ran.out.slice(-3000));
     const s = summary(ran.record);
-    // swamp handed the new token to the connected worker, which kept it.
-    assert.equal(s.token, "rewritten-by-worker");
+    assert.equal(s.token, "replaced");
+    assert.deepEqual([s.newServerToken, s.oldServerToken], [
+      "accepted",
+      "refused",
+    ]);
     await b.learnTokens();
     assert.notEqual(await Deno.readTextFile(b.root + "/secrets/token"), token);
     assert.notEqual(
@@ -457,6 +462,98 @@ export const scenarios: Record<string, Scenario> = {
     assert.equal((await workerRow(b))?.status, "idle");
     const health = await b.run(NAME, "health");
     assert.equal(summary(health.record).healthy, true);
+    const dir = b.root + "/secrets/";
+    const names = async () =>
+      (await Array.fromAsync(Deno.readDir(dir))).map((e) => e.name).toSorted();
+    assert.deepEqual(await names(), ["server-token", "token"]);
+
+    // The old enrollment token takes no worker in, on another machine or on
+    // this one.
+    await Deno.writeTextFile(dir + "token.before", token, { mode: 0o600 });
+    const l = workerSettings.parse(b.settings).layout;
+    const tried = await new Deno.Command("timeout", {
+      args: [
+        "40",
+        l.binary,
+        "worker",
+        "connect",
+        workerSettings.parse(b.settings).url,
+        "--token-file",
+        dir + "token.before",
+        "--server-token-file",
+        dir + "server-token",
+        "--cache-dir",
+        b.root + "/cache",
+        "--ca-cert",
+        b.root + "/ca.pem",
+      ],
+      // As its unit runs it.
+      cwd: b.root,
+      clearEnv: true,
+      env: {
+        PATH: "/usr/bin:/bin",
+        HOME: b.root,
+        SWAMP_HOME: b.root + "/home",
+        SWAMP_CONFIG_DIR: b.root + "/home/config",
+        SWAMP_NO_TELEMETRY: "1",
+      },
+      stdin: "null",
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    await Deno.remove(dir + "token.before");
+    const said = new TextDecoder().decode(tried.stdout) +
+      new TextDecoder().decode(tried.stderr);
+    assert(!tried.success && tried.code !== 124, said.slice(-1000));
+    assert.match(said, /token/i, said.slice(-1000));
+    assert.equal((await workerRow(b))?.status, "idle");
+  },
+
+  async "rotate takes over from expired and missing tokens, and from a rotation that stopped short"(
+    b,
+  ) {
+    // Stopped short: the worker is drained, its token revoked, its files
+    // gone, and the server token from before still waits to be tried.
+    const secrets = b.root + "/secrets/";
+    assert((await b.run(NAME, "drain")).success);
+    await b.admin(["worker", "token", "revoke", NAME]);
+    await Deno.copyFile(secrets + "server-token", secrets + "server-token.old");
+    await Deno.remove(secrets + "token");
+    await Deno.remove(secrets + "server-token");
+    const on = await b.run(NAME, "rotate");
+    assert(on.success, on.out.slice(-3000));
+    assert.equal(summary(on.record).oldServerToken, "refused");
+    assert.equal(on.record?.machineId, firstMachine);
+    await b.learnTokens();
+
+    // A token past its date.
+    assert((await b.run(NAME, "drain")).success);
+    await b.admin(["worker", "token", "revoke", NAME]);
+    await b.admin([
+      "worker",
+      "token",
+      "create",
+      NAME,
+      "--max-enrollments",
+      "1",
+      "--duration",
+      "1m",
+      "--label",
+      "pool=build",
+      "--label",
+      "region=lab",
+    ]);
+    // swamp takes no shorter one.
+    await new Promise((r) => setTimeout(r, 61000));
+    assert.equal((await tokenRow(b))?.effectiveState, "expired");
+    const late = await b.run(NAME, "rotate");
+    assert(late.success, late.out.slice(-3000));
+    await b.learnTokens();
+    assert.equal(summary(late.record).tokenState, "enrolled");
+    rotatedServer = String(summary(late.record).serverToken);
+    const servers = (await serverTokens(b)).map((t) => t.name);
+    assert.deepEqual(servers, [rotatedServer]);
+    assert.equal(summary((await b.run(NAME, "health")).record).healthy, true);
   },
 
   async "changed labels on an existing token are refused"(b) {

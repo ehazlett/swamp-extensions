@@ -9,14 +9,15 @@
  * step can say why. Anything else fails the step.
  *
  * It never reads a token file's content: `probe` says whether one is there,
- * `sha` gives the SHA-256 of both (to see swamp rewrite one on rotation).
+ * `sha` gives the SHA-256 of both, and `hold` and `refusal` hand one to a
+ * copy and to curl.
  *
  * The release itself is installed by serve-hub's `binary` operation
  * (../serve/hub_script.ts), run the same way.
  *
  * Programs it needs on the machine: sh, id, stat, mkdir, chown, chmod, cat,
- * mktemp, mv, rm, sha256sum, uname, runuser and useradd (root only),
- * systemctl.
+ * cp, curl, mktemp, mv, rm, sha256sum, uname, runuser and useradd (root
+ * only), systemctl.
  */
 // `\${` stands for `${`, which a template literal would interpolate.
 export const workerScript = String.raw`set -eu
@@ -141,11 +142,40 @@ reach)
   esac
   ;;
 sha)
-  # sha <root>: the token files' SHA-256, to see swamp rewrite the first,
-  # and whether either still is what the member has
+  # sha <root>: the token files' SHA-256, to see whether either still is what
+  # the member has
   root=$1
   printf '{"token":"%s","serverToken":"%s"}\n' \
     "$(fsum "$root/secrets/token")" "$(fsum "$root/secrets/server-token")"
+  ;;
+hold)
+  # hold <root> <owner>: the server token there now, beside itself, unless a
+  # rotation that stopped short left one
+  as "$2" /bin/sh -c 'umask 077; cd "$1/secrets" || exit 1
+    [ -s server-token ] && [ ! -L server-token ] || exit 0
+    [ ! -e server-token.old ] || exit 0
+    cp -- server-token server-token.old.new &&
+      mv -fT -- server-token.old.new server-token.old' sh "$1" || fail hold
+  printf '{"hold":"%s"}\n' "$(present "$1/secrets/server-token.old")"
+  ;;
+refusal)
+  # refusal <root> <owner> <url>: whether the serve takes the server token,
+  # and the held one, which goes once it is refused. A token is only ever in
+  # a file and on curl's standard input.
+  root=$1 owner=$2 url=$3
+  ask() {
+    [ "$(present "$root/secrets/$1")" = true ] || { printf none; return; }
+    c=$(as "$owner" /bin/sh -c '
+      printf "header = \"Authorization: Bearer %s\"\n" "$(cat -- "$1")" |
+        curl -K - -sS --max-time 15 --cacert "$2" -o /dev/null \
+          -w "%{http_code}" -- "$3"' sh "$root/secrets/$1" "$root/ca.pem" "$url") || c=0
+    case $c in 200) printf accepted ;; 401) printf refused ;; *) printf unclear ;; esac
+  }
+  now=$(ask server-token) old=$(ask server-token.old)
+  if [ "$now" = accepted ] && [ "$old" = refused ]; then
+    as "$owner" rm -f -- "$root/secrets/server-token.old"
+  fi
+  printf '{"now":"%s","old":"%s"}\n' "$now" "$old"
   ;;
 remove)
   # remove <root> <unitdir> <unit>: the unit and the token files. The
@@ -158,7 +188,7 @@ remove)
     systemctl daemon-reload || fail daemon-reload
   fi
   rm -f -- "$root/secrets/token" "$root/secrets/server-token" \
-    "$root/.applied" "$root/$unit.service"
+    "$root/secrets/server-token.old" "$root/.applied" "$root/$unit.service"
   printf '{"remove":"done","unit":%s}\n' "$had"
   ;;
 *) fail operation ;;
