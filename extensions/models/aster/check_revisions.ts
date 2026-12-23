@@ -97,15 +97,19 @@ const WORKFLOWS = [
   "aster-environment-plan",
   "aster-environment-apply",
 ];
-const REVISIONS = "aster-revisions";
+export const REVISIONS = "aster-revisions";
 
 /** The swamp commands a row makes, simulated or through the Hub serve. */
-interface Driver {
+interface Driver extends Cli {
   live: boolean;
   rig: ProviderRig;
   /** The cluster behavior and the cluster's name in its identity. */
   cluster: string;
   clusterName: string;
+}
+
+/** swamp in the management repo. */
+export interface Cli {
   /** `swamp <args> --json`; `expect: "fail"` asserts it fails. */
   swamp(args: string[], expect?: "ok" | "fail" | "any"): Promise<{
     ok: boolean;
@@ -124,7 +128,7 @@ const parsed = (out: string) => {
   }
 };
 
-async function latest(d: Driver, behavior: string, name: string) {
+export async function latest(d: Cli, behavior: string, name: string) {
   const found = await d.query(
     `model("${behavior}") && name == "${name}"`,
     '{"version": version, "content": content}',
@@ -148,8 +152,8 @@ async function desiredState(d: Driver) {
   );
 }
 
-async function propose(
-  d: Driver,
+export async function propose(
+  d: Cli & { cluster: string },
   spec: unknown,
   expect: "ok" | "fail" = "ok",
 ) {
@@ -166,8 +170,8 @@ async function propose(
 }
 
 /** One workflow run to its end: its ID and status. */
-async function workflow(
-  d: Driver,
+export async function workflow(
+  d: Cli,
   name: string,
   inputs: Record<string, unknown>,
 ) {
@@ -694,7 +698,7 @@ async function environmentRow(
 }
 
 /** Install the Aster sources, workflows and behaviors in a repo. */
-async function installAster(
+export async function installAster(
   repo: { dir: string; addFiles(dir: string, files: URL[]): Promise<void> },
   define: (type: string, name: string, args: unknown) => Promise<void>,
   rigs: ProviderRig[],
@@ -738,13 +742,9 @@ async function audit(
   return { files, audit: a };
 }
 
-async function simulated(kind: RigKind, names: string[]) {
-  const base = Deno.env.get("TMPDIR")!;
-  await offline();
-  const bench = await openBench(base, { key: await generateTlsKey() });
-  const { repo } = bench;
-  const printed: string[] = [];
-  const cli = async (args: string[], expect: "ok" | "fail" | "any" = "ok") => {
+/** The swamp CLI in a repo: what it prints goes to `printed` too. */
+export function repoCli(repo: { dir: string }, printed: string[]): Cli {
+  const swamp: Cli["swamp"] = async (args, expect = "ok") => {
     const result = await new Deno.Command("swamp", {
       cwd: repo.dir,
       args: [...args, "--json"],
@@ -766,6 +766,21 @@ async function simulated(kind: RigKind, names: string[]) {
       value: parsed(new TextDecoder().decode(result.stdout)),
     };
   };
+  return {
+    swamp,
+    query: async (predicate, select = "content") =>
+      ((await swamp(["data", "query", predicate, "--select", select]))
+        .value as { results: unknown[] }).results,
+  };
+}
+
+async function simulated(kind: RigKind, names: string[]) {
+  const base = Deno.env.get("TMPDIR")!;
+  await offline();
+  const bench = await openBench(base, { key: await generateTlsKey() });
+  const { repo } = bench;
+  const printed: string[] = [];
+  const { swamp: cli, query } = repoCli(repo, printed);
   let classes: string[] = [];
   let failed = false;
   try {
@@ -805,9 +820,6 @@ async function simulated(kind: RigKind, names: string[]) {
           "--global-arg",
           "stateDir=" + f.root,
         ]);
-        const query = async (predicate: string, select = "content") =>
-          ((await cli(["data", "query", predicate, "--select", select]))
-            .value as { results: unknown[] }).results;
         const driver: Driver = {
           live: false,
           rig: f.rig,

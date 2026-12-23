@@ -80,6 +80,28 @@ export interface ProviderRig {
    * Only where the provider makes machines.
    */
   slowCreate?(ms: number): void;
+  /**
+   * The provider has room for this many machines in all, counting those it
+   * made, or (null) for every one again.
+   */
+  limit(machines: number | null): Promise<void>;
+  /** What an apply says when there is no room. */
+  readonly limited: RegExp;
+  /**
+   * Only where the provider makes machines. Creates past this many wait
+   * unanswered: `reached` resolves once one does, and `drop` loses those that
+   * wait, as if they were never sent, and lets every later one through.
+   */
+  holdCreates?(machines: number): { reached: Promise<void>; drop(): void };
+  /**
+   * Only where the provider makes machines. Someone else's machine stands
+   * under this name: returns its id.
+   */
+  foreign?(vmName: string): string;
+  /** That machine as the provider's backend has it: its id and CPUs. */
+  backend?(vmName: string): { id: string | null; cpus: number } | null;
+  /** Its owner gives the machine another number of CPUs, behind the provider. */
+  resize?(vmName: string, cpus: number): void;
   /** Write the backend's own log where the secret scan reads it. */
   flush(): Promise<void>;
   readonly operation?: {
@@ -134,6 +156,10 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     peer.vm.keys.loginUser = m.user;
     peer.guestKey = m.hostKey;
   };
+  const vmOf = (vmName: string) =>
+    vmName === c.vmName ? fake : fake.peers.get(vmName);
+  const kept = () =>
+    [fake, ...fake.peers.values()].reduce((n, f) => n + f.kept.size, 0);
   const baseUrl = await fake.open();
   await repo.putSecret(VAULT, "nox-token", TOKEN);
   const target = {
@@ -172,6 +198,43 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     slowCreate(ms) {
       fake.createDelayMs = ms;
     },
+    limit(machines) {
+      fake.admit = () =>
+        Promise.resolve(
+          machines !== null && kept() >= machines ? "full" : "ok",
+        );
+      return Promise.resolve();
+    },
+    limited: /worker unavailable/,
+    holdCreates(machines) {
+      const reached = Promise.withResolvers<void>();
+      const dropped = Promise.withResolvers<void>();
+      fake.admit = async () => {
+        if (kept() < machines) return "ok";
+        reached.resolve();
+        await dropped.promise;
+        return "lost";
+      };
+      return {
+        reached: reached.promise,
+        drop() {
+          fake.admit = () => Promise.resolve("ok");
+          dropped.resolve();
+        },
+      };
+    },
+    foreign(vmName) {
+      const vm = vmName === c.vmName ? fake : fake.peer(vmName);
+      vm.foreign();
+      return vm.vm.id!;
+    },
+    backend(vmName) {
+      const vm = vmOf(vmName);
+      return vm?.visible ? { id: vm.vm.id, cpus: vm.vm.vcpus } : null;
+    },
+    resize(vmName, cpus) {
+      vmOf(vmName)!.vm.vcpus = cpus;
+    },
     // One VM per create request Nox kept; a request sent again is not one.
     made: () => Promise.resolve(fake.kept.size),
     creates: () =>
@@ -181,7 +244,7 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
         ),
       ),
     owned(vmName = c.vmName) {
-      const vm = vmName === c.vmName ? fake : fake.peers.get(vmName);
+      const vm = vmOf(vmName);
       return Promise.resolve(vm?.visible && vm.completed ? vm.vm.id : null);
     },
     lostCreate: {
@@ -259,7 +322,8 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
   // Worker hosts are a class of their own, so the serve never takes one.
   const pool = { cpus: 1, memoryMb: 512, diskGb: 1 };
   const key = { vault: VAULT, key: "fleet-key" };
-  const definition = (hostKey: string) => ({
+  /** The fleet, with every worker host or only the first `workers`. */
+  const definition = (hostKey: string, workers?: number) => ({
     name: fleet,
     identityContentMode: "agent",
     transport: {
@@ -286,7 +350,7 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
         attrs: { hostKeyPath: m.dir + "/host_key.pub" },
         transport: { hostKeys: [m.hostKey] },
       })),
-      ...[...c.workers?.values() ?? []].map((m, i) => ({
+      ...[...c.workers?.values() ?? []].slice(0, workers).map((m, i) => ({
         name: "worker-" + i,
         address: m.address,
         tags: ["worker"],
@@ -351,6 +415,12 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
       host: string;
       claimedAt: string;
     }[]).toSorted((a, b) => a.claimedAt < b.claimedAt ? -1 : 1);
+  };
+  const setFleet = async (hostKey: string, workers?: number) => {
+    const stored = JSON.parse(await Deno.readTextFile(file));
+    stored.globalArguments = definition(hostKey, workers);
+    await Deno.writeTextFile(file, JSON.stringify(stored));
+    await bench.recycle?.();
   };
   const memberState = c.memberDir + "/state.json";
   let guest: unknown;
@@ -437,11 +507,18 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
     occupied: /no-free-host/,
     async replace() {
       // The host at the address no longer presents the key the fleet pins.
-      const stored = JSON.parse(await Deno.readTextFile(file));
-      stored.globalArguments = definition(bench.otherHostKey);
-      await Deno.writeTextFile(file, JSON.stringify(stored));
-      await bench.recycle?.();
+      await setFleet(bench.otherHostKey);
     },
+    async limit(machines) {
+      // Fewer worker hosts in the fleet; every serve host stays.
+      const serves = 1 + (c.serves?.size ?? 0);
+      assert(machines === null || machines >= serves, "a serve needs a host");
+      await setFleet(
+        sshd.hostKey,
+        machines === null ? undefined : machines - serves,
+      );
+    },
+    limited: /no-free-host/,
     close: () => Promise.resolve(),
   };
 }
