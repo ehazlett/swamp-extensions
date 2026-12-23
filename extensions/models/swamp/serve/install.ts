@@ -1,6 +1,7 @@
 import { z } from "npm:zod@4";
 import { Channel, maxPiece } from "./remote.ts";
 import {
+  type Build,
   bytes,
   check,
   digest,
@@ -9,7 +10,7 @@ import {
   type Journal,
   type Layout,
   measureBehavior,
-  release,
+  pinOf,
   type Settings,
   smokeHash,
   smokeWorkflow,
@@ -124,8 +125,7 @@ export async function observe(c: Channel) {
   check(
     g.binary === null
       ? g.version === null
-      : g.binary === (cfg.synthetic ?? release).binary &&
-        g.version === release.version,
+      : g.binary === pinOf(cfg).binary && g.version === pinOf(cfg).version,
   );
   // The local smoke or the placed one: they switch in place.
   check(
@@ -219,9 +219,17 @@ export async function deliverFiles(
     }
   }
 }
-/** The pinned release's binary, checked and put in place. */
+/** The pinned build's binary, checked and put in place. */
 export async function binary(c: Channel, cfg: Settings, sources: Sources) {
-  const pin = cfg.synthetic ?? release;
+  await staged(c, pinOf(cfg), sources);
+  await c.apply("activate", pinOf(cfg).binary);
+}
+/** One build's binary, checked, beside the one in place (`swamp.new`). */
+export async function staged(
+  c: Channel,
+  pin: Build,
+  sources: Pick<Sources, "archive">,
+) {
   const archive = await payload(
     () => sources.archive(),
     pin.archive,
@@ -246,10 +254,9 @@ export async function binary(c: Channel, cfg: Settings, sources: Sources) {
   );
   z.object({ size: z.literal(pin.binarySize), sha256: z.literal(pin.binary) })
     .parse(extracted);
-  z.literal("swamp " + release.version).parse(
+  z.literal("swamp " + pin.version).parse(
     await c.exec("version", c.path("swamp.new"), "--version"),
   );
-  await c.apply("activate", pin.binary);
 }
 
 export const principal = "user:serve-probe";

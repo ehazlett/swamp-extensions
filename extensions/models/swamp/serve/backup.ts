@@ -48,8 +48,8 @@ import {
   hash,
   id,
   locked,
+  pinOf,
   rebind,
-  release,
   unit,
 } from "./state.ts";
 export { keyIdOf, type Manifest, readManifest, SealError, verifySeal };
@@ -66,13 +66,17 @@ export class BackupError extends Error {
 
 const refusal = z.strictObject({ error: z.string().regex(/^[a-z-]{1,40}$/) });
 /** One helper operation that answers its refusals. */
-async function ask<T>(c: Channel, schema: z.ZodType<T>, ...args: string[]) {
+export async function ask<T>(
+  c: Channel,
+  schema: z.ZodType<T>,
+  ...args: string[]
+) {
   const reply = await c.exec(...args);
   const refused = refusal.safeParse(reply);
   if (refused.success) throw new BackupError(refused.data.error);
   return schema.parse(reply);
 }
-const done = z.strictObject({ ok: z.literal(true) });
+export const done = z.strictObject({ ok: z.literal(true) });
 const size = z.int().positive();
 const snapshot = z.strictObject({
   size,
@@ -98,14 +102,14 @@ const glance = z.object({
   version: z.string().nullable(),
   service: hash.nullable(),
 });
-async function look(c: Channel) {
+export async function look(c: Channel) {
   const g = glance.parse(await c.exec("inspect"));
   if (g.scope !== null && g.scope !== c.scope) throw new Foreign();
   return g;
 }
 
 /** The member, reached with the current helper, under its journal's lock. */
-function reach<T>(
+export function reach<T>(
   input: unknown,
   r: Runtime,
   use: (c: Channel, member: string) => Promise<T>,
@@ -303,11 +307,11 @@ export async function restoreMember(
   const config = validate(input, r);
   // Everything about the file is proved before the member is touched.
   const m = await verifySeal(path, secret);
-  const pin = config.synthetic ?? release;
+  const pin = pinOf(config);
   if (m.hub !== config.hub || m.member !== config.member) {
     throw new BackupError("another-member");
   }
-  if (m.build.version !== release.version || m.build.binary !== pin.binary) {
+  if (m.build.version !== pin.version || m.build.binary !== pin.binary) {
     throw new BackupError("another-build");
   }
   await rebind(r.dir, config, m.memberId);

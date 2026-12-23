@@ -8,10 +8,46 @@ export const release = Object.freeze({
   binarySize: 298779560,
   binary: "4e3f1f2cc7cfbbb19b0d3cfc38961a2f7361fe8404b4b47048128b3107126dc7",
 });
-/** Where swamp's own artifact store has the pinned release. */
-export const releaseUrl = "https://artifacts.swamp-club.com/swamp/" +
-  release.version + "/binary/linux/x86_64/swamp-" + release.version +
-  "-binary-linux-x86_64.tar.gz";
+/** One exact swamp build: its archive and the binary in it, pinned. */
+export type Build = Readonly<{
+  version: string;
+  archiveSize: number;
+  archive: string;
+  binarySize: number;
+  binary: string;
+}>;
+/**
+ * Every build a serve and its workers may run, oldest first. `release` is the
+ * first one: a member whose settings name no build runs it. A build is added
+ * here once its archive was checked and an upgrade to it passed offline.
+ */
+export const builds: readonly Build[] = Object.freeze([
+  release,
+  Object.freeze({
+    version: "20261223.042051.0-sha.880b5727",
+    archiveSize: 101183104,
+    archive: "974c727ed6b1fb55427f9aa31be3e88b2ca13ab10b5cd96f6434183953c560ff",
+    binarySize: 303228208,
+    binary: "e51876ebb136a470f433344e41a5d0ada3cc4e60a3c20974b94d054fd6f251a3",
+  }),
+]);
+/** The version of a known build. */
+export const buildVersion = z.string().refine(
+  (v) => builds.some((b) => b.version === v),
+  "not a known swamp build",
+);
+/** A known build, by version. */
+export function buildOf(version: string): Build {
+  const found = builds.find((b) => b.version === version);
+  if (!found) throw new Error("not a known swamp build");
+  return found;
+}
+/** Where swamp's own artifact store has a build. */
+export const buildUrl = (version: string) =>
+  "https://artifacts.swamp-club.com/swamp/" + version +
+  "/binary/linux/x86_64/swamp-" + version + "-binary-linux-x86_64.tar.gz";
+/** Where it has the first one. */
+export const releaseUrl = buildUrl(release.version);
 export const hash = z.string().regex(/^[a-f0-9]{64}$/);
 export const id = z.uuid();
 export const binding = z.strictObject({
@@ -33,10 +69,14 @@ export const liveOrigin = z.string().max(260).regex(
   /^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[1-9]\d{0,4})?$/,
 ).refine((v) => new URL(v).origin === v);
 const pins = z.strictObject({
-  version: z.literal(release.version),
-  archiveSize: z.int().positive().max(release.archiveSize),
+  version: buildVersion,
+  archiveSize: z.int().positive().max(
+    Math.max(...builds.map((b) => b.archiveSize)),
+  ),
   archive: hash,
-  binarySize: z.int().positive().max(release.binarySize),
+  binarySize: z.int().positive().max(
+    Math.max(...builds.map((b) => b.binarySize)),
+  ),
   binary: hash,
 });
 const path = z.string().regex(/^(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/).max(200);
@@ -90,7 +130,12 @@ export const pool = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/);
  * of its scope, so a member set up without them keeps its identity when
  * they are added, changed or taken away.
  */
-export const reconfigurable = ["remoteOnly", "listen", "smoke"] as const;
+export const reconfigurable = [
+  "remoteOnly",
+  "listen",
+  "smoke",
+  "build",
+] as const;
 export const settings = z.strictObject({
   /**
    * `true`: the simulation, with a loopback Hub. `false` is the live setting:
@@ -112,6 +157,12 @@ export const settings = z.strictObject({
   behaviorHash: hash,
   serviceRevision: hash, // operator revision of trust roots, grants and secret references
   synthetic: pins.optional(),
+  /**
+   * The build the member runs, when it is not the first one ({@link release},
+   * or `synthetic`). Not part of the member's identity: an upgrade changes it
+   * (upgrade.ts). Live, exactly one of {@link builds}.
+   */
+  build: pins.optional(),
   /**
    * `true`: the serve runs remote-only (`--remote-only`). Every step needs a
    * placement and runs on a worker; an unplaced step is refused. Needs
@@ -151,6 +202,14 @@ export const settings = z.strictObject({
       // Live: an HTTPS Hub and the pinned release, never synthetic pins.
       : liveOrigin.safeParse(c.hub).success && c.synthetic === undefined
   )
+  .refine((c) =>
+    c.simulated || !c.build ||
+    builds.some((b) =>
+      Object.entries(b).every(([key, value]) =>
+        c.build![key as keyof Build] === value
+      )
+    )
+  )
   // The live Hub is its federation behavior; the simulation has none.
   .refine((c) => c.simulated === (c.federation === undefined))
   // Remote-only: workers reach the serve, and the smoke has a placement (an
@@ -160,6 +219,8 @@ export const settings = z.strictObject({
   // listener.
   .refine((c) => !c.smoke?.pool || (c.listen && c.smoke.workflowHash));
 export type Settings = z.infer<typeof settings>;
+/** The build a member has to run, by its settings. */
+export const pinOf = (c: Settings): Build => c.build ?? c.synthetic ?? release;
 
 /**
  * The machine already holds a serve installation that is not this one's. It

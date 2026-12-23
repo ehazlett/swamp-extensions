@@ -594,7 +594,7 @@ there is none). A missing helper is copied there, 0700, owned by the login user
 rename), and read again. A helper with any other content is someone else's: the
 run ends `foreign-installation` and nothing is written over it, with one
 exception: the helpers earlier releases shipped for this layout (2026.12.19.1,
-2026.12.20.1 to 2026.12.21.2, 2026.12.22.1 and .2, and 2026.12.23.2;
+2026.12.20.1 to 2026.12.21.2, 2026.12.22.1 and .2, and 2026.12.23.2 to .4;
 `member_helper_previous.ts`, frozen byte for byte) are ours and are replaced
 (with `sudo`, only after the root shell has checked the old file's SHA-256). A
 change to `member_helper.ts` adds the helper it replaces there.
@@ -757,6 +757,25 @@ a confirmed member can be backed up.
   `acceptRestore` or `revertRestore`.
 - **On a new machine** the same call prepares the directory and installs the
   pinned release and the unit first, and binds the journal to the machine.
+
+### Another swamp build
+
+`state.ts` lists the builds a member can run (`builds`), each with its sizes and
+digests. The setting `build` says which one this member has; without it, the
+first. It is no part of the journal's scope, so it can change.
+
+```ts
+switchBuild(input, runtime, from, switching); // runtime.config.build is the new one
+switchBack(input, runtime); // the old one again; false when none was kept
+discardBuild(input, runtime); // the kept binary is deleted
+```
+
+`switchBuild` puts the new binary beside the running one and checks it, calls
+`switching` (the caller's backup and record), stops the serve and exchanges the
+two. The old one stays as `swamp.old`. Both calls leave the serve stopped, can
+be repeated, and `bootstrap` then starts and verifies the member. A new build
+changes swamp's databases at its first start, so going back after one also needs
+the backup from before it. The cluster's `cluster-upgrade` does all of this.
 
 `backup_test.ts` runs all of it against the real helper with shims for `ssh`,
 `systemctl`, `df` and `tar`; the cluster's live rows run it with a real member.

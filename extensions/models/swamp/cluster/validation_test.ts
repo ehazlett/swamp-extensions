@@ -471,7 +471,8 @@ Deno.test("fresh plan reflects new pin and rejects stale or tampered supplied pl
   const updated = { ...operator, profiles: { stable } };
   const next = await planCluster(desired, updated);
   assertEquals(next.resolvedVersion, stable);
-  assertNotEquals(next.digest, plan.digest);
+  // The build is no part of the identity: a cluster keeps its own.
+  assertEquals(next.digest, plan.digest);
   assertEquals(next.vmName, plan.vmName);
   const stale = "plan is invalid or stale";
   await rejectsApply(desired, updated, plan, stale);

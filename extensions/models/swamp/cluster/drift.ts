@@ -869,6 +869,7 @@ async function idle<T>(
     requireApply(!s.owner, "controller busy");
     // Nor is what an open restore has: that one is run again.
     requireApply(!s.restoring, "restore in progress");
+    requireApply(!s.upgrading, "upgrade in progress");
     requireApply(
       !s.destroyed && !s.destroying,
       s.destroying ? "destroy in progress" : "cluster destroyed",

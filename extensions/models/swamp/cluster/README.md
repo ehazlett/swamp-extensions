@@ -217,13 +217,19 @@ a token.
 
 ### The release
 
-The `stable` profile resolves to the pinned build at plan time: the proposal
-records `release` with the version, both sizes and both SHA-256 digests. In live
-mode bootstrap installs exactly that build. The archive is
-`<stateDir>/release.tar.gz` (0600), checked by size and digest before each use.
-When there is none, the first bootstrap downloads it once from swamp's artifact
-store (`https://artifacts.swamp-club.com/swamp/<version>/…`) and keeps it. A
-different file there stops the apply (`release archive changed`).
+The operator's `stable` profile names one exact build of the list in
+`../serve/state.ts` (`builds`: version, both sizes and both SHA-256 digests);
+any other is refused. The proposal records it as `release`. A new cluster is
+made with that build. One that exists keeps the build it runs, which is no part
+of its identity: when the profile names another, the plan says
+`upgrade: { from, to }`, an apply still works at the build it runs, and
+[an upgrade](#upgrade-to-another-build) moves it. In live mode bootstrap
+installs exactly the pinned build. The archive is `<stateDir>/release.tar.gz`
+(0600), checked by size and digest before each use. When there is none, the
+first bootstrap downloads it once from swamp's artifact store
+(`https://artifacts.swamp-club.com/swamp/<version>/…`) and keeps it. A different
+file there stops the apply (`release archive changed`). That is the first
+build's file; any other's is `release-<version>.tar.gz` beside it.
 
 ### Records
 
@@ -580,6 +586,61 @@ a restore that falls short stays open, and running it again goes on from there.
 For another operation that holds the cluster's lock and claim (an upgrade, a
 destroy), `takeClusterBackup` in `backup.ts` is the backup alone, and a method
 of `cluster.ts` for each phase of the restore can be a step of its workflow.
+
+## Upgrade to another build
+
+```sh
+# The operator's profile names the new build (`reconfigure`), then:
+swamp behavior run <cluster> plan --json       # upgrade: { from, to }, fingerprint
+swamp workflow run @ehazlett/swamp/cluster-upgrade \
+  --input cluster=<cluster> --input fingerprint=<fingerprint> [--input back=true]
+```
+
+It takes the fingerprint of the plan that was read. After any change of the
+profile, the spec or the machines that plan is `stale` and is refused. The
+cluster has to be whole first (`cluster-apply`), and only a newer build is an
+upgrade.
+
+1. The new binary is copied beside the old one and checked by size and digest,
+   with the serve running.
+2. A [backup](#backup-and-restore), then the binaries change places. `bootstrap`
+   starts the serve and holds it to readiness and to its check-in at the Hub,
+   both with the new version. Then the smoke run; with pools, on a worker that
+   still has the old build.
+3. **If any of that fails**, the old binary comes back, and the backup's state
+   with it once the new build was started: a build changes swamp's own databases
+   at its first start. The serve is verified again.
+4. The workers, one at a time: drained, installed, connected. The serve is
+   always first, on the way back too. One that does not come up is put back on
+   the old build and the upgrade stops there, open.
+5. Every pool's placed smoke, then `smoke`.
+
+| `status`             | The cluster                                                                        | Next                                                   |
+| -------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `upgraded`           | All of it runs the new build, verified                                             |                                                        |
+| `rolled-back`        | On the old build again (`reason`). A worker named there as not back needs a repair | `cluster-inspect`, `cluster-repair` for that worker    |
+| `unchanged`          | It stopped before the binaries changed places                                      | Read `reason`                                          |
+| `refused`            | Nothing was touched                                                                | Read `reason`                                          |
+| `blocked`, `pending` | The upgrade is open. `serve` and `workers` say which build each has                | The same command: on, or back with `--input back=true` |
+
+- **While one is open**, applies, backups, restores, scales and repairs are
+  refused (`upgrade in progress`), and so is a change of the profile.
+- **A destroy** is refused too, unless it is planned without a final backup
+  (`finalBackup` false): that is the way out of an upgrade that can neither go
+  on nor back.
+- **Interrupted.** An upgrade whose Hub died with it holds its claim, as an
+  apply's does: see [Recovery](#recovery), then run the same command.
+- **Going back loses what came after the backup** on the member: runs, data and
+  definitions made on the new build. The Hub's own records stay.
+- **Backups of another build are not restored** (`another swamp build`). Take a
+  new one after an upgrade.
+- **The Hub is not upgraded here.** A member newer than its Hub works with the
+  two builds in the list.
+
+The record is `upgrade-<run>`:
+`status, phase, reason, from, to, direction,
+resumed, serve, workers, backup`.
+The apply's steps in it write `apply` records of the same run.
 
 ## Worker pools
 
@@ -1238,6 +1299,10 @@ leaves them out; `ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
 | Backup and restore, same machine   | A full disk and a cut connection leave no file and a running serve; damaged and foreign files are refused; a serve that does not start puts the replaced state back; a restore has the old runs only; three kept |
 | Restore onto a new machine         | The machine and all on it are gone. The same member ID on a new VM with no second join; an unfinished restore bars the apply and goes on                                                                         |
 | Restore with worker pools          | A worker whose server token was replaced since the backup gets the backup's again; the others are not started again                                                                                              |
+| Upgrade to another build           | Both real builds. A stale plan and a wrong archive change nothing; then the new build with the same member, runs and user content, and an apply, backup and restore on it                                        |
+| An upgrade whose serve fails       | The new serve does not start, does not check in, or fails its smoke run: the old build on the backup's state each time                                                                                           |
+| A worker that does not come back   | It has the old build again and the upgrade is open; the same command goes back, and another time on                                                                                                              |
+| An upgrade stopped at each step    | Every step in both directions cut off and its claim released; the same command takes it from there                                                                                                               |
 
 After every row the audit also looks for the member serve's admin token and each
 worker's enrollment and server token, read from their files.

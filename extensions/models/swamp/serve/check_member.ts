@@ -73,7 +73,14 @@ import {
   Unavailable,
 } from "./serve.ts";
 import { helperPayload } from "./member_helper.ts";
-import { bytes, digest, type Layout, release } from "./state.ts";
+import {
+  buildOf,
+  buildUrl,
+  bytes,
+  digest,
+  type Layout,
+  release,
+} from "./state.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -429,7 +436,10 @@ async function check(
           "member_helper.ts",
           "member_helper_previous.ts",
           "runtime.ts",
+          "backup.ts",
+          "seal.ts",
           "repair.ts",
+          "upgrade.ts",
           "serve.ts",
           "measure.ts",
           "lab.ts",
@@ -1626,24 +1636,25 @@ export async function runMemberCheck(
 }
 
 /** Where the real release archive is kept between runs. */
-export function releaseCache() {
+export function releaseCache(version: string = release.version) {
   const home = Deno.env.get("XDG_CACHE_HOME") ??
     Deno.env.get("HOME") + "/.cache";
-  return home + "/swamp-serve/swamp-" + release.version +
+  return home + "/swamp-serve/swamp-" + version +
     "-binary-linux-x86_64.tar.gz";
 }
 
 /**
- * The pinned release, from the cache or downloaded once from swamp's own
+ * A known build (the first one), from the cache or downloaded once from swamp's own
  * artifact store, and checked by size and digest either way.
  */
-export async function pinnedArchive() {
-  const path = releaseCache();
+export async function pinnedArchive(version: string = release.version) {
+  const build = buildOf(version);
+  const path = releaseCache(version);
   const ok = async () => {
     try {
       const data = await Deno.readFile(path);
-      return data.length === release.archiveSize &&
-        await digest(data) === release.archive;
+      return data.length === build.archiveSize &&
+        await digest(data) === build.archive;
     } catch {
       return false;
     }
@@ -1652,11 +1663,8 @@ export async function pinnedArchive() {
   await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), { recursive: true });
   // Test files run side by side: each download goes to a file of its own.
   const part = path + "." + crypto.randomUUID() + ".part";
-  const url = "https://artifacts.swamp-club.com/swamp/" + release.version +
-    "/binary/linux/x86_64/swamp-" + release.version +
-    "-binary-linux-x86_64.tar.gz";
   const r = await new Deno.Command("curl", {
-    args: ["-fsSL", "--proto", "=https", "-o", part, url],
+    args: ["-fsSL", "--proto", "=https", "-o", part, buildUrl(version)],
   }).output();
   if (!r.success) throw new Error("cannot download the pinned release");
   await Deno.rename(part, path);

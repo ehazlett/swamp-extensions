@@ -22,6 +22,7 @@ import {
   restoreRecord,
   retention,
   scalePlanRecord,
+  upgradeRecord,
 } from "./state.ts";
 import {
   backup,
@@ -32,6 +33,13 @@ import {
 } from "./backup.ts";
 import { driftLook, driftReport } from "./drift.ts";
 import { driftRecord, driftStep } from "./finding.ts";
+import {
+  upgradeBack,
+  upgradeCheck,
+  upgradeFinish,
+  upgradeServe,
+  upgradeStart,
+} from "./upgrade.ts";
 import { initializeFrom, revise, simulatedAt } from "./setup.ts";
 import {
   destroy,
@@ -128,6 +136,30 @@ function restoreStep(step: typeof restoreState, description: string) {
     },
   };
 }
+const upgradeInput = run.extend({
+  fingerprint: hash,
+  back: z.boolean().default(false),
+});
+function upgradeStep(step: typeof upgradeServe, description: string) {
+  return {
+    description,
+    arguments: run.extend({ generation: id }),
+    async execute(input: unknown, ctx: Context) {
+      const args = run.extend({ generation: id }).parse(input);
+      const { stateDir } = globals.parse(ctx.globalArgs);
+      try {
+        const record = await step(stateDir, args, ctx);
+        return {
+          dataHandles: [
+            await ctx.writeResource("upgrade", "upgrade-" + args.run, record),
+          ],
+        };
+      } catch (error) {
+        throw new Error(reason(error));
+      }
+    },
+  };
+}
 /** The type's versions: the global arguments are unchanged by each. */
 const upgrades = [
   "2026.12.16.1",
@@ -152,6 +184,7 @@ const upgrades = [
   "2026.12.23.4",
   "2026.12.23.5",
   "2026.12.23.6",
+  "2026.12.23.7",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -159,7 +192,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.23.6",
+  version: "2026.12.23.7",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -250,6 +283,14 @@ export const model = {
     restore: {
       description: "One restore, phase by phase: what the member runs now",
       schema: restoreRecord,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    upgrade: {
+      description:
+        "One upgrade, phase by phase: the builds the serve and the workers " +
+        "run now",
+      schema: upgradeRecord,
       lifetime: "infinite",
       garbageCollection: 25,
     },
@@ -620,6 +661,46 @@ export const model = {
       restoreFinish,
       "The end of a restore: a verified one is accepted, any other is put " +
         "back",
+    ),
+    // Not `upgrade`: that word is swamp's own, for a definition's type.
+    upgradeStart: {
+      description:
+        "Start an upgrade to the build a reviewed plan names, or go on with " +
+        "an open one (back: true goes back). Refused (a record) when the " +
+        "plan is stale",
+      arguments: upgradeInput,
+      async execute(input: unknown, ctx: Context) {
+        const args = upgradeInput.parse(input);
+        const record = await upgradeStart(
+          globals.parse(ctx.globalArgs).stateDir,
+          args,
+          ctx,
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource("upgrade", "upgrade-" + args.run, record),
+          ],
+        };
+      },
+    },
+    upgradeServe: upgradeStep(
+      upgradeServe,
+      "Copy the new binary beside the old one, back up the member, then " +
+        "exchange them. The serve is left stopped: bootstrap starts it",
+    ),
+    upgradeCheck: upgradeStep(
+      upgradeCheck,
+      "The smoke run on the new serve, before a worker is changed",
+    ),
+    upgradeBack: upgradeStep(
+      upgradeBack,
+      "The old binary in place again, and the backup's state once the new " +
+        "build was started",
+    ),
+    upgradeFinish: upgradeStep(
+      upgradeFinish,
+      "The end of an upgrade: closed when verified or gone back, open " +
+        "otherwise",
     ),
     validate: method("validate", run),
     claim: method("claim", run),

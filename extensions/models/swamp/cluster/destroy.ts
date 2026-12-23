@@ -313,7 +313,10 @@ type Found = Awaited<ReturnType<typeof look>>;
 
 /** The final backup the person chose: what a destroy does about it. */
 export function lastBackup(
-  s: Pick<State, "initialization" | "memberId" | "finalBackup" | "restoring">,
+  s: Pick<
+    State,
+    "initialization" | "memberId" | "finalBackup" | "restoring" | "upgrading"
+  >,
   f: Pick<Found, "machines" | "files" | "answers" | "member">,
   wanted: boolean,
 ): { final: DestroyPlan["finalBackup"]; refusal?: string } {
@@ -348,6 +351,8 @@ export function lastBackup(
     final: { action: "take" as const, id: null, reason: "" },
     ...s.restoring
       ? { refusal: "a restore is open, finish it first" + without }
+      : s.upgrading
+      ? { refusal: "an upgrade is open, finish it or go back" + without }
       : !f.answers
       ? { refusal: "no final backup: the member does not answer" + without }
       : {},
@@ -555,7 +560,9 @@ async function backedUp(
   const last = d.finalBackup;
   if (last.result === "planned") {
     try {
-      const { backup } = await takeClusterBackup(c, s, context, true);
+      const { backup } = await takeClusterBackup(c, s, context, {
+        keepAll: true,
+      });
       d.finalBackup = { result: "taken", id: backup!.id, reason: "" };
       s.finalBackup = backup!.id;
     } catch (error) {
@@ -823,6 +830,7 @@ export async function destroyFinish(
     }
     s.destroyed = true;
     delete s.restoring;
+    delete s.upgrading;
     delete s.repairing;
     delete s.scaling;
     if (serve.result !== "left") {

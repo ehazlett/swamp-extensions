@@ -118,4 +118,11 @@ Deno.test("destroy: a last backup is taken again while the member still runs", (
     of(found(true, "remove"), { restoring: {} }).refusal!,
     /a restore is open/,
   );
+  const upgrading = { upgrading: {} };
+  assert.match(
+    of(found(true, "remove"), upgrading).refusal!,
+    /an upgrade is open/,
+  );
+  // A cluster stuck in one can still go, without a last backup.
+  assert.equal(of(found(true, "remove"), upgrading, false).refusal, undefined);
 });

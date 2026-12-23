@@ -29,10 +29,10 @@ import {
   Serve,
   waitReady,
 } from "../serve/check_member.ts";
-import { bytes, digest, release } from "../serve/state.ts";
+import { builds, bytes, digest, release } from "../serve/state.ts";
 import { shipped } from "./fixture.ts";
 import { type ProviderRig, rigs } from "./rigs.ts";
-import { initialize, joinKey, releaseFile } from "./setup.ts";
+import { initialize, joinKey, reconfigure, releaseFile } from "./setup.ts";
 import {
   fakeCurl,
   fakeSystemctl as workerSystemctl,
@@ -212,6 +212,12 @@ enable)
   u=$3 f=$units/$3
   echo "enable --now $u" >> "$state/calls"
   alive "$u" && exit 0
+  # A test can have this start fail when it is of a build an upgrade just
+  # put in place.
+  wd=$(sed -n 's/^WorkingDirectory=//p' "$f")
+  if [ -f "\${wd%/repo}/swamp.old" ] && [ -f "$cur/no-start-new" ]; then
+    rm -f "$cur/no-start-new"; exit 1
+  fi
   # A test can have this start fail, once.
   if [ -f "$cur/no-start" ]; then rm -f "$cur/no-start"; exit 1; fi
   wd=$(sed -n 's/^WorkingDirectory=//p' "$f")
@@ -272,6 +278,13 @@ case "$*" in
   if [ -f "$cur/cut" ]; then
     rm -f "$cur/cut"; /usr/bin/head -c 100000 "$2"; kill -9 "$PPID"; exit 1
   fi ;;
+/proc/sys/kernel/random/boot_id)
+  # Another answer to the smoke's own measurement than its step had, once.
+  cur=$(/usr/bin/cat '${pointer}')
+  if [ -f "$cur/bad-smoke" ] &&
+    /usr/bin/tr '\\0' ' ' < "/proc/$PPID/cmdline" | grep -q ' measure $'; then
+    rm -f "$cur/bad-smoke"; echo 00000000-0000-4000-8000-000000000000; exit 0
+  fi ;;
 esac
 exec /usr/bin/cat "$@"
 `;
@@ -306,7 +319,12 @@ export class LiveBench {
   cases = 0;
   #keys: string[] = [];
 
-  constructor(readonly base: string, readonly archivePath: string) {
+  constructor(
+    readonly base: string,
+    readonly archivePath: string,
+    /** The archive of the build an upgrade goes to. */
+    readonly nextArchive: string,
+  ) {
     this.tls = base + "/tls";
     this.adminFile = base + "/hub-admin-token";
     this.pointer = base + "/current-member";
@@ -380,8 +398,12 @@ export class LiveBench {
     return { sshd: m, dir, machineId };
   }
 
-  static async open(base: string, archivePath: string) {
-    const b = new LiveBench(base, archivePath);
+  static async open(
+    base: string,
+    archivePath: string,
+    nextArchive = archivePath,
+  ) {
+    const b = new LiveBench(base, archivePath, nextArchive);
     await Deno.mkdir(b.fake);
     await Deno.writeTextFile(b.fake + "/systemctl", fakeSystemctl(b.pointer), {
       mode: 0o755,
@@ -399,12 +421,24 @@ export class LiveBench {
     await Deno.mkdir(b.workerFake);
     await Deno.writeTextFile(
       b.workerFake + "/systemctl",
-      workerSystemctl(b.machinePath + "/units", b.machinePath + "/systemd"),
+      // A test can have a worker's next start fail, once.
+      workerSystemctl(b.machinePath + "/units", b.machinePath + "/systemd")
+        .replace(
+          "case $1 in\ndaemon-reload)",
+          'case $1 in start|restart)\n  if [ -f "$state/no-start" ]; then ' +
+            'rm -f "$state/no-start"; stop "$u"; exit 1; fi ;;\nesac\n' +
+            "case $1 in\ndaemon-reload)",
+        ),
       { mode: 0o755 },
     );
     await Deno.writeTextFile(
       b.workerFake + "/curl",
-      fakeCurl(archivePath, b.machinePath + "/systemd/curl.log"),
+      // The archive its URL names.
+      fakeCurl(archivePath, b.machinePath + "/systemd/curl.log").replace(
+        "case $url in ",
+        "case $url in *" + builds[1].version + "*) cp '" + nextArchive +
+          '\' "$out" ;; ',
+      ),
       { mode: 0o755 },
     );
     for (const tool of ["useradd", "runuser"]) {
@@ -445,7 +479,7 @@ export class LiveBench {
       here("../serve/claim_service.ts"),
     ]);
     await repo.define("@ehazlett/swamp/worker", WORKERS, {});
-    for (const w of ["apply", "backup", "restore", "destroy"]) {
+    for (const w of ["apply", "backup", "restore", "upgrade", "destroy"]) {
       await Deno.copyFile(
         here("./workflows/cluster-" + w + ".yaml"),
         repo.dir + "/workflows/workflow-cluster-" + w + ".yaml",
@@ -729,6 +763,43 @@ export class LiveCase {
     // copy downloads it once; the sandbox has no network.
     const data = await Deno.readFile(this.bench.archivePath);
     await Deno.writeFile(releaseFile(this.root), data, { mode: 0o600 });
+    this.nextFile = releaseFile(this.root, builds[1].version);
+  }
+  nextFile = "";
+  /** The archive an upgrade goes to, or other bytes of its size. */
+  async giveNext(whole = true) {
+    const data = await Deno.readFile(this.bench.nextArchive);
+    if (!whole) data[data.length >> 1] ^= 1;
+    await Deno.writeFile(this.nextFile, data, { mode: 0o600 });
+  }
+  /** The operator's change of the `stable` profile. */
+  async profile(stable: string) {
+    const file = async (name: string) =>
+      JSON.parse(await Deno.readTextFile(this.root + "/" + name + ".json"));
+    const payload = (name: string) => Deno.readFile(this.root + "/" + name);
+    const config = await file("config");
+    await reconfigure(this.root, {
+      ...config,
+      desired: await file("desired"),
+      operator: { ...await file("operator"), profiles: { stable } },
+    }, {
+      workflow: await payload("workflow"),
+      behavior: await payload("behavior"),
+      ...config.placedWorkflowHash
+        ? { placedWorkflow: await payload("placed-workflow") }
+        : {},
+    });
+  }
+  /** The digests of the binaries that are there: the serve's, the workers'. */
+  async binaries() {
+    const of = (path: string) => Deno.readFile(path).then(digest, () => "none");
+    const all = [await of(this.memberRoot + "/swamp")];
+    for (const dir of Object.values(this.machineDirs)) {
+      all.push(await of(dir + "/bin/swamp"));
+    }
+    return all.map((d) =>
+      builds.find((b) => b.binary === d)?.version ?? "none"
+    );
   }
 
   /** The member serve this row started, stopped; the large files gone. */
@@ -745,7 +816,10 @@ export class LiveCase {
     for (
       const path of [
         releaseFile(this.root),
+        releaseFile(this.root, builds[1].version),
         this.memberRoot + "/swamp",
+        this.memberRoot + "/swamp.new",
+        this.memberRoot + "/swamp.old",
         this.memberRoot + "/release.tar.gz",
         this.memberRoot + "/release.0",
         this.memberRoot + "/release.1",
@@ -820,7 +894,7 @@ export class LiveCase {
   }
 
   /** One fault of the member's own tools: see the fakes above. */
-  arm(fault: "no-start" | "disk-full" | "cut") {
+  arm(fault: "no-start" | "disk-full" | "cut" | "no-start-new" | "bad-smoke") {
     return Deno.writeTextFile(this.memberDir + "/" + fault, "");
   }
   /** The member's machine, gone: its serve stopped, nothing of it left. */

@@ -44,7 +44,7 @@ import {
   digest,
   Foreign,
   locked,
-  release,
+  pinOf,
   scopeOf,
   type Settings,
   smokeHash,
@@ -100,9 +100,9 @@ export interface MemberLook {
 /** The parts of an installation that differ from the settings. */
 async function brokenParts(c: Channel, g: Guest) {
   const cfg = c.config;
-  const pin = cfg.synthetic ?? release;
+  const pin = pinOf(cfg);
   const parts: Part[] = [];
-  if (g.binary !== pin.binary || g.version !== release.version) {
+  if (g.binary !== pin.binary || g.version !== pin.version) {
     parts.push("binary");
   }
   // The helper answers for each file that is there; a missing one fails.
@@ -308,8 +308,8 @@ export async function mendMember(
         await c.apply("stop", "systemctl", "stop", unit);
       }
       if (!reinstall) return;
-      const pin = config.synthetic ?? release;
-      if (g.binary !== pin.binary || g.version !== release.version) {
+      const pin = pinOf(config);
+      if (g.binary !== pin.binary || g.version !== pin.version) {
         doing = "installing the binary";
         await binary(c, config, r.sources);
       }

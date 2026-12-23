@@ -1,0 +1,222 @@
+id: 3e9b7a52-6c1d-4f08-b2d4-91c7e5a80f36
+name: "@ehazlett/swamp/cluster-upgrade"
+description: >-
+  Move a cluster to the swamp build its reviewed plan names (the plan's
+  `upgrade`). The new binary is checked beside the old one, the member is
+  backed up, and the serve switched; it has to pass readiness, its check-in at
+  the Hub and the smoke run, or the old binary and the backup's state are put
+  back. Then the workers, one at a time: drained, installed, connected. An
+  upgrade that stopped stays open: the same command goes on with it, and with
+  back it goes back. Every step runs on the orchestrator: none takes a
+  placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster, fingerprint]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to upgrade.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    fingerprint:
+      type: string
+      description: The reviewed plan's fingerprint.
+      pattern: "^[0-9a-f]{64}$"
+    back:
+      type: boolean
+      description: Go back from the open upgrade that has this fingerprint.
+      default: false
+jobs:
+  - name: main
+    steps:
+      - name: start
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: upgradeStart
+          inputs:
+            run: ${{ run.id }}
+            fingerprint: ${{ inputs.fingerprint }}
+            back: ${{ inputs.back }}
+      - name: ensure
+        dependsOn:
+          - step: start
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: ensure
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # The new binary in place, the serve stopped: bootstrap starts it.
+      - name: serve
+        dependsOn:
+          - step: ensure
+            condition: { type: always }
+        guard: ${{ !(has(steps.ensure) && has(steps.ensure.outputs) && steps.ensure.outputs.status == "progress" && !(steps.start.outputs.direction == "back")) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: upgradeServe
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: bootstrap
+        dependsOn:
+          - step: serve
+            condition: { type: always }
+        guard: ${{ !(has(steps.serve) && has(steps.serve.outputs) && steps.serve.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: bootstrap
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # Whatever the steps before it said: its record says whether to go on.
+      - name: check
+        dependsOn:
+          - step: bootstrap
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress" && !(steps.start.outputs.direction == "back")) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: upgradeCheck
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # The serve did not pass, or this run goes back from the start.
+      - name: back
+        dependsOn:
+          - step: check
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress" && !(has(steps.check) && has(steps.check.outputs) && steps.check.outputs.status == "progress")) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: upgradeBack
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: restart
+        dependsOn:
+          - step: back
+            condition: { type: always }
+        guard: ${{ !(has(steps.back) && has(steps.back.outputs) && steps.back.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: bootstrap
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: recheck
+        dependsOn:
+          - step: restart
+            condition: { type: always }
+        guard: ${{ !(has(steps.back) && has(steps.back.outputs) && steps.back.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: upgradeCheck
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # One worker at a time, each its own method execution (swamp's 100
+      # runModel calls per method), to the new build or back to the old one.
+      - name: worker-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: recheck
+            condition: { type: always }
+        guard: ${{ !(((has(steps.check) && has(steps.check.outputs) && steps.check.outputs.status == "progress") || (has(steps.recheck) && has(steps.recheck.outputs) && steps.recheck.outputs.status == "progress")) && self.slot < size(steps.start.outputs.workers)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: worker
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: workers
+        dependsOn:
+          - step: worker-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(((has(steps.check) && has(steps.check.outputs) && steps.check.outputs.status == "progress") || (has(steps.recheck) && has(steps.recheck.outputs) && steps.recheck.outputs.status == "progress"))) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: workers
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      # One placed smoke per pool, one at a time, as an apply runs them.
+      - name: place-${{ self.slot }}
+        forEach:
+          item: slot
+          in: ${{ [0, 1, 2, 3, 4, 5, 6, 7] }}
+        concurrency: 1
+        dependsOn:
+          - step: workers
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress" && self.slot < size(steps.workers.outputs.placements)) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: place
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+            slot: ${{ self.slot }}
+      - name: smoke
+        dependsOn:
+          - step: place-${{ self.slot }}
+            condition: { type: always }
+        guard: ${{ !(has(steps.workers) && has(steps.workers.outputs) && steps.workers.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: smoke
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: finish
+        dependsOn:
+          - step: smoke
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: upgradeFinish
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: finalize
+        dependsOn:
+          - step: finish
+            condition: { type: always }
+        guard: ${{ !(has(steps.start) && has(steps.start.outputs) && steps.start.outputs.status == "progress") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: finalize
+          inputs:
+            run: ${{ run.id }}
+            generation: '${{ has(steps.start) && has(steps.start.outputs) && steps.start.outputs.generation != null ? steps.start.outputs.generation : "" }}'
+      - name: verdict
+        dependsOn:
+          - step: finalize
+            condition: { type: always }
+        task:
+          type: assert
+          expr: 'has(steps.finish) && has(steps.finish.outputs) && (steps.finish.outputs.status == "upgraded" || (inputs.back && steps.finish.outputs.status == "rolled-back"))'
+          message: The cluster was not upgraded. Read its upgrade record.
+          severity: high
+version: 1

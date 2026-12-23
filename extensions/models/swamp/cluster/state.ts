@@ -4,7 +4,15 @@ import {
   operationHandle,
   sshTarget,
 } from "../../provider/contract/contract.ts";
-import { binding, bytes, digest, hash, id, release } from "../serve/state.ts";
+import {
+  binding,
+  buildVersion,
+  bytes,
+  digest,
+  hash,
+  id,
+  release,
+} from "../serve/state.ts";
 import { repairing, repairProgress } from "./finding.ts";
 
 export class Refusal extends Error {}
@@ -152,7 +160,8 @@ export const observation = z.strictObject({
   fingerprint: hash.nullable(),
   provider: name.nullable(),
   vmName: name.nullable(),
-  resolvedVersion: z.literal(release.version).nullable(),
+  /** The build the cluster runs, or, before it has a member, will run. */
+  resolvedVersion: buildVersion.nullable(),
   providerBinding: hash.nullable(),
   /** Derived from the provider's own id, which `providerId` holds. */
   machineId: id.nullable(),
@@ -263,6 +272,8 @@ export const workerMachine = z.strictObject({
   labels: labels.optional(),
   /** A scale revoked its tokens: its machine is to be deleted. */
   retired: z.literal(true).optional(),
+  /** The build it is to run. Absent: the first one there was. */
+  build: buildVersion.optional(),
 });
 export type WorkerMachine = z.infer<typeof workerMachine>;
 // The narrow destroy (destroy.ts): its plan, its record, and the journal's
@@ -500,6 +511,72 @@ export const restoring = z.strictObject({
   replaced: id.nullable(),
 });
 
+// The upgrade (upgrade.ts): its record, and the journal's part while one is
+// open.
+export const upgradeRecord = z.strictObject({
+  simulated: z.boolean(),
+  run: id,
+  generation: id.nullable(),
+  /**
+   * `refused`: nothing was done. `progress`: under way. `upgraded`: serve and
+   * workers run the new build, and the cluster was verified as an apply does.
+   * `rolled-back`: they run the old one again, on the state backed up before
+   * the switch; with a `reason` that names a worker, all but that one.
+   * `unchanged`: it stopped before anything was changed. `pending` and
+   * `blocked`: the upgrade is still open: run it again, or with `back`.
+   */
+  status: z.enum([
+    "refused",
+    "progress",
+    "upgraded",
+    "rolled-back",
+    "unchanged",
+    "pending",
+    "blocked",
+  ]),
+  phase: z.enum(["start", "serve", "check", "back", "finish"]),
+  reason: reasonText,
+  from: buildVersion.nullable(),
+  to: buildVersion.nullable(),
+  /** Under way to `to`, or back to `from`. */
+  direction: z.enum(["forward", "back"]),
+  /** This goes on with an upgrade that was open. */
+  resumed: z.boolean(),
+  /** The build the serve runs, and each worker. */
+  serve: buildVersion.nullable(),
+  workers: z.array(z.strictObject({ name, build: buildVersion })),
+  /** Taken just before the switch, on the Hub's disk. */
+  backup: id.nullable(),
+  at: z.string(),
+});
+export type UpgradeRecord = z.infer<typeof upgradeRecord>;
+/** The open upgrade. While it is there, every other change is refused. */
+export const upgrading = z.strictObject({
+  run: id,
+  /** The plan the person reviewed: the same command goes on with it. */
+  fingerprint: hash,
+  from: buildVersion,
+  to: buildVersion,
+  direction: z.enum(["forward", "back"]),
+  /** The backup of the state before the switch, once it is taken. */
+  backup: id.nullable(),
+  /** The new binary may be in place. Saved before it is put there. */
+  switched: z.boolean(),
+  /** The new build may have run on the state. Saved before it is started. */
+  started: z.boolean(),
+  /** The serve passed its check in this direction: the workers' turn. */
+  checked: z.boolean(),
+  /** Going back: the backup's state is in place again. */
+  restored: z.boolean(),
+  /** Going back: the member may hold a state that a restore replaced. */
+  replaced: id.nullable(),
+  /** Why it goes back, or what stopped it. */
+  reason: reasonText,
+  /** Going back: workers that did not come up again, for a repair. */
+  left: z.array(name),
+});
+export type Upgrading = z.infer<typeof upgrading>;
+
 export const journal = z.strictObject({
   version: z.literal(2),
   scope: hash,
@@ -551,10 +628,25 @@ export const journal = z.strictObject({
   }).optional(),
   /** The last drift report a repair accepted, for the same command again. */
   repairing: repairing.optional(),
+  /**
+   * The build the cluster runs. Absent: the first one there was, which every
+   * cluster from before upgrades runs. Only an upgrade changes it.
+   */
+  build: buildVersion.optional(),
+  /** The open upgrade, until it is verified or gone back from. */
+  upgrading: upgrading.optional(),
   /** Every machine this cluster owned is gone: an apply is refused. */
   destroyed: z.boolean().optional(),
 });
 export type State = z.infer<typeof journal>;
+/** The build a cluster, or one of its workers, runs by its journal. */
+export const runs = (s: { build?: string } | undefined): string =>
+  s?.build ?? release.version;
+/** Write that down: the first build as no field, as it always was. */
+export function setBuild(s: { build?: string }, version: string) {
+  if (version === release.version) delete s.build;
+  else s.build = version;
+}
 export async function privateBytes(path: string, limit = 65536) {
   const info = await Deno.lstat(path);
   requireApply(

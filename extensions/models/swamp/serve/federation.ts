@@ -6,6 +6,7 @@ import {
 } from "../../provider/contract/contract.ts";
 import { Channel } from "./remote.ts";
 import {
+  buildVersion,
   bytes,
   check,
   type HubFederation,
@@ -14,7 +15,7 @@ import {
   type Journal,
   type Layout,
   memberServer,
-  release,
+  pinOf,
   unit,
 } from "./state.ts";
 import { type Guest, observe } from "./install.ts";
@@ -359,7 +360,8 @@ const detail = z.object({
   removedAt: z.never().optional(),
   status: z.enum(["online", "stale", "offline"]),
   fingerprint: z.object({
-    swampVersion: z.literal(release.version),
+    // Of a known build: which one is checked in `confirm`.
+    swampVersion: buildVersion,
     authMode: z.literal("token"),
     tls: z.literal(true),
     // As the member's serve last reported it: checked in `confirm`.
@@ -636,7 +638,7 @@ export class Federation {
       tls: z.literal(true),
       instanceId: id,
       startedAt: time,
-      version: z.literal(release.version),
+      version: z.literal(pinOf(this.c.config).version),
       link,
     })
       .parse(
@@ -679,11 +681,12 @@ export class Federation {
     const m = v.member;
     check(m.memberId === local.memberId);
     if (m.status !== "online") throw new Waiting();
-    // A fingerprint from before a restart that switched remote-only: the
-    // restarted serve has not checked in yet.
-    if (m.fingerprint.remoteOnly !== (this.c.config.remoteOnly === true)) {
-      throw new Waiting();
-    }
+    // A fingerprint from before a restart that switched remote-only or the
+    // build: the restarted serve has not checked in yet.
+    if (
+      m.fingerprint.remoteOnly !== (this.c.config.remoteOnly === true) ||
+      m.fingerprint.swampVersion !== pinOf(this.c.config).version
+    ) throw new Waiting();
     // An instance the Hub last saw before this one started is a serve that
     // stopped then (a restart): not a second serve of this member.
     const active = m.live.instances.filter((i) =>

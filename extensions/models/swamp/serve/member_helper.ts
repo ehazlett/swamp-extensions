@@ -8,7 +8,7 @@
  * Called as `<helper> <scope> <operation> [fixed arguments]`. It prints one
  * JSON value on standard output, nothing on standard error, and exits 0.
  * A refusal prints `{"error": <word>}` and exits 1: the run stops there and
- * the word says why (the backup and restore operations answer the same with
+ * the word says why (the backup, restore and switch operations answer the same with
  * exit 0). `@swamp/ssh` records every argument and every reply, so
  * no secret is in either: the access token is minted, revealed and written
  * here, on the member, and never printed. `send` and `receive` carry a backup,
@@ -361,6 +361,48 @@ activate)
   [ "$(sum "$ROOT/swamp.new")" = "$1" ] || fail binary-digest
   as mv -f -- "$ROOT/swamp.new" "$ROOT/swamp" || fail activate
   as /bin/sh -c 'rm -f -- "$1"/release.*' sh "$ROOT"
+  ok
+  ;;
+switch)
+  # switch <new sha> <old sha>: the checked binary (swamp.new) in place of the
+  # serve's, which is kept as swamp.old. The serve is left stopped. Safe to
+  # repeat: a binary that is in place already stays.
+  [ $# -eq 2 ] && hash64 "$1" && hash64 "$2" || fail arguments
+  hold
+  trap : HUP INT TERM PIPE
+  if [ "$(sum "$ROOT/swamp")" = "$2" ]; then
+    [ "$(sum "$ROOT/swamp.new")" = "$1" ] || refuse binary-digest
+    undo() { bring_up; refuse "$1"; }
+    take_down || undo stop
+    as ln -f -- "$ROOT/swamp" "$ROOT/swamp.old" || undo keep
+    as mv -f -- "$ROOT/swamp.new" "$ROOT/swamp" || undo switch
+    as /bin/sh -c 'rm -f -- "$1"/release.* "$1/.stopped"' sh "$ROOT"
+  fi
+  [ "$(sum "$ROOT/swamp")" = "$1" ] || refuse binary-digest
+  ok
+  ;;
+switch-back)
+  # switch-back <old sha>: the binary a switch kept, in place again, the serve
+  # left stopped. "kept" is false when there is none. Safe to repeat.
+  [ $# -eq 1 ] && hash64 "$1" || fail arguments
+  hold
+  trap : HUP INT TERM PIPE
+  kept=true
+  if [ "$(sum "$ROOT/swamp")" != "$1" ]; then
+    take_down || refuse stop
+    if [ "$(sum "$ROOT/swamp.old")" = "$1" ]; then
+      as mv -f -- "$ROOT/swamp.old" "$ROOT/swamp" || refuse switch
+    else kept=false; fi
+    as rm -f -- "$ROOT/.stopped"
+  fi
+  printf '{"kept":%s}\n' "$kept"
+  ;;
+discard)
+  # discard: what an upgrade kept or staged beside the serve's binary.
+  [ $# -eq 0 ] || fail arguments
+  hold
+  as /bin/sh -c 'rm -f -- "$1/swamp.old" "$1/swamp.new" "$1"/release.*' \
+    sh "$ROOT" || refuse clear
   ok
   ;;
 repo)
