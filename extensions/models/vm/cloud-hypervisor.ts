@@ -48,6 +48,7 @@ import {
   sleep,
   writeIfChanged,
 } from "../_lib/host/exec.ts";
+import { notNew, present } from "./_lib/requirenew.ts";
 import { ChClient } from "./_lib/chapi.ts";
 import {
   buildSeedIso,
@@ -1118,7 +1119,30 @@ const CreateArgs = z.object({
   id: VmId.nullish().describe(
     "The VM's immutable ID (a lowercase UUID v4) when it's new; none: one is made. A VM that already has another ID is refused, nothing changed",
   ),
+  requireNew: z.boolean().default(false).describe(
+    "Refuse, with nothing changed, when the VM has a record or a directory on this host, whatever its id (default: they are kept and adopted)",
+  ),
 });
+
+/**
+ * What this host and the VM's data already hold under its name: its record,
+ * its directory and, with `disk`, its root disk's file where the host keeps
+ * new disks (the host's storage path, or the default on a host not set up yet).
+ */
+async function vmLeftovers(ctx: Ctx, disk: boolean): Promise<string[]> {
+  const name = vmName(ctx);
+  const { dataDir } = ctx.globalArgs;
+  const dir = layout(dataDir).vmDir(name);
+  const found: string[] = [];
+  if (await ctx.readResource("vm")) found.push("its record");
+  if (await present(dir)) found.push(`its directory ${dir}`);
+  if (disk) {
+    const { storageDir } = await readHostConfig(dataDir);
+    const root = layout(storageDir).volumePath(`${name}-root`);
+    if (await present(root)) found.push(`its root disk ${root}`);
+  }
+  return found;
+}
 
 const SetPrefixArgs = z.object({
   bridge: z.string().min(1).describe(
@@ -2882,7 +2906,11 @@ function vmDirOf(ctx: Ctx): string {
 /** The keys record, made from the create-time keys when the VM has none yet. */
 async function loadKeys(ctx: Ctx): Promise<KeysData> {
   const prev = KeysSchema.safeParse(await ctx.readResource("keys"));
-  if (prev.success) return prev.data;
+  return prev.success ? prev.data : await createKeys(ctx);
+}
+
+/** The keys record of a VM that has none: its create-time keys. */
+async function createKeys(ctx: Ctx): Promise<KeysData> {
   const dir = vmDirOf(ctx);
   let spec: Partial<GlobalArgs> = ctx.globalArgs;
   try {
@@ -3189,7 +3217,7 @@ async function changeKeys(ctx: Ctx, k: KeysData, privateKey: string) {
 /** VM behavior definition. */
 export const behavior = {
   type: "@ehazlett/vm/cloud-hypervisor",
-  version: "2026.12.18.1",
+  version: "2026.12.23.1",
   // One entry per version bump; the last must equal `version`.
   upgrades: [
     {
@@ -3405,6 +3433,12 @@ export const behavior = {
         "The vm record's new id: the VM's immutable ID (UUID v4, in vm-id in its dir), set at create (its new optional id argument) or at the first record write of a VM from before IDs, kept through rename and migration (the export's vmId). Existing definitions are unchanged.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.23.1",
+      description:
+        "create takes requireNew (default false): refuse a VM whose record or directory already exists; checkNew looks for them and the root disk without changing anything. Existing definitions are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgsSchema,
   resources: {
@@ -3457,11 +3491,31 @@ export const behavior = {
       }),
       execute: adoptMethod.execute,
     },
+    checkNew: {
+      description:
+        "On the host a VM is about to be made on: refuse when anything is there under its name (its record, its directory or its root disk <vm>-root). Changes and records nothing. create-vm runs it first with requireNew.",
+      arguments: z.object({}),
+      execute: async (_args: Record<string, never>, ctx: Ctx) => {
+        await requireHypervisorHost();
+        const why = notNew(`VM ${vmName(ctx)}`, await vmLeftovers(ctx, true));
+        if (why) throw new Error(why);
+        return { dataHandles: [] };
+      },
+    },
     create: {
       description:
-        "Write VM config, cloud-init seed and supervisor unit (does not start). Idempotent.",
+        "Write VM config, cloud-init seed and supervisor unit (does not start). Idempotent (with requireNew: refused when the VM exists).",
       arguments: CreateArgs,
-      execute: async (args: z.infer<typeof CreateArgs>, ctx: Ctx) => {
+      execute: async (args: z.input<typeof CreateArgs>, ctx: Ctx) => {
+        if (args.requireNew) {
+          await requireHypervisorHost();
+          // Not its disk: the caller made that for it.
+          const why = notNew(
+            `VM ${vmName(ctx)}`,
+            await vmLeftovers(ctx, false),
+          );
+          if (why) throw new Error(why);
+        }
         const { data, newKey } = await applyConfig(
           ctx,
           true,
@@ -3474,10 +3528,11 @@ export const behavior = {
             await ctx.writeResource("consoleKey", "consoleKey", newKey),
           );
         }
-        if (!(await ctx.readResource("keys"))) {
+        // A new VM never takes keys left behind by an earlier one of its name.
+        if (args.requireNew || !(await ctx.readResource("keys"))) {
           // cloud-init installs these at first boot; the first key sync moves them into the managed section.
           out.dataHandles.push(
-            await ctx.writeResource("keys", "keys", await loadKeys(ctx)),
+            await ctx.writeResource("keys", "keys", await createKeys(ctx)),
           );
         }
         return out;

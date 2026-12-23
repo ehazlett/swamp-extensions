@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.18.1
+version: 2026.12.23.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -34,7 +34,13 @@ workflows:
   - workflows/host-configure.yaml
   - workflows/host-upgrade.yaml
 releaseNotes: >-
-  A VM has an immutable ID: the cloud-hypervisor record's new id field (a
+  create-vm takes requireNew (default false, everything as before): refuse a
+  name that already has a VM record, a VM directory or a root disk on the host,
+  or a lease on the NAT network, before anything is made, instead of adopting
+  what is there. The create methods of disk and cloud-hypervisor take it too and
+  check again; cloud-hypervisor's new checkNew only looks. A refused run leaves
+  what exists as it was. Fixed: create-vm's refusal of another id stops the run
+  (the jobs after it still ran). Earlier (2026.12.18.1): A VM has an immutable ID: the cloud-hypervisor record's new id field (a
   lowercase UUID v4), kept in the file vm-id in its dir. It is set once, at
   create, and kept through rename, migration (online and offline: the export
   carries it), stop and start, update, resize and host upgrade; a VM deleted

@@ -72,10 +72,59 @@ inputs:
       items: { type: string }
       default: []
       description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+    requireNew:
+      type: boolean
+      default: false
+      description: Refuse, before anything is recorded or made, when a load balancer of this name already has a record, or its VM lb-<name> a record, a directory or a root disk on the host, or a lease on the network. Off, a rerun converges and what exists is adopted
 writes: true
 vaults: [gateway, nox-gateway, vm-keys, nox-vm-keys]
 jobs:
+  - name: new
+    description: With requireNew, refuse before anything is recorded when something exists under the load balancer's name
+    steps:
+      - name: record-check
+        description: It must have no record (also when its VM is gone; the spec would be replaced)
+        guard: ${{ !inputs.requireNew }}
+        task:
+          type: assert
+          expr: >-
+            data.latest("loadbalancer-" + inputs.name, "spec") == null
+          message: >-
+            Load balancer ${{ inputs.name }} already exists: its record. This run asked for a new one (requireNew). Nothing was changed
+      - name: lease-check
+        description: The network must have no lease for its VM
+        guard: ${{ !inputs.requireNew }}
+        dependsOn:
+          - step: record-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: assert
+          expr: >-
+            data.latest("overlay-" + inputs.network, "lease-lb-" + inputs.name) == null
+          message: >-
+            Load balancer ${{ inputs.name }} already exists: the lease of its VM lb-${{ inputs.name }} on overlay network ${{ inputs.network }}. This run asked for a new one (requireNew). Nothing was changed
+      - name: vm-check
+        description: The host must have nothing under its VM's name (record, directory, root disk)
+        guard: ${{ !inputs.requireNew }}
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        dependsOn:
+          - step: lease-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/vm/cloud-hypervisor"
+          behaviorName: ${{ "lb-" + inputs.name }}
+          methodName: checkNew
   - name: spec
+    dependsOn:
+      - job: new
+        condition: { type: succeeded }
     steps:
       - name: set
         task:
@@ -84,6 +133,7 @@ jobs:
           behaviorName: ${{ "loadbalancer-" + inputs.name }}
           methodName: set
           inputs:
+            requireNew: ${{ inputs.requireNew }}
             spec: '${{ {"name": inputs.name, "network": inputs.network, "vm": "lb-" + inputs.name, "hostnames": inputs.hostnames, "pools": inputs.pools, "routes": inputs.routes, "listeners": inputs.listeners} }}'
   - name: vm
     description: >-
@@ -169,6 +219,7 @@ jobs:
             loginUser: alpine
             network: ""
             nic: ${{ steps.ovlease.outputs }}
+            requireNew: ${{ inputs.requireNew }}
   - name: members
     description: Bring every member of the network in line (routes, WireGuard peers, DNS and tags now include the LB VM)
     dependsOn:
@@ -222,6 +273,9 @@ jobs:
             rules: ${{ data.latest("loadbalancer-" + inputs.name, "rules").attributes.rules }}
   - name: apply
     dependsOn:
+      # Not through the jobs between: they are skipped after a refusal or a failed VM, and skipped is let through.
+      - job: vm
+        condition: { type: succeeded }
       - job: rules
         condition: {
           type: or,
@@ -266,6 +320,8 @@ jobs:
             edgeNetworks: ${{ inputs.edgeNetworks }}
   - name: route
     dependsOn:
+      - job: vm
+        condition: { type: succeeded }
       - job: ports
         condition: {
           type: or,

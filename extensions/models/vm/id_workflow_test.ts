@@ -130,7 +130,13 @@ Deno.test("create-vm: id first; id-check runs before every job, and the create m
   checkIdInput(wf);
   const [first, ...rest] = wf.jobs;
   assertEquals(first.name, "id");
-  assertEquals(first.steps.map((s) => s.name), ["id-check"]);
+  // The requireNew checks follow it, and also make nothing (nox/require_new_workflow_test.ts).
+  assertEquals(first.steps.map((s) => s.name), [
+    "id-check",
+    "new-lease-check",
+    "new-check",
+  ]);
+  allAfterIdCheck(first.steps);
   checkIdCheck(first.steps[0]);
   // The image job waits for it (succeeded only), and provision waits for image.
   assertEquals(wf.jobs.find((j) => j.name === "image")!.dependsOn, [

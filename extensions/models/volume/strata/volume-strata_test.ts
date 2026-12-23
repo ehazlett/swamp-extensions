@@ -40,6 +40,9 @@ function fakeConsole() {
   const attachRefusal: {
     value: { code: string; detail: string; guardrail: string } | null;
   } = { value: null };
+  // The console refuses to set labels; what another run does right after a clone is made.
+  const labelsFail = { value: false };
+  const afterClone: { value: (() => void) | null } = { value: null };
   let n = 0;
   const calls: string[] = [];
   // A fake of fetch: async to match its signature, though it awaits nothing.
@@ -59,8 +62,9 @@ function fakeConsole() {
       const want = (u.searchParams.get("label") ?? "").split(",").filter(
         Boolean,
       ).map((x) => x.split("="));
+      const q = u.searchParams.get("q") ?? "";
       const items = [...vols.values()].filter((x) =>
-        want.every(([k, val]) => x.labels[k] === val)
+        want.every(([k, val]) => x.labels[k] === val) && x.name.includes(q)
       ).map((x) => ({
         ...x,
         placement: {
@@ -224,7 +228,18 @@ function fakeConsole() {
           spec: vol.spec,
           volume_id: null,
         };
+        // As the console: a body with anything but name and spec is refused, and
+        // the clone has no labels, not its source's.
+        if (Object.keys(body).some((k) => k !== "name" && k !== "spec")) {
+          return Response.json({ code: "invalid_request" }, { status: 400 });
+        }
+        if ([...vols.values()].some((x) => x.name === body.name)) {
+          return Response.json({ code: "volume_name_conflict" }, {
+            status: 409,
+          });
+        }
         vols.set(nv.id, nv);
+        afterClone.value?.();
         return Response.json(nv, { status: 201 });
       }
       if (sn[2] && m === "DELETE") {
@@ -237,6 +252,9 @@ function fakeConsole() {
     }
     const lb = /^\/api\/v1\/volumes\/(cvl_\w+)\/labels$/.exec(u.pathname);
     if (lb && m === "PATCH") {
+      if (labelsFail.value) {
+        return Response.json({ code: "unavailable" }, { status: 503 });
+      }
       const vol = vols.get(lb[1])!;
       vols.set(vol.id, {
         ...vol,
@@ -330,6 +348,8 @@ function fakeConsole() {
     opState,
     releaseFails,
     attachRefusal,
+    labelsFail,
+    afterClone,
     calls,
     fetch,
   };
@@ -720,7 +740,7 @@ Deno.test("volume/strata: renameVm records the VM's new name (a stopped VM's vol
 
 Deno.test("volume/strata: the type name and version existing data was written under, and an upgrade chain that ends there", () => {
   assertEquals(behavior.type, "@ehazlett/volume/strata");
-  assertEquals(behavior.version, "2026.11.12.1");
+  assertEquals(behavior.version, "2026.12.23.1");
   const ups = behavior.upgrades.map((u) => u.toVersion);
   assert(ups.length > 0);
   assertEquals(ups.at(-1), behavior.version);
@@ -729,4 +749,217 @@ Deno.test("volume/strata: the type name and version existing data was written un
     [...ups].sort((x, y) => x.localeCompare(y, undefined, { numeric: true })),
   );
   assert("adopt" in behavior.methods);
+});
+
+// ---- requireNew: a create or clone that refuses what exists -----------------
+
+const LABELS = (volume: string) => ({
+  "nox/prefix": "nox",
+  "nox/volume": volume,
+});
+
+/** Puts a volume in the console as another run, or a person, left it. */
+function leftover(
+  f: ReturnType<typeof fakeConsole>,
+  id: string,
+  name: string,
+  labels: Record<string, string>,
+) {
+  f.vols.set(id, {
+    id,
+    name,
+    generation: 1,
+    instance: null,
+    labels,
+    node_volume: null,
+    source: "src_1",
+    spec: { size_bytes: 10 * GIB, extent_kib: 1024, origin: "new" },
+    volume_id: null,
+  });
+}
+
+/** Everything but reads that reached the console. */
+const writes = (calls: string[]) => calls.filter((c) => !c.startsWith("GET "));
+
+/** A source volume, attached once, with a snapshot. */
+async function withSnapshot() {
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({ requireNew: true }, ctx);
+  await behavior.methods.attach.execute(
+    { host: "hv-1", instance: "ins_a" },
+    ctx,
+  );
+  await behavior.methods.snapshot.execute({ name: "s1" }, ctx);
+  const snapshot = [...f.snaps.values()][0][0].id;
+  f.calls.length = 0;
+  return { f, ctx, store, snapshot };
+}
+
+Deno.test("volume/strata: create with requireNew refuses a labelled volume, an unlabelled one of its name and a record; without it, it adopts as before", async () => {
+  for (
+    const [labels, name] of [
+      [LABELS("db-data"), "renamed-by-hand"],
+      [{}, "nox-db-data"],
+    ] as const
+  ) {
+    const f = fakeConsole();
+    const { ctx, store } = ctxFor(f);
+    leftover(f, "cvl_9", name, labels);
+    // Names that only contain it are other volumes.
+    leftover(f, "cvl_8", "nox-db-data-2", LABELS("db-data-2"));
+    const before = structuredClone([...f.vols]);
+    const err = await assertRejects(
+      () => behavior.methods.create.execute({ requireNew: true }, ctx),
+      Error,
+      `volume db-data already exists: Strata volume ${name} (cvl_9). This create asked for a new one`,
+    );
+    assert(err.message.includes("Nothing that exists was changed"));
+    assertEquals([...f.vols], before);
+    assertEquals(writes(f.calls), []);
+    assertEquals(store.size, 0);
+    if ("nox/volume" in labels) {
+      await behavior.methods.create.execute({ requireNew: false }, ctx);
+      assertEquals(store.get("volume")!.providerId, "cvl_9");
+    } else {
+      // Never adopted by its name: the console refuses the second one.
+      await assertRejects(
+        () => behavior.methods.create.execute({}, ctx),
+        Error,
+        "volume_name_conflict",
+      );
+      assertEquals(store.size, 0);
+    }
+    assertEquals([...f.vols], before);
+  }
+  // A record, readable or not.
+  const f = fakeConsole();
+  const { ctx, store } = ctxFor(f);
+  store.set("volume", { state: "deleting" });
+  await assertRejects(
+    () => behavior.methods.create.execute({ requireNew: true }, ctx),
+    Error,
+    "volume db-data already exists: its record",
+  );
+  assertEquals(f.calls, []);
+});
+
+Deno.test("volume/strata: create with requireNew makes a new volume, and again right after its delete", async () => {
+  const f = fakeConsole();
+  leftover(f, "cvl_8", "nox-db-data-2", LABELS("db-data-2"));
+  const { ctx, store } = ctxFor(f);
+  await behavior.methods.create.execute({ requireNew: true }, ctx);
+  const first = store.get("volume")!.providerId;
+  await behavior.methods.delete.execute({}, ctx);
+  await behavior.methods.create.execute({ requireNew: true }, ctx);
+  assert(store.get("volume")!.providerId !== first);
+});
+
+Deno.test("volume/strata: clone with requireNew refuses a labelled `to` (before it cloned nothing and succeeded) and an unlabelled one of its name", async () => {
+  for (
+    const [labels, name] of [
+      [LABELS("db-copy"), "someone-elses"],
+      [{}, "nox-db-copy"],
+    ] as const
+  ) {
+    const { f, ctx, store, snapshot } = await withSnapshot();
+    leftover(f, "cvl_9", name, labels);
+    const before = structuredClone([...f.vols]);
+    await assertRejects(
+      () =>
+        behavior.methods.clone.execute(
+          { snapshot, name: "db-copy", requireNew: true },
+          ctx,
+        ),
+      Error,
+      `volume db-copy already exists: Strata volume ${name} (cvl_9)`,
+    );
+    assertEquals([...f.vols], before);
+    assertEquals(writes(f.calls), []);
+    assertEquals(store.has("clone"), false);
+    if ("nox/volume" in labels) {
+      await behavior.methods.clone.execute({ snapshot, name: "db-copy" }, ctx);
+      assertEquals([...f.vols], before, "as before: nothing cloned");
+      assertEquals(store.get("clone")!.providerId, "cvl_9");
+    }
+  }
+});
+
+Deno.test("volume/strata: a clone with requireNew returns its id, and create records that one only", async () => {
+  const { f, ctx, store, snapshot } = await withSnapshot();
+  await behavior.methods.clone.execute(
+    { snapshot, name: "db-copy", requireNew: true },
+    ctx,
+  );
+  const providerId = String(store.get("clone")!.providerId);
+  assertEquals(f.vols.get(providerId)!.labels, LABELS("db-copy"));
+  const to = ctxFor(f, { volume: "db-copy", sizeGb: null });
+  const adopt = () =>
+    behavior.methods.create.execute({ requireNew: true, providerId }, to.ctx);
+
+  // Another volume with its labels: refused, nothing recorded.
+  leftover(f, "cvl_9", "extra", LABELS("db-copy"));
+  await assertRejects(adopt, Error, "Strata volume extra (cvl_9)");
+  assertEquals(to.store.size, 0);
+  f.vols.delete("cvl_9");
+  await adopt();
+  assertEquals(to.store.get("volume")!.providerId, providerId);
+  await assertRejects(adopt, Error, "its record");
+
+  // An id that isn't this volume's is never recorded, with or without the flag.
+  for (const requireNew of [true, false]) {
+    const other = ctxFor(f, { volume: "db-other" });
+    await assertRejects(
+      () =>
+        behavior.methods.create.execute({ requireNew, providerId }, other.ctx),
+      Error,
+      `has no volume ${providerId} labelled for db-other`,
+    );
+    assertEquals(other.store.size, 0);
+  }
+});
+
+Deno.test("volume/strata: a clone whose labelling fails names the unlabelled copy, which a new create or clone then refuses", async () => {
+  const { f, ctx, store, snapshot } = await withSnapshot();
+  const clone = () =>
+    behavior.methods.clone.execute(
+      { snapshot, name: "db-copy", requireNew: true },
+      ctx,
+    );
+  f.labelsFail.value = true;
+  const err = await assertRejects(clone, Error, "labelling it failed");
+  const copy = [...f.vols.values()].find((v) => v.name === "nox-db-copy")!;
+  assert(err.message.includes(copy.id));
+  assertEquals(copy.labels, {}, "a clone doesn't carry its source's labels");
+  assertEquals(store.has("clone"), false);
+  f.labelsFail.value = false;
+  await assertRejects(clone, Error, `Strata volume nox-db-copy (${copy.id})`);
+  await assertRejects(
+    () =>
+      behavior.methods.create.execute(
+        { requireNew: true },
+        ctxFor(f, { volume: "db-copy" }).ctx,
+      ),
+    Error,
+    `Strata volume nox-db-copy (${copy.id})`,
+  );
+});
+
+Deno.test("volume/strata: two runs making `to` at once: the clone fails naming both volumes and deletes neither", async () => {
+  const { f, ctx, store, snapshot } = await withSnapshot();
+  f.afterClone.value = () =>
+    leftover(f, "cvl_9", "from-another-run", LABELS("db-copy"));
+  const err = await assertRejects(
+    () =>
+      behavior.methods.clone.execute(
+        { snapshot, name: "db-copy", requireNew: true },
+        ctx,
+      ),
+    Error,
+    "was made by another run",
+  );
+  const mine = [...f.vols.values()].find((v) => v.name === "nox-db-copy")!;
+  assert(err.message.includes(mine.id) && err.message.includes("cvl_9"));
+  assert(f.vols.has("cvl_9") && f.vols.has(mine.id));
+  assertEquals(store.has("clone"), false);
 });

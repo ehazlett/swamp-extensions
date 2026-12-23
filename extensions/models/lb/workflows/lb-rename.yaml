@@ -36,6 +36,10 @@ inputs:
       items: { type: string }
       default: []
       description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+    requireNew:
+      type: boolean
+      default: false
+      description: Refuse, before anything is recorded or made, when something already exists under the new name (lb-create with requireNew); the old load balancer is left as it is
 writes: true
 vaults: [gateway, nox-gateway, vm-keys, nox-vm-keys]
 jobs:
@@ -58,6 +62,7 @@ jobs:
             host: ${{ inputs.host }}
             imageUrls: ${{ inputs.imageUrls }}
             skipRoute: true
+            requireNew: ${{ inputs.requireNew }}
   - name: ports
     description: The old LB's published ports move to the new one (same port numbers), in one edge reload
     dependsOn:
@@ -89,6 +94,9 @@ jobs:
   - name: switch
     description: Edges move to the new LB in one reload, with its custom hostnames
     dependsOn:
+      # Itself, here and in retire: jobs skipped because the create was refused or failed are let through below.
+      - job: create
+        condition: { type: succeeded }
       - job: ports
         condition: {
           type: or,
@@ -107,6 +115,13 @@ jobs:
   - name: retire
     description: Delete the old LB (its route already moved)
     dependsOn:
+      - job: create
+        condition: { type: succeeded }
+      - job: ports
+        condition: {
+          type: or,
+          conditions: [{ type: succeeded }, { type: skipped }],
+        }
       - job: switch
         condition: {
           type: or,
