@@ -2,8 +2,8 @@
  * The member helper: the one program every remote command of `bootstrap`
  * and of the bound member runs, installed at `layout.helper`. It is a POSIX
  * sh script with the layout written into it, so it needs nothing on the
- * member but sh, coreutils, tar, gzip, flock, awk, sed, curl, systemctl and
- * (as root) runuser and useradd.
+ * member but sh, coreutils, findutils, grep, tar, gzip, flock, awk, sed, curl,
+ * systemctl and (as root) runuser and useradd.
  *
  * Called as `<helper> <scope> <operation> [fixed arguments]`. It prints one
  * JSON value on standard output, nothing on standard error, and exits 0.
@@ -47,7 +47,13 @@ CLIENT=serve-probe
 ADMIN=user:serve-admin
 ADMINTOKEN=serve-admin
 SMOKE=@ehazlett/swamp/serve-smoke
+SMOKEID=a8268400-ba69-4cb8-9b6f-985f8a536561
 MEASURE=serve-measure
+MEASURETYPE=@ehazlett/swamp/measure
+# The serve's own files in the repo. Everything else there is its users'.
+WORKFLOW=$ROOT/repo/workflows/workflow-$SMOKEID.yaml
+BEHAVIOR=$ROOT/repo/extensions/models/serve/measure.ts
+DEFINITION=$ROOT/repo/models/$MEASURETYPE/$MEASURE.yaml
 PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 exec 2>/dev/null
@@ -124,6 +130,48 @@ uuid() {
 }
 hash64() { case $1 in *[!0-9a-f]*|'') return 1 ;; esac; [ \${#1} -eq 64 ]; }
 ok() { printf '{"ok":true}\n'; }
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# The definition as swamp makes it for the smoke behavior. Its ID is the
+# member's own, and swamp writes the type's version into it.
+defined() {
+  plain "$DEFINITION" || return 1
+  [ "$(as sed -e '/^id: [0-9a-f-]*$/d' -e '/^typeVersion: [0-9.]*$/d' \
+    -- "$DEFINITION")" = "type: '$MEASURETYPE'
+name: $MEASURE
+version: 1
+tags: {}
+globalArguments: {}
+methods: {}" ]
+}
+# The users' own workflows and definitions, as swamp finds them: a find with
+# more arguments, over the files that are not the serve's.
+workflows() {
+  as find "$ROOT/repo/workflows/" -maxdepth 1 -type f \
+    -name 'workflow-*.yaml' ! -path "$WORKFLOW" "$@"
+}
+definitions() {
+  as find "$ROOT/repo/models/" \( -type f -o -type l \) \
+    -name '*.yaml' ! -path "$DEFINITION" "$@"
+}
+count() { "$@" -printf . | wc -c | tr -d ' '; }
+# "key: value" at the top level of a YAML file, quoted or not.
+top() {
+  q="[\"']?"
+  printf %s "^$q$1$q[[:space:]]*:[[:space:]]*$q$2$q[[:space:]]*(#.*)?\$"
+}
+# The first file of a user's that takes the name, ID or type of one of the
+# serve's own: swamp may run that one in its place.
+shadow() {
+  {
+    workflows -exec grep -lE -e "$(top name "$SMOKE")" \
+      -e "$(top id "$SMOKEID")" -- {} +
+    definitions -exec grep -lE -e "$(top name "$MEASURE")" -- {} +
+    as find "$ROOT/repo/extensions/models/" -type f -name '*.ts' \
+      ! -path "$BEHAVIOR" \
+      -exec grep -lE "type:[[:space:]]*.$MEASURETYPE[^/A-Za-z0-9_-]" -- {} +
+  } | head -n 1 | cut -c "$((\${#ROOT} + 7))-$((\${#ROOT} + 106))" |
+    LC_ALL=C tr -c 'A-Za-z0-9@/._\n-' '?'
+}
 number() { case $1 in *[!0-9]*|'') return 1 ;; esac; [ \${#1} -le 15 ]; }
 
 # Backup and restore. What a serve's state is, by name in the private
@@ -192,7 +240,7 @@ inspect)
   # What is installed, without a secret and without writing anything.
   scope=null binary=null ver=null repo=false workflow=null behavior=null
   service=null client=absent token=false hub=null running=false link=unjoined
-  listen=null admin=false
+  listen=null admin=false shadow=null workflows=0 definitions=0
   if [ -e "$ROOT" ] || [ -L "$ROOT" ]; then
     s=$(as cat -- "$ROOT/.scope" 2>/dev/null) || s=
     if [ -d "$ROOT" ] && [ ! -L "$ROOT" ] && hash64 "$s" &&
@@ -210,12 +258,12 @@ inspect)
     fi
     if [ -d "$ROOT/repo/.swamp" ]; then
       repo=true
-      set -- "$ROOT"/repo/workflows/workflow-*.yaml
-      if [ $# -eq 1 ] && [ -f "$1" ]; then workflow=\"$(sum "$1")\"; fi
-      if [ -f "$ROOT/repo/models/@ehazlett/swamp/measure/$MEASURE.yaml" ] &&
-        [ -f "$ROOT/repo/extensions/models/serve/measure.ts" ]; then
-        behavior=\"$(sum "$ROOT/repo/extensions/models/serve/measure.ts")\"
-      fi
+      # The serve's own files, by their digests. A user's are counted, and
+      # only one that would run in place of the serve's is named.
+      plain "$WORKFLOW" && workflow=\"$(sum "$WORKFLOW")\"
+      plain "$BEHAVIOR" && defined && behavior=\"$(sum "$BEHAVIOR")\"
+      s=$(shadow); [ -z "$s" ] || shadow=\"$s\"
+      workflows=$(count workflows) definitions=$(count definitions)
       if [ -f "$ROOT/access" ]; then client=installed
       elif sw "$ROOT/repo" access token list --json | json1 |
         grep -q "^    \"name\": \"$CLIENT\","; then client=minted
@@ -241,10 +289,11 @@ inspect)
     [ -f "$ROOT/join" ] && token=true
     systemctl is-active --quiet "$UNIT" && running=true
   fi
-  printf '{"arch":"%s","os":"%s","scope":%s,"binary":%s,"version":%s,"repo":%s,"workflow":%s,"behavior":%s,"service":%s,"client":"%s","token":%s,"configuredHub":%s,"running":%s,"link":"%s","listen":%s,"admin":%s}\n' \
+  printf '{"arch":"%s","os":"%s","scope":%s,"binary":%s,"version":%s,"repo":%s,"workflow":%s,"behavior":%s,"service":%s,"client":"%s","token":%s,"configuredHub":%s,"running":%s,"link":"%s","listen":%s,"admin":%s,"shadow":%s,"userContent":{"workflows":%s,"definitions":%s}}\n' \
     "$(uname -m)" "$(uname -s | tr A-Z a-z)" "$scope" "$binary" "$ver" \
     "$repo" "$workflow" "$behavior" "$service" "$client" "$token" "$hub" \
-    "$running" "$link" "$listen" "$admin"
+    "$running" "$link" "$listen" "$admin" "$shadow" "$workflows" \
+    "$definitions"
   ;;
 prepare)
   # prepare <owner> 0700: a fresh private directory, nothing else there.
@@ -334,21 +383,21 @@ install)
   case $1 in
   workflow)
     id=$(as sed -n 's/^id: \([0-9a-f-]*\)$/\1/p' "$ROOT/workflow" | head -n 1)
-    uuid "$id" || fail workflow-id
+    [ "$id" = "$SMOKEID" ] || fail workflow-id
     as /bin/sh -c 'umask 077; mkdir -p "$2/workflows" &&
       cp -- "$1" "$2/workflows/.new" &&
-      mv -f -- "$2/workflows/.new" "$2/workflows/workflow-$3.yaml"' sh \
-      "$ROOT/workflow" "$ROOT/repo" "$id" || fail install
-    [ "$(sum "$ROOT/repo/workflows/workflow-$id.yaml")" = "$2" ] ||
-      fail install
+      mv -f -- "$2/workflows/.new" "$3"' sh \
+      "$ROOT/workflow" "$ROOT/repo" "$WORKFLOW" || fail install
+    [ "$(sum "$WORKFLOW")" = "$2" ] || fail install
     ;;
   behavior)
     as /bin/sh -c 'umask 077; d=$2/extensions/models/serve; mkdir -p "$d" &&
       cp -- "$1" "$d/.new" && mv -f -- "$d/.new" "$d/measure.ts"' sh \
       "$ROOT/behavior" "$ROOT/repo" || fail install
-    [ "$(sum "$ROOT/repo/extensions/models/serve/measure.ts")" = "$2" ] ||
-      fail install
-    if [ ! -f "$ROOT/repo/models/@ehazlett/swamp/measure/$MEASURE.yaml" ]; then
+    [ "$(sum "$BEHAVIOR")" = "$2" ] || fail install
+    # A definition that is not as swamp made it is made again.
+    if ! defined; then
+      as rm -f -- "$DEFINITION" || fail install
       sw "$ROOT/repo" behavior create @ehazlett/swamp/measure "$MEASURE" \
         --json >/dev/null || fail behavior-create
     fi

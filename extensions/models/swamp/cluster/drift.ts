@@ -247,8 +247,9 @@ async function lookAtServe(
     look = await lookAtMember(request, r);
   }
   row.healthy = look.serve === "ready" && !look.broken.length &&
-    !look.exposed.length &&
+    !look.exposed.length && !look.shadow &&
     !look.lost.length;
+  if (look.reach === "answers") row.userContent = look.userContent;
   if (look.reach === "no-ssh") {
     row.healthy = null;
     add([
@@ -279,6 +280,14 @@ async function lookAtServe(
       "person",
       "not the service account's alone any more: " +
       look.exposed.join(", ") + ": find out who changed that, then remove it",
+    ]);
+  } else if (look.shadow) {
+    add([
+      "files-shadowed",
+      "permanent",
+      "person",
+      "in place of the serve's own smoke, rename or remove: " +
+      look.shadow,
     ]);
   } else if (look.broken.length) {
     add([

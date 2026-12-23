@@ -90,6 +90,7 @@ async function composed(bench: Bench, context: Context) {
       "simulated",
       "status",
       "synthetic",
+      "userContent",
       "version",
       "visibility",
     ]);

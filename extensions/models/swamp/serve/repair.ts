@@ -31,6 +31,7 @@ import {
   snapshot,
   type Sources,
   units,
+  type UserContent,
   wanted,
 } from "./install.ts";
 import { helperPayload } from "./member_helper.ts";
@@ -75,6 +76,13 @@ export interface MemberLook {
    * another owner, another mode, a link. Nothing here writes over one.
    */
   exposed: string[];
+  /**
+   * A user's file in the repo that takes the name, ID or type of the smoke's:
+   * swamp may run it in place of the serve's own. Nothing here removes it.
+   */
+  shadow: string | null;
+  /** The users' own workflows and definitions in the repo: no damage. */
+  userContent: UserContent;
   /**
    * The unit or the smoke is another one of this package's: the settings
    * changed since the last bootstrap, which is no damage.
@@ -151,6 +159,8 @@ export async function lookAtMember(
     lost: [],
     staged: false,
     exposed: [],
+    shadow: null,
+    userContent: { workflows: 0, definitions: 0 },
     serve: null,
     instanceId: null,
   };
@@ -182,6 +192,8 @@ export async function lookAtMember(
     running: g.running,
     broken,
     exposed,
+    shadow: g.shadow,
+    userContent: g.userContent,
     staged,
   });
   if (!g.repo) look.lost.push("repo");

@@ -52,6 +52,9 @@ export interface MemberState {
     link: string;
     listen: string | null;
     admin: boolean;
+    /** A user's file in the place of one of the serve's own. */
+    shadow?: string | null;
+    userContent?: { workflows: number; definitions: number };
   };
   grants: string[];
   accepted: boolean;

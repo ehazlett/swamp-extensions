@@ -1268,6 +1268,54 @@ async function check(
       );
 
       await step(
+        "a user's own workflow and definition run on the worker",
+        async () => {
+          const at = layout.root + "/repo/";
+          await Deno.mkdir(at + "models/command/shell", { recursive: true });
+          await Deno.writeTextFile(
+            at + "models/command/shell/drain-probe.yaml",
+            "type: command/shell\ntypeVersion: 2026.02.09.1\n" +
+              "id: " + crypto.randomUUID() + "\nname: drain-probe\n" +
+              "version: 1\ntags: {}\nglobalArguments: {}\nmethods: {}\n",
+          );
+          await Deno.writeTextFile(
+            at + "workflows/workflow-drain-probe.yaml",
+            `id: ${crypto.randomUUID()}
+name: drain-probe
+jobs:
+  - name: main
+    steps:
+      - name: probe
+        labels:
+          pool: ${POOL.pool}
+        task:
+          type: behavior
+          behavior: drain-probe
+          methodName: execute
+          inputs:
+            run: echo probed
+version: 1
+`,
+          );
+          const r = await memberSwamp([
+            "workflow",
+            "run",
+            "drain-probe",
+            "--server",
+            "https://localhost:9443",
+            "--ca-cert",
+            layout.root + "/ca",
+            "--token-file",
+            layout.root + "/admin",
+            "--json",
+          ]);
+          const all = r.out + r.err;
+          assert(r.success, all.slice(-3000));
+          assert.match(all, /"status": "succeeded"/, all.slice(-3000));
+        },
+      );
+
+      await step(
         "an unplaced step is refused under remote-only",
         async () => {
           const challenge = await digest(bytes(crypto.randomUUID()));
@@ -1301,6 +1349,7 @@ async function check(
         const again = await bootstrap(request(), remoteRig);
         assert.equal(again.status, "ready", JSON.stringify(again));
         assert.equal(again.instanceId, switchedOut!.instanceId);
+        assert.deepEqual(again.userContent, { workflows: 1, definitions: 1 });
         assert.equal(copies, copiesBefore, "something was copied again");
         assert.equal(delivers, deliversBefore, "something was delivered");
         assert.equal(
@@ -1329,6 +1378,8 @@ async function check(
             broken: [],
             lost: [],
             exposed: [],
+            shadow: null,
+            userContent: { workflows: 0, definitions: 0 },
             staged: false,
             serve: "ready",
             instanceId: null,
@@ -1346,6 +1397,15 @@ async function check(
         await Deno.writeTextFile(unitFile, unitText + "# changed\n");
         const measure = at("repo/extensions/models/serve/measure.ts");
         await Deno.writeTextFile(measure, "// changed\n");
+        const definition = at(
+          "repo/models/@ehazlett/swamp/measure/serve-measure.yaml",
+        );
+        await Deno.writeTextFile(definition, "name: serve-measure\n");
+        // A user's own, which stays as it is through all of it.
+        const mine = at("repo/workflows/workflow-mine.yaml");
+        const text = "id: " + crypto.randomUUID() + "\nname: mine\n" +
+          "jobs: []\nversion: 1\n";
+        await Deno.writeTextFile(mine, text);
         const broken = await look();
         assert.equal(broken.running, true);
         assert.deepEqual(broken.lost, []);
@@ -1363,8 +1423,15 @@ async function check(
         const stopped = await look();
         assert.equal(stopped.running, false);
         assert.deepEqual([stopped.broken, stopped.lost], [[], []]);
+        assert.deepEqual(stopped.userContent, { workflows: 1, definitions: 0 });
+        assert.equal(await Deno.readTextFile(mine), text);
+        assert.match(
+          await Deno.readTextFile(definition),
+          /^type: '@ehazlett\/swamp\/measure'$/m,
+        );
         const out = await bootstrap(request(), rig);
         assert.equal(out.status, "ready", JSON.stringify(out));
+        assert.deepEqual(out.userContent, { workflows: 1, definitions: 0 });
         assert.equal(out.memberId, first!.memberId);
         assert.notEqual(out.instanceId, whole.instanceId);
         assert.equal(await Deno.readTextFile(unitFile), unitText);
