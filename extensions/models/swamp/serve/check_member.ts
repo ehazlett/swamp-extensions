@@ -424,6 +424,7 @@ async function check(
       await repo.installSsh();
       await repo.addFiles("provider/contract", [
         here("../../provider/contract/contract.ts"),
+        here("../../provider/contract/ssh_session.ts"),
       ]);
       await repo.addFiles(
         "swamp/serve",

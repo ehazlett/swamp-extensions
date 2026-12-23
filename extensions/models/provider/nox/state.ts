@@ -157,8 +157,40 @@ async function validate(input: unknown, live: Live) {
 const key = z.strictObject({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   fingerprint: keyFingerprint,
+  /** Its name in the library, when it is not the machine's first name. */
+  name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).optional(),
 });
 export type LibraryKey = z.infer<typeof key>;
+/**
+ * An open key rotation. The bound machine's `key` is the one its host record
+ * holds: the old one up to `swap`, the new one from `remove` on.
+ */
+const rotation = z.strictObject({
+  id: z.string().min(1).max(128),
+  step: z.enum(["add", "prove", "swap", "remove", "refuse", "tidy", "undo"]),
+  /** The new key; its library id once the library has it. */
+  next: z.strictObject({
+    id: key.shape.id.nullable(),
+    fingerprint: keyFingerprint,
+    name: key.shape.name.unwrap(),
+  }).nullable(),
+  /** The old key, once the new one took its place. */
+  old: key.nullable(),
+  /** The run that changes the VM's keys, and the VM's name when it was sent. */
+  run: z.strictObject({
+    id,
+    action: z.enum(["add", "remove"]),
+    name: vmName,
+  }).nullable(),
+  /** Why the new key is taken back. */
+  reason: z.string().max(200).nullable(),
+});
+export type Rotation = z.infer<typeof rotation>;
+/** How the last rotation ended. `reason`: it failed, and the old key stays. */
+const rotated = z.strictObject({
+  id: rotation.shape.id,
+  reason: z.string().max(200).nullable(),
+});
 const action = z.strictObject({
   runId: id,
   kind: z.enum(["start", "stop"]),
@@ -194,6 +226,8 @@ const phase = z.discriminatedUnion("status", [
     runId: id,
     machineId: id,
     action: action.optional(),
+    rotation: rotation.optional(),
+    rotated: rotated.optional(),
   }),
   z.strictObject({
     status: z.literal("deleting"),
@@ -202,6 +236,8 @@ const phase = z.discriminatedUnion("status", [
     runId: id,
     machineId: id,
     deleteRunId: id.nullable(),
+    /** A rotation the delete came upon: its keys go too. */
+    rotation: rotation.optional(),
   }),
 ]);
 export type Phase = z.infer<typeof phase>;
@@ -344,8 +380,10 @@ export async function withState<T>(
         return current;
       },
       save: async (next) => {
-        await persist(dir, scope, next);
-        current = next;
+        // In the schema's own order, as it is read back: the checksum is of it.
+        const parsed = phase.parse(next);
+        await persist(dir, scope, parsed);
+        current = parsed;
       },
       forget: async () => {
         try {

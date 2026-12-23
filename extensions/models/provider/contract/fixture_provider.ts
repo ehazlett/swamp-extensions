@@ -264,6 +264,15 @@ export const model = {
         return written(context, absent);
       },
     },
+    rotateKey: {
+      description: "Refused: this fixture has no rotate-key feature",
+      arguments: methodArguments.rotateKey,
+      execute: (
+        _args: z.infer<typeof methodArguments.rotateKey>,
+        _context: Context,
+      ): Promise<never> =>
+        Promise.reject(new Error("this provider cannot rotate a key")),
+    },
     setNetworkPaths: {
       description: "Record the paths: this fixture manages no network",
       arguments: methodArguments.setNetworkPaths,

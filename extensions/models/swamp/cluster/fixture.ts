@@ -76,10 +76,11 @@ export interface Bench {
 
 /** The files a swamp repo needs to hold both providers, serve and this package. */
 export const shipped: Record<string, string[]> = {
-  "provider/contract": ["contract.ts"],
+  "provider/contract": ["contract.ts", "ssh_session.ts"],
   "provider/nox": [
     "nox.ts",
     "reconcile.ts",
+    "rotate.ts",
     "network.ts",
     "state.ts",
     "keys.ts",

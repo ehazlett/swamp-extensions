@@ -45,12 +45,16 @@ async function check() {
     const baseUrl = await fake.open();
     const repo = await Repo.init(base);
     await repo.installSsh();
-    await repo.addFiles("provider/contract", [here("../contract/contract.ts")]);
+    await repo.addFiles(
+      "provider/contract",
+      ["contract.ts", "ssh_session.ts"].map((n) => here("../contract/" + n)),
+    );
     await repo.addFiles(
       "provider/nox",
       [
         "nox.ts",
         "reconcile.ts",
+        "rotate.ts",
         "network.ts",
         "state.ts",
         "keys.ts",

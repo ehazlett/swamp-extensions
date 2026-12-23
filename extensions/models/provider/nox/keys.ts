@@ -23,6 +23,16 @@ export interface Keys {
   discard(): Promise<string[]>;
 }
 
+/** Where a machine's private keys are. */
+export interface Stores {
+  /** The first key, until the machine's host record holds it. */
+  own: Keys;
+  /** A rotation's new key, until it takes the old one's place. */
+  next: Keys;
+  /** A rotation's old key, until it is shown to be refused. */
+  old: Keys;
+}
+
 const MAGIC = new TextEncoder().encode("openssh-key-v1\0");
 const TYPE = "ssh-ed25519";
 const ARMOR = ["-----BEGIN OPENSSH PRIVATE", " KEY-----"].join("");
@@ -225,13 +235,25 @@ export function keyName(machine: string) {
   return machine.slice(0, 15).replace(/-+$/, "") + "-" + machine.slice(-16);
 }
 
+/** The name the machine's next key takes, while its present one has `used`. */
+export function otherName(machine: string, used: string | undefined) {
+  const first = keyName(machine);
+  if (used !== undefined && used !== first) return first;
+  return machine.slice(0, 13).replace(/-+$/, "") + "-" + machine.slice(-16) +
+    "-2";
+}
+
 /**
  * The library entry of this machine's key, or null when there is none. An
  * entry that has the key's name or fingerprint but is not exactly this key,
  * alone and unused by another VM, is refused.
  */
-function claim(entries: Entry[], machine: string, print: string | null) {
-  const name = keyName(machine);
+function claim(
+  entries: Entry[],
+  machine: string,
+  print: string | null,
+  name = keyName(machine),
+) {
   const candidates = entries.filter((k) =>
     k.name === name || k.fingerprint === print
   );
@@ -270,16 +292,26 @@ export async function ensureKey(
     pair = await generateKey();
     await keys.save(pair);
   }
+  return await register(client, name, pair, keyName(name));
+}
+
+/** Put a stored key into the library under `label`, at most once. */
+export async function register(
+  client: Client,
+  machine: string,
+  pair: KeyPair,
+  label: string,
+): Promise<LibraryKey> {
   const print = await fingerprint(pair.publicKey);
-  let entry = claim(await listed(client), name, print);
+  let entry = claim(await listed(client), machine, print, label);
   if (!entry) {
     const reply = await client.send("POST", "/keys", {
-      name: keyName(name),
+      name: label,
       publicKey: pair.publicKey,
     });
     const refused = refusedCredential(reply);
     if (refused) throw new ProviderError(refused);
-    entry = claim(await listed(client), name, print);
+    entry = claim(await listed(client), machine, print, label);
   }
   requireSafe(entry && !entry.vms.length, "unverified SSH key");
   return { id: entry.id, fingerprint: entry.fingerprint };
@@ -293,7 +325,7 @@ export async function ensureKey(
 export async function removeKey(
   client: Client,
   name: string,
-  key: LibraryKey | null,
+  key: Omit<LibraryKey, "id"> & { id: string | null } | null,
   keys: Keys,
 ) {
   let print = key?.fingerprint ?? null;
@@ -302,15 +334,16 @@ export async function removeKey(
     if (!pair) return;
     print = await fingerprint(pair.publicKey);
   }
-  const entry = claim(await listed(client), name, print);
+  const label = key?.name;
+  const entry = claim(await listed(client), name, print, label);
   if (!entry) return;
-  requireSafe(!key || entry.id === key.id, "unverified SSH key");
+  requireSafe(!key?.id || entry.id === key.id, "unverified SSH key");
   const refused = refusedCredential(
     await client.send("DELETE", "/keys/" + entry.id),
   );
   if (refused) throw new ProviderError(refused);
   requireSafe(
-    !claim(await listed(client), name, print),
+    !claim(await listed(client), name, print, label),
     "SSH key removal failed",
   );
 }

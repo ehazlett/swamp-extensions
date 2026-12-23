@@ -17,6 +17,7 @@ import { sandbox } from "../contract/ssh_harness.ts";
 import { DEADLINE, STOPPED } from "./client.ts";
 import { generateKey, keyName, publicKeyOf, type Vaults } from "./keys.ts";
 import { model } from "./nox.ts";
+import { logins, pause } from "./rotate.ts";
 import {
   address,
   Fake,
@@ -146,6 +147,10 @@ class Provider {
   start = () => this.recorder.run<Machine>("startMachine", this.target);
   stop = () => this.recorder.run<Machine>("stopMachine", this.target);
   remove = () => this.recorder.run<Machine>("deleteMachine", this.target);
+  rotate = (rotation = "r-1") =>
+    this.recorder.run<Machine>("rotateKey", { machine: identity, rotation });
+  /** The private key the machine's SSH target names. */
+  live = () => this.recorder.secrets.get("host." + sshHostRecord(name))!;
   paths = (args: unknown) =>
     this.recorder.run<NetworkPaths>("setNetworkPaths", args);
   operation = (operation: unknown) =>
@@ -212,6 +217,7 @@ async function audit(root: string, f: Fake, p?: Provider) {
 const allowed = new RegExp(
   "^(GET .*|POST /vms|POST /keys|DELETE /keys/sshkey-[0-9a-f]{8}|" +
     "POST /vms/[a-z0-9-]+/actions/(start|stop)|DELETE /vms/[a-z0-9-]+|" +
+    "POST /vms/[a-z0-9-]+/keys|DELETE /vms/[a-z0-9-]+/keys/[A-Za-z0-9%-]+|" +
     "PUT /networks/demo-lab/rules/cluster-[a-z0-9-]+)$",
 );
 
@@ -224,6 +230,12 @@ async function scenario(
   const stateDir = root + "/state";
   await Deno.mkdir(stateDir, { mode: 0o700 });
   const f = new Fake(stateDir + "/" + name, name);
+  // The guest answers for the keys it was given.
+  pause.ms = 0;
+  logins.attempt = (_target, key) =>
+    Promise.resolve(
+      f.authorized.has(publicKeyOf(key)) ? "accepted" : "refused",
+    );
   try {
     const p = new Provider(stateDir, await f.open(), timeout, extra);
     await test(f, p, root);
@@ -247,7 +259,7 @@ Deno.test("direct loopback methods read one VM without writes, create once with 
       sizeClasses: [],
       limits: p.globalArgs.target.limits,
       networks: ["demo-lab"],
-      features: ["stop"],
+      features: ["stop", "rotate-key"],
     });
     const absent = { identity, name, state: "absent", addresses: [] };
     assert.deepEqual(await p.inspect(), absent);
@@ -1103,14 +1115,19 @@ Deno.test("the provider conforms to the contract", () =>
       context: p.context,
     });
     assert.equal(f.posts.length, 1);
-    assert.equal(f.count("POST /keys"), 1);
-    assert.equal(f.count("DELETE /keys/"), 1);
-    assert.equal(f.count("DELETE /vms/"), 1);
+    // The first key and the one a rotation put in its place.
+    assert.equal(f.count("POST /keys"), 2);
+    assert.equal(f.count("DELETE /keys/"), 2);
+    assert.equal(f.count("DELETE /vms/" + name + "/keys/"), 1);
+    assert.equal(
+      f.requests.filter((r) => r === "DELETE /vms/" + name).length,
+      1,
+    );
     assert.deepEqual(f.library, []);
     // Nothing of the machine is left: no state, no vault key, no host record.
     assert.deepEqual([...Deno.readDirSync(root + "/state")], []);
     assert.deepEqual(p.vault.keys, []);
-    assert.equal(p.vault.seen.size, 1);
+    assert.equal(p.vault.seen.size, 2);
     assert(!recorder.records.has(sshHostRecord(name)));
     assert.deepEqual(recorder.deleted, [sshHostRecord(name)]);
     // Both deletes say what is left in the vault.
@@ -1601,4 +1618,216 @@ Deno.test({
     assert.equal(result.code, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /^ok: /m);
   },
+});
+
+/** What a rotation leaves: one key, everywhere the same, and none waiting. */
+async function oneKey(f: Fake, p: Provider) {
+  const now = publicKeyOf(p.live());
+  assert.deepEqual([...f.authorized], [now]);
+  assert.deepEqual(f.library.map((k) => k.publicKey), [now]);
+  assert.deepEqual(f.vm.keys.keys.map((k) => k.publicKey), [now]);
+  assert.equal(f.checkpoint().key.fingerprint, await fingerprint(now));
+  assert.equal(f.checkpoint().rotation, undefined);
+  assert.deepEqual(p.vault.keys, []);
+  return now;
+}
+/** The key the machine's target names opens it: whatever else is going on. */
+const reachable = (f: Fake, p: Provider, when: string) =>
+  assert(f.authorized.has(publicKeyOf(p.live())), "locked out " + when);
+
+Deno.test("a new key is proven before the old one goes, and the SSH target stays", () =>
+  scenario(async (f, p) => {
+    const made = await p.make();
+    const first = await oneKey(f, p);
+    const seen: string[] = [];
+    const attempt = logins.attempt;
+    logins.attempt = async (target, key) => {
+      assert.deepEqual(target, made.ssh);
+      const answer = await attempt(target, key);
+      seen.push((publicKeyOf(key) === first ? "old " : "new ") + answer);
+      return answer;
+    };
+    f.dropHook = () => {
+      assert.deepEqual(seen, ["new accepted"], "removed before it was proven");
+      assert.notEqual(publicKeyOf(p.live()), first);
+    };
+    const open = await p.rotate();
+    assert.deepEqual(open, {
+      ...made,
+      operation: { id: "r-1", kind: "rotate-key", machine: identity },
+    });
+    assert.deepEqual(await p.inspect(), open);
+    // Nothing else is done to the machine meanwhile.
+    for (const act of [p.start, p.stop, () => p.rotate("r-2")]) {
+      await assert.rejects(act(), /operation in progress/);
+    }
+    assert.equal((await p.converge(open)).status, "succeeded");
+    assert.deepEqual(seen, ["new accepted", "new accepted", "old refused"]);
+    assert.deepEqual(await p.inspect(), made);
+    const second = await oneKey(f, p);
+    assert.notEqual(second, first);
+    // The same rotation again is done; another one makes another key.
+    const writes = f.requests.filter((r) => !r.startsWith("GET ")).length;
+    assert.deepEqual(await p.rotate(), made);
+    assert.equal(
+      f.requests.filter((r) => !r.startsWith("GET ")).length,
+      writes,
+    );
+    f.dropHook = () => {};
+    assert.equal((await p.converge(await p.rotate("r-2"))).status, "succeeded");
+    assert.notEqual(await oneKey(f, p), second);
+    assert.equal(f.library[0].name, keyName(name));
+    // And the machine is still this provider's to stop and delete.
+    await p.converge(await p.stop());
+    await assert.rejects(p.rotate("r-3"), /machine is not running/);
+    assert.equal((await p.converge(await p.remove())).status, "succeeded");
+    assert.deepEqual(f.library, []);
+    assert.deepEqual(p.vault.keys, []);
+  }));
+
+Deno.test("a rotation cut off anywhere leaves a key that works, and goes on", async () => {
+  // Every vault access, checkpoint and login, each cut off in its turn.
+  const rename = Deno.rename;
+  let points = 0;
+  for (let n = 1; !points; n++) {
+    await scenario(async (f, p) => {
+      await p.make();
+      let at = 0;
+      const cut = () => {
+        if (++at === n) throw new Error("cut off");
+      };
+      const { service } = p.vault;
+      const { get, put } = service;
+      service.get = (v, k) => {
+        if (k !== "nox") cut();
+        return get(v, k);
+      };
+      // The value is stored, and the caller never learns it.
+      service.put = async (v, k, value) => {
+        await put(v, k, value);
+        cut();
+      };
+      const attempt = logins.attempt;
+      logins.attempt = (t, k) => {
+        cut();
+        return attempt(t, k);
+      };
+      Deno.rename = async (a, b) => {
+        cut();
+        await rename(a, b);
+      };
+      try {
+        for (let i = 0;; i++) {
+          assert(i < 40, "the rotation ends");
+          let machine: Machine | null = null;
+          try {
+            machine = await p.rotate();
+          } catch (e) {
+            assert.equal(at, n, String(e));
+          }
+          reachable(f, p, "at point " + n);
+          if (machine && !machine.operation) break;
+        }
+      } finally {
+        Deno.rename = rename;
+        service.get = get;
+        service.put = put;
+      }
+      await oneKey(f, p);
+      if (at < n) points = n - 1;
+    });
+  }
+  assert(points > 20, "only " + points + " points");
+  // Every write to Nox, lost before and after it took effect.
+  for (
+    const write of [
+      "POST /keys",
+      "POST vm key",
+      "DELETE vm key",
+      "DELETE /keys",
+    ]
+  ) {
+    for (const way of ["lose", "drop"] as const) {
+      await scenario(async (f, p) => {
+        await p.make();
+        f[way].add(write);
+        for (let i = 0;; i++) {
+          assert(i < 40, write + " " + way + ": the rotation ends");
+          const machine = await p.rotate().catch(() => null);
+          reachable(f, p, write + " " + way);
+          if (machine && !machine.operation) break;
+        }
+        assert(!f[way].size, write + " was not sent");
+        await oneKey(f, p);
+      });
+    }
+  }
+});
+
+Deno.test("a new key the machine does not take is taken back, and the old one stays", async () => {
+  for (
+    const [how, reason] of [
+      ["ignored", "the machine refuses the new key"],
+      ["failed", "the new key could not be added"],
+    ] as const
+  ) {
+    await scenario(async (f, p) => {
+      const made = await p.make();
+      const first = await oneKey(f, p);
+      f.keyRun = how;
+      const ended = await p.converge(await p.rotate());
+      assert.deepEqual([ended.status, ended.diagnostic], ["failed", reason]);
+      assert.equal(await oneKey(f, p), first);
+      assert.deepEqual(await p.inspect(), made);
+      // Asked again, the same rotation starts over.
+      const again = await p.converge(await p.rotate());
+      assert.equal(again.status, "succeeded");
+      assert.notEqual(await oneKey(f, p), first);
+    });
+  }
+});
+
+Deno.test("a rotation waits for a machine that does not answer, and for an old key that still works", () =>
+  scenario(async (f, p) => {
+    await p.make();
+    const first = publicKeyOf(p.live());
+    const { attempt } = logins;
+    logins.attempt = () => Promise.resolve("unclear");
+    const open = await p.rotate();
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await p.operation(open.operation)).status, "pending");
+    }
+    assert.equal(publicKeyOf(p.live()), first);
+    // The guest keeps the old key though its run said otherwise.
+    logins.attempt = () => Promise.resolve("accepted");
+    await assert.rejects(p.converge(open), /still takes the old key/);
+    assert.equal(f.checkpoint().rotation.step, "refuse");
+    reachable(f, p, "with the old key left");
+    logins.attempt = attempt;
+    assert.equal((await p.converge(open)).status, "succeeded");
+    await oneKey(f, p);
+    assert.equal(
+      (await p.operation({ ...open.operation, id: "r-9" })).status,
+      "failed",
+    );
+  }));
+
+Deno.test("a delete takes an open rotation's keys with it", async () => {
+  for (const step of ["prove", "refuse"]) {
+    await scenario(async (f, p) => {
+      await p.make();
+      const { attempt } = logins;
+      let asked = 0;
+      logins.attempt = (t, k) =>
+        step === "refuse" && !asked++
+          ? attempt(t, k)
+          : Promise.resolve("unclear");
+      for (let i = 0; i < 6; i++) await p.rotate();
+      assert.equal(f.checkpoint().rotation.step, step);
+      assert.equal(f.library.length, 2);
+      assert.equal((await p.converge(await p.remove())).status, "succeeded");
+      assert.deepEqual(f.library, []);
+      assert.deepEqual(p.vault.keys, []);
+    });
+  }
 });
