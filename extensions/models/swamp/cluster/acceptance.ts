@@ -8,6 +8,7 @@
  * provider's backend behind the rig's interface (rigs.ts). It never reads
  * which provider that is.
  */
+import type { Drift } from "./finding.ts";
 import assert from "node:assert/strict";
 import {
   clusterName,
@@ -68,6 +69,10 @@ export interface Bed {
   scalePlan(): Promise<ScalePlan>;
   /** One `swamp workflow run` of `cluster-scale`, to its end. */
   scale(fingerprint: string): Promise<Observation>;
+  /** One `swamp workflow run` of `cluster-inspect`: its report. */
+  drift(): Promise<Drift>;
+  /** One `swamp workflow run` of `cluster-repair`, to its end. */
+  repair(fingerprint: string): Promise<Observation>;
   /** Start a scale and, once `when` resolves, have swamp cancel its run. */
   cancelScale(fingerprint: string, when: () => Promise<void>): Promise<void>;
   /** The logins the sshd has accepted so far. */
@@ -782,6 +787,43 @@ export const acceptance: Record<string, Acceptance> = {
         assert.deepEqual(await f.rig.creates(), creates);
       }
       verified(await apply(), "an apply after it");
+    },
+  },
+
+  "drift report and repair through their workflows": {
+    row: "A stopped serve and a stopped worker are reported, and repaired " +
+      "from that report alone; a stale report changes nothing",
+    workers: {
+      execution: "remote-only",
+      pools: [{ name: "build", replicas: 2, labels: {} }],
+    },
+    async run({ f, apply, drift, repair }) {
+      verified(await apply(), "first apply");
+      const clean = await drift();
+      equal(clean.status, "clean", JSON.stringify(clean.findings));
+      equal(clean.machines.length, 3);
+      const creates = await f.rig.creates();
+      await f.editWorker("build-1", (w) => w.started = false);
+      const stale = await drift();
+      equal(stale.repair, "available");
+      await f.editMember((s) => {
+        s.guest.running = false;
+        s.stopped = true;
+      });
+      const refused = await repair(stale.fingerprint!);
+      equal(refused.reason, "stale report");
+      assert(!(await f.memberState()).guest.running);
+      const d = await drift();
+      // The workers are the serve's to ask for, and it does not run.
+      assert.deepEqual(d.findings.map((x) => [x.subject.name, x.action]), [
+        ["serve", "restart"],
+      ]);
+      const o = await repair(d.fingerprint!);
+      verified(o, "repair");
+      assert((await f.memberState()).guest.running);
+      assert((await f.workerState("build-1")).started);
+      assert.deepEqual(await f.rig.creates(), creates);
+      equal((await drift()).status, "clean");
     },
   },
 

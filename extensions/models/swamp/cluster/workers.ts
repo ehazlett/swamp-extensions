@@ -69,6 +69,16 @@ export function leavers(c: Controller, s: State) {
     .map(([name, saved]) => ({ name, saved }));
 }
 
+/** The paths the cluster needs: one for every worker it has or wants. */
+export function pathsOf(c: Controller, s: State, without?: string) {
+  return [
+    ...replicas(c).map((w) => w.identity),
+    ...leavers(c, s).filter((w) => w.name !== without).map(({ saved }) =>
+      workerIdentity(c.plan, saved.pool, saved.ordinal)
+    ),
+  ].map((from) => ({ from, to: serveIdentity(c.plan), port: MEMBER_PORT }));
+}
+
 /**
  * Have the provider let the workers reach the member's serve: one path for
  * every replica of the plan and every worker the journal still has, and no
@@ -84,17 +94,7 @@ export async function declarePaths(
   { none = false, without }: { none?: boolean; without?: string } = {},
 ) {
   const { environment, cluster } = c.plan;
-  const identities = none ? [] : [
-    ...replicas(c).map((w) => w.identity),
-    ...leavers(c, s).filter((w) => w.name !== without).map(({ saved }) =>
-      workerIdentity(c.plan, saved.pool, saved.ordinal)
-    ),
-  ];
-  const paths = identities.map((from) => ({
-    from,
-    to: serveIdentity(c.plan),
-    port: MEMBER_PORT,
-  }));
+  const paths = none ? [] : pathsOf(c, s, without);
   if (!paths.length && !s.networkPaths) return;
   if (!s.networkPaths) {
     s.networkPaths = true;
@@ -400,6 +400,7 @@ export async function runWorker(
     | "deliverToken"
     | "connect"
     | "health"
+    | "drain"
     | "remove"
     | "revoke",
   settings: ReturnType<typeof workerSettings>,

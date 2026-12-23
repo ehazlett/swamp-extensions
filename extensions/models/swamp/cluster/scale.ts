@@ -94,7 +94,7 @@ const made = (w: WorkerMachine | undefined) =>
   w?.binding ? { size: w.size ?? null, labels: w.labels ?? null } : null;
 
 /** One worker the plan wants: what a scale does with it, and why. */
-async function wanted(
+export async function wantedWorker(
   c: Controller,
   s: State,
   p: Provider,
@@ -177,7 +177,7 @@ async function leaving(
 }
 
 /** Every pool the plan has or the journal still has workers of. */
-function poolsOf(c: Controller, s: State, changes: ScaleChange[]) {
+export function poolsOf(c: Controller, s: State, changes: ScaleChange[]) {
   const serves = (w: ScaleChange) =>
     w.machine === "running" && !s.workers?.[w.name]?.retired;
   const pools: ScalePlan["pools"] = c.plan.workerPools.map((pool) => {
@@ -230,7 +230,9 @@ export async function computeScale(
       throw new Refusal("worker " + name + ": " + error.message);
     }
   };
-  for (const w of replicas(c)) await about(w.name, () => wanted(c, s, p, w));
+  for (const w of replicas(c)) {
+    await about(w.name, () => wantedWorker(c, s, p, w));
+  }
   for (const w of all.slice(0, MAX_LEAVING)) {
     await about(w.name, () => leaving(c, p, w));
   }
@@ -324,8 +326,19 @@ export async function acceptScale(
   if (!resumed) {
     s.scaling = { fingerprint, scope: c.scope, changes: plan.changes };
   }
-  o.fingerprint = fingerprint;
   const { changes, pools, waiting } = plan;
+  beginScale(s, o, { fingerprint, resumed, serve, changes, pools, waiting });
+}
+
+/** The changes to make, and the workers to verify, in the observation. */
+export function beginScale(
+  s: State,
+  o: Observation,
+  { fingerprint, resumed, serve, changes, pools, waiting }:
+    & { fingerprint: string; resumed: boolean; serve: string }
+    & Pick<ScalePlan, "changes" | "pools" | "waiting">,
+) {
+  o.fingerprint = fingerprint;
   const steps = changes.reduce(
     (n, w) => n + (w.action === "replace" ? 2 : 1),
     0,

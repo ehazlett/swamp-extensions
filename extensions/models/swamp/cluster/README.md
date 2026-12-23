@@ -594,6 +594,81 @@ the ones that leave. Placement is tested again on every pool after that.
 | `scalePlan` | `scale-plan`    | `simulated, environment, cluster, status (planned, nothing), changes, pools, waiting, fingerprint, plannedAt`                                                                  |
 | `apply`     | `<phase>-<run>` | What an apply's phases write, with `scale`: `fingerprint, resumed, steps, pools, waiting, changes` (each with `out`, `tokens`, `drained` and `reason`). It is null in an apply |
 
+### Drift and repair
+
+The workflow `@ehazlett/swamp/cluster-inspect` says what differs between a
+cluster and its plan, and `@ehazlett/swamp/cluster-repair` puts it right when a
+person asks:
+
+```sh
+swamp workflow run @ehazlett/swamp/cluster-inspect --input cluster=<cluster>
+swamp workflow run @ehazlett/swamp/cluster-repair \
+  --input cluster=<cluster> --input fingerprint=<the drift record's fingerprint>
+```
+
+**The report** is the `drift` record. It reads only, and is refused
+(`controller busy`) while an apply, a scale or a repair has the claim. `status`
+is `clean`, `drift` or `refused`. Each of its `findings` has a subject, a
+`cause`, a `reason`, whether it may pass by itself (`lasting`: `transient` or
+`permanent`) and an `action`:
+
+| Action           | When                                                                                                                                                                                    | What is done                                                                         |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `restart`        | The serve or a worker does not run, or a worker runs and is not connected                                                                                                               | A repair starts it, a worker after a stop                                            |
+| `reinstall`      | Its binary, unit or other files are missing or changed, or the serve runs and does not answer                                                                                           | A repair puts them back, the secret files from the vault as it is now, and starts it |
+| `enroll`         | A worker's token expired, was revoked or is bound to another machine                                                                                                                    | A repair revokes what is left, makes new tokens and starts it                        |
+| `replace`        | A worker's machine is gone at its provider, or was taken out and not made again                                                                                                         | A repair makes it again, as a scale does                                             |
+| `paths`          | The network does not have exactly the cluster's paths                                                                                                                                   | A repair sets them                                                                   |
+| `wait`           | The provider, the Hub or a machine does not answer, a machine is still being made, or the Hub has not seen the serve lately                                                             | Nothing. Look again later                                                            |
+| `apply`, `scale` | The staged plan is another one, or a worker is not in it any more                                                                                                                       | Nothing: `cluster-apply` or `cluster-scale` does that                                |
+| `restore`        | The serve's machine is gone, or it lost its repo or its Hub link                                                                                                                        | Nothing: that takes a backup                                                         |
+| `rotate`         | A credential ends soon, or has ended                                                                                                                                                    | Nothing: it needs a new credential                                                   |
+| `person`         | An unknown machine is in the place of one of the cluster's, a machine is stopped, its address or host key changed, a secret file is not private any more, or the Hub removed the member | Nothing. The reason says what to look at                                             |
+
+- **A stale check-in replaces nothing.** It is a finding of its own, always
+  `wait`, and a repair never touches the serve's machine for any reason.
+- **A provider that cannot tell a machine that is gone** from one that does not
+  answer (existing hosts) never leads to `replace`: the worker is left, and the
+  report says that its machine cannot be reached.
+- **While the serve is down** its workers cannot be asked for. Their machines
+  are looked at, and a repair of the serve verifies every worker after it.
+- `credentials` lists what has an end: each worker's enrollment and server
+  token, the serve's TLS certificate and CA (the vault's copies) and an unused
+  join token, with their dates and never a value. `expiresWithinDays` (default
+  14) says how soon is `soon`. The certificate of an unreadable value is
+  `unknown`.
+- `repair` says what a repair would do with the report: `available`, `nothing`,
+  `wait` or `blocked`, with `repairReason`.
+
+**The repair** takes the claim, looks at everything again and refuses a report
+that is not what it finds (`stale report`). What may pass by itself and
+credentials that end soon are not part of the fingerprint. Then it goes serve
+first (`mend`, `bootstrap`), then one worker at a time (`change`), and ends as
+an apply does, with one placed smoke per pool.
+
+- **Tries.** What may pass is tried three times at most, 5 and 20 seconds apart,
+  and then leaves the repair `pending`. A refusal stops it at once (`blocked`),
+  with the reason.
+- **The same command goes on** with a repair that stopped, was cancelled or is
+  pending: the journal keeps the findings it accepted, and what is found then
+  has to be what is left of them.
+- **A worker it can do nothing for** is left as it is. The others are repaired,
+  and the repair ends not verified: `left as it is: <worker>: <reason>`.
+- It is refused while the staged plan is not the one the cluster runs, or the
+  serve needs a restore or a person.
+
+**On a schedule.** No workflow of this package has one. An operator who wants a
+regular report gives one to a workflow of their own that runs `cluster-inspect`:
+[examples/inspect-schedule.yaml](examples/inspect-schedule.yaml). It needs a
+serve that takes schedules. Do not schedule `cluster-repair`: it takes a
+fingerprint, so that a person has read the report.
+
+| Record      | Name             | Holds                                                                                                                                                  |
+| ----------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `drift`     | `drift`          | `simulated, run, status, reason, environment, cluster, repair, repairReason, machines, findings, credentials, fingerprint, startedAt, finishedAt`      |
+| `driftStep` | `drift-step-<n>` | One step of the report: `run, slot, parts, status, reason`                                                                                             |
+| `apply`     | `<phase>-<run>`  | What an apply's phases write, with `scale` and `repair`: `fingerprint, parts, resumed, findings, serve, workers, left`. `repair` is null in the others |
+
 ## Apply one member
 
 This section is the simulation's. For live mode, see [Live mode](#live-mode).
@@ -738,6 +813,9 @@ orchestrator.
   its four worker package calls, each of which makes its own SSH calls. Each
   pool's placement is one too (`place-<slot>`), and so is each `change-<slot>`
   of a scale, which takes a replaced worker out in one and makes it in the next.
+  A drift report is a method for the serve and one per worker, for the same
+  reason, and so is each `review-<slot>`, `mend-<slot>` and `change-<slot>` of a
+  repair.
 - The scenarios fail when one method causes more than 90 calls.
 
 The controller rechecks Hub visibility before each member command. A Hub outage

@@ -209,6 +209,16 @@ export const costs: Record<Suite, Record<string, number>> = {
     "scale: a worker whose machine is already gone": 150,
     "scale: a run killed at any change goes on with the same command": 200,
     "scale: to no workers needs a serve that runs steps itself": 205,
+    "drift: a report reads only and refuses while the cluster is changed": 256,
+    "drift: a stopped serve is started again; a stale check-in replaces nothing":
+      330,
+    "drift: a serve with missing files is reinstalled; one without its repo is not":
+      436,
+    "drift: workers stopped or without files or with an expired token": 460,
+    "drift: a worker whose machine is gone": 251,
+    "drift: the Hub or the provider does not answer": 277,
+    "drift: an unknown machine in the way is a person's": 129,
+    "drift: network paths someone changed are set again": 204,
   },
   /** cluster/acceptance.ts, over the offline rigs */
   acceptance: {
@@ -229,6 +239,7 @@ export const costs: Record<Suite, Record<string, number>> = {
     "credential handling with worker tokens": 333,
     "a worker that cannot reach the serve": 250,
     "scale through its workflow and cancelled midway": 310,
+    "drift report and repair through their workflows": 410,
   },
   /** serve/scenarios.ts and serve/deliver_scenarios.ts */
   serve: {

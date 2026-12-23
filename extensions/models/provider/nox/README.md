@@ -55,16 +55,17 @@ is refused with `checkpoint mismatch`.
 
 The eight contract methods, with the contract's arguments and records.
 
-| Method             | Answers                                                                                                                                                                                                                           |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capabilities`     | The image, limits and network on offer, and the `stop` feature. No size classes: the catalog names none. GETs only                                                                                                                |
-| `inspectMachine`   | The machine as it is now, and its SSH target once it has run. GETs only, and the checkpoint is not changed. This is also the plan: `absent` means `ensureMachine` would create, `pending` with an operation means it would resume |
-| `ensureMachine`    | The owned machine as it is, or the one create it submitted, as a `pending` machine with an `ensure` operation. Never waits for the run                                                                                            |
-| `inspectOperation` | One step of an operation: reads its run and, when the run succeeded, verifies and records the result. `pending`, `succeeded`, or `failed` with one fixed line. Never an API body                                                  |
-| `startMachine`     | The running machine, or a `start` operation                                                                                                                                                                                       |
-| `stopMachine`      | The stopped machine, or a `stop` operation                                                                                                                                                                                        |
-| `deleteMachine`    | `absent`, or a `delete` operation. Also removes the key from the Nox library, the host record and the machine's directory                                                                                                         |
-| `setNetworkPaths`  | The cluster's paths as its own rule set on the network: `set`, or `unchanged` when Nox had it                                                                                                                                     |
+| Method                | Answers                                                                                                                                                                                                                           |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`        | The image, limits and network on offer, and the `stop` feature. No size classes: the catalog names none. GETs only                                                                                                                |
+| `inspectMachine`      | The machine as it is now, and its SSH target once it has run. GETs only, and the checkpoint is not changed. This is also the plan: `absent` means `ensureMachine` would create, `pending` with an operation means it would resume |
+| `ensureMachine`       | The owned machine as it is, or the one create it submitted, as a `pending` machine with an `ensure` operation. Never waits for the run                                                                                            |
+| `inspectOperation`    | One step of an operation: reads its run and, when the run succeeded, verifies and records the result. `pending`, `succeeded`, or `failed` with one fixed line. Never an API body                                                  |
+| `startMachine`        | The running machine, or a `start` operation                                                                                                                                                                                       |
+| `stopMachine`         | The stopped machine, or a `stop` operation                                                                                                                                                                                        |
+| `deleteMachine`       | `absent`, or a `delete` operation. Also removes the key from the Nox library, the host record and the machine's directory                                                                                                         |
+| `setNetworkPaths`     | The cluster's paths as its own rule set on the network: `set`, or `unchanged` when Nox had it                                                                                                                                     |
+| `inspectNetworkPaths` | Whether the cluster's rule set is exactly these paths: `unchanged` or `differs`. Reads only                                                                                                                                       |
 
 Machine states map like this:
 

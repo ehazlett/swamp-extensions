@@ -77,7 +77,8 @@ export interface Sources {
    */
   join?(): Promise<Uint8Array>;
 }
-const snapshot = z.object({
+/** What the helper's `inspect` says, not yet held to anything. */
+export const snapshot = z.object({
   arch: z.literal("x86_64"),
   os: z.literal("linux"),
   scope: hash.nullable(),
@@ -137,7 +138,7 @@ export const wanted = async (cfg: Settings) =>
  * Every unit an in-place change can start from, by digest: loopback, the
  * configured listener, or the one the installed unit names.
  */
-async function units(cfg: Settings, installed: string | null) {
+export async function units(cfg: Settings, installed: string | null) {
   const found: string[] = [];
   for (const listen of [undefined, cfg.listen, installed ?? undefined]) {
     for (const remoteOnly of [false, true]) {
@@ -176,7 +177,33 @@ async function payload(
   );
   return data;
 }
-async function binary(c: Channel, cfg: Settings, sources: Sources) {
+/** The serve's own secret files, from the Hub's vaults as they are now. */
+export async function deliverFiles(
+  c: Channel,
+  sources: Sources,
+  names: readonly typeof files[number][],
+) {
+  for (const name of names) {
+    const secret = (await sources.secret(name)).slice();
+    try {
+      check(secret.length > 0 && secret.length <= 65536);
+      if (name === "signin") {
+        const value = new TextDecoder("utf-8", { fatal: true }).decode(secret);
+        check(/^[A-Za-z0-9._~+/=-]+$/.test(value));
+        const line = bytes("SWAMP_SIGNIN_TOKEN=" + value + "\n");
+        try {
+          await c.putSecret(name, line);
+        } finally {
+          line.fill(0);
+        }
+      } else await c.putSecret(name, secret);
+    } finally {
+      secret.fill(0);
+    }
+  }
+}
+/** The pinned release's binary, checked and put in place. */
+export async function binary(c: Channel, cfg: Settings, sources: Sources) {
   const pin = cfg.synthetic ?? release;
   const archive = await payload(
     () => sources.archive(),
@@ -362,26 +389,7 @@ export async function install(
       await c.apply("prepare", c.config.layout.owner, "0700");
     }
     if (!g.binary) await binary(c, c.config, sources);
-    for (const name of files) {
-      const secret = (await sources.secret(name)).slice();
-      try {
-        check(secret.length > 0 && secret.length <= 65536);
-        if (name === "signin") {
-          const value = new TextDecoder("utf-8", { fatal: true }).decode(
-            secret,
-          );
-          check(/^[A-Za-z0-9._~+/=-]+$/.test(value));
-          const line = bytes("SWAMP_SIGNIN_TOKEN=" + value + "\n");
-          try {
-            await c.putSecret(name, line);
-          } finally {
-            line.fill(0);
-          }
-        } else await c.putSecret(name, secret);
-      } finally {
-        secret.fill(0);
-      }
-    }
+    await deliverFiles(c, sources, files);
     if (!g.repo) {
       await c.apply("repo", "swamp", "repo", "init", c.path("repo"));
     }
@@ -429,17 +437,11 @@ export async function reconfigure(
   if (g.workflow === pin && g.service === unitHash && !admin) return g;
   // A new unit (a listener added or changed) starts with the TLS files as
   // they are now, so a certificate that names the address goes with it.
-  for (
-    const name of g.service === unitHash ? [] : ["key", "cert", "ca"] as const
-  ) {
-    const secret = (await sources.secret(name)).slice();
-    try {
-      check(secret.length > 0 && secret.length <= 65536);
-      await c.putSecret(name, secret);
-    } finally {
-      secret.fill(0);
-    }
-  }
+  await deliverFiles(
+    c,
+    sources,
+    g.service === unitHash ? [] : ["key", "cert", "ca"],
+  );
   if (admin) {
     if (g.running) await c.apply("stop", "systemctl", "stop", unit);
     await c.apply(

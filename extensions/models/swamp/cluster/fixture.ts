@@ -24,6 +24,8 @@ import type { MemberState } from "../serve/member_fixture.ts";
 import { principal } from "../serve/install.ts";
 import { bytes, digest, release, smokeWorkflow, unit } from "../serve/state.ts";
 import { transition } from "./controller.ts";
+import { driftLook, driftReport } from "./drift.ts";
+import type { Drift } from "./finding.ts";
 import type { SmokeControl } from "./member_double.ts";
 import type { Context } from "./provider.ts";
 import { type ProviderRig, type RigKind, rigs } from "./rigs.ts";
@@ -92,6 +94,8 @@ export const shipped: Record<string, string[]> = {
     "federation.ts",
     "member_helper.ts",
     "member_helper_previous.ts",
+    "runtime.ts",
+    "repair.ts",
     "serve.ts",
     "measure.ts",
   ],
@@ -107,6 +111,9 @@ export const shipped: Record<string, string[]> = {
     "workers.ts",
     "destroy.ts",
     "scale.ts",
+    "finding.ts",
+    "drift.ts",
+    "repair.ts",
     "payloads.ts",
   ],
 };
@@ -231,11 +238,15 @@ export class Fixture {
   readonly environment: { environment: string; cluster: string };
   hub = "";
   down = false;
+  /** What each step of the last drift report cost, in `runModel` calls. */
+  looks: number[] = [];
   /** The Hub goes down once the smoke run is submitted. */
   downAfterSubmit = false;
   /** The Hub goes down once the sshd has let someone in after this many. */
   downAfterLogin: number | null = null;
   hubStatus = "online";
+  /** The provider answers no call. */
+  providerDown = false;
   /** The narrow destroy removed the member at the Hub. */
   memberRemoved = false;
   /** The narrow destroy revoked the member's unused join token. */
@@ -310,6 +321,9 @@ export class Fixture {
       }
       this.calls.push(label);
       this.#spent += provider ? this.rig.cost : 1;
+      if (this.providerDown && provider) {
+        return { ok: false, error: { message: "connection timed out" } };
+      }
       if (this.refuse && label === this.refuse) {
         this.refuse = "";
         return { ok: false, error: { message: "refused by the test" } };
@@ -822,6 +836,37 @@ export class Fixture {
       JSON.stringify(control),
     );
   }
+  /** Change the member behind serve's back. */
+  async editMember(change: (state: MemberState) => void) {
+    const state = await this.memberState();
+    change(state);
+    await Deno.writeTextFile(
+      this.memberDir + "/state.json",
+      JSON.stringify(state),
+    );
+  }
+  /** Change one worker of the double behind the cluster's back. */
+  async editWorker(name: string, change: (w: Record<string, unknown>) => void) {
+    const file = this.workersDir + "/" + (await this.workerKeys())[name] +
+      ".json";
+    const state = JSON.parse(await Deno.readTextFile(file));
+    change(state);
+    await Deno.writeTextFile(file, JSON.stringify(state));
+  }
+  /** A drift report, step by step, as `cluster-inspect` makes it. */
+  async drift(expiresWithinDays?: number): Promise<Drift> {
+    const run = crypto.randomUUID();
+    const look = async (slot: number) => {
+      this.#spent = 0;
+      const step = await driftLook(this.root, { run, slot }, this.context);
+      this.budget = Math.max(this.budget, this.#spent);
+      this.looks[slot] = this.#spent;
+      return step;
+    };
+    const { parts } = await look(0);
+    for (let slot = 1; slot < parts; slot++) await look(slot);
+    return await driftReport(this.root, { run, expiresWithinDays });
+  }
   /** One controller method, as one swamp method execution would run it. */
   async step(op: Parameters<typeof transition>[1], args: {
     run: string;
@@ -1002,6 +1047,43 @@ export async function scale(
   for (const phase of phases) {
     const [op, slot] = typeof phase === "string" ? [phase] : phase;
     if (op === "change" && slot === stop) return (await load(f.root)).attempt!;
+    const result = await f.step(op, { ...args, slot });
+    if (result.status !== "progress") break;
+  }
+  return await f.step("finalize", args);
+}
+
+/**
+ * One repair, step by step, as `cluster-repair` runs it. `stop` ends it
+ * before that step, with its claim held, as a killed run leaves it.
+ */
+export async function repair(
+  f: Fixture,
+  fingerprint: string,
+  stop?: string,
+): Promise<Observation> {
+  const run = crypto.randomUUID();
+  const validation = await f.step("validate", { run });
+  if (validation.status !== "progress") return validation;
+  const claim = await f.step("claim", { run });
+  if (!claim.generation) return claim;
+  const args = { run, generation: claim.generation, fingerprint };
+  const slots = <T extends string>(op: T, length: number) =>
+    Array.from({ length }, (_, slot) => [op, slot] as const);
+  const phases = [
+    ...slots("review", 9),
+    "repair",
+    "ensure",
+    ...slots("mend", 3),
+    "bootstrap",
+    ...slots("change", 24),
+    "workers",
+    ...slots("place", 8),
+    "smoke",
+  ] as const;
+  for (const phase of phases) {
+    const [op, slot] = typeof phase === "string" ? [phase] : phase;
+    if (stop === op + (slot ?? "")) return (await load(f.root)).attempt!;
     const result = await f.step(op, { ...args, slot });
     if (result.status !== "progress") break;
   }

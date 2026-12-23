@@ -19,6 +19,8 @@ import {
   Refusal,
   scalePlanRecord,
 } from "./state.ts";
+import { driftLook, driftReport } from "./drift.ts";
+import { driftRecord, driftStep } from "./finding.ts";
 import { initializeFrom, revise, simulatedAt } from "./setup.ts";
 import {
   destroy,
@@ -60,6 +62,11 @@ const claimed = run.extend({ generation: id.or(z.literal("")) });
 const slotted = claimed.extend({ slot: z.int().min(0).max(7) });
 /** A scale's: its changes, a worker replaced being two (scale.ts). */
 const CHANGES = 24;
+/** A drift report's parts: the serve's, and eight workers. */
+const looking = run.extend({ slot: z.int().min(0).max(8) });
+const reporting = run.extend({
+  expiresWithinDays: z.int().min(0).max(3650).optional(),
+});
 function method(op: Operation, args: z.ZodType<Args>) {
   return {
     description: "Apply phase " + op,
@@ -100,6 +107,7 @@ const upgrades = [
   "2026.12.22.1",
   "2026.12.23.1",
   "2026.12.23.2",
+  "2026.12.23.3",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -107,7 +115,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.23.2",
+  version: "2026.12.23.3",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -153,6 +161,20 @@ export const model = {
       schema: scalePlanRecord,
       lifetime: "infinite",
       garbageCollection: 25,
+    },
+    drift: {
+      description:
+        "What differs between the cluster and its plan, why, what a repair " +
+        "would do, credentials with an end, and the report's fingerprint",
+      schema: driftRecord,
+      lifetime: "infinite",
+      garbageCollection: 50,
+    },
+    driftStep: {
+      description: "One step of a drift report: done, or why not",
+      schema: driftStep,
+      lifetime: "infinite",
+      garbageCollection: 10,
     },
     destroyPlan: {
       description:
@@ -311,6 +333,49 @@ export const model = {
         }
       },
     },
+    driftLook: {
+      description:
+        "One part of a drift report: slot 0 the serve, the Hub and the " +
+        "network, then one worker each. Reads only; a refusal is a record",
+      arguments: looking,
+      async execute(input: unknown, ctx: Context) {
+        const step = await driftLook(
+          globals.parse(ctx.globalArgs).stateDir,
+          looking.parse(input),
+          ctx,
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "driftStep",
+              "drift-step-" + step.slot,
+              driftStep.parse(step),
+            ),
+          ],
+        };
+      },
+    },
+    driftReport: {
+      description:
+        "The drift report of a run's parts, with its fingerprint. Reads " +
+        "only; a refusal is a record",
+      arguments: reporting,
+      async execute(input: unknown, ctx: Context) {
+        const report = await driftReport(
+          globals.parse(ctx.globalArgs).stateDir,
+          reporting.parse(input),
+        );
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "drift",
+              "drift",
+              driftRecord.parse(report),
+            ),
+          ],
+        };
+      },
+    },
     destroyPlan: {
       description:
         "Plan the narrow destroy: the machines this cluster owns, its Hub " +
@@ -406,7 +471,13 @@ export const model = {
       claimed.extend({ fingerprint: hash.or(z.literal("")) }),
     ),
     scale: method("scale", claimed.extend({ fingerprint: hash })),
+    review: method(
+      "review",
+      claimed.extend({ slot: z.int().min(0).max(8) }),
+    ),
+    repair: method("repair", claimed.extend({ fingerprint: hash })),
     ensure: method("ensure", claimed),
+    mend: method("mend", claimed.extend({ slot: z.int().min(0).max(2) })),
     bootstrap: method("bootstrap", claimed),
     worker: method("worker", slotted),
     change: method(

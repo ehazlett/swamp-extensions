@@ -39,6 +39,8 @@ export interface Line {
   ms: number;
   /** The most `runModel` calls one controller method caused. */
   budget?: number;
+  /** What each step of its last drift report cost. */
+  looks?: number[];
   error?: string;
 }
 
@@ -145,6 +147,7 @@ async function check(names: string[]) {
         cost = all[0].rig.cost;
         await scenario.run(all[0], all);
         line.budget = Math.max(...all.map((f) => f.budget));
+        if (all[0].looks.length) line.looks = all[0].looks;
         assert(
           line.budget <= CALL_BUDGET,
           "one method caused " + line.budget + " runModel calls",

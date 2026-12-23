@@ -5,6 +5,7 @@ import {
   sshTarget,
 } from "../../provider/contract/contract.ts";
 import { binding, bytes, digest, hash, id, release } from "../serve/state.ts";
+import { repairing, repairProgress } from "./finding.ts";
 
 export class Refusal extends Error {}
 /**
@@ -177,6 +178,9 @@ export const observation = z.strictObject({
     "ensure",
     "bootstrap",
     "scale",
+    "review",
+    "repair",
+    "mend",
     "change",
     "worker",
     "workers",
@@ -203,6 +207,8 @@ export const observation = z.strictObject({
     pools: z.array(scalePool),
     waiting: z.array(name),
   }).nullable().default(null),
+  /** A repair's report and how far it is. Null for an apply and a scale. */
+  repair: repairProgress.nullable().default(null),
 });
 export type Observation = z.infer<typeof observation>;
 export function empty(applyRunId: string): Observation {
@@ -237,6 +243,7 @@ export function empty(applyRunId: string): Observation {
     workers: [],
     placements: [],
     scale: null,
+    repair: null,
   };
 }
 /** What the journal keeps of one worker's machine. It holds no key. */
@@ -395,6 +402,8 @@ export const journal = z.strictObject({
     scope: hash,
     changes: z.array(scaleChange),
   }).optional(),
+  /** The last drift report a repair accepted, for the same command again. */
+  repairing: repairing.optional(),
   /** Every machine this cluster owned is gone: an apply is refused. */
   destroyed: z.boolean().optional(),
 });

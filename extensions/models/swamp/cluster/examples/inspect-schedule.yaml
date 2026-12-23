@@ -1,0 +1,20 @@
+# A drift report every morning, for an operator who wants one: no package file
+# has a schedule. Copy it into the workflows of your own repo, name your
+# cluster behaviors, and run a serve that takes schedules. It only reads: read
+# the drift record, and run cluster-repair yourself.
+id: cd6e2717-b959-4aa2-98a8-d3d290464602
+name: demo-lab-inspect
+description: Report the drift of the demo-lab cluster every day at 06:00.
+trigger:
+  schedule: "0 6 * * *"
+jobs:
+  - name: main
+    steps:
+      - name: inspect
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/swamp/cluster-inspect"
+          inputs:
+            cluster: demo-lab
+            expiresWithinDays: 14
+version: 1
