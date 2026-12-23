@@ -123,15 +123,166 @@ Deno.test("the helpers earlier releases shipped are frozen, and none is the curr
     helper: "/usr/local/libexec/swamp-serve-helper",
   };
   const digests = await previousHelperDigests(layout);
-  // 2026.12.19.1; 2026.12.20.1 to 2026.12.21.2; 2026.12.22.1 and .2.
+  // 2026.12.19.1; 2026.12.20.1 to 2026.12.21.2; 2026.12.22.1 and .2;
+  // 2026.12.23.2.
   assertEquals(digests, [
     "b4f883154065fe46487aeffcddbedfbad6fda281ae8949c5b9f7fdeffa51ef65",
     "38e6288bd404068e0217786473b0e6ff66862c11557afdfefba82316639855fd",
     "31ab8f7f35fe3065a8a7620a7514664b070615b84f7ab04e2622d258cef15238",
+    "684cf9754cddf38eeca65eda56e5e3e8140fd91b69c83d37d7765278d4789799",
   ]);
   // A changed helper needs the one it replaces added there, or no member
   // that runs it can be reached again.
   assert(!digests.includes((await helperPayload(layout)).sha256));
+});
+
+Deno.test("inspect holds the serve's own files to account, and counts its users'", async () => {
+  const { memberHelper } = await import("./member_helper.ts");
+  const { digest } = await import("./state.ts");
+  const dir = await Deno.makeTempDir();
+  try {
+    const me = new TextDecoder().decode(
+      (await new Deno.Command("id", { args: ["-un"] }).output()).stdout,
+    ).trim();
+    const root = dir + "/root", repo = root + "/repo";
+    const scope = "a".repeat(64);
+    const read = (name: string) =>
+      Deno.readTextFile(new URL(name, import.meta.url));
+    const write = async (name: string, text: string) => {
+      const path = repo + "/" + name;
+      await Deno.mkdir(path.slice(0, path.lastIndexOf("/")), {
+        recursive: true,
+      });
+      await Deno.writeTextFile(path, text);
+    };
+    await Deno.mkdir(repo + "/.swamp", { recursive: true });
+    await Deno.chmod(root, 0o700);
+    await Deno.writeTextFile(root + "/.scope", scope);
+    const helper = dir + "/helper";
+    await Deno.writeTextFile(
+      helper,
+      memberHelper({ root, owner: me, helper }),
+      { mode: 0o700 },
+    );
+    const inspect = async () => {
+      const out = await new Deno.Command("sh", {
+        args: [helper, scope, "inspect"],
+      }).output();
+      assert(out.success);
+      const g = JSON.parse(new TextDecoder().decode(out.stdout));
+      return {
+        workflow: g.workflow,
+        behavior: g.behavior,
+        shadow: g.shadow,
+        userContent: g.userContent,
+      };
+    };
+
+    const smokeId = "a8268400-ba69-4cb8-9b6f-985f8a536561";
+    const own = {
+      ["workflows/workflow-" + smokeId + ".yaml"]: await read(
+        "workflows/serve-smoke.yaml",
+      ),
+      "extensions/models/serve/measure.ts": await read("measure.ts"),
+      // As the pinned swamp's `behavior create` writes it.
+      "models/@ehazlett/swamp/measure/serve-measure.yaml":
+        "type: '@ehazlett/swamp/measure'\ntypeVersion: 2026.12.16.1\n" +
+        "id: 11111111-1111-4111-8111-111111111111\nname: serve-measure\n" +
+        "version: 1\ntags: {}\nglobalArguments: {}\nmethods: {}\n",
+    };
+    const [workflowFile, behaviorFile, definitionFile] = Object.keys(own);
+    const none = { workflows: 0, definitions: 0 };
+    assertEquals(await inspect(), {
+      workflow: null,
+      behavior: null,
+      shadow: null,
+      userContent: none,
+    });
+    for (const [name, text] of Object.entries(own)) await write(name, text);
+    const sha = (text: string) => digest(new TextEncoder().encode(text));
+    const whole = {
+      workflow: await sha(own[workflowFile]),
+      behavior: await sha(own[behaviorFile]),
+      shadow: null,
+      userContent: none,
+    };
+    assertEquals(await inspect(), whole);
+
+    // A user's own workflow, which runs the smoke's behavior and the smoke
+    // itself, a definition and an extension.
+    const mine = "id: 22222222-2222-4222-8222-222222222222\nname: drain\n" +
+      "jobs:\n  - name: main\n    steps:\n      - name: serve-measure\n" +
+      "        task:\n          type: workflow\n" +
+      '          workflow: "@ehazlett/swamp/serve-smoke"\nversion: 1\n';
+    await write("workflows/workflow-drain.yaml", mine);
+    await write("workflows/notes.yaml", "name: serve-measure\n");
+    await write(
+      "models/command/shell/drain.yaml",
+      "type: command/shell\nid: 33333333-3333-4333-8333-333333333333\n" +
+        "name: drain\nversion: 1\ntags:\n  name: serve-measure\n",
+    );
+    await write(
+      "extensions/models/mine.ts",
+      'export const model = { type: "@mine/measure" };\n',
+    );
+    const users = { ...whole, userContent: { workflows: 1, definitions: 1 } };
+    assertEquals(await inspect(), users);
+
+    // One of the serve's own changed, a link, or gone: not whole, whatever
+    // else is there.
+    for (const [name, text] of Object.entries(own)) {
+      const field = name === workflowFile ? "workflow" : "behavior";
+      const path = repo + "/" + name;
+      await Deno.writeTextFile(path, text + "# changed\n");
+      const changed = (await inspect())[field];
+      assert(changed !== whole[field], "changed: " + name);
+      await Deno.remove(path);
+      assertEquals(await inspect(), { ...users, [field]: null }, name);
+      await Deno.writeTextFile(dir + "/elsewhere", text);
+      await Deno.symlink(dir + "/elsewhere", path);
+      assertEquals((await inspect())[field], null, "a link: " + name);
+      await Deno.remove(path);
+      await Deno.writeTextFile(path, text);
+    }
+    await write(
+      definitionFile,
+      own[definitionFile].replace("methods: {}", "methods:\n  measure: {}"),
+    );
+    assertEquals((await inspect()).behavior, null);
+    await write(definitionFile, own[definitionFile]);
+    assertEquals(await inspect(), users);
+
+    // A user's file that swamp would take for one of the serve's own.
+    for (
+      const [name, text] of [
+        [
+          "workflows/workflow-0.yaml",
+          mine.replace("name: drain", 'name: "@ehazlett/swamp/serve-smoke"'),
+        ],
+        [
+          "workflows/workflow-0.yaml",
+          mine.replace(/^id: .*/, "id: '" + smokeId + "' # copied"),
+        ],
+        [
+          "models/@ehazlett/swamp/measure/aaa.yaml",
+          own[definitionFile].replace("11111111", "44444444"),
+        ],
+        ["models/0/x.yaml", '"name" : serve-measure\r\ntype: command/shell\n'],
+        ["extensions/models/aaa.ts", own[behaviorFile]],
+      ]
+    ) {
+      await write(name, text);
+      assertEquals((await inspect()).shadow, name);
+      await Deno.remove(repo + "/" + name);
+    }
+    // Its name is kept to plain characters: the reply stays one JSON value.
+    await write('models/0/a"\\ b.yaml', "name: serve-measure\n");
+    assertEquals((await inspect()).shadow, "models/0/a???b.yaml");
+    await Deno.remove(repo + "/models/0", { recursive: true });
+    assertEquals(await inspect(), users);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("the helper leaves the login directory before it runs anything", async () => {
@@ -198,6 +349,7 @@ Deno.test({
     assert(evidence.secrets.includes("worker token"), evidence.secrets.join());
     for (
       const name of [
+        "a user's own workflow and definition run on the worker",
         "an unplaced step is refused under remote-only",
         "smoke: placed on the worker by its label, read back by run ID",
         "a second in-place bootstrap changes nothing",

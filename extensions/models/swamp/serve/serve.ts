@@ -23,6 +23,8 @@ import {
   observe,
   reconfigure,
   type Sources,
+  type UserContent,
+  userContent,
 } from "./install.ts";
 import { helperPayload } from "./member_helper.ts";
 import { channel, type Runtime, validate } from "./runtime.ts";
@@ -145,6 +147,8 @@ export interface Outcome {
   memberId: string | null;
   instanceId: string | null;
   version: string | null;
+  /** The users' own content in the member's repo. Null: not looked at. */
+  userContent: UserContent | null;
   guest: Verdict;
   serve: Verdict;
   enrollment: Verdict;
@@ -184,6 +188,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
     memberId: null,
     instanceId: null,
     version: null,
+    userContent: null,
     guest: "unchecked",
     serve: "unchecked",
     enrollment: "unchecked",
@@ -212,6 +217,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
       }
       let g = await observe(c);
       out.guest = "verified";
+      out.userContent = g.userContent;
       if (j.state.phase === "confirmed") {
         out.memberId = j.state.memberId!;
         out.enrollment = "verified";
@@ -416,6 +422,7 @@ const output = z.strictObject({
   memberId: id.nullable(),
   instanceId: id.nullable(),
   version: z.literal(release.version).nullable(),
+  userContent: userContent.nullable(),
   guest: verdict,
   serve: verdict,
   enrollment: verdict,
@@ -449,7 +456,7 @@ export function serveModel(
 ) {
   return {
     type: "@ehazlett/swamp/serve",
-    version: "2026.12.22.1",
+    version: "2026.12.23.1",
     globalArguments: z.strictObject({}),
     resources: {
       bootstrap: {

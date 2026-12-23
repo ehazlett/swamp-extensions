@@ -3,6 +3,7 @@
  * (repair.ts): schemas only.
  */
 import { z } from "npm:zod@4";
+import { userContent } from "../serve/install.ts";
 import { hash, id } from "../serve/state.ts";
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
@@ -27,6 +28,7 @@ export const causes = [
   "state-lost",
   "files-changed",
   "files-exposed",
+  "files-shadowed",
   "stopped",
   "not-answering",
   // The Hub's view of the member.
@@ -120,6 +122,8 @@ export const looked = z.strictObject({
   providerId: z.string().min(1).max(128).nullable(),
   /** Null when it could not be asked. */
   healthy: z.boolean().nullable(),
+  /** The serve's: its users' own files in the repo. They are no finding. */
+  userContent: userContent.optional(),
 });
 export type Looked = z.infer<typeof looked>;
 

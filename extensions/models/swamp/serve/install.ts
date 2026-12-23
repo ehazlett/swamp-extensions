@@ -77,6 +77,12 @@ export interface Sources {
    */
   join?(): Promise<Uint8Array>;
 }
+/** How many workflows and definitions in the repo are its users' own. */
+export const userContent = z.strictObject({
+  workflows: z.int().min(0),
+  definitions: z.int().min(0),
+});
+export type UserContent = z.infer<typeof userContent>;
 /** What the helper's `inspect` says, not yet held to anything. */
 export const snapshot = z.object({
   arch: z.literal("x86_64"),
@@ -97,6 +103,15 @@ export const snapshot = z.object({
   listen: z.ipv4().nullable(),
   /** The serve's admin token file is there. */
   admin: z.boolean(),
+  /**
+   * A user's file in the repo that takes the name, ID or type of one of the
+   * serve's own, so swamp may run it in place of that one. Relative to the
+   * repo. A helper from before 2026.12.23.3 says neither this nor `userContent`.
+   */
+  shadow: z.string().regex(/^[A-Za-z0-9@\/._?-]{1,160}$/).nullable()
+    .default(null),
+  /** The users' own content in the repo: counted, held to nothing. */
+  userContent: userContent.default({ workflows: 0, definitions: 0 }),
 });
 export type Guest = z.infer<typeof snapshot>;
 export async function observe(c: Channel) {
@@ -156,6 +171,8 @@ export function clean(g: Guest) {
 }
 export function installed(g: Guest) {
   check(g.scope && g.binary && g.repo && g.workflow && g.behavior && g.service);
+  // The serve's own files are whole, and are the ones swamp runs.
+  check(g.shadow === null);
 }
 
 export function pieces(archive: Uint8Array) {
