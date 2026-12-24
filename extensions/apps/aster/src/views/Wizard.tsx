@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useSwamp } from "@swamp-club/app-sdk/react";
 import type { RunState } from "@swamp-club/app-sdk";
 import {
@@ -24,18 +24,32 @@ import {
   TableRow,
   Textarea,
 } from "@swamp-club/ui";
-import type { ClusterModel } from "../clusters/clusters.ts";
+import {
+  type ClusterModel,
+  formatSize,
+  type Size,
+} from "../clusters/clusters.ts";
+import type { MemberRead } from "../clusters/members.ts";
 import { ready, reviewOf } from "../lifecycle/lifecycle.ts";
 import { ScaleReview } from "./Lifecycle.tsx";
 import { runPath } from "../routes.ts";
-import { Status } from "../ui.tsx";
+import { type Ends, shortSize, topologyOf } from "../topology/topology.ts";
+import {
+  draftNode,
+  nameTaken,
+  overLimit,
+  replicasOf,
+  resolvedSize,
+  startForm,
+  stepWords,
+  totalsOf,
+  withoutPool,
+  withPool,
+} from "../wizard/draft.ts";
 import {
   applyInputs,
-  blankForm,
-  blankPool,
   classesFor,
   formOf,
-  hasCluster,
   type Options,
   type PoolForm,
   type Preview,
@@ -46,143 +60,270 @@ import {
   type WizardForm,
   WORKFLOWS,
 } from "../wizard/wizard.ts";
+import { TopologyMap } from "./Topology.tsx";
 
 function Field(
-  { label, id, children }: {
+  { label, id, hint, className = "", children }: {
     label: string;
     id: string;
-    children: React.ReactNode;
+    hint?: string;
+    className?: string;
+    children: ReactNode;
   },
 ) {
   return (
-    <div className="flex flex-col gap-1">
+    <div className={`flex min-w-0 flex-col gap-1.5 ${className}`}>
       <Label htmlFor={id}>{label}</Label>
       {children}
+      {hint
+        ? (
+          <p
+            id={`${id}-hint`}
+            className="text-sm"
+            style={{ color: "var(--swamp-warning)" }}
+          >
+            {hint}
+          </p>
+        )
+        : null}
     </div>
   );
 }
 
-function SizeFields(
-  { id, size, classes, onChange }: {
+/** How tall a size is drawn, among the sizes there are. */
+const tall = (size: Size, classes: Options["sizeClasses"]) => {
+  const most = Math.max(...classes.map((c) => c.cpus), size.cpus);
+  return 12 + Math.round(24 * size.cpus / most);
+};
+
+/** The size classes as cards, and one for a size of one's own. */
+function SizePicker(
+  { id, choice, form, options, disabled, onChange }: {
     id: string;
-    size: SizeChoice;
-    classes: Options["sizeClasses"];
+    choice: SizeChoice;
+    form: WizardForm;
+    options: Options;
+    disabled: boolean;
     onChange: (s: SizeChoice) => void;
   },
 ) {
+  const classes = classesFor(options, form.provider);
+  const now = resolvedSize(choice, form, options);
+  const card = (
+    key: string,
+    on: boolean,
+    size: Size | null,
+    title: string,
+    about: ReactNode,
+    pick: () => void,
+  ) => {
+    const over = overLimit(size, form, options);
+    const tone = `var(--swamp-${over ? "danger" : "info"})`;
+    return (
+      <button
+        key={key}
+        type="button"
+        aria-pressed={on}
+        disabled={disabled}
+        onClick={pick}
+        className="flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60"
+        style={on
+          ? {
+            borderColor: tone,
+            background: `color-mix(in srgb, ${tone} 12%, var(--swamp-surface))`,
+          }
+          : undefined}
+      >
+        <span aria-hidden className="flex h-9 items-end">
+          <span
+            className="w-7 rounded border-2"
+            style={{
+              height: size ? tall(size, classes) : 20,
+              borderColor: tone,
+              borderStyle: size ? "solid" : "dashed",
+              background: size
+                ? `color-mix(in srgb, ${tone} 35%, transparent)`
+                : undefined,
+            }}
+          />
+        </span>
+        <span className="truncate text-sm font-medium">{title}</span>
+        <span className="text-muted-foreground">{about}</span>
+        {over
+          ? <span style={{ color: tone }}>Over the provider's limit</span>
+          : null}
+      </button>
+    );
+  };
   return (
-    <div className="flex flex-wrap items-end gap-2">
-      <Field label="Size" id={`${id}-mode`}>
-        <NativeSelect
-          id={`${id}-mode`}
-          value={size.mode}
-          onChange={(e) =>
-            onChange(
-              e.target.value === "class"
-                ? { mode: "class", sizeClass: classes[0]?.name ?? "" }
-                : { mode: "explicit", cpus: "", memoryMb: "", diskGb: "" },
-            )}
-        >
-          <NativeSelectOption value="class">size class</NativeSelectOption>
-          <NativeSelectOption value="explicit">
-            CPU, memory, disk
-          </NativeSelectOption>
-        </NativeSelect>
-      </Field>
-      {size.mode === "class"
+    <div className="flex flex-col gap-3">
+      <div
+        role="group"
+        aria-label="Size"
+        className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-2"
+      >
+        {classes.map((c) =>
+          card(
+            c.name,
+            choice.mode === "class" && choice.sizeClass === c.name,
+            c,
+            c.name,
+            <>
+              {shortSize(c)}
+              <br />
+              {c.diskGb} GB disk
+            </>,
+            () => onChange({ mode: "class", sizeClass: c.name }),
+          )
+        )}
+        {card(
+          "",
+          choice.mode === "explicit",
+          choice.mode === "explicit" ? now : null,
+          "Custom",
+          "Your own CPU, memory and disk",
+          () => {
+            if (choice.mode === "explicit") return;
+            onChange({
+              mode: "explicit",
+              cpus: now ? `${now.cpus}` : "",
+              memoryMb: now ? `${now.memoryMb}` : "",
+              diskGb: now ? `${now.diskGb}` : "",
+            });
+          },
+        )}
+      </div>
+      {choice.mode === "explicit"
         ? (
-          <Field label="Size class" id={`${id}-class`}>
-            <NativeSelect
-              id={`${id}-class`}
-              value={size.sizeClass}
-              onChange={(e) =>
-                onChange({ mode: "class", sizeClass: e.target.value })}
-            >
-              <NativeSelectOption value="">choose</NativeSelectOption>
-              {classes.map((c) => (
-                <NativeSelectOption key={c.name} value={c.name}>
-                  {c.name} ({c.cpus} CPU, {c.memoryMb} MB, {c.diskGb} GB)
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </Field>
+          <div className="grid grid-cols-3 gap-2">
+            {([["cpus", "CPUs"], ["memoryMb", "Memory (MB)"], [
+              "diskGb",
+              "Disk (GB)",
+            ]] as const).map(([k, label]) => (
+              <Field key={k} label={label} id={`${id}-${k}`}>
+                <Input
+                  id={`${id}-${k}`}
+                  inputMode="numeric"
+                  disabled={disabled}
+                  value={choice[k]}
+                  onChange={(e) =>
+                    onChange({ ...choice, [k]: e.target.value })}
+                />
+              </Field>
+            ))}
+          </div>
         )
-        : (["cpus", "memoryMb", "diskGb"] as const).map((k) => (
-          <Field
-            key={k}
-            label={{
-              cpus: "CPUs",
-              memoryMb: "Memory (MB)",
-              diskGb: "Disk (GB)",
-            }[k]}
-            id={`${id}-${k}`}
-          >
-            <Input
-              id={`${id}-${k}`}
-              inputMode="numeric"
-              className="w-28"
-              value={size[k]}
-              onChange={(e) => onChange({ ...size, [k]: e.target.value })}
-            />
-          </Field>
-        ))}
+        : null}
+      {overLimit(now, form, options)
+        ? (
+          <p className="text-sm" style={{ color: "var(--swamp-danger)" }}>
+            {form.provider} says: {overLimit(now, form, options)}.
+          </p>
+        )
+        : null}
     </div>
   );
 }
 
-function Pool(
-  { pool, index, classes, onChange, onRemove }: {
+/** A pool's fields, beside the map. */
+function PoolPanel(
+  { pool, index, form, options, disabled, onChange, onRemove }: {
     pool: PoolForm;
     index: number;
-    classes: Options["sizeClasses"];
+    form: WizardForm;
+    options: Options;
+    disabled: boolean;
     onChange: (p: PoolForm) => void;
-    onRemove: (() => void) | null;
+    onRemove: () => void;
   },
 ) {
   const id = `pool-${index}`;
+  const n = replicasOf(pool);
+  const step = (by: number) =>
+    onChange({ ...pool, replicas: `${Math.max(0, n + by)}` });
   return (
-    <div className="flex flex-col gap-2 rounded-md border p-3">
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label="Pool name" id={`${id}-name`}>
-          <Input
-            id={`${id}-name`}
-            value={pool.name}
-            onChange={(e) => onChange({ ...pool, name: e.target.value })}
-          />
-        </Field>
-        <Field label="Replicas" id={`${id}-replicas`}>
+    <>
+      <Field label="Pool name" id={`${id}-name`}>
+        <Input
+          id={`${id}-name`}
+          disabled={disabled}
+          value={pool.name}
+          onChange={(e) => onChange({ ...pool, name: e.target.value })}
+        />
+      </Field>
+      <Field label="Workers" id={`${id}-replicas`}>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="One worker fewer"
+            disabled={disabled || n <= 1}
+            onClick={() => step(-1)}
+          >
+            −
+          </Button>
           <Input
             id={`${id}-replicas`}
             inputMode="numeric"
-            className="w-20"
+            className="w-16 text-center tabular-nums"
+            disabled={disabled}
             value={pool.replicas}
             onChange={(e) => onChange({ ...pool, replicas: e.target.value })}
           />
-        </Field>
-        {onRemove
-          ? <Button variant="ghost" onClick={onRemove}>Remove pool</Button>
-          : null}
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="One worker more"
+            disabled={disabled}
+            onClick={() => step(1)}
+          >
+            +
+          </Button>
+        </div>
+      </Field>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-sm font-medium">Size of each</span>
+        <SizePicker
+          id={id}
+          choice={pool.size}
+          form={form}
+          options={options}
+          disabled={disabled}
+          onChange={(size) => onChange({ ...pool, size })}
+        />
       </div>
-      <SizeFields
-        id={id}
-        size={pool.size}
-        classes={classes}
-        onChange={(size) => onChange({ ...pool, size })}
-      />
-      <Field
-        label="Labels (key=value, comma or line separated)"
-        id={`${id}-labels`}
-      >
+      <Field label="Labels" id={`${id}-labels`}>
         <Textarea
           id={`${id}-labels`}
           rows={2}
+          placeholder="type=build, zone=a"
+          disabled={disabled}
           value={pool.labels}
           onChange={(e) => onChange({ ...pool, labels: e.target.value })}
         />
       </Field>
-    </div>
+      <Button variant="outline" disabled={disabled} onClick={onRemove}>
+        Remove pool
+      </Button>
+    </>
   );
 }
+
+function Total({ value, label }: { value: string; label: string }) {
+  return (
+    <span className="whitespace-nowrap">
+      <span className="text-lg font-semibold tabular-nums">{value}</span>{" "}
+      <span className="text-sm text-muted-foreground">{label}</span>
+    </span>
+  );
+}
+
+const gib = (mb: number | null) =>
+  mb === null
+    ? "–"
+    : mb % 1024 === 0
+    ? `${mb / 1024} GiB`
+    : `${(mb / 1024).toFixed(1)} GiB`;
 
 type Stage =
   | { kind: "form" }
@@ -194,30 +335,41 @@ type Stage =
   | { kind: "applying" };
 
 /**
- * New cluster, or a new desired spec for one: the form, then Create and plan
- * (aster-cluster-create, or propose and aster-cluster-plan), the plan's
- * preview, and Apply, which hands over to the operations view. An applied
- * cluster gets a scale's plan and a Scale button instead.
+ * New cluster, or a new desired spec for one, on the map: a machine or a pool
+ * is selected there and changed beside it. Check plan runs
+ * aster-cluster-create (or propose and aster-cluster-plan), and Create hands
+ * over to the run's page, which goes on with the same map. An applied cluster
+ * gets a scale's plan and a Scale button instead. A change after a check asks
+ * for another one.
  */
 export function Wizard(
-  { models, options, initial }: {
+  { models, options, initial, read, ends }: {
     models: Map<string, ClusterModel>;
     options: Options;
     initial?: string;
+    read: MemberRead;
+    ends: Ends;
   },
 ) {
   const { client, app, navigate } = useSwamp();
   const [form, setForm] = useState<WizardForm>(() =>
     formOf(initial ? models.get(initial) : undefined) ??
-      { ...blankForm(), cluster: initial ?? "" }
+      startForm(options, initial)
   );
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const [applyError, setApplyError] = useState<string | null>(null);
-  const classes = classesFor(options, form.provider);
-  const exists = hasCluster(models, form.cluster.trim());
+  /** What the panel changes: the serve, or a pool by its place. */
+  const [part, setPart] = useState<number | null>(null);
+  const taken = nameTaken(models, form.cluster);
+  const changing = taken === "exists";
   const busy = stage.kind === "planning" || stage.kind === "applying";
-  const set = (over: Partial<WizardForm>) =>
-    setForm((f) => ({ ...f, ...over }));
+  const change = (next: WizardForm) => {
+    setForm(next);
+    setApplyError(null);
+    // What was checked is not what is there now.
+    setStage({ kind: "form" });
+  };
+  const set = (over: Partial<WizardForm>) => change({ ...form, ...over });
 
   const plan = async () => {
     setApplyError(null);
@@ -277,169 +429,327 @@ export function Wizard(
     }
   };
 
+  const checked = !!preview && preview.status === "planned";
+  const map = useMemo(() => {
+    const all = topologyOf(models, read, ends);
+    const now = changing
+      ? all.clusters.find((c) => c.name === form.cluster.trim()) ?? null
+      : null;
+    return {
+      ...all,
+      clusters: [draftNode(
+        form,
+        options,
+        stage.kind === "planning" ? "checking" : checked ? "checked" : "draft",
+        now,
+      )],
+    };
+  }, [models, read, ends, form, options, stage.kind, checked, changing]);
+  const node = map.clusters[0];
+  const totals = totalsOf(node);
+  const pools = form.topology === "distributed" ? form.pools : [];
+  const pool = part === null ? undefined : pools[part];
+  const over = [node.serve, ...node.pools.flatMap((p) => p.machines)]
+    .some((m) => m.state === "over");
+  const steps = stage.kind === "planning"
+    ? Object.values(stage.run?.steps ?? {})
+    : [];
+  const doing = steps.find((s) => s.status === "running") ??
+    steps[steps.length - 1];
+  const addPool = () => {
+    change(withPool(form, options));
+    setPart(pools.length);
+  };
+  const says: [string, string] = stage.kind === "planning"
+    ? [
+      `Checking the plan${form.provider ? ` with ${form.provider}` : ""}`,
+      `${stepWords(doing?.stepId)}. No machine is made.`,
+    ]
+    : stage.kind === "applying"
+    ? ["Starting", "The next page follows it live."]
+    : checked
+    ? [
+      "Plan ready",
+      changing
+        ? "Below is what it does with each machine. A change needs a new check."
+        : `Makes ${totals.machines} ${
+          totals.machines === 1 ? "machine" : "machines"
+        }. A change needs a new check.`,
+    ]
+    : stage.kind === "preview" && !preview
+    ? ["Checked", "Waiting for the plan record."]
+    : over
+    ? [
+      "A machine is over the provider's limit",
+      "Choose a smaller size for what is red, or raise the provider's limit.",
+    ]
+    : [
+      "Not checked yet",
+      "A check takes some seconds and makes no machine.",
+    ];
+
   return (
-    <div className="flex flex-col gap-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            {exists
-              ? `New desired spec for ${form.cluster.trim()}`
-              : "New cluster"}
-          </CardTitle>
-          <CardDescription>
-            {exists
-              ? "Propose records a new revision; the plan shows what it would change."
-              : "The Hub's cluster template creates the cluster; the plan shows what it would make."}
-            {" "}
-            aster-revisions checks every field and says what it refuses.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-end gap-2">
-            <Field label="Cluster name" id="cluster">
-              <Input
-                id="cluster"
-                value={form.cluster}
-                disabled={busy}
-                onChange={(e) => set({ cluster: e.target.value })}
-              />
-            </Field>
-            <Field label="Environment" id="environment">
-              <Input
-                id="environment"
-                value={form.environment}
-                disabled={busy}
-                onChange={(e) => set({ environment: e.target.value })}
-              />
-            </Field>
-            <Field label="Topology" id="topology">
-              <NativeSelect
-                id="topology"
-                value={form.topology}
-                disabled={busy}
-                onChange={(e) =>
-                  set({ topology: e.target.value as WizardForm["topology"] })}
-              >
-                <NativeSelectOption value="standalone">
-                  standalone
-                </NativeSelectOption>
-                <NativeSelectOption value="distributed">
-                  distributed
-                </NativeSelectOption>
-              </NativeSelect>
-            </Field>
-            <Field label="Provider" id="provider">
-              <NativeSelect
-                id="provider"
-                value={form.provider}
-                disabled={busy}
-                onChange={(e) => set({ provider: e.target.value })}
-              >
-                <NativeSelectOption value="">choose</NativeSelectOption>
-                {options.providers.map((p) => (
-                  <NativeSelectOption key={p.name} value={p.name}>
-                    {p.name}
-                    {p.limits
-                      ? ` (up to ${p.limits.cpus} CPU, ${p.limits.memoryMb} MB, ${p.limits.diskGb} GB)`
-                      : ""}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </Field>
-          </div>
-          {options.providers.length === 0
-            ? (
-              <Alert>
-                <AlertTitle>No provider catalog</AlertTitle>
-                <AlertDescription>
-                  Run aster-setup: no provider behavior has written its
-                  capabilities.
-                </AlertDescription>
-              </Alert>
-            )
-            : null}
-          <div className="flex flex-col gap-1">
-            <span className="text-sm font-medium">Serve</span>
-            <SizeFields
-              id="serve"
-              size={form.serve}
-              classes={classes}
-              onChange={(serve) => set({ serve })}
+    <div className="flex flex-col gap-5">
+      <div>
+        <h2 className="text-xl font-semibold break-words">
+          {changing ? `Change ${form.cluster.trim()}` : "New cluster"}
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          <span className="hidden md:inline">
+            Select the serve or a pool on the map to change it.
+          </span>
+          <span className="md:hidden">Select a part to change it.</span>
+        </p>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field
+          label="Cluster name"
+          id="cluster"
+          hint={taken === "destroyed"
+            ? "A destroyed cluster had this name, and its records keep it. Choose another."
+            : changing && !initial
+            ? "This cluster exists: the check is of a change to it."
+            : undefined}
+        >
+          <Input
+            id="cluster"
+            autoFocus={!initial}
+            value={form.cluster}
+            disabled={busy}
+            onChange={(e) => set({ cluster: e.target.value })}
+          />
+        </Field>
+        <Field label="Environment" id="environment">
+          <Input
+            id="environment"
+            value={form.environment}
+            disabled={busy}
+            onChange={(e) => set({ environment: e.target.value })}
+          />
+        </Field>
+        <Field label="Provider" id="provider">
+          <NativeSelect
+            id="provider"
+            className="w-full"
+            value={form.provider}
+            disabled={busy}
+            onChange={(e) => set({ provider: e.target.value })}
+          >
+            <NativeSelectOption value="">choose</NativeSelectOption>
+            {options.providers.map((p) => (
+              <NativeSelectOption key={p.name} value={p.name}>
+                {p.name}
+                {p.limits ? ` (up to ${formatSize(p.limits)})` : ""}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </Field>
+      </div>
+      {options.providers.length === 0
+        ? (
+          <Alert>
+            <AlertTitle>No provider catalog</AlertTitle>
+            <AlertDescription>
+              Run aster-setup: no provider behavior has written its
+              capabilities.
+            </AlertDescription>
+          </Alert>
+        )
+        : null}
+
+      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <div className="hidden md:block">
+            <TopologyMap
+              model={map}
+              selected={pool ? null : node.name}
+              onSelect={() => setPart(null)}
+              pool={pool ? part : null}
+              onPool={(i) => {
+                if (i < pools.length) setPart(i);
+              }}
             />
           </div>
-          {form.topology === "distributed"
-            ? (
-              <div className="flex flex-col gap-2">
-                <span className="text-sm font-medium">Worker pools</span>
-                {form.pools.map((p, i) => (
-                  <Pool
-                    key={i}
-                    pool={p}
-                    index={i}
-                    classes={classes}
-                    onChange={(pool) =>
-                      set({
-                        pools: form.pools.map((x, j) => j === i ? pool : x),
-                      })}
-                    onRemove={form.pools.length > 1
-                      ? () =>
-                        set({ pools: form.pools.filter((_, j) => j !== i) })
-                      : null}
-                  />
-                ))}
-                <div>
-                  <Button
-                    variant="outline"
-                    onClick={() =>
-                      set({
-                        pools: [...form.pools, blankPool(form.pools.length)],
-                      })}
-                  >
-                    Add pool
-                  </Button>
-                </div>
-              </div>
-            )
-            : null}
-          <div className="flex items-center gap-3">
-            <Button onClick={plan} disabled={busy || app.local}>
-              {exists ? "Propose and plan" : "Create and plan"}
+          <div className="flex flex-wrap gap-2 md:hidden">
+            <Button
+              variant={pool ? "outline" : "secondary"}
+              aria-pressed={!pool}
+              onClick={() => setPart(null)}
+            >
+              Serve
             </Button>
-            {app.local
+            {pools.map((p, i) => (
+              <Button
+                key={i}
+                variant={pool && i === part ? "secondary" : "outline"}
+                aria-pressed={!!pool && i === part}
+                onClick={() => setPart(i)}
+              >
+                {p.name || "pool"}, {replicasOf(p)}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" disabled={busy} onClick={addPool}>
+              Add pool
+            </Button>
+            {pools.length === 0
               ? (
-                <span className="text-muted-foreground text-sm">
-                  The local dashboard starts no runs: open this app on swamp
-                  serve.
+                <span className="text-sm text-muted-foreground">
+                  The serve runs its own work until there is a pool of workers.
                 </span>
               )
               : null}
           </div>
-        </CardContent>
-      </Card>
-
-      {stage.kind === "planning"
-        ? (
-          <Card>
-            <CardHeader>
-              <CardTitle>Planning</CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-1 text-sm">
-              {Object.values(stage.run?.steps ?? {}).map((s) => (
-                <Status key={s.key} status={s.status} detail={s.stepId} />
-              ))}
-            </CardContent>
-          </Card>
-        )
-        : null}
-
-      {stage.kind === "refused"
-        ? (
-          <Alert variant="destructive" role="alert">
-            <AlertTitle>Not planned</AlertTitle>
-            <AlertDescription>{stage.error}</AlertDescription>
-          </Alert>
-        )
-        : null}
+          <section
+            aria-label="Plan"
+            className="flex flex-col gap-4 rounded-xl border bg-card p-5"
+          >
+            <div className="flex flex-wrap items-baseline gap-x-7 gap-y-1">
+              <Total
+                value={`${totals.machines}`}
+                label={totals.machines === 1 ? "machine" : "machines"}
+              />
+              <Total value={`${totals.cpus ?? "–"}`} label="CPU" />
+              <Total value={gib(totals.memoryMb)} label="memory" />
+              <Total
+                value={totals.diskGb === null ? "–" : `${totals.diskGb} GB`}
+                label="disk"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
+              <p aria-live="polite" className="min-w-0 flex-1 basis-64 text-sm">
+                <span className="block font-medium">{says[0]}</span>
+                <span className="text-muted-foreground">{says[1]}</span>
+              </p>
+              {checked
+                ? (
+                  <Button onClick={apply} disabled={busy}>
+                    {changing ? "Apply" : "Create cluster"}
+                  </Button>
+                )
+                : (
+                  <Button
+                    onClick={plan}
+                    disabled={busy || app.local || !form.cluster.trim()}
+                  >
+                    {busy ? "Checking" : "Check plan"}
+                  </Button>
+                )}
+            </div>
+            {app.local
+              ? (
+                <p className="text-sm text-muted-foreground">
+                  The local dashboard starts no runs: open this app on swamp
+                  serve.
+                </p>
+              )
+              : null}
+            {stage.kind === "refused" || (preview && !checked) || applyError
+              ? (
+                <Alert variant="destructive" role="alert">
+                  <AlertTitle>
+                    {applyError
+                      ? "Not applied"
+                      : preview
+                      ? `Plan ${preview.status}`
+                      : "Not planned"}
+                  </AlertTitle>
+                  <AlertDescription>
+                    {applyError ??
+                      (stage.kind === "refused"
+                        ? stage.error
+                        : preview?.reason)}
+                  </AlertDescription>
+                </Alert>
+              )
+              : null}
+            {preview?.serve
+              ? (
+                <details open={changing}>
+                  <summary className="cursor-pointer text-sm text-muted-foreground">
+                    Every machine in the plan
+                  </summary>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Machine</TableHead>
+                        <TableHead>Action</TableHead>
+                        <TableHead>Size</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      <TableRow>
+                        <TableCell>serve</TableCell>
+                        <TableCell>
+                          <Badge variant="outline">
+                            {preview.serve.action}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>{formatSize(preview.serve)}</TableCell>
+                      </TableRow>
+                      {preview.workers.map((w) => (
+                        <TableRow key={w.name}>
+                          <TableCell>{w.name}</TableCell>
+                          <TableCell>
+                            <Badge variant="outline">{w.action}</Badge>
+                          </TableCell>
+                          <TableCell>
+                            {w.size
+                              ? `${formatSize(w.size)} (pool ${w.pool})`
+                              : `pool ${w.pool}, size not in this plan`}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </details>
+              )
+              : null}
+          </section>
+        </div>
+        <aside
+          aria-label={pool ? `Pool ${pool.name}` : "Serve"}
+          className="flex flex-col gap-4 rounded-xl border bg-card p-5"
+        >
+          <div>
+            <h3 className="text-lg font-semibold break-words">
+              {pool ? pool.name.trim() || "Pool" : "Serve"}
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              {pool ? "Worker pool" : "Runs the cluster and joins the Hub"}
+            </p>
+          </div>
+          {pool && part !== null
+            ? (
+              <PoolPanel
+                pool={pool}
+                index={part}
+                form={form}
+                options={options}
+                disabled={busy}
+                onChange={(next) =>
+                  set({
+                    pools: form.pools.map((x, j) => j === part ? next : x),
+                  })}
+                onRemove={() => {
+                  change(withoutPool(form, part));
+                  setPart(null);
+                }}
+              />
+            )
+            : (
+              <SizePicker
+                id="serve"
+                choice={form.serve}
+                form={form}
+                options={options}
+                disabled={busy}
+                onChange={(serve) => set({ serve })}
+              />
+            )}
+        </aside>
+      </div>
 
       {scaling
         ? (
@@ -471,89 +781,6 @@ export function Wizard(
                   </Alert>
                 )
                 : null}
-            </CardContent>
-          </Card>
-        )
-        : null}
-
-      {stage.kind === "preview" || stage.kind === "applying"
-        ? (
-          <Card>
-            <CardHeader>
-              <CardTitle>Plan preview</CardTitle>
-              <CardDescription>
-                {preview
-                  ? `Revision ${preview.revision}: what an apply would do.`
-                  : "Waiting for the plan record."}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-              {preview && preview.status !== "planned"
-                ? (
-                  <Alert variant="destructive" role="alert">
-                    <AlertTitle>Plan {preview.status}</AlertTitle>
-                    <AlertDescription>{preview.reason}</AlertDescription>
-                  </Alert>
-                )
-                : null}
-              {preview?.serve
-                ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Machine</TableHead>
-                        <TableHead>Action</TableHead>
-                        <TableHead>Size</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      <TableRow>
-                        <TableCell>serve</TableCell>
-                        <TableCell>
-                          <Badge variant="outline">
-                            {preview.serve.action}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          {preview.serve.cpus} CPU, {preview.serve.memoryMb} MB,
-                          {" "}
-                          {preview.serve.diskGb} GB
-                        </TableCell>
-                      </TableRow>
-                      {preview.workers.map((w) => (
-                        <TableRow key={w.name}>
-                          <TableCell>{w.name}</TableCell>
-                          <TableCell>
-                            <Badge variant="outline">{w.action}</Badge>
-                          </TableCell>
-                          <TableCell>
-                            {w.size
-                              ? `${w.size.cpus} CPU, ${w.size.memoryMb} MB, ${w.size.diskGb} GB (pool ${w.pool})`
-                              : `pool ${w.pool}, size not in this plan`}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                )
-                : null}
-              {applyError
-                ? (
-                  <Alert variant="destructive" role="alert">
-                    <AlertTitle>Not applied</AlertTitle>
-                    <AlertDescription>{applyError}</AlertDescription>
-                  </Alert>
-                )
-                : null}
-              <div>
-                <Button
-                  onClick={apply}
-                  disabled={!preview || preview.status !== "planned" ||
-                    stage.kind === "applying"}
-                >
-                  Apply
-                </Button>
-              </div>
             </CardContent>
           </Card>
         )

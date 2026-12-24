@@ -21,7 +21,9 @@ import type { RunEnd } from "../runs/operation.ts";
  * `up`: running and not unhealthy. `down`: seen, and not up. `missing`: wanted,
  * and not there. `waiting`: wanted, and not made yet, or nothing has looked.
  * `extra`: there, and not wanted. `working`: an operation is at it now, which
- * only the run itself tells (runs/progress.ts).
+ * only the run itself tells (runs/progress.ts). The others are of a cluster
+ * being planned (wizard/draft.ts), and none is there yet: `planned`, `over` the
+ * provider's limit, `checking` and `checked`.
  */
 export type MachineState =
   | "up"
@@ -29,7 +31,15 @@ export type MachineState =
   | "missing"
   | "waiting"
   | "extra"
-  | "working";
+  | "working"
+  | "planned"
+  | "over"
+  | "checking"
+  | "checked";
+
+/** Whether there is a machine, in whatever shape. */
+export const isThere = (s: MachineState) =>
+  s === "up" || s === "down" || s === "extra" || s === "working";
 
 export interface Machine {
   name: string;
@@ -354,9 +364,13 @@ export const COLUMNS = 4;
 const URGENT: Record<MachineState, number> = {
   missing: 0,
   down: 1,
+  over: 1,
   working: 2,
   extra: 3,
   waiting: 4,
+  planned: 4,
+  checking: 4,
+  checked: 4,
   up: 5,
 };
 
@@ -472,7 +486,7 @@ export function layoutOf(t: TopologyModel, selected: string | null): Layout {
       out.lines.push({
         d: `M ${right} ${mid} H ${bus} V ${at} H ${POOL.x}`,
         tone: broken ? "warning" : node.activeRunId ? "running" : null,
-        dashed: broken || states.has("waiting"),
+        dashed: broken || pool.machines.some((m) => !isThere(m.state)),
       });
       top += heights[i] + GAP.pool;
     });

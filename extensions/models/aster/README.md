@@ -641,18 +641,27 @@ behavior with records and every cluster `aster-revisions` names.
 A plan from before the last change, or of another revision, is not offered: plan
 again. The cards from Drift to Credentials show once the cluster was applied.
 
-**New cluster** (`/new`, `/new/<cluster>`): topology, provider (from the
-providers' catalogs), a size class or explicit CPU, memory and disk for the
-serve, and for a distributed cluster its worker pools with replicas, size and
-labels. **Create and plan** starts `aster-cluster-create` for a new cluster; for
-one that exists the form starts from its newest spec, and it runs `propose`,
-then `aster-cluster-scale-plan` if the cluster was applied: the preview is what
+**New cluster** (`/new`, `/new/<cluster>`): the cluster is planned on the same
+map it later comes up on. Select the serve or a pool there to change it beside
+the map: a size class or explicit CPU, memory and disk, and for a pool its name,
+workers and labels. **Add pool** makes the cluster distributed; without a pool
+it is standalone. Machines that are not there yet are dashed, and the totals
+follow each change. What is over the limits in the provider's catalog is red. It
+can still be checked: the catalog is as old as the provider behavior's last
+`capabilities` run, and the behaviors decide.
+
+**Check plan** starts `aster-cluster-create` for a new cluster and makes no
+machine. For one that exists the form starts from its newest spec, and the map
+shows what stays, what is new and what goes. It runs `propose`, then
+`aster-cluster-scale-plan` if the cluster was applied: the preview is what
 happens to each worker, and **Scale** starts it. When no worker changes, and for
 a cluster not applied yet, it runs `aster-cluster-plan`. The preview is then the
-plan record of that run: each machine and what the plan does with it. **Apply**
-starts `aster-cluster-apply` with the previewed revision and fingerprint (a
-newer plan refuses it) and hands over to the operations view. A refusal from any
-behavior is shown as it came; the wizard repeats none of the rules.
+plan record of that run: each machine and what the plan does with it. A change
+after a check needs another check. **Create cluster** (**Apply** for one that
+exists) starts `aster-cluster-apply` with the previewed revision and fingerprint
+(a newer plan refuses it) and hands over to the run's page. A refusal from any
+behavior is shown as it came; the wizard repeats none of the rules. A destroyed
+cluster keeps its name, and the form says so.
 
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.
