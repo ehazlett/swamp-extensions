@@ -77,6 +77,7 @@ import { upgradeWorker } from "./upgrade.ts";
 import { placeable, rotateWorker } from "./rotate.ts";
 import { serveIdentity } from "./validation.ts";
 import {
+  accessOf,
   checksum,
   empty,
   load,
@@ -656,7 +657,13 @@ export async function runtime(
    * caller, which holds its lock, goes by.
    */
   own?: (actual: State) => boolean,
+  /** For public.ts alone: the serve on its way to or from its address. */
+  { opening = false } = {},
 ): Promise<Runtime> {
+  requireApply(
+    opening || !s.public || !["sign-in", "closing"].includes(s.public.phase),
+    "public address half done: run it again, or take it away",
+  );
   const {
     root,
     member,
@@ -721,6 +728,9 @@ export async function runtime(
           ? { listen: s.listen ?? undefined }
           : {},
       },
+    // Behind its public address, and what it may still have of an earlier one.
+    ...accessOf(s.public) ? { public: accessOf(s.public) } : {},
+    ...s.public?.had.length ? { publicBefore: s.public.had } : {},
   };
   // Checked before anything is written for this member, so a setting serve
   // would refuse stops the apply here and leaves initialization "new".
@@ -1211,6 +1221,11 @@ export async function transition(
           requireApply(!s.upgrading, "upgrade in progress");
           // And an open rotation (rotate.ts).
           requireApply(!s.rotating, "rotation in progress");
+          // And a public address on its way (public.ts).
+          requireApply(
+            !s.public || ["address", "open"].includes(s.public.phase),
+            "public address half done: run it again, or take it away",
+          );
           const c = await current(root, s.scope);
           // Nothing is made yet: it is made with the build the plan names.
           if (!made(s)) setBuild(s, c.plan.resolvedVersion);

@@ -216,8 +216,8 @@ export const settings = z.strictObject({
   federation: hubFederation.optional(),
   /** Left out: the serve is not public, and takes tokens alone. */
   public: publicAccess.optional(),
-  /** What `public` was, while a member may still run with it. */
-  publicBefore: publicAccess.optional(),
+  /** Every `public` a member may still run with, after a change. */
+  publicBefore: z.array(publicAccess).max(8).optional(),
   // Without sudo every file is written as the login user, so that user has
   // to own the member directory or be root.
 }).refine((c) => loginUserFits(c.target.user, c.layout))

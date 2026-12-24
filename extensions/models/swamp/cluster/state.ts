@@ -8,9 +8,12 @@ import {
   binding,
   buildVersion,
   bytes,
+  clubName,
   digest,
   hash,
   id,
+  type PublicAccess,
+  publicAccess,
   release,
 } from "../serve/state.ts";
 import { repairing, repairProgress } from "./finding.ts";
@@ -354,6 +357,11 @@ export const destroyPlanRecord = z.strictObject({
     action: z.enum(["remove", "none"]),
     from: z.array(z.string().max(64)),
   }),
+  /**
+   * Its address on the internet, which goes with it: the name, or null while
+   * it has none yet. Left out where a cluster has no address.
+   */
+  publicAddress: publicAccess.shape.hostname.nullable().optional(),
   /** What stays valid because the member cannot be asked to revoke it. */
   notRevoked: z.array(z.string()),
   /** What is kept, and why. */
@@ -707,6 +715,68 @@ export const rotating = z.strictObject({
 });
 export type Rotating = z.infer<typeof rotating>;
 
+/** Who gets in at a cluster's public address (public.ts). */
+export const publicWanted = z.object({
+  admins: publicAccess.shape.admins,
+  collectives: publicAccess.shape.collectives,
+});
+/** The journal's part, while a cluster has an address or gets one. */
+export const publicState = publicWanted.extend({
+  /** The run that changes it, or changed it last. */
+  run: id,
+  /**
+   * `address`: the provider is asked for it, and the serve is as it was.
+   * `sign-in`: the serve is switched, and may wait for a person. `open`: it
+   * works. `closing`: it goes. Saved before anything is touched.
+   */
+  phase: z.enum(["address", "sign-in", "open", "closing"]),
+  hostname: publicAccess.shape.hostname.optional(),
+  source: publicAccess.shape.source.optional(),
+  /** What was open last, to go back to. */
+  last: publicAccess.optional(),
+  /** What the serve may still run with, from changes that did not end. */
+  had: z.array(publicAccess).max(8),
+  /** Why a step of this run stopped. */
+  reason: reasonText.optional(),
+}).strict();
+export type Public = z.infer<typeof publicState>;
+/** The access a serve has while the journal's `public` is this. */
+export function accessOf(p: Public | undefined): PublicAccess | undefined {
+  if (p?.phase === "address") return p.last;
+  if (!p?.hostname || !p.source || p.phase === "closing") return undefined;
+  const { hostname, source, admins, collectives } = p;
+  return { hostname, source, admins, collectives };
+}
+export const publicRecord = z.strictObject({
+  simulated: z.boolean(),
+  run: id,
+  /**
+   * `refused`: nothing was changed. `progress`: under way. `waiting`: a person
+   * has to approve the serve at Swamp Club (`signIn`). `open`: the address
+   * works. `kept`: the change did not work, and the address is as it was
+   * before. `closed`: there is no address (`reason`, when it was to be one).
+   * `stopped`: it is half done; run it again, or take the address away.
+   */
+  status: z.enum([
+    "refused",
+    "progress",
+    "waiting",
+    "open",
+    "kept",
+    "closed",
+    "stopped",
+  ]),
+  phase: z.enum(["address", "serve", "sign-in", "finish", "close"]),
+  reason: reasonText,
+  hostname: publicAccess.shape.hostname.nullable(),
+  admins: z.array(clubName),
+  collectives: z.array(clubName),
+  /** Where a person approves, and the code to compare. It ends by itself. */
+  signIn: z.strictObject({ url: z.string(), code: z.string() }).nullable(),
+  at: z.string(),
+});
+export type PublicRecord = z.infer<typeof publicRecord>;
+
 export const journal = z.strictObject({
   version: z.literal(2),
   scope: hash,
@@ -777,6 +847,8 @@ export const journal = z.strictObject({
   trust: z.literal(true).optional(),
   /** When tokens were last rotated: a backup from before has the old ones. */
   rotatedAt: z.string().optional(),
+  /** Its address on the internet (public.ts). Absent: it has none. */
+  public: publicState.optional(),
   /** Every machine this cluster owned is gone: an apply is refused. */
   destroyed: z.boolean().optional(),
 });

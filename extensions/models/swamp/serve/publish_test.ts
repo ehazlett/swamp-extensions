@@ -352,7 +352,7 @@ Deno.test("a code nobody approved ends, and the member goes back to what it was"
       state: "stopped",
     });
     await r.flag("waiting", false);
-    const closed = r.as({ publicBefore: access });
+    const closed = r.as({ publicBefore: [access] });
     await r.calls();
     await unpublishMember(r.input, closed);
     assertEquals(await r.unit(), before);
@@ -370,13 +370,27 @@ Deno.test("a code nobody approved ends, and the member goes back to what it was"
     assert(!(await r.calls()).some((c) => c.startsWith("grant")));
   }));
 
+Deno.test("a public member without its proxy gets it back", () =>
+  rig(async (r) => {
+    await r.flag("waiting", false);
+    const open = r.as({ public: access });
+    await publishMember(r.input, open);
+    await Deno.remove(r.dir + "/units/swamp-serve-proxy.service");
+    await r.calls();
+    assertEquals(await publishMember(r.input, open), { state: "ready" });
+    assertEquals((await names(r.dir + "/units")).length, 3);
+  }));
+
 Deno.test("other people may be let in: the unit it had is known by publicBefore", () =>
   rig(async (r) => {
     await r.flag("waiting", false);
     await publishMember(r.input, r.as({ public: access }));
     const next = { ...access, admins: ["carol"], collectives: [] };
     await assertRejects(() => publishMember(r.input, r.as({ public: next })));
-    await publishMember(r.input, r.as({ public: next, publicBefore: access }));
+    await publishMember(
+      r.input,
+      r.as({ public: next, publicBefore: [access] }),
+    );
     const unit = await r.unit();
     assert(
       unit.includes(" --admins carol --allowed-users carol --trust-proxy"),
@@ -401,7 +415,7 @@ Deno.test("a member that is not public has the unit and scope it always had", as
     assert(!/oauth|dashboard|journal|proxy/.test(unit));
     assert((await units(r.base, null)).includes(await digest(bytes(unit))));
     assertEquals(
-      await scopeOf({ ...r.base, public: access, publicBefore: access }),
+      await scopeOf({ ...r.base, public: access, publicBefore: [access] }),
       await scopeOf(r.base),
     );
   });

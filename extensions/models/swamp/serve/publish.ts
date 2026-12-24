@@ -172,7 +172,18 @@ export function publishMember(input: unknown, r: Runtime): Promise<SignIn> {
     const g = await observe(c);
     installed(g);
     const pin = await wanted(config);
-    if (g.service === pin && g.running) return await ask(c, "code");
+    const parts = {
+      proxy: bytes(proxyConfig(config.layout, access)),
+      "proxy-unit": bytes(proxyUnit(config.layout)),
+      unit: bytes(service(config.layout, execution(config))),
+    };
+    const sums = await Promise.all(Object.values(parts).map(digest));
+    if (g.service === pin && g.running) {
+      const { proxied } = z.object({ proxied: z.boolean() }).parse(
+        await c.exec("proxied", sums[0], sums[1]),
+      );
+      if (proxied) return await ask(c, "code");
+    }
     if (g.running) await c.apply("stop", "systemctl", "stop", unit);
     const { grants } = listing.parse(await c.exec("access", client));
     for (const [subject, allow, on] of publicGrants(access)) {
@@ -186,16 +197,7 @@ export function publishMember(input: unknown, r: Runtime): Promise<SignIn> {
       );
       if (!there) await c.apply("public-grant", subject, allow, on);
     }
-    const parts = {
-      proxy: bytes(proxyConfig(config.layout, access)),
-      "proxy-unit": bytes(proxyUnit(config.layout)),
-      unit: bytes(service(config.layout, execution(config))),
-    };
-    const sums = [];
-    for (const [name, data] of Object.entries(parts)) {
-      await c.put(name, data);
-      sums.push(await digest(data));
-    }
+    for (const [name, data] of Object.entries(parts)) await c.put(name, data);
     await c.apply("publish", ...sums);
     check((await observe(c)).service === pin);
     return await ask(c, "code");

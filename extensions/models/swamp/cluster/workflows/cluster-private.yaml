@@ -1,0 +1,35 @@
+id: a2278281-fe44-4c2e-8340-43fc3cc8fc5f
+name: "@ehazlett/swamp/cluster-private"
+description: >-
+  Take a cluster off the internet: its serve takes tokens alone again, and its
+  provider removes the address. The cluster itself stays as it is. It runs on
+  the orchestrator: no placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to take off the internet.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+jobs:
+  - name: main
+    steps:
+      - name: close
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: publicClose
+          inputs:
+            run: ${{ run.id }}
+      - name: verdict
+        dependsOn:
+          - step: close
+            condition: { type: always }
+        task:
+          type: assert
+          expr: 'has(steps.close) && has(steps.close.outputs) && steps.close.outputs.status == "closed"'
+          message: The address may still be there. Read the cluster's public record.
+          severity: high
+version: 1

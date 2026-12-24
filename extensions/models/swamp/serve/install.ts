@@ -171,7 +171,7 @@ export async function units(cfg: Settings, installed: string | null) {
   const found: string[] = [];
   for (const listen of [undefined, cfg.listen, installed ?? undefined]) {
     for (const remoteOnly of [false, true]) {
-      for (const open of [undefined, cfg.public, cfg.publicBefore]) {
+      for (const open of [undefined, cfg.public, ...cfg.publicBefore ?? []]) {
         found.push(
           await digest(
             bytes(service(cfg.layout, { listen, remoteOnly, public: open })),

@@ -1,0 +1,87 @@
+id: 59587e21-8cf1-4b87-a6fb-1762796769a2
+name: "@ehazlett/swamp/cluster-public"
+description: >-
+  Give a cluster that is applied an address on the internet, from its
+  provider: the dashboard of its serve, with Swamp Club sign-in. The first
+  time a person has to approve the serve at Swamp Club within about ten
+  minutes; the cluster's record public has the link and the code. When it does
+  not work out, the cluster gets back what it had. Run it again with other
+  people to change who gets in. It runs on the orchestrator: no placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [cluster, admins]
+  properties:
+    cluster:
+      type: string
+      description: The cluster behavior to put on the internet.
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    admins:
+      type: array
+      description: Swamp Club usernames with every right on the cluster's serve.
+      minItems: 1
+      maxItems: 16
+      items: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" }
+    collectives:
+      type: array
+      description: Swamp Club collectives whose people may sign in and read.
+      default: []
+      maxItems: 16
+      items: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" }
+jobs:
+  - name: main
+    steps:
+      - name: address
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: publicOpen
+          inputs:
+            run: ${{ run.id }}
+            admins: ${{ inputs.admins }}
+            collectives: ${{ inputs.collectives }}
+      - name: serve
+        dependsOn:
+          - step: address
+            condition: { type: succeeded }
+        guard: ${{ steps.address.outputs.status != "progress" }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: publicServe
+          inputs:
+            run: ${{ run.id }}
+      # Over at once when the serve needs no approval.
+      - name: approve
+        dependsOn:
+          - step: serve
+            condition: { type: always }
+        guard: ${{ !(has(steps.serve) && has(steps.serve.outputs) && (steps.serve.outputs.status == "waiting" || steps.serve.outputs.status == "progress")) }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: publicApprove
+          inputs:
+            run: ${{ run.id }}
+      # Whatever came before: it opens the address, or puts things back.
+      - name: finish
+        dependsOn:
+          - step: approve
+            condition: { type: always }
+        guard: ${{ !(has(steps.address) && has(steps.address.outputs) && steps.address.outputs.status != "refused") }}
+        task:
+          type: behavior
+          behavior: ${{ inputs.cluster }}
+          methodName: publicFinish
+          inputs:
+            run: ${{ run.id }}
+      - name: verdict
+        dependsOn:
+          - step: finish
+            condition: { type: always }
+        task:
+          type: assert
+          expr: 'has(steps.finish) && has(steps.finish.outputs) && steps.finish.outputs.status == "open"'
+          message: The address is not open as asked. Read the cluster's public record.
+          severity: high
+version: 1

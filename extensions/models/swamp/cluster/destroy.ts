@@ -62,6 +62,7 @@ import {
   mayDelete,
 } from "./machines.ts";
 import { type Context, provider } from "./provider.ts";
+import { dropAddress } from "./public.ts";
 import { type Controller, current, joinKey } from "./setup.ts";
 import {
   checksum,
@@ -394,7 +395,7 @@ async function planOf(
     destroyed: s.destroyed === true,
     status: f.machines.some((m) => m.action === "delete" || m.revokeTokens) ||
         f.member.action === "remove" || f.member.joinReservations > 0 ||
-        s.networkPaths || goes || !s.destroyed && known
+        s.networkPaths || s.public || goes || !s.destroyed && known
       ? "planned" as const
       : "nothing" as const,
     refusals: [...f.refusals, ...refusal ? [refusal] : []]
@@ -411,6 +412,7 @@ async function planOf(
         ? pathsOf(c, s).map(({ from }) => workerName(from.pool, from.ordinal))
         : [],
     },
+    ...s.public ? { publicAddress: s.public.hostname ?? null } : {},
     notRevoked: f.notRevoked,
     kept: [
       "the cluster's state directory and journal: they say what it was",
@@ -818,6 +820,7 @@ export async function destroyFinish(
       failing = serve;
       // Before the serve's machine: while that stands, a destroy that stops
       // here has something to go on with.
+      await dropAddress(c, s, context);
       await declarePaths(c, s, context, { none: true });
       if (d.networkPaths === "planned") d.networkPaths = "removed";
       if (

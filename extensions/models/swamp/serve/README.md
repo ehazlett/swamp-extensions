@@ -536,8 +536,8 @@ three above: left out, the unit is the one it always was.
 | `admins`      | 1 to 16 Swamp Club usernames with every right on this serve           |
 | `collectives` | Up to 16 collectives whose people may sign in and read                |
 
-`publicBefore` is what `public` was, for as long as a member may still run with
-it: without it a unit with other people in it is not recognized.
+`publicBefore` lists every `public` a member may still run with after a change:
+without it a unit with other people in it is not recognized.
 
 - `publishMember` stops the serve, grants what is missing (`user:serve-admin`
   keeps `admin`, since `--admins` takes only usernames in OAuth mode; a

@@ -617,6 +617,18 @@ publish)
   systemctl enable --now "$UNIT" >/dev/null || fail start
   ok
   ;;
+proxied)
+  # proxied <proxy sha> <proxy unit sha>: whether that proxy is in place. A
+  # member brought back on a new machine has none.
+  [ $# -eq 2 ] && hash64 "$1" && hash64 "$2" || fail arguments
+  there=false
+  if [ -f "$UNITS/$PROXYCFG" ] && [ -f "$UNITS/$PROXYUNIT" ]; then
+    a=$(sha256sum < "$UNITS/$PROXYCFG") && b=$(sha256sum < "$UNITS/$PROXYUNIT") ||
+      fail proxy
+    [ "\${a%% *} \${b%% *}" != "$1 $2" ] || there=true
+  fi
+  printf '{"proxied":%s}\n' "$there"
+  ;;
 sign-in)
   # sign-in code|ready: until the serve answers, up to 45 s. With "code", also
   # until it asks for an approval: the address and code its log has for a

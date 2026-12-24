@@ -14,6 +14,8 @@ import { z } from "npm:zod@4";
 import {
   callShared,
   capabilities,
+  type ClusterIdentity,
+  type EnsurePublicAddress,
   KEY_MATERIAL,
   machine,
   type MachineIdentity,
@@ -23,6 +25,7 @@ import {
   networkPaths,
   operation,
   type OperationHandle,
+  publicAddress,
   type SetNetworkPaths,
   writtenRecords,
 } from "../../provider/contract/contract.ts";
@@ -129,6 +132,11 @@ export function provider(context: Context, behavior: string) {
     /** Whether it has exactly these. Changes nothing. */
     inspectNetworkPaths: (request: SetNetworkPaths) =>
       run("inspectNetworkPaths", request, networkPaths),
+    /** For a provider with the feature `public-address`. */
+    ensurePublicAddress: (request: EnsurePublicAddress) =>
+      run("ensurePublicAddress", request, publicAddress),
+    deletePublicAddress: (cluster: ClusterIdentity) =>
+      run("deletePublicAddress", { cluster }, publicAddress),
   };
 }
 export type Provider = ReturnType<typeof provider>;

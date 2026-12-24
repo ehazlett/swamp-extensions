@@ -649,6 +649,49 @@ The record is `upgrade-<run>`:
 resumed, serve, workers, backup`.
 The apply's steps in it write `apply` records of the same run.
 
+## A public address
+
+`cluster-public` puts an applied cluster on the internet, and `cluster-private`
+takes it off again. People open the address the provider gave it and sign in
+with Swamp Club to the dashboard of the cluster's serve.
+
+```sh
+swamp workflow run @ehazlett/swamp/cluster-public \
+  --input cluster=demo --input 'admins=["alice"]'
+swamp workflow run @ehazlett/swamp/cluster-private --input cluster=demo
+```
+
+It needs a provider with the feature `public-address` (see its README for what
+that takes). Nothing about Swamp Club is set up beforehand: the first time, the
+serve asks for one approval, and any person with an account may give it.
+
+1. `publicOpen` asks the provider for the address. The serve is not touched.
+2. `publicServe` restarts the serve behind it. The record `public` then says
+   `waiting`, with the link and the code in `signIn`.
+3. `publicApprove` waits about ten minutes for the approval.
+4. `publicFinish` asks the address itself: `/ready` has to answer, and the API
+   has to refuse a request without a sign-in.
+
+When any of it does not work out, `publicFinish` puts back what there was: no
+address (`closed`, with the reason), or the address with the people it had
+before (`kept`). The serve answers nobody while it waits, so its workers and its
+Hub are without it for that time.
+
+`admins` (1 to 16 Swamp Club usernames) have every right on the serve.
+`collectives` (up to 16) may sign in and read workflows, behaviors and data. Run
+the workflow again with other people to change who gets in; the address stays,
+and the serve may ask for an approval again.
+
+The address is in the cluster's journal, not in its desired spec: the plan and
+the member's identity stay as they are, and every other operation keeps the
+serve behind it. While a change of it is half done those are refused, until one
+of the two workflows ran to its end. A destroy names the address in its plan and
+removes it. After a repair or a restore onto a new machine, run `cluster-public`
+again.
+
+A backup taken before the cluster was public knows nothing of its sign-in: run
+`cluster-private` before you restore one.
+
 ## Rotate the credentials
 
 ```sh

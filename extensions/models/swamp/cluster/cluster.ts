@@ -18,6 +18,7 @@ import {
   destroyPlanRecord,
   destroyRecord,
   observation,
+  publicRecord,
   Refusal,
   restoreRecord,
   retention,
@@ -53,6 +54,14 @@ import {
   rotateStart,
   rotateTrust,
 } from "./rotate.ts";
+import {
+  publicApprove,
+  publicClose,
+  publicFinish,
+  publicInput,
+  publicOpen,
+  publicServe,
+} from "./public.ts";
 import { initializeFrom, revise, simulatedAt } from "./setup.ts";
 import {
   destroy,
@@ -127,6 +136,28 @@ function method(op: Operation, args: z.ZodType<Args>) {
         value,
       );
       return { dataHandles: [handle] };
+    },
+  };
+}
+/** They all write the record `public`: how the address stands now. */
+function publicStep<T extends { run: string }>(
+  step: (
+    root: string,
+    input: T,
+    ctx: Calls,
+  ) => ReturnType<typeof publicClose>,
+  args: z.ZodType<T>,
+  description: string,
+) {
+  return {
+    description,
+    arguments: args,
+    async execute(input: unknown, ctx: Context) {
+      const { stateDir } = globals.parse(ctx.globalArgs);
+      const record = await step(stateDir, args.parse(input), ctx);
+      return {
+        dataHandles: [await ctx.writeResource("public", "public", record)],
+      };
     },
   };
 }
@@ -250,6 +281,7 @@ const upgrades = [
   "2026.12.23.9",
   "2026.12.24.1",
   "2026.12.24.2",
+  "2026.12.24.3",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -257,7 +289,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.24.2",
+  version: "2026.12.24.3",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -338,6 +370,14 @@ export const model = {
       schema: backupRecord,
       lifetime: "infinite",
       garbageCollection: 25,
+    },
+    public: {
+      description:
+        "The cluster's address on the internet: who gets in, and what a " +
+        "person has to approve",
+      schema: publicRecord,
+      lifetime: "infinite",
+      garbageCollection: 50,
     },
     backups: {
       description: "The cluster's backups on the Hub's disk, newest first",
@@ -864,6 +904,36 @@ export const model = {
       rotateFinish,
       "The end of a rotation: the old tokens are shown to be refused, and " +
         "what was kept goes. Open when it stopped",
+    ),
+    publicOpen: publicStep(
+      publicOpen,
+      publicInput,
+      "Get the cluster an address on the internet from its provider, for " +
+        "these Swamp Club users (every right on the serve) and collectives " +
+        "(may read). The serve is not touched yet",
+    ),
+    publicServe: publicStep(
+      publicServe,
+      run,
+      "Put the serve behind its address, with Swamp Club sign-in. It " +
+        "restarts, and may wait for one approval: the record has the link " +
+        "and the code",
+    ),
+    publicApprove: publicStep(
+      publicApprove,
+      run,
+      "Wait about ten minutes for a person to approve the serve",
+    ),
+    publicFinish: publicStep(
+      publicFinish,
+      run,
+      "Ask the address itself. When it does not work, the cluster gets back " +
+        "what it had",
+    ),
+    publicClose: publicStep(
+      publicClose,
+      run,
+      "Take the cluster off the internet: the serve as it was, no address",
     ),
     validate: method("validate", run),
     claim: method("claim", run),
