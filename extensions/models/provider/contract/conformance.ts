@@ -21,6 +21,9 @@ import {
   networkPathsRecord,
   type Operation,
   operation,
+  type PublicAddress,
+  publicAddress,
+  publicAddressRecord,
   resources,
   sshHost,
   sshHostRecord,
@@ -58,6 +61,7 @@ const schemas = {
   machine,
   operation,
   networkPaths,
+  publicAddress,
   sshHost,
 };
 const VAULT = "conformance";
@@ -391,6 +395,51 @@ export async function checkProvider(
     /network path of another cluster/,
     "nor is one looked at",
   );
+
+  // The cluster's address: one, with a name that stays, and none after the
+  // delete. A provider without it refuses.
+  const at = {
+    cluster: own,
+    ...request.network === undefined ? {} : { network: request.network },
+    to: identity,
+    port: 9080,
+  };
+  if (offer.features.includes("public-address")) {
+    const reach = async (
+      state: PublicAddress["state"],
+      method: "ensurePublicAddress" | "deletePublicAddress",
+    ) => {
+      for (let polls = 0;; polls++) {
+        assert(polls <= (options.maxPolls ?? 50), method + " ends");
+        const now = await recorder.run<PublicAddress>(
+          method,
+          method === "ensurePublicAddress" ? at : { cluster: own },
+        );
+        assert.deepEqual(now.cluster, own);
+        assert(recorder.records.has(await publicAddressRecord(own)));
+        if (now.state === state) return now;
+        assert.equal(now.state, "pending", method);
+        await options.settle?.();
+      }
+    };
+    const inspect = () =>
+      recorder.run<PublicAddress>("inspectPublicAddress", { cluster: own });
+    assert.equal((await inspect()).state, "absent");
+    const up = await reach("running", "ensurePublicAddress");
+    assert(up.hostname && up.source, "an address has a name and a source");
+    assert.deepEqual(await reach("running", "ensurePublicAddress"), up);
+    assert.deepEqual(await inspect(), up);
+    for (const _again of [false, true]) {
+      const none = await reach("absent", "deletePublicAddress");
+      assert.equal(none.hostname, undefined, "an absent address has no name");
+    }
+    assert.equal((await inspect()).state, "absent");
+  } else {
+    await assert.rejects(
+      () => recorder.run<PublicAddress>("ensurePublicAddress", at),
+      "a provider without public-address refuses it",
+    );
+  }
 
   if (offer.features.includes("stop")) {
     const stopped = await finish(

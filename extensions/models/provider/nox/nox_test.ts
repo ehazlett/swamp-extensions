@@ -10,6 +10,7 @@ import {
   machineName,
   type NetworkPaths,
   type Operation,
+  type PublicAddress,
   sshHostRecord,
 } from "../contract/contract.ts";
 import { checkProvider, Recorder } from "../contract/conformance.ts";
@@ -18,6 +19,7 @@ import { DEADLINE, STOPPED } from "./client.ts";
 import { generateKey, keyName, publicKeyOf, type Vaults } from "./keys.ts";
 import { model } from "./nox.ts";
 import { logins, pause } from "./rotate.ts";
+import { balancerName } from "./address.ts";
 import {
   address,
   Fake,
@@ -61,6 +63,7 @@ function settings(stateDir: string, baseUrl: string, deadlineMs: number) {
     policy: Record<string, unknown>;
     jumpIdentityFile?: string;
     sshPort?: number;
+    publicDomain?: string;
   };
 }
 
@@ -153,6 +156,16 @@ class Provider {
   live = () => this.recorder.secrets.get("host." + sshHostRecord(name))!;
   paths = (args: unknown) =>
     this.recorder.run<NetworkPaths>("setNetworkPaths", args);
+  publish = (port = 9080) =>
+    this.recorder.run<PublicAddress>("ensurePublicAddress", {
+      cluster,
+      to: identity,
+      port,
+    });
+  published = () =>
+    this.recorder.run<PublicAddress>("inspectPublicAddress", { cluster });
+  unpublish = () =>
+    this.recorder.run<PublicAddress>("deletePublicAddress", { cluster });
   operation = (operation: unknown) =>
     this.recorder.run<Operation>("inspectOperation", { operation });
   readonly target = { machine: identity };
@@ -218,7 +231,8 @@ const allowed = new RegExp(
   "^(GET .*|POST /vms|POST /keys|DELETE /keys/sshkey-[0-9a-f]{8}|" +
     "POST /vms/[a-z0-9-]+/actions/(start|stop)|DELETE /vms/[a-z0-9-]+|" +
     "POST /vms/[a-z0-9-]+/keys|DELETE /vms/[a-z0-9-]+/keys/[A-Za-z0-9%-]+|" +
-    "PUT /networks/demo-lab/rules/cluster-[a-z0-9-]+)$",
+    "PUT /networks/demo-lab/rules/cluster-[a-z0-9-]+|" +
+    "POST /lbs|(PUT|DELETE) /lbs/[a-z0-9-]+)$",
 );
 
 async function scenario(
@@ -1107,33 +1121,40 @@ Deno.test("catalog, network and worker must support the requested shape", () =>
   }));
 
 Deno.test("the provider conforms to the contract", () =>
-  scenario(async (f, p, root) => {
-    const recorder = await checkProvider(model, {
-      globalArgs: p.globalArgs,
-      request,
-      definition: "nox",
-      context: p.context,
-    });
-    assert.equal(f.posts.length, 1);
-    // The first key and the one a rotation put in its place.
-    assert.equal(f.count("POST /keys"), 2);
-    assert.equal(f.count("DELETE /keys/"), 2);
-    assert.equal(f.count("DELETE /vms/" + name + "/keys/"), 1);
-    assert.equal(
-      f.requests.filter((r) => r === "DELETE /vms/" + name).length,
-      1,
-    );
-    assert.deepEqual(f.library, []);
-    // Nothing of the machine is left: no state, no vault key, no host record.
-    assert.deepEqual([...Deno.readDirSync(root + "/state")], []);
-    assert.deepEqual(p.vault.keys, []);
-    assert.equal(p.vault.seen.size, 2);
-    assert(!recorder.records.has(sshHostRecord(name)));
-    assert.deepEqual(recorder.deleted, [sshHostRecord(name)]);
-    // Both deletes say what is left in the vault.
-    assert.equal(p.logs.length, 2);
-    for (const line of p.logs) assert.match(line, /"left":"nothing"/);
-  }));
+  scenario(
+    async (f, p, root) => {
+      const recorder = await checkProvider(model, {
+        globalArgs: p.globalArgs,
+        request,
+        definition: "nox",
+        context: p.context,
+      });
+      assert.equal(f.posts.length, 1);
+      // The first key and the one a rotation put in its place.
+      assert.equal(f.count("POST /keys"), 2);
+      assert.equal(f.count("DELETE /keys/"), 2);
+      assert.equal(f.count("DELETE /vms/" + name + "/keys/"), 1);
+      assert.equal(
+        f.requests.filter((r) => r === "DELETE /vms/" + name).length,
+        1,
+      );
+      assert.deepEqual(f.library, []);
+      // Nothing of the machine is left: no state, no vault key, no host record.
+      assert.deepEqual([...Deno.readDirSync(root + "/state")], []);
+      assert.deepEqual(p.vault.keys, []);
+      assert.equal(p.vault.seen.size, 2);
+      assert(!recorder.records.has(sshHostRecord(name)));
+      assert.deepEqual(recorder.deleted, [sshHostRecord(name)]);
+      // Both deletes say what is left in the vault.
+      assert.equal(p.logs.length, 2);
+      for (const line of p.logs) assert.match(line, /"left":"nothing"/);
+      // One load balancer was made and is gone.
+      assert.equal(f.count("POST /lbs"), 1);
+      assert.equal(f.balancers.size, 0);
+    },
+    2000,
+    { publicDomain: "apps.example.test" },
+  ));
 
 Deno.test("start and stop act once on an owned machine and return its end state", () =>
   scenario(async (f, p) => {
@@ -1579,6 +1600,140 @@ Deno.test("rules that cannot be set say why, and change nothing", async () => {
       assert(!p.recorder.records.size, what);
     });
   }
+});
+
+const open = { publicDomain: "apps.example.test" };
+
+/** Call again until it is not pending, as a caller does. */
+async function reach(act: () => Promise<PublicAddress>) {
+  for (let calls = 1;; calls++) {
+    const now = await act();
+    if (now.state !== "pending") return now;
+    assert(calls < 20, "it ends");
+  }
+}
+
+Deno.test("a cluster gets one load balancer with a generated name that stays", () =>
+  scenario(
+    async (f, p) => {
+      assert.deepEqual((await p.capabilities()).features, [
+        "stop",
+        "rotate-key",
+        "public-address",
+      ]);
+      assert.equal((await p.published()).state, "absent");
+      const up = await reach(() => p.publish());
+      assert.equal(up.state, "running");
+      assert.match(up.hostname!, /\.apps\.example\.test$/);
+      assert.equal(up.source, "10.42.0.9");
+      const lb = await balancerName(cluster);
+      assert.match(lb, /^sandbox-dev-[0-9a-f]{16}$/);
+      assert.deepEqual(f.balancerWrites, [{
+        name: lb,
+        network: "demo-lab",
+        project: "aster-test",
+        domain: "apps.example.test",
+        pools: [{
+          name: "serve",
+          select: "vm:" + name,
+          port: 9080,
+          healthCheck: "tcp",
+        }],
+      }]);
+      // Again: nothing is written. Another port: the name stays.
+      assert.deepEqual(await p.publish(), up);
+      assert.equal(f.balancerWrites.length, 1);
+      assert.deepEqual(await reach(() => p.publish(9081)), up);
+      assert.equal(f.count("PUT /lbs/"), 1);
+      assert.equal(f.balancers.get(lb)!.pools[0].port, 9081);
+      assert.equal((await reach(p.unpublish)).state, "absent");
+      assert.equal((await p.unpublish()).state, "absent");
+      assert.equal(f.count("DELETE /lbs/"), 1);
+      // The longest names still make one Nox takes.
+      const long = { environment: "e".repeat(41), cluster: "c".repeat(41) };
+      assert.match(await balancerName(long), /^[a-z][a-z0-9-]{0,29}$/);
+    },
+    2000,
+    open,
+  ));
+
+Deno.test("a public address is made once, whatever is lost or slow", async () => {
+  const cases: [string, (f: Fake) => void][] = [
+    ["the create lost", (f) => f.lose.add("POST lb")],
+    ["its reply lost", (f) => f.drop.add("POST lb")],
+    ["slow", (f) => f.statuses = ["queued", "running", "running"]],
+    ["shown late", (f) => f.balancerLate = 9],
+  ];
+  for (const [what, arrange] of cases) {
+    await scenario(
+      async (f, p) => {
+        arrange(f);
+        assert.equal((await reach(() => p.publish())).state, "running", what);
+        assert.equal(f.balancerWrites.length, 1, what);
+        assert.equal(f.balancers.size, 1, what);
+      },
+      2000,
+      open,
+    );
+  }
+});
+
+Deno.test("a delete waits for a create under way, and survives a lost reply", async () => {
+  for (const reply of ["lose", "drop"] as const) {
+    await scenario(
+      async (f, p) => {
+        f.drop.add("POST lb");
+        assert.equal((await p.publish()).state, "pending");
+        f.statuses = ["running"];
+        assert.equal((await p.unpublish()).state, "pending");
+        f[reply].add("DELETE lb");
+        assert.equal((await reach(p.unpublish)).state, "absent");
+        assert.equal(f.balancers.size, 0);
+      },
+      2000,
+      open,
+    );
+  }
+});
+
+Deno.test("a public address that cannot be made says why", async () => {
+  await scenario(async (f, p) => {
+    assert(!(await p.capabilities()).features.includes("public-address"));
+    await assert.rejects(p.publish(), /no public domain configured/);
+    // One made before the setting was taken out can still be removed.
+    assert.equal((await p.unpublish()).state, "absent");
+    assert.equal(f.count("POST /lbs"), 0);
+  });
+  await scenario(
+    async (f, p) => {
+      f.domains = [];
+      assert(!(await p.capabilities()).features.includes("public-address"));
+      await assert.rejects(p.publish(), /public address refused/);
+      f.domains = [{ name: open.publicDomain, generatedNames: true }];
+      f.statuses = ["failed"];
+      const failed = await p.publish();
+      assert.equal(failed.state, "failed");
+      assert.equal(failed.diagnostic, "load balancer change failed");
+      assert.equal((await p.published()).state, "failed");
+      // The next call starts afresh.
+      assert.equal((await reach(() => p.publish())).state, "running");
+      // One of the name on another network is not this cluster's.
+      f.balancers.get(await balancerName(cluster))!.network = "elsewhere";
+      await assert.rejects(p.publish(), /on another network/);
+      await assert.rejects(p.unpublish(), /on another network/);
+      assert.equal(f.balancers.size, 1);
+      await assert.rejects(
+        p.recorder.run("ensurePublicAddress", {
+          cluster,
+          to: { ...identity, cluster: "x" },
+          port: 1,
+        }),
+        /public address of another cluster/,
+      );
+    },
+    2000,
+    open,
+  );
 });
 
 Deno.test("a generated key is one OpenSSH accepts", {

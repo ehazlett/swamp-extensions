@@ -229,6 +229,28 @@ export const networkPaths = z.strictObject({
 });
 export type NetworkPaths = z.infer<typeof networkPaths>;
 
+/**
+ * A cluster's address on the internet. Written by the `publicAddress` methods,
+ * named {@link publicAddressRecord}. The provider ends the HTTPS connection
+ * with a certificate of its own and forwards plain HTTP to `to`.
+ */
+export const publicAddress = z.strictObject({
+  cluster: clusterIdentity,
+  /**
+   * `pending`: a change is under way, and the same call again goes on with
+   * it. `running`: the address is up, whatever the machine behind it answers.
+   */
+  state: z.enum(["absent", "pending", "running", "failed"]),
+  /** The name the provider gave it. It stays until the address is deleted. */
+  hostname: z.string().regex(
+    /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/,
+  ).optional(),
+  /** Where its connections to the machine come from. Nothing else has to. */
+  source: address.optional(),
+  diagnostic: diagnostic.optional(),
+});
+export type PublicAddress = z.infer<typeof publicAddress>;
+
 export const capabilities = z.strictObject({
   images: z.array(z.string().min(1).max(128)).min(1),
   sizeClasses: z.array(
@@ -237,7 +259,10 @@ export const capabilities = z.strictObject({
   /** The largest machine the provider makes. */
   limits: machineResources,
   networks: z.array(name),
-  /** Optional features: `stop`, and `rotate-key` ({@link methodArguments}). */
+  /**
+   * Optional features: `stop`, `rotate-key` and `public-address`
+   * ({@link methodArguments}).
+   */
   features: z.array(name),
 });
 export type Capabilities = z.infer<typeof capabilities>;
@@ -305,15 +330,33 @@ export const methodArguments = {
     network: name.optional(),
     paths: networkPaths.shape.paths,
   }),
+  /**
+   * Give a cluster one address on the internet that answers for `port` of the
+   * machine `to`, for a provider with the `public-address` feature; any other
+   * refuses. The machine may be made later. Another `to` or
+   * `port` moves the address and keeps its name.
+   */
+  ensurePublicAddress: z.object({
+    cluster: clusterIdentity,
+    network: name.optional(),
+    to: machineIdentity,
+    port,
+  }),
+  inspectPublicAddress: z.object({ cluster: clusterIdentity }),
+  /** Take it away. Its name is not given out for the cluster again. */
+  deletePublicAddress: z.object({ cluster: clusterIdentity }),
 };
 export type MethodName = keyof typeof methodArguments;
 export type EnsureMachine = z.infer<typeof methodArguments.ensureMachine>;
 export type SetNetworkPaths = z.infer<typeof methodArguments.setNetworkPaths>;
+export type EnsurePublicAddress = z.infer<
+  typeof methodArguments.ensurePublicAddress
+>;
 
 /** Which record each method writes. */
 export const methodRecords: Record<
   MethodName,
-  "capabilities" | "machine" | "operation" | "networkPaths"
+  "capabilities" | "machine" | "operation" | "networkPaths" | "publicAddress"
 > = {
   capabilities: "capabilities",
   ensureMachine: "machine",
@@ -325,6 +368,9 @@ export const methodRecords: Record<
   rotateKey: "machine",
   setNetworkPaths: "networkPaths",
   inspectNetworkPaths: "networkPaths",
+  ensurePublicAddress: "publicAddress",
+  inspectPublicAddress: "publicAddress",
+  deletePublicAddress: "publicAddress",
 };
 
 const kept = { lifetime: "infinite" as const, garbageCollection: 20 };
@@ -350,6 +396,11 @@ export const resources = {
     description:
       "The network paths one cluster needs, and whether they are set",
     schema: networkPaths,
+    ...kept,
+  },
+  publicAddress: {
+    description: "A cluster's address on the internet, and whether it is up",
+    schema: publicAddress,
     ...kept,
   },
   sshHost: {
@@ -406,6 +457,11 @@ export async function clusterName(identity: ClusterIdentity) {
 /** The record name of a cluster's network paths. */
 export async function networkPathsRecord(cluster: ClusterIdentity) {
   return "networkPaths-" + await clusterName(cluster);
+}
+
+/** The record name of a cluster's public address. */
+export async function publicAddressRecord(cluster: ClusterIdentity) {
+  return "publicAddress-" + await clusterName(cluster);
 }
 
 /**

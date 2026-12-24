@@ -14,6 +14,7 @@ import {
   retryable,
   STOPPED,
 } from "./client.ts";
+import { generates } from "./address.ts";
 import { ensureKey, type Keys, removeKey, type Stores } from "./keys.ts";
 import {
   id,
@@ -205,7 +206,12 @@ async function preflight(client: Client, config: Settings) {
 }
 
 /** What the provider can make right now. Reads only. */
-export async function offer(client: Client, target: Target, policy: Policy) {
+export async function offer(
+  client: Client,
+  target: Target,
+  policy: Policy,
+  publicDomain?: string,
+) {
   const images = catalog.safeParse((await client.get("/images")).body);
   requireSafe(images.success, "invalid image catalog");
   const net = network.safeParse(
@@ -223,7 +229,13 @@ export async function offer(client: Client, target: Target, policy: Policy) {
         net.data.members.some((m) => m.worker === policy.worker)
       ? [target.network]
       : [],
-    features: ["stop", "rotate-key"],
+    features: [
+      "stop",
+      "rotate-key",
+      ...publicDomain && await generates(client, publicDomain)
+        ? ["public-address"]
+        : [],
+    ],
   };
 }
 

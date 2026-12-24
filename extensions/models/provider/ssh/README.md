@@ -84,18 +84,19 @@ other's claims.
 
 The ten contract methods, with the contract's arguments and records.
 
-| Method                | Answers                                                                                                                                             |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capabilities`        | The size classes, the largest of each dimension as limits, the image `existing`, no networks and no features. No fleet call                         |
-| `ensureMachine`       | The machine's host, or a free pinned host of its size class that it claims now. Then the same as `inspectMachine`. Never returns an operation       |
-| `inspectMachine`      | `absent` for a machine with no claim (no fleet call). Otherwise it probes the claimed host and returns its state, observed resources and SSH target |
-| `inspectOperation`    | This provider hands out no operation, so it answers from the machine as it is now: `succeeded` or `failed` with one line                            |
-| `startMachine`        | Refused (`unsupported`)                                                                                                                             |
-| `stopMachine`         | Refused (`unsupported`)                                                                                                                             |
-| `deleteMachine`       | `absent`. Deletes the claim record. No fleet call, no connection, nothing on the host changes                                                       |
-| `rotateKey`           | Refused (`unsupported`): the keys are the ones the operator gave the fleet. The `rotate-key` feature is not listed                                  |
-| `setNetworkPaths`     | `unmanaged`, always: the paths are recorded and nothing is called. See below                                                                        |
-| `inspectNetworkPaths` | `unmanaged`, always, as `setNetworkPaths`                                                                                                           |
+| Method                                                               | Answers                                                                                                                                             |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`                                                       | The size classes, the largest of each dimension as limits, the image `existing`, no networks and no features. No fleet call                         |
+| `ensureMachine`                                                      | The machine's host, or a free pinned host of its size class that it claims now. Then the same as `inspectMachine`. Never returns an operation       |
+| `inspectMachine`                                                     | `absent` for a machine with no claim (no fleet call). Otherwise it probes the claimed host and returns its state, observed resources and SSH target |
+| `inspectOperation`                                                   | This provider hands out no operation, so it answers from the machine as it is now: `succeeded` or `failed` with one line                            |
+| `startMachine`                                                       | Refused (`unsupported`)                                                                                                                             |
+| `stopMachine`                                                        | Refused (`unsupported`)                                                                                                                             |
+| `deleteMachine`                                                      | `absent`. Deletes the claim record. No fleet call, no connection, nothing on the host changes                                                       |
+| `rotateKey`                                                          | Refused (`unsupported`): the keys are the ones the operator gave the fleet. The `rotate-key` feature is not listed                                  |
+| `setNetworkPaths`                                                    | `unmanaged`, always: the paths are recorded and nothing is called. See below                                                                        |
+| `inspectNetworkPaths`                                                | `unmanaged`, always, as `setNetworkPaths`                                                                                                           |
+| `ensurePublicAddress`, `inspectPublicAddress`, `deletePublicAddress` | Refused (`unsupported`): this provider puts nothing on the internet. The `public-address` feature is not listed                                     |
 
 ### Network paths are the operator's
 

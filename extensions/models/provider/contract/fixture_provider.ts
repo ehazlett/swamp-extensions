@@ -307,5 +307,18 @@ export const model = {
         return { dataHandles: [handle] };
       },
     },
+    ...Object.fromEntries(
+      ([
+        "ensurePublicAddress",
+        "inspectPublicAddress",
+        "deletePublicAddress",
+      ] as const)
+        .map((method) => [method, {
+          description: "Refused: this fixture has no public-address feature",
+          arguments: methodArguments[method],
+          execute: (_args: unknown, _context: Context): Promise<never> =>
+            Promise.reject(new Error("this provider has no public addresses")),
+        }]),
+    ),
   },
 };

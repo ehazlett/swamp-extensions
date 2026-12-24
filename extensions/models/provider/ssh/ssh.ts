@@ -405,10 +405,16 @@ function noPower(kind: "start" | "stop") {
 
 export const model = {
   type: "@ehazlett/provider/ssh",
-  version: "2026.12.23.3",
+  version: "2026.12.24.1",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
-  upgrades: ["2026.12.18.2", "2026.12.23.1", "2026.12.23.2", "2026.12.23.3"]
+  upgrades: [
+    "2026.12.18.2",
+    "2026.12.23.1",
+    "2026.12.23.2",
+    "2026.12.23.3",
+    "2026.12.24.1",
+  ]
     .map((
       toVersion,
     ) => ({
@@ -674,5 +680,23 @@ export const model = {
         return { dataHandles: [written] };
       },
     },
+    ...Object.fromEntries(
+      ([
+        "ensurePublicAddress",
+        "inspectPublicAddress",
+        "deletePublicAddress",
+      ] as const)
+        .map((method) => [method, {
+          description: "Refused: this provider puts nothing on the internet",
+          arguments: methodArguments[method],
+          execute: (_args: unknown, _context: Context): Promise<never> =>
+            Promise.reject(
+              new ProviderRefusal(
+                "unsupported",
+                "this provider has no public addresses",
+              ),
+            ),
+        }]),
+    ),
   },
 };

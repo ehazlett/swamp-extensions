@@ -31,6 +31,7 @@ swamp behavior create @ehazlett/provider/nox nox \
 | `target`           | The Nox origin (HTTPS; plain HTTP only on `127.0.0.1`, for an offline fake), the project, the one network and image on offer, the vault reference of the API token (`vault:<vault>/<key>`) and the limits          |
 | `policy`           | The Nox worker that hosts new VMs and the deadline of one call, in ms (at most 120000)                                                                                                                             |
 | `jumpIdentityFile` | Optional. A private key file on the runner that Nox's edge jump host admits (a key in the token user's Nox key library). Set, every target goes through the jump host. Unset, targets use the VM's overlay address |
+| `publicDomain`     | Optional. A managed domain of Nox that generates names (`GET /api/v1/domains`). Set, the provider lists the `public-address` feature and gives clusters load balancers with names under it. Unset, it offers none  |
 | `sshPort`          | Optional, without a jump host only: the port the VMs' sshd answers on (default 22)                                                                                                                                 |
 
 The API token is read from the vault inside each method and sent only as the
@@ -55,18 +56,21 @@ is refused with `checkpoint mismatch`.
 
 The ten contract methods, with the contract's arguments and records.
 
-| Method                | Answers                                                                                                                                                                                                                           |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capabilities`        | The image, limits and network on offer, and the `stop` feature. No size classes: the catalog names none. GETs only                                                                                                                |
-| `inspectMachine`      | The machine as it is now, and its SSH target once it has run. GETs only, and the checkpoint is not changed. This is also the plan: `absent` means `ensureMachine` would create, `pending` with an operation means it would resume |
-| `ensureMachine`       | The owned machine as it is, or the one create it submitted, as a `pending` machine with an `ensure` operation. Never waits for the run                                                                                            |
-| `inspectOperation`    | One step of an operation: reads its run and, when the run succeeded, verifies and records the result. `pending`, `succeeded`, or `failed` with one fixed line. Never an API body                                                  |
-| `startMachine`        | The running machine, or a `start` operation                                                                                                                                                                                       |
-| `stopMachine`         | The stopped machine, or a `stop` operation                                                                                                                                                                                        |
-| `deleteMachine`       | `absent`, or a `delete` operation. Also removes the key from the Nox library, the host record and the machine's directory                                                                                                         |
-| `rotateKey`           | The machine, with a `rotate-key` operation until its new key is the only one. See [A new key](#a-new-key)                                                                                                                         |
-| `setNetworkPaths`     | The cluster's paths as its own rule set on the network: `set`, or `unchanged` when Nox had it                                                                                                                                     |
-| `inspectNetworkPaths` | Whether the cluster's rule set is exactly these paths: `unchanged` or `differs`. Reads only                                                                                                                                       |
+| Method                 | Answers                                                                                                                                                                                                                           |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`         | The image, limits and network on offer, and the `stop` feature. No size classes: the catalog names none. GETs only                                                                                                                |
+| `inspectMachine`       | The machine as it is now, and its SSH target once it has run. GETs only, and the checkpoint is not changed. This is also the plan: `absent` means `ensureMachine` would create, `pending` with an operation means it would resume |
+| `ensureMachine`        | The owned machine as it is, or the one create it submitted, as a `pending` machine with an `ensure` operation. Never waits for the run                                                                                            |
+| `inspectOperation`     | One step of an operation: reads its run and, when the run succeeded, verifies and records the result. `pending`, `succeeded`, or `failed` with one fixed line. Never an API body                                                  |
+| `startMachine`         | The running machine, or a `start` operation                                                                                                                                                                                       |
+| `stopMachine`          | The stopped machine, or a `stop` operation                                                                                                                                                                                        |
+| `deleteMachine`        | `absent`, or a `delete` operation. Also removes the key from the Nox library, the host record and the machine's directory                                                                                                         |
+| `rotateKey`            | The machine, with a `rotate-key` operation until its new key is the only one. See [A new key](#a-new-key)                                                                                                                         |
+| `setNetworkPaths`      | The cluster's paths as its own rule set on the network: `set`, or `unchanged` when Nox had it                                                                                                                                     |
+| `inspectNetworkPaths`  | Whether the cluster's rule set is exactly these paths: `unchanged` or `differs`. Reads only                                                                                                                                       |
+| `ensurePublicAddress`  | The cluster's load balancer and its generated name. See [A public address](#a-public-address)                                                                                                                                     |
+| `inspectPublicAddress` | The same, read only                                                                                                                                                                                                               |
+| `deletePublicAddress`  | `absent` once the load balancer is gone                                                                                                                                                                                           |
 
 Machine states map like this:
 
@@ -250,6 +254,24 @@ owner `cluster-<environment>-<cluster>-<digest>` (63 characters at most):
   `this Nox cannot set a cluster's
   network rules: update Nox`; clusters
   without workers need no rules and work.
+
+## A public address
+
+With `publicDomain` set, `ensurePublicAddress` makes one Nox load balancer per
+cluster, `<environment>-<cluster>-<digest>` (30 characters at most), on the
+provider's network and in its project. Nox generates its hostname, gets the
+certificate and adds the rules the load balancer needs as a set of its own. It
+runs as a small VM and forwards plain HTTP to one port of one VM of the cluster.
+
+- Creating one takes one to three minutes. A call that runs out of time answers
+  `pending`; the next one goes on. A create whose reply was lost is found again
+  by the load balancer's name, so there is never a second one.
+- Another port or machine changes the pool and keeps the hostname.
+- A load balancer of that name on another network is refused, never changed.
+- `deletePublicAddress` waits for a create under way before it deletes. It works
+  without `publicDomain` too, so taking the setting out strands nothing. The
+  hostname is given up for good.
+- The token's user must be a Nox admin.
 
 ## The cluster package
 

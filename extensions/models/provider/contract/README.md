@@ -17,9 +17,9 @@ Nothing here imports a provider, Aster or Nox.
 
 ## The contract
 
-Every provider behavior has the same ten methods. `methodArguments` holds their
-argument schemas, and a provider uses them as they are. Provider settings (API
-address, credentials, project) are global arguments of the provider's
+Every provider behavior has the same thirteen methods. `methodArguments` holds
+their argument schemas, and a provider uses them as they are. Provider settings
+(API address, credentials, project) are global arguments of the provider's
 definition, never method arguments.
 
 | Method                                         | Arguments                             | Writes                                                                |
@@ -32,6 +32,9 @@ definition, never method arguments.
 | `rotateKey`                                    | `machine`, `rotation`                 | `machine`, with a `rotate-key` operation while it is under way        |
 | `setNetworkPaths`                              | `cluster`, `network`, `paths`         | `networkPaths`: set, unchanged or unmanaged                           |
 | `inspectNetworkPaths`                          | `cluster`, `network`, `paths`         | `networkPaths`: unchanged, differs or unmanaged. Reads only           |
+| `ensurePublicAddress`                          | `cluster`, `network`, `to`, `port`    | `publicAddress`: pending, running or failed                           |
+| `inspectPublicAddress`                         | `cluster`                             | `publicAddress`. Reads only                                           |
+| `deletePublicAddress`                          | `cluster`                             | `publicAddress`: pending or absent                                    |
 
 - `machine` is the logical identity: `environment`, `cluster`, `role` (`serve`
   or `worker`), `pool` and `ordinal`. `machineName(identity)` is its stable
@@ -51,6 +54,14 @@ definition, never method arguments.
   the caller's id for it: the same one again goes on, or answers with the
   finished one. A provider that can lists the `rotate-key` feature. One whose
   keys are not its own does not, and refuses the call.
+- `ensurePublicAddress` gives a cluster one address on the internet, for a
+  provider that lists the `public-address` feature; any other refuses. The
+  provider picks the `hostname`, ends HTTPS with a certificate of its own and
+  forwards plain HTTP to `port` of the machine `to`, which may be made later.
+  `source` is where those connections come from, so the machine can refuse
+  everything else. `pending` means: call the same method again. `running` says
+  the address is up, not that the machine behind it answers. Putting a sign-in
+  in front of what is published is the caller's job.
 - `setNetworkPaths` takes every path one cluster needs, each `from` a machine
   `to` a machine of that cluster on one TCP `port`, and replaces what it set for
   that cluster before. No paths removes it. A provider that manages a network

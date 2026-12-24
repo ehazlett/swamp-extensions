@@ -5,6 +5,7 @@
 import { z } from "npm:zod@4";
 import {
   assertOwnPaths,
+  type ClusterIdentity,
   clusterName,
   fingerprint,
   jumpProxyCommand,
@@ -14,6 +15,7 @@ import {
   methodArguments,
   networkPathsRecord,
   type OperationHandle,
+  publicAddressRecord,
   publicKeyLine,
   resources,
   sshHost,
@@ -52,6 +54,13 @@ import {
 } from "./keys.ts";
 import { type Client, DEADLINE, STOPPED } from "./client.ts";
 import { rotate, type Rotating, rotating } from "./rotate.ts";
+import {
+  balancerName,
+  deleteAddress,
+  ensureAddress,
+  inspectAddress,
+  type Seen,
+} from "./address.ts";
 import { currentName, hasOwnedRules, setOwnedRules } from "./network.ts";
 import {
   exists,
@@ -83,6 +92,13 @@ const globals = z.strictObject({
   jumpIdentityFile: sshJump.shape.identityFile.optional(),
   /** The port the VMs' sshd answers on, without a jump host. Default 22. */
   sshPort: z.int().min(1).max(65535).optional(),
+  /**
+   * The managed domain of Nox (`GET /api/v1/domains`) public addresses get
+   * their generated names under. Unset, the provider offers none.
+   */
+  publicDomain: z.string().max(200).regex(
+    /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/,
+  ).optional(),
 }).refine(
   (g) => !(g.jumpIdentityFile && g.sshPort),
   "the jump host reaches port 22 only",
@@ -475,6 +491,56 @@ function powerMethod(kind: "start" | "stop", description: string) {
   };
 }
 
+/** The name a machine's VM has now, or will have once it is made. */
+async function vmNow(client: Client, g: Globals, identity: MachineIdentity) {
+  const name = await machineName(identity);
+  const dir = machineDir(g.stateDir, name);
+  return await exists(dir)
+    ? await withState(
+      dir,
+      { target: g.target, policy: g.policy },
+      (s) => currentName(client, s),
+    )
+    : name;
+}
+
+/** A method over a cluster's public address. */
+function addressMethod<A extends { cluster: ClusterIdentity }>(
+  method:
+    | "ensurePublicAddress"
+    | "inspectPublicAddress"
+    | "deletePublicAddress",
+  description: string,
+  act: (
+    client: Client,
+    name: string,
+    g: Globals,
+    args: A,
+  ) => Promise<Seen>,
+) {
+  return {
+    description,
+    arguments: methodArguments[method],
+    execute: (args: A, context: Context) =>
+      guarded(async () => {
+        const g = globals.parse(context.globalArgs);
+        const { cluster } = args;
+        const client = clientOf(
+          g,
+          await credential(context, g),
+          context.signal,
+        );
+        const seen = await act(client, await balancerName(cluster), g, args);
+        const written = await context.writeResource(
+          "publicAddress",
+          await publicAddressRecord(cluster),
+          { cluster, ...seen },
+        );
+        return { dataHandles: [written] };
+      }),
+  };
+}
+
 /** A method over a cluster's owned rule set: written, or only read. */
 function pathsMethod(
   method: "setNetworkPaths" | "inspectNetworkPaths",
@@ -503,18 +569,11 @@ function pathsMethod(
           "network not offered",
         );
         const client = clientOf(g, await credential(context, g));
-        const live = { target: g.target, policy: g.policy };
         const names = new Map<string, string>();
         const vmOf = async (identity: MachineIdentity) => {
           const name = await machineName(identity);
-          let vm = names.get(name);
-          if (!vm) {
-            const dir = machineDir(g.stateDir, name);
-            vm = await exists(dir)
-              ? await withState(dir, live, (s) => currentName(client, s))
-              : name;
-            names.set(name, vm);
-          }
+          const vm = names.get(name) ?? await vmNow(client, g, identity);
+          names.set(name, vm);
           return vm;
         };
         const rules = [];
@@ -575,7 +634,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.23.5",
+  version: "2026.12.24.1",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
   upgrades: [
@@ -585,6 +644,7 @@ export const model = {
     "2026.12.23.3",
     "2026.12.23.4",
     "2026.12.23.5",
+    "2026.12.24.1",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",
@@ -606,6 +666,7 @@ export const model = {
               clientOf(g, await credential(context, g), context.signal),
               g.target,
               g.policy,
+              g.publicDomain,
             ),
           );
           return { dataHandles: [written] };
@@ -818,6 +879,47 @@ export const model = {
       "Say whether a cluster's owned rule set on the Nox network is exactly " +
         "these paths. Reads only",
       async (...set) => await hasOwnedRules(...set) ? "unchanged" : "differs",
+    ),
+    ensurePublicAddress: addressMethod(
+      "ensurePublicAddress",
+      "Give a cluster a load balancer with a generated public name, or point " +
+        "the one it has at this machine and port",
+      async (
+        client,
+        name,
+        g,
+        args: z.infer<typeof methodArguments.ensurePublicAddress>,
+      ) => {
+        requireSafe(g.publicDomain, "no public domain configured");
+        requireSafe(
+          (args.network ?? g.target.network) === g.target.network,
+          "network not offered",
+        );
+        requireSafe(
+          args.to.environment === args.cluster.environment &&
+            args.to.cluster === args.cluster.cluster,
+          "public address of another cluster",
+        );
+        return await ensureAddress(client, name, {
+          network: g.target.network,
+          project: g.target.project,
+          domain: g.publicDomain,
+          vm: await vmNow(client, g, args.to),
+          port: args.port,
+        });
+      },
+    ),
+    // These two work without the setting: an address made before it was taken
+    // out can still be found and removed.
+    inspectPublicAddress: addressMethod(
+      "inspectPublicAddress",
+      "Report a cluster's public address. Reads only",
+      (client, name, g) => inspectAddress(client, name, g.target.network),
+    ),
+    deletePublicAddress: addressMethod(
+      "deletePublicAddress",
+      "Delete a cluster's load balancer and give up its public name",
+      (client, name, g) => deleteAddress(client, name, g.target.network),
     ),
   },
 };

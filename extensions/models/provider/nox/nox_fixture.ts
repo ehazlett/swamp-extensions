@@ -80,6 +80,20 @@ interface Run {
   workflow: string;
   inputs: Record<string, unknown>;
   done: () => unknown;
+  /** How it ended, once a read of it said so. */
+  ended?: string;
+}
+
+export interface FakeBalancer {
+  name: string;
+  network: string;
+  vm: string;
+  hostnames: string[];
+  pools: { name: string; select: string; port: number }[];
+  vmState: string;
+  address: string | null;
+  state: { serving: boolean; reloadError: string | null } | null;
+  project: string | null;
 }
 
 export interface FakeRule {
@@ -159,6 +173,13 @@ export class Fake {
   /** Called after a rule set changed. */
   rulesHook: () => void | Promise<void> = () => {};
   private stale: FakeNetwork | undefined;
+  /** The load balancers, by name, once their create's run ended. */
+  readonly balancers = new Map<string, FakeBalancer>();
+  domains = [{ name: "apps.example.test", generatedNames: true }];
+  /** Every load balancer body that started a run. */
+  readonly balancerWrites: Record<string, unknown>[] = [];
+  /** Reads that do not show a load balancer yet after its run ended. */
+  balancerLate = 0;
   images = {
     images: [{
       id: "debian-13",
@@ -474,6 +495,22 @@ export class Fake {
       if (this.gone(this.drop, "PUT rules", res)) return;
       return send({ runId, rules: rules.length });
     }
+    if (route === "GET /domains") return send(this.domains);
+    if (route.startsWith("GET /runs?")) {
+      const q = new URLSearchParams(route.split("?")[1]).get("q");
+      return send(
+        [...this.runs].filter(([, r]) => r.inputs.name === q).map((
+          [id, r],
+        ) => ({
+          id,
+          workflow: r.workflow,
+          status: r.ended ?? "running",
+          inputs: r.inputs,
+        })).reverse(),
+      );
+    }
+    const lb = /^(GET|POST|PUT|DELETE) \/lbs(?:\/([a-z0-9-]+))?$/.exec(route);
+    if (lb) return this.balancer(res, lb[1], lb[2], body, confirm);
     if (route === "GET /images") return send(this.images);
     if (route === "GET /keys") return send(shownKeys());
     if (route === "GET /ssh") return send(this.ssh);
@@ -658,6 +695,7 @@ export class Fake {
       }
       if (status === "throttle") return send({}, 429);
       if (status === "unavailable") return problem("owner_elsewhere", 503);
+      if (run && ["succeeded", "failed"].includes(status)) run.ended = status;
       // A delete that failed left the VM as it was.
       if (status === "failed" && run?.workflow === "delete-vm") {
         this.vm.state = "running";
@@ -688,6 +726,70 @@ export class Fake {
       }, this.runCode);
     }
     throw new Error("unexpected request");
+  }
+  /** The load balancer routes. A write is a run that changes things at its end. */
+  private balancer(
+    res: ServerResponse,
+    method: string,
+    path: string | undefined,
+    body: string,
+    confirm: unknown,
+  ) {
+    const send = (data: unknown, status = 200) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    const problem = (error: string, status: number) =>
+      send({ error, message: this.marker }, status);
+    const input = body ? JSON.parse(body) : {};
+    const name: string = path ?? input.name;
+    const found = this.balancers.get(name);
+    if (method === "GET") {
+      if (!found || this.balancerLate-- > 0) return problem("unknown_lb", 404);
+      return send(found);
+    }
+    const busy = [...this.runs.values()].some((r) =>
+      r.workflow.startsWith("lb-") && r.inputs.name === name && !r.ended
+    );
+    if (busy) return problem("name_busy", 409);
+    if (method === "POST" ? found : !found) {
+      return found ? problem("name_taken", 409) : problem("unknown_lb", 404);
+    }
+    if (method === "DELETE" && confirm !== name) {
+      return problem("confirmation_required", 400);
+    }
+    if (
+      !/^[a-z][a-z0-9-]{0,29}$/.test(name) ||
+      input.domain && !this.domains.some((d) => d.name === input.domain)
+    ) return problem("bad_field", 400);
+    if (this.gone(this.lose, method + " lb", res)) return;
+    const runId = crypto.randomUUID();
+    this.runs.set(runId, {
+      workflow: {
+        POST: "lb-create",
+        PUT: "lb-update",
+        DELETE: "lb-delete",
+      }[method]!,
+      inputs: { name, network: "demo-lab" },
+      done: () => {
+        if (method === "DELETE") return this.balancers.delete(name);
+        this.balancers.set(name, {
+          name,
+          network: input.network ?? found!.network,
+          vm: "lb-" + name,
+          hostnames: found?.hostnames ??
+            [crypto.randomUUID().slice(0, 8) + "-x." + input.domain],
+          pools: input.pools,
+          vmState: "running",
+          address: "10.42.0.9",
+          state: { serving: true, reloadError: null },
+          project: input.project ?? found?.project ?? null,
+        });
+      },
+    });
+    if (method !== "DELETE") this.balancerWrites.push(input);
+    if (this.gone(this.drop, method + " lb", res)) return;
+    return send({ runId }, 202);
   }
   private async create(res: ServerResponse, body: string) {
     const send = (data: unknown, status: number) => {
