@@ -135,10 +135,11 @@ Off by default. This opts in:
 
 ```sh
 swamp workflow run @ehazlett/aster/aster-setup \
-  --input 'refreshSchedule="0 6 * * *"'
+  --input 'refreshSchedule=0 6 * * *'
 ```
 
-The input takes a cron expression of five numeric fields. Setup writes
+The input takes a cron expression of five numeric fields, without quotes of its
+own; the `schedule` record says `refused` for anything else. Setup writes
 `workflows/workflow-aster-scheduled-refresh.yaml` into the repo, a workflow with
 that schedule that runs `aster-fleet-refresh` and nothing else: it only reads
 the clusters and records what it found. **Nothing else of Aster is ever

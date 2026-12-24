@@ -96,6 +96,20 @@ Deno.test("nothing else goes on over an open rotation, nor it over anything", as
     assert.equal(refused.reason, "controller busy");
     await set({ owner: null });
 
+    // A repair that stopped comes first; one that ended is not in the way.
+    const { scope } = await load(root);
+    const repairing = { fingerprint: "a".repeat(64), scope, findings: [] };
+    await set({ repairing });
+    await assert.rejects(
+      () => rotatePlan(root, rotationKinds, context),
+      /a repair is not finished/,
+    );
+    await set({ repairing: { ...repairing, done: true } });
+    await assert.rejects(
+      () => rotatePlan(root, rotationKinds, context),
+      (e: Error) => !/repair/.test(e.message),
+    );
+
     await set({
       rotating: {
         run: crypto.randomUUID(),

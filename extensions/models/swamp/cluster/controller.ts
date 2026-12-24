@@ -1249,6 +1249,8 @@ export async function transition(
           o.status = "verified";
           o.phase = "finalize";
           o.reason = "verified";
+          // A repair that stopped before, or this one: the cluster is whole.
+          if (s.repairing) s.repairing.done = true;
         }
         s.owner = null;
         s.challenge = null;
