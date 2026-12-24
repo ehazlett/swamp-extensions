@@ -219,7 +219,9 @@ naming the field
 (`catalog: spec.serve needs 8 CPUs, ...; provider lab-vms makes at most
 4 CPUs, ...`),
 and records nothing. The cluster checks the live catalog again on every plan and
-apply. A spec equal to the authoritative revision makes no new revision.
+apply. After changing a provider's limits, run its `capabilities` method, so
+that the record has them; the cluster template's entry for it has its own
+`limits`. A spec equal to the authoritative revision makes no new revision.
 
 A cluster its operator made before its first revision has its environment and
 name already. When it has a `plan` record, the first `propose` refuses a spec
