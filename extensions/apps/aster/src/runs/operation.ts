@@ -131,6 +131,8 @@ export interface StepView {
   status: string;
   error?: string;
   output: string[];
+  startedAt: string | null;
+  endedAt: string | null;
 }
 
 /** What the operations view shows, live or recorded. */
@@ -143,6 +145,8 @@ export interface OperationView {
   endedAt: string | null;
   steps: StepView[];
   error: string | null;
+  /** This browser's clock minus the serve's, for a time still counting. */
+  skewMs: number;
 }
 
 const iso = (ms: number | undefined) =>
@@ -165,33 +169,50 @@ export function fromHistory(h: WorkflowHistoryRunView): OperationView {
         status: s.status,
         ...(s.error ? { error: s.error } : {}),
         output: [],
+        startedAt: s.startedAt ?? null,
+        endedAt: s.completedAt ?? null,
       }))
     ),
     error: h.interruptReason ?? null,
+    skewMs: 0,
   };
 }
 
-/** A followed run as its events have built it. */
+/**
+ * A followed run as its events have built it. What `before` recorded and no
+ * event has told since stays: a page opened halfway shows the steps so far.
+ */
 export function fromRunState(
   runId: string,
   run: RunState,
-  workflow: string | null,
+  before: WorkflowHistoryRunView | null,
 ): OperationView {
-  return {
-    runId: run.runId ?? runId,
-    workflow,
-    status: run.status === "idle" ? "pending" : run.status,
-    live: true,
-    startedAt: iso(run.startedAt),
-    endedAt: iso(run.endedAt),
-    steps: Object.values(run.steps).map((s) => ({
+  const old = before ? fromHistory(before) : null;
+  const steps = new Map(
+    old?.steps.filter((s) => s.status !== "pending").map((s) => [s.key, s]),
+  );
+  for (const s of Object.values(run.steps)) {
+    const was = steps.get(s.key);
+    steps.set(s.key, {
       key: s.key,
       job: s.jobId,
       step: s.stepId,
       status: s.status,
       ...(s.error ? { error: s.error } : {}),
       output: s.output,
-    })),
+      startedAt: was?.startedAt ?? iso(s.startedAt),
+      endedAt: iso(s.endedAt) ?? was?.endedAt ?? null,
+    });
+  }
+  return {
+    runId: run.runId ?? runId,
+    workflow: old?.workflow ?? null,
+    status: run.status === "idle" ? "pending" : run.status,
+    live: true,
+    startedAt: old?.startedAt ?? iso(run.startedAt),
+    endedAt: iso(run.endedAt),
+    steps: [...steps.values()],
     error: run.error ?? null,
+    skewMs: run.clockOffsetMs ?? 0,
   };
 }

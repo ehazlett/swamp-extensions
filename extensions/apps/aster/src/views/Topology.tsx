@@ -34,6 +34,7 @@ const TONES: Record<MachineState, Tone> = {
   missing: "warning",
   waiting: "running",
   extra: "info",
+  working: "running",
 };
 const SAYS: Record<MachineState, string> = {
   up: "Running",
@@ -41,6 +42,7 @@ const SAYS: Record<MachineState, string> = {
   missing: "Missing",
   waiting: "Not there yet",
   extra: "Not wanted",
+  working: "Being set up",
 };
 
 const token = (t: Tone) => `var(--swamp-${t})`;
@@ -54,11 +56,19 @@ const at = (b: Box): CSSProperties => ({
   height: b.h,
 });
 
-function Dot({ tone, hollow = false }: { tone: Tone; hollow?: boolean }) {
+export function Dot(
+  { tone, hollow = false, pulse = false }: {
+    tone: Tone;
+    hollow?: boolean;
+    pulse?: boolean;
+  },
+) {
   return (
     <span
       aria-hidden
-      className="size-2.5 shrink-0 rounded-full border-2"
+      className={`size-2.5 shrink-0 rounded-full border-2 ${
+        pulse ? "aster-pulse" : ""
+      }`}
       style={{
         borderColor: token(tone),
         background: hollow ? "transparent" : token(tone),
@@ -70,7 +80,7 @@ function Dot({ tone, hollow = false }: { tone: Tone; hollow?: boolean }) {
 function MachineCell({ machine, pool }: { machine: Machine; pool: string }) {
   const { state } = machine;
   const tone = TONES[state];
-  const there = state === "up" || state === "down" || state === "extra";
+  const there = state !== "waiting" && state !== "missing";
   return (
     <li
       className="flex h-[30px] min-w-0 items-center gap-1.5 rounded-md border px-2 text-xs"
@@ -87,7 +97,7 @@ function MachineCell({ machine, pool }: { machine: Machine; pool: string }) {
       ]
         .filter(Boolean).join(", ")}
     >
-      <Dot tone={tone} hollow={!there} />
+      <Dot tone={tone} hollow={!there} pulse={state === "working"} />
       <span aria-hidden className="truncate font-mono">
         {shortName(pool, machine.name)}
       </span>
@@ -100,18 +110,28 @@ function ClusterCard(
   { node, selected, onSelect, style }: {
     node: ClusterNode;
     selected: boolean;
-    onSelect: () => void;
+    /** Left out, the card only shows. */
+    onSelect?: () => void;
     style?: CSSProperties;
   },
 ) {
   const { up, wanted } = machinesUp(node);
+  const Card = onSelect ? "button" : "div";
   return (
-    <button
-      type="button"
-      aria-pressed={selected}
-      onClick={onSelect}
+    <Card
+      {...(onSelect
+        ? {
+          type: "button" as const,
+          "aria-pressed": selected,
+          onClick: onSelect,
+        }
+        : {})}
       title={node.name}
-      className="flex min-h-[68px] w-full cursor-pointer items-center gap-3 rounded-lg border bg-card px-4 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+      className={`flex min-h-[68px] w-full items-center gap-3 rounded-lg border bg-card px-4 text-left ${
+        onSelect
+          ? "cursor-pointer outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+          : ""
+      }`}
       style={{
         ...style,
         borderColor: selected ? token(node.health.tone) : undefined,
@@ -133,7 +153,7 @@ function ClusterCard(
       >
         {up}/{wanted}
       </span>
-    </button>
+    </Card>
   );
 }
 
@@ -143,11 +163,11 @@ function hubLine(t: TopologyModel): string {
   return `${t.members.online} of ${t.members.total} online`;
 }
 
-function TopologyMap(
+export function TopologyMap(
   { model, selected, onSelect }: {
     model: TopologyModel;
     selected: string | null;
-    onSelect: (name: string) => void;
+    onSelect?: (name: string) => void;
   },
 ) {
   const layout = useMemo(() => layoutOf(model, selected), [model, selected]);
@@ -216,7 +236,7 @@ function TopologyMap(
             key={node.name}
             node={node}
             selected={node.name === selected}
-            onSelect={() => onSelect(node.name)}
+            onSelect={onSelect && (() => onSelect(node.name))}
             style={at(box)}
           />
         ))}

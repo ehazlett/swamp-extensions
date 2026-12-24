@@ -20,9 +20,16 @@ import type { RunEnd } from "../runs/operation.ts";
 /**
  * `up`: running and not unhealthy. `down`: seen, and not up. `missing`: wanted,
  * and not there. `waiting`: wanted, and not made yet, or nothing has looked.
- * `extra`: there, and not wanted.
+ * `extra`: there, and not wanted. `working`: an operation is at it now, which
+ * only the run itself tells (runs/progress.ts).
  */
-export type MachineState = "up" | "down" | "missing" | "waiting" | "extra";
+export type MachineState =
+  | "up"
+  | "down"
+  | "missing"
+  | "waiting"
+  | "extra"
+  | "working";
 
 export interface Machine {
   name: string;
@@ -347,9 +354,10 @@ export const COLUMNS = 4;
 const URGENT: Record<MachineState, number> = {
   missing: 0,
   down: 1,
-  extra: 2,
-  waiting: 3,
-  up: 4,
+  working: 2,
+  extra: 3,
+  waiting: 4,
+  up: 5,
 };
 
 /** What a pool draws: all of it, or those that matter most and a count. */

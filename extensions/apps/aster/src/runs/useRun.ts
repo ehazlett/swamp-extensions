@@ -72,7 +72,7 @@ export function useFollowedRun(runId: string): FollowedRun {
     ? null
     : opening.kind === "finished"
     ? fromHistory(opening.history)
-    : fromRunState(runId, run, opening.history?.workflowName ?? null);
+    : fromRunState(runId, run, opening.history);
 
   return {
     view,

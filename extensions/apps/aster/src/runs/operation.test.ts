@@ -170,7 +170,7 @@ describe("operations view: follow and reattach through the mock host", () => {
       ["revise", "succeeded"],
       ["finalize", "succeeded"],
     ]);
-    const view = fromRunState(RUN, end, WORKFLOW);
+    const view = fromRunState(RUN, end, null);
     expect(view).toMatchObject({ runId: RUN, status: "succeeded", live: true });
     expect(s.attaches).toBe(2);
   });
@@ -196,6 +196,8 @@ describe("operations view: follow and reattach through the mock host", () => {
           step: "stage",
           status: "succeeded",
           output: [],
+          startedAt: null,
+          endedAt: null,
         },
         {
           key: "apply/finalize",
@@ -203,9 +205,12 @@ describe("operations view: follow and reattach through the mock host", () => {
           step: "finalize",
           status: "succeeded",
           output: [],
+          startedAt: null,
+          endedAt: null,
         },
       ],
       error: null,
+      skewMs: 0,
     });
     expect(s.attaches).toBe(0);
   });

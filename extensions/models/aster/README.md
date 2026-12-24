@@ -687,6 +687,13 @@ takes its end from the workflow run, and marks a cluster whose apply had started
 and recorded none `unrecorded`. That needs `read` on the environment workflows;
 without it the run shows as recorded, `running`.
 
+**An apply** (`/runs/<run>`) shows what it makes: the cluster on the map, with
+the machine being set up now, and the stages (the plan checked, the serve's
+machine, the serve, each worker, a test job in each pool), each with how long it
+took or has taken so far. One that stopped says at which stage and why, in the
+cluster's words. The run's own steps are under **Every step of the run**. The
+page can be left and opened again at any time.
+
 **Operations** (`/operations`, `/runs/<runId>`): every run Aster recorded, of a
 cluster or an environment, and one run followed live. A run's view reads the
 run's history first: a finished run shows as recorded; a running one is followed

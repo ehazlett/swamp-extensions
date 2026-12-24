@@ -13,7 +13,17 @@
   stroke-dasharray: 6 6;
   animation: aster-flow 1s linear infinite;
 }
+/* What an operation is at now. */
+@keyframes aster-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.aster-pulse {
+  animation: aster-pulse 1.6s ease-in-out infinite;
+}
 @media (prefers-reduced-motion: reduce) {
+  .aster-pulse,
   .aster-flow {
     animation: none;
   }

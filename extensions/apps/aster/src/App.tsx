@@ -65,7 +65,8 @@ export function App() {
   const clusters = useRequest("data.query", clusterQuery);
   const revisions = useRequest("data.query", revisionsQuery);
   // The map and the details show members; a swamp that is not a Hub refuses.
-  const ofMembers = route.view === "cluster" || route.view === "topology";
+  const ofMembers = route.view === "cluster" || route.view === "topology" ||
+    route.view === "run";
   const members = useRequest("federation.member.list", undefined, {
     enabled: ofMembers,
   });
@@ -172,6 +173,8 @@ export function App() {
           environments,
           own?.environmentRunId ?? route.runId,
         )}
+        models={models}
+        read={memberRead}
       />
     );
   } else if (route.view === "environmentRun") {

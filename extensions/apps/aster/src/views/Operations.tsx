@@ -21,7 +21,10 @@ import {
   TableHeader,
   TableRow,
 } from "@swamp-club/ui";
-import type { RunEntry } from "../clusters/clusters.ts";
+import type { ClusterModel, RunEntry } from "../clusters/clusters.ts";
+import type { MemberRead } from "../clusters/members.ts";
+import { APPLY_WORKFLOW } from "../runs/progress.ts";
+import { ApplyProgress } from "./Progress.tsx";
 import type { OperationRow } from "../environments/environments.ts";
 import type { OperationView } from "../runs/operation.ts";
 import { type FollowedRun, useFollowedRun } from "../runs/useRun.ts";
@@ -107,6 +110,7 @@ export function OperationsList(
   );
 }
 
+/** The table of every step; a slot that had nothing to do is left out. */
 function Steps({ view }: { view: OperationView }) {
   if (view.steps.length === 0) {
     return (
@@ -125,7 +129,9 @@ function Steps({ view }: { view: OperationView }) {
         </TableRow>
       </TableHeader>
       <TableBody>
-        {view.steps.map((s) => (
+        {view.steps.filter((s) =>
+          s.status !== "skipped" || !/-\d+$/.test(s.step)
+        ).map((s) => (
           <TableRow key={s.key}>
             <TableCell>{s.job}</TableCell>
             <TableCell className="font-medium">
@@ -208,19 +214,62 @@ export function RunCard(
 
 /** One run, by the ID the path carries (from a run record). */
 export function RunView(
-  { runId, cluster, recorded, environmentRun }: {
+  { runId, cluster, recorded, environmentRun, models, read }: {
     runId: string;
     cluster: string | null;
     /** What Aster recorded of it, for an operation of a cluster. */
     recorded: RunEntry | null;
     /** The environment run it is, or was part of. */
     environmentRun: { environment: string; runId: string } | null;
+    models: Map<string, ClusterModel>;
+    read: MemberRead;
   },
 ) {
   const followed = useFollowedRun(runId);
+  const { view } = followed;
+  // An apply is told as what it makes; its steps are there to open.
+  const told = cluster !== null && view !== null &&
+    (recorded?.kind === "apply" || view.workflow === APPLY_WORKFLOW);
+  const card = (
+    <RunCard runId={runId} followed={followed}>
+      {cluster
+        ? (
+          <>
+            {" "}of <Link to={clusterPath(cluster)}>{cluster}</Link>
+          </>
+        )
+        : null}
+      {environmentRun
+        ? (
+          <>
+            , in the{" "}
+            <Link
+              to={environmentRunPath(
+                environmentRun.environment,
+                environmentRun.runId,
+              )}
+            >
+              apply of environment {environmentRun.environment}
+            </Link>
+          </>
+        )
+        : null}
+    </RunCard>
+  );
   return (
     <>
-      {recorded && cluster && recorded.status !== "running"
+      {told
+        ? (
+          <ApplyProgress
+            cluster={cluster}
+            view={view}
+            models={models}
+            read={read}
+          />
+        )
+        : null}
+      {recorded && cluster && !told &&
+          recorded.status !== "running"
         ? (
           <Alert
             variant={recorded.status === "failed" ? "destructive" : "default"}
@@ -253,30 +302,16 @@ export function RunView(
           </Alert>
         )
         : null}
-      <RunCard runId={runId} followed={followed}>
-        {cluster
-          ? (
-            <>
-              {" "}of <Link to={clusterPath(cluster)}>{cluster}</Link>
-            </>
-          )
-          : null}
-        {environmentRun
-          ? (
-            <>
-              , in the{" "}
-              <Link
-                to={environmentRunPath(
-                  environmentRun.environment,
-                  environmentRun.runId,
-                )}
-              >
-                apply of environment {environmentRun.environment}
-              </Link>
-            </>
-          )
-          : null}
-      </RunCard>
+      {told
+        ? (
+          <details>
+            <summary className="w-fit cursor-pointer text-sm text-muted-foreground hover:text-foreground">
+              Every step of the run
+            </summary>
+            <div className="mt-3">{card}</div>
+          </details>
+        )
+        : card}
     </>
   );
 }
