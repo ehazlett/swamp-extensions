@@ -317,6 +317,14 @@ export const ensureRecord = z.strictObject({
     sizeClass: z.string(),
     providers: z.array(z.string()),
   })),
+  /**
+   * Each provider behavior, and whether it gives clusters public addresses.
+   * Absent in a record from before.
+   */
+  publicAddresses: z.array(z.strictObject({
+    provider: z.string(),
+    offered: z.boolean(),
+  })).optional(),
   vaults: z.array(z.strictObject({
     purpose: vaultPurpose,
     vault: z.string(),
@@ -474,6 +482,16 @@ export function missing(
         how: "Add a provider whose limits cover it, or change the class",
       });
     }
+  }
+  // Nothing is missing without them: most clusters need none.
+  const addresses = ensure.publicAddresses ?? [];
+  if (addresses.length > 0 && !addresses.some((a) => a.offered)) {
+    manualSteps.push(
+      "Optional, for clusters with a public address: none of " +
+        addresses.map((a) => a.provider).join(", ") +
+        " offers one now. See the provider's README for what it needs, then " +
+        "run aster-setup again.",
+    );
   }
   const seen = new Set<string>();
   for (const v of ensure.vaults) {

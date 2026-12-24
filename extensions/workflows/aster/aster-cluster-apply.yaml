@@ -37,6 +37,24 @@ inputs:
         aster-environment-apply; leave it out otherwise.
       default: ""
       pattern: "^([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})?$"
+    admins:
+      type: array
+      description: >-
+        Swamp Club usernames with every right on the cluster's serve. When
+        there are any, a verified cluster gets an address on the internet for
+        them (aster-cluster-public, a run of its own). Empty: its address
+        stays as it is.
+      default: []
+      maxItems: 16
+      items: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" }
+    collectives:
+      type: array
+      description: >-
+        With admins: Swamp Club collectives whose people may sign in there and
+        read.
+      default: []
+      maxItems: 16
+      items: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" }
 jobs:
   - name: main
     steps:
@@ -237,4 +255,19 @@ jobs:
           expr: 'steps.record.outputs.status == "verified"'
           message: Apply incomplete. Read its run record in aster-revisions.
           severity: high
+      # The cluster stands by now, whatever comes of its address: that run has
+      # a record of its own.
+      - name: public
+        dependsOn:
+          - step: verdict
+            condition: { type: succeeded }
+        guard: ${{ size(inputs.admins) == 0 }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/aster/aster-cluster-public"
+          inputs:
+            cluster: ${{ inputs.cluster }}
+            admins: ${{ inputs.admins }}
+            collectives: ${{ inputs.collectives }}
 version: 1

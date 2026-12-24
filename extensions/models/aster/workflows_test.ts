@@ -30,6 +30,8 @@ const NAMES = [
   "aster-cluster-upgrade",
   "aster-cluster-rotate-plan",
   "aster-cluster-rotate",
+  "aster-cluster-public",
+  "aster-cluster-private",
   "aster-fleet-refresh",
   "aster-cluster-destroy-plan",
   "aster-cluster-destroy",
@@ -96,6 +98,7 @@ Deno.test("aster-cluster-apply: the cluster's apply steps, as they are", async (
       .flatMap((n) => n === "bootstrap" ? ["certify", n] : [n]),
     "record",
     "verdict",
+    "public",
   ]);
   const certify = ours.find((s) => s.name === "certify")!;
   const ensure = theirs.find((s) => s.name === "ensure")!;
@@ -460,6 +463,7 @@ function ranWhen(steps: Step[], bad: string, how: "fails" | "refuses") {
   });
   const state: Record<string, State> = {};
   const outputs: Record<string, unknown> = {};
+  let judged = false;
   const good = (name: string) => ({
     status: name === "revise" ? "staged" : name === "look" ? "ok" : "progress",
     revision: 1n,
@@ -483,11 +487,15 @@ function ranWhen(steps: Step[], bad: string, how: "fails" | "refuses") {
       guard && cel.evaluate(guard, {
             steps: outputs,
             self: { slot: 0n },
-            inputs: { back: false },
+            inputs: { back: false, admins: ["alice"] },
           }) === true;
     if (skip) state[step.name] = "skipped";
     else if (step.name === bad && how === "fails") state[bad] = "failed";
-    else {
+    else if (step.name === "verdict" && bad) {
+      // It ran, and says that the run did not do what was asked.
+      state.verdict = "failed";
+      judged = true;
+    } else {
       state[step.name] = "succeeded";
       outputs[step.name] = {
         outputs: step.name === bad
@@ -496,7 +504,10 @@ function ranWhen(steps: Step[], bad: string, how: "fails" | "refuses") {
       };
     }
   }
-  return steps.filter((s) => state[s.name] === "succeeded" && s.name !== bad)
+  return steps.filter((s) =>
+    (state[s.name] === "succeeded" || s.name === "verdict" && judged) &&
+    s.name !== bad
+  )
     .map((s) => s.name);
 }
 
@@ -514,6 +525,8 @@ Deno.test("a step that fails or refuses: nothing after it changes the cluster", 
     restore: ["begin", "start"],
     upgrade: ["begin", "start"],
     rotate: ["begin", "start"],
+    public: ["begin", "address"],
+    private: ["begin", "close"],
     destroy: ["retire", "destroy"],
   };
   for (const [name, steps] of Object.entries(early)) {
@@ -528,7 +541,8 @@ Deno.test("a step that fails or refuses: nothing after it changes the cluster", 
         const reads = ["repair"].includes(name)
           ? ["review-${{ self.slot }}"]
           : [];
-        const allowed = ["record", "verdict", "finalize", ...reads];
+        // It puts back what an address refused half way had changed.
+        const allowed = ["record", "verdict", "finalize", "finish", ...reads];
         assert.deepEqual(
           after.filter((n) => !allowed.includes(n)),
           [],

@@ -605,7 +605,7 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.23.2",
+  version: "2026.12.24.1",
   // No global arguments to carry: an aster-revisions made by an earlier
   // version stays usable.
   upgrades: [{
@@ -624,6 +624,10 @@ export const model = {
     toVersion: "2026.12.23.2",
     description: "No global arguments (lifecycle operations)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.24.1",
+    description: "No global arguments (public addresses)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
   resources: {
@@ -639,7 +643,7 @@ export const model = {
     plan: kept("A plan of a cluster's revision", planRecord),
     run: kept(
       "One run of a cluster (apply, scale, repair, backup, restore, " +
-        "upgrade, rotate or destroy), and how it ended",
+        "upgrade, rotate, public, private or destroy), and how it ended",
       runRecord,
     ),
     review: kept(
@@ -737,7 +741,8 @@ export const model = {
     begin: {
       description:
         "Record a repair, backup, restore, upgrade or rotation of a present " +
-        "cluster as running, with what was asked",
+        "cluster, or its public address opened or closed, as running, with " +
+        "what was asked",
       arguments: clusterArg.extend({
         run: runId.min(1),
         kind: z.enum(begun),
@@ -746,6 +751,8 @@ export const model = {
         backup: z.string().max(64).default(""),
         newMachine: z.boolean().default(false),
         kinds: z.array(z.string().max(32)).max(8).default([]),
+        admins: z.array(z.string().max(64)).max(16).default([]),
+        collectives: z.array(z.string().max(64)).max(16).default([]),
       }),
       execute: handled((args: Parameters<typeof begin>[0], context) =>
         begin(args, context)
@@ -753,8 +760,8 @@ export const model = {
     },
     recordRun: {
       description:
-        "Record how a scale, repair, backup, restore, upgrade or rotation " +
-        "ended, from the cluster's own record of it",
+        "Record how a scale, repair, backup, restore, upgrade, rotation or " +
+        "change of the public address ended, from the cluster's own record of it",
       arguments: clusterArg.extend({
         run: runId.min(1),
         kind: z.enum(ended),

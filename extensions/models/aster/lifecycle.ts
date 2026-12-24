@@ -1,6 +1,7 @@
 /**
  * The lifecycle operations' part of `aster-revisions`: a scale, repair,
- * backup, restore, upgrade or rotation of a cluster is recorded as a run of
+ * backup, restore, upgrade or rotation of a cluster, and its public address
+ * opened (`public`) or closed (`private`), is recorded as a run of
  * its authoritative revision when it begins and when it ends, and the plans a
  * person reviews before one are recorded by cluster. What the cluster did is
  * read from its own records; nothing here acts on it.
@@ -34,6 +35,8 @@ export const begun = [
   "restore",
   "upgrade",
   "rotate",
+  "public",
+  "private",
 ] as const;
 /** The kinds `recordRun` ends. */
 export const ended = ["scale", ...begun] as const;
@@ -101,6 +104,8 @@ export interface Begin {
   backup: string;
   newMachine: boolean;
   kinds: string[];
+  admins: string[];
+  collectives: string[];
 }
 
 /** What was asked, for the run's record: only what the kind takes. */
@@ -112,6 +117,8 @@ function requestOf(input: Begin): RunRequest | null {
       return { backup: input.backup, newMachine: input.newMachine };
     case "rotate":
       return { kinds: input.kinds };
+    case "public":
+      return { admins: input.admins, collectives: input.collectives };
     default:
       return null;
   }
@@ -206,6 +213,9 @@ const records = {
   rotate: { spec: "rotation", done: "rotated" },
 } as const;
 
+/** The cluster's word for each: what was asked, and what is still open. */
+const addresses = { public: "open", private: "closed" } as const;
+
 /** The phases up to the one that accepts the reviewed plan. */
 const accepting = {
   scale: ["validate", "claim", "scale"],
@@ -251,6 +261,33 @@ async function outcomeOf(
         ? "the serve did not come back" + (b.reason ? ": " + b.reason : "")
         : b.reason).slice(0, 200),
       simulated: b.simulated,
+    };
+  }
+  if (kind === "public" || kind === "private") {
+    // One record says how the address stands, one what was refused.
+    const mine = (await context.readModelData(cluster, "public"))
+      .filter((r) => r.attributes.run === run)
+      .toSorted((a, b) =>
+        String(a.attributes.at).localeCompare(String(b.attributes.at))
+      );
+    const parsed = openView.safeParse(mine.at(-1)?.attributes);
+    if (!parsed.success) return unrecorded(kind);
+    const o = parsed.data;
+    const status = o.status === addresses[kind] && !o.reason
+      ? "verified"
+      : o.status === "refused"
+      ? "refused"
+      // Half done: the same request goes on with it.
+      : ["stopped", "progress", "waiting"].includes(o.status)
+      ? "blocked"
+      : "failed";
+    return {
+      status,
+      outcome: o.status,
+      phase: o.phase.slice(0, 32),
+      reason: o.reason.slice(0, 200) ||
+        (status === "blocked" ? "it stopped part way" : ""),
+      simulated: o.simulated,
     };
   }
   const { spec, done } = records[kind];

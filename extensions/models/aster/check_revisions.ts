@@ -110,6 +110,8 @@ const WORKFLOWS = [
   "aster-cluster-upgrade",
   "aster-cluster-rotate-plan",
   "aster-cluster-rotate",
+  "aster-cluster-public",
+  "aster-cluster-private",
   "aster-fleet-refresh",
   "aster-cluster-destroy-plan",
   "aster-cluster-destroy",

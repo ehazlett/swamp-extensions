@@ -139,7 +139,10 @@ function method(op: Operation, args: z.ZodType<Args>) {
     },
   };
 }
-/** They all write the record `public`: how the address stands now. */
+/**
+ * They all write the record `public`: how the address stands now. A refused
+ * step changed nothing, so it writes `refused` beside it.
+ */
 function publicStep<T extends { run: string }>(
   step: (
     root: string,
@@ -156,7 +159,13 @@ function publicStep<T extends { run: string }>(
       const { stateDir } = globals.parse(ctx.globalArgs);
       const record = await step(stateDir, args.parse(input), ctx);
       return {
-        dataHandles: [await ctx.writeResource("public", "public", record)],
+        dataHandles: [
+          await ctx.writeResource(
+            "public",
+            record.status === "refused" ? "refused" : "public",
+            record,
+          ),
+        ],
       };
     },
   };

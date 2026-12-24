@@ -34,6 +34,8 @@ const ask = (kind: Begin["kind"], run: string, more: Partial<Begin> = {}) => ({
   backup: "",
   newMachine: false,
   kinds: [],
+  admins: [],
+  collectives: [],
   ...more,
 });
 async function present() {
@@ -90,6 +92,68 @@ Deno.test("begin: only a present cluster, with what was asked", async () => {
     () => begin(ask("backup", "r4"), ctx),
     /says it is absent: a backup runs only on a present cluster/,
   );
+});
+
+Deno.test("recordRun: how a public address opens and closes", async () => {
+  const { store, ctx } = await present();
+  const people = { admins: ["alice"], collectives: ["example-team"] };
+  const cases: [
+    "public" | "private",
+    string,
+    string,
+    string,
+    string | RegExp,
+  ][] = [
+    ["public", "open", "", "verified", ""],
+    ["public", "closed", "nobody approved", "failed", "nobody approved"],
+    ["public", "kept", "no answer", "failed", "no answer"],
+    ["public", "stopped", "ssh", "blocked", "ssh"],
+    ["public", "waiting", "", "blocked", "it stopped part way"],
+    ["private", "closed", "", "verified", ""],
+    ["private", "stopped", "provider", "blocked", "provider"],
+  ];
+  for (const [i, [kind, status, reason, ends, says]] of cases.entries()) {
+    const id = "p" + i;
+    await begin(ask(kind, id, people), ctx);
+    // Another run's record says nothing about this one.
+    store.put(CLUSTER, "public", "public", {
+      run: "other",
+      status: "open",
+      phase: "finish",
+      reason: "",
+      simulated: true,
+      at: "2026-12-24T00:00:00.000Z",
+    });
+    await end(ctx, kind, id);
+    assert.match(run(store, id).reason, new RegExp("no " + kind));
+    store.put(CLUSTER, "public", "public", {
+      run: id,
+      status,
+      phase: "finish",
+      reason,
+      simulated: true,
+      at: "2026-12-24T00:00:01.000Z",
+    });
+    await end(ctx, kind, id);
+    const r = run(store, id);
+    assert.equal(r.status, ends, status);
+    assert.equal(r.reason, says);
+    assert.equal(r.outcome, status);
+    assert.deepEqual(r.request, kind === "public" ? people : null);
+  }
+  // A refusal is beside the address's own record, which stays.
+  await begin(ask("public", "busy", people), ctx);
+  store.put(CLUSTER, "public", "refused", {
+    run: "busy",
+    status: "refused",
+    phase: "address",
+    reason: "controller busy",
+    simulated: true,
+    at: "2026-12-24T00:00:02.000Z",
+  });
+  await end(ctx, "public", "busy");
+  assert.equal(run(store, "busy").status, "refused");
+  assert.equal(run(store, "busy").reason, "controller busy");
 });
 
 Deno.test("recordRun: every way an operation ends", async () => {

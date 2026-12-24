@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/aster"
-version: "2026.12.24.1"
+version: "2026.12.24.2"
 license: AGPL-3.0-only
 description: >-
   Turns a swamp serve into a cluster-manager Hub. Ships the Aster app (the
@@ -18,7 +18,8 @@ description: >-
   the provider's catalog) and runs the aster-cluster-create, -plan, -apply,
   -refresh, -destroy-plan and -destroy workflows, each its own grant, and the
   lifecycle ones: -scale, -repair, -backup, -restore, -upgrade and -rotate,
-  reviewed first and recorded by revision. A drift report of every cluster can
+  reviewed first and recorded by revision. A cluster can have an address on the
+  internet with Swamp Club sign-in, from its provider: -public and -private. A drift report of every cluster can
   run on a schedule, if setup is asked for it. An
   environment's clusters are created, planned and applied together, at most
   three at once, by aster-environment-create, -plan and -apply, with the
@@ -50,6 +51,8 @@ workflows:
   - aster/aster-cluster-upgrade.yaml
   - aster/aster-cluster-rotate-plan.yaml
   - aster/aster-cluster-rotate.yaml
+  - aster/aster-cluster-public.yaml
+  - aster/aster-cluster-private.yaml
   - aster/aster-fleet-refresh.yaml
   - aster/aster-cluster-destroy-plan.yaml
   - aster/aster-cluster-destroy.yaml

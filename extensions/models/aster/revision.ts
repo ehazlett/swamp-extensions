@@ -387,6 +387,8 @@ export const runKinds = [
   "restore",
   "upgrade",
   "rotate",
+  "public",
+  "private",
   "destroy",
 ] as const;
 export type RunKind = typeof runKinds[number];
@@ -400,6 +402,9 @@ export const runRequest = z.strictObject({
   newMachine: z.boolean().optional(),
   /** `rotate`: the kinds of credential. Empty: all. */
   kinds: z.array(z.string().max(32)).max(8).optional(),
+  /** `public`: who gets in at the address. */
+  admins: z.array(z.string().max(64)).max(16).optional(),
+  collectives: z.array(z.string().max(64)).max(16).optional(),
 });
 export type RunRequest = z.infer<typeof runRequest>;
 

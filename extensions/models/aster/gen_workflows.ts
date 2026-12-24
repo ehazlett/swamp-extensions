@@ -93,6 +93,29 @@ stopped stays open: the same command goes on with it.`,
       "Not every credential was rotated. Read its run record in aster-revisions.",
   },
   {
+    id: "29739213-fb64-4cb7-bd42-ee2e14c7847c",
+    name: "public",
+    description:
+      `Give an applied cluster an address on the internet, or change who gets in
+there: the steps of @ehazlett/swamp/cluster-public as they are, and the run and
+its outcome recorded in aster-revisions. People sign in with Swamp Club. The
+first time a person has to approve the cluster's serve there within about ten
+minutes: the cluster's record public has the link and the code, and Aster shows
+them. When it does not work out, the cluster gets back what it had.
+aster-cluster-apply runs it too, when it is given admins.`,
+    message:
+      "The address is not open as asked. Read its run record in aster-revisions.",
+  },
+  {
+    id: "14322a1b-b9e4-4f5d-b0dd-67ddbcea6843",
+    name: "private",
+    description: `Take a cluster off the internet: the step of
+@ehazlett/swamp/cluster-private as it is, and the run and its outcome recorded
+in aster-revisions. The cluster itself stays as it is.`,
+    message:
+      "The address may still be there. Read its run record in aster-revisions.",
+  },
+  {
     id: "bd97bf94-3a96-4140-9045-527c7d24cc06",
     name: "destroy",
     description: `Destroy a cluster from its reviewed destroy plan

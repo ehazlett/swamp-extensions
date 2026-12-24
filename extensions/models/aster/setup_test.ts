@@ -150,6 +150,23 @@ Deno.test("missing: nothing when every check and item is fine", () => {
   });
 });
 
+Deno.test("missing: public addresses are a hint, never something missing", () => {
+  const of = (...offered: boolean[]) =>
+    missing(okChecks, {
+      ...okEnsure,
+      publicAddresses: offered.map((o, i) => ({
+        provider: "p" + i,
+        offered: o,
+      })),
+    });
+  for (const out of [of(), of(false, true)]) {
+    assert.deepEqual(out, { items: [], manualSteps: [] });
+  }
+  const none = of(false, false);
+  assert.deepEqual(none.items, []);
+  assert.match(none.manualSteps.join(), /^Optional.*none of p0, p1 offers/);
+});
+
 Deno.test("missing: no cluster template says the app cannot create clusters", () => {
   const out = missing(okChecks, {
     ...okEnsure,

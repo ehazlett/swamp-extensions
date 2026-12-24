@@ -271,28 +271,31 @@ and `outcome` keeps the cluster's own word:
 | `failed`             | Over, and it did not do what was asked: `rolled-back`, `reverted`, `unchanged`, `partly`, or `stored` with the serve down. Also a run that recorded no verdict of its own, such as a backup that the cluster refused |
 
 `request` is what was asked beyond the plan: `back` of an upgrade, `backup` and
-`newMachine` of a restore, `kinds` of a rotation.
+`newMachine` of a restore, `kinds` of a rotation, `admins` and `collectives` of
+a public address.
 
 ### The workflows
 
-| Workflow                     | Inputs                                                 | Does                                                                                                                                                                                                                                         |
-| ---------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aster-cluster-plan`         | `cluster`, `revision`, `environmentRun`                | `stage` (the revision must be authoritative; 0 means whichever is), the cluster's `revise` and `plan`, `recordPlan`. Fails unless planned                                                                                                    |
-| `aster-cluster-apply`        | `cluster`, `revision`, `fingerprint`, `environmentRun` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified                                                          |
-| `aster-cluster-refresh`      | `cluster`, `expiresWithinDays`                         | View only: the cluster's `inspect`, its drift report (`driftLook`, `drift`; credentials that end within 14 days unless told otherwise) and its `backups`, then `observe`. Writes no desired state                                            |
-| `aster-fleet-refresh`        | `expiresWithinDays`                                    | View only: `aster-cluster-refresh` of every present cluster, three at once                                                                                                                                                                   |
-| `aster-cluster-create`       | `cluster`, `spec`                                      | `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                                                                              |
-| `aster-cluster-scale-plan`   | `cluster`                                              | View only: `stage`, `revise`, the cluster's `scalePlan`, `recordReview`                                                                                                                                                                      |
-| `aster-cluster-scale`        | `cluster`, `fingerprint`                               | `stage`, `revise`, the steps of `cluster-scale`, `recordRun`                                                                                                                                                                                 |
-| `aster-cluster-repair`       | `cluster`, `fingerprint`                               | `begin`, the steps of `cluster-repair`, `recordRun`. The fingerprint is the drift report's of the last refresh                                                                                                                               |
-| `aster-cluster-backup`       | `cluster`                                              | `begin`, the cluster's `backup`, `recordRun`                                                                                                                                                                                                 |
-| `aster-cluster-restore`      | `cluster`, `backup`, `newMachine`                      | `begin`, the steps of `cluster-restore`, `recordRun`                                                                                                                                                                                         |
-| `aster-cluster-upgrade-plan` | `cluster`, `build`                                     | View only: `stage`, `revise` with the build, the cluster's `plan`, `recordReview`. No build: the template's `stable`                                                                                                                         |
-| `aster-cluster-upgrade`      | `cluster`, `fingerprint`, `back`                       | `begin`, the steps of `cluster-upgrade`, `recordRun`                                                                                                                                                                                         |
-| `aster-cluster-rotate-plan`  | `cluster`, `kinds`                                     | View only: the cluster's `rotatePlan`, `recordReview`                                                                                                                                                                                        |
-| `aster-cluster-rotate`       | `cluster`, `fingerprint`, `kinds`                      | `begin`, the steps of `cluster-rotate`, `recordRun`. The kinds the plan was made for                                                                                                                                                         |
-| `aster-cluster-destroy-plan` | `cluster`, `finalBackup`, `backups`                    | View only: the cluster's `destroyPlan` with what to keep, then `recordDestroyPlan`. Removes nothing                                                                                                                                          |
-| `aster-cluster-destroy`      | `cluster`, `fingerprint`                               | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified, or `pending` (what is left: plan and destroy again) |
+| Workflow                     | Inputs                                                                          | Does                                                                                                                                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aster-cluster-plan`         | `cluster`, `revision`, `environmentRun`                                         | `stage` (the revision must be authoritative; 0 means whichever is), the cluster's `revise` and `plan`, `recordPlan`. Fails unless planned                                                                                                                |
+| `aster-cluster-apply`        | `cluster`, `revision`, `fingerprint`, `environmentRun`, `admins`, `collectives` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified. With `admins`, `aster-cluster-public` then runs as a run of its own |
+| `aster-cluster-refresh`      | `cluster`, `expiresWithinDays`                                                  | View only: the cluster's `inspect`, its drift report (`driftLook`, `drift`; credentials that end within 14 days unless told otherwise) and its `backups`, then `observe`. Writes no desired state                                                        |
+| `aster-fleet-refresh`        | `expiresWithinDays`                                                             | View only: `aster-cluster-refresh` of every present cluster, three at once                                                                                                                                                                               |
+| `aster-cluster-create`       | `cluster`, `spec`                                                               | `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                                                                                          |
+| `aster-cluster-scale-plan`   | `cluster`                                                                       | View only: `stage`, `revise`, the cluster's `scalePlan`, `recordReview`                                                                                                                                                                                  |
+| `aster-cluster-scale`        | `cluster`, `fingerprint`                                                        | `stage`, `revise`, the steps of `cluster-scale`, `recordRun`                                                                                                                                                                                             |
+| `aster-cluster-repair`       | `cluster`, `fingerprint`                                                        | `begin`, the steps of `cluster-repair`, `recordRun`. The fingerprint is the drift report's of the last refresh                                                                                                                                           |
+| `aster-cluster-backup`       | `cluster`                                                                       | `begin`, the cluster's `backup`, `recordRun`                                                                                                                                                                                                             |
+| `aster-cluster-restore`      | `cluster`, `backup`, `newMachine`                                               | `begin`, the steps of `cluster-restore`, `recordRun`                                                                                                                                                                                                     |
+| `aster-cluster-upgrade-plan` | `cluster`, `build`                                                              | View only: `stage`, `revise` with the build, the cluster's `plan`, `recordReview`. No build: the template's `stable`                                                                                                                                     |
+| `aster-cluster-upgrade`      | `cluster`, `fingerprint`, `back`                                                | `begin`, the steps of `cluster-upgrade`, `recordRun`                                                                                                                                                                                                     |
+| `aster-cluster-rotate-plan`  | `cluster`, `kinds`                                                              | View only: the cluster's `rotatePlan`, `recordReview`                                                                                                                                                                                                    |
+| `aster-cluster-rotate`       | `cluster`, `fingerprint`, `kinds`                                               | `begin`, the steps of `cluster-rotate`, `recordRun`. The kinds the plan was made for                                                                                                                                                                     |
+| `aster-cluster-public`       | `cluster`, `admins`, `collectives`                                              | `begin`, the steps of `cluster-public`, `recordRun`. See [A public address](#a-public-address)                                                                                                                                                           |
+| `aster-cluster-private`      | `cluster`                                                                       | `begin`, the step of `cluster-private`, `recordRun`                                                                                                                                                                                                      |
+| `aster-cluster-destroy-plan` | `cluster`, `finalBackup`, `backups`                                             | View only: the cluster's `destroyPlan` with what to keep, then `recordDestroyPlan`. Removes nothing                                                                                                                                                      |
+| `aster-cluster-destroy`      | `cluster`, `fingerprint`                                                        | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified, or `pending` (what is left: plan and destroy again)             |
 
 `environmentRun` is set only by the environment workflows. Every operation fails
 unless its run is `verified`.
@@ -350,6 +353,37 @@ The cluster's `revise` refuses what `reconfigure` refuses: a revision that would
 change the serve's size, provider or identity (a serve is not resized in place),
 pools on a cluster without the `workers` setting, and anything while an apply
 holds the claim. The plan record keeps the reason.
+
+## A public address
+
+A cluster can have an address on the internet: people open the dashboard of its
+serve there and sign in with Swamp Club. It is off unless someone asks for it,
+per cluster.
+
+What it takes, once per Hub:
+
+- a provider whose `capabilities` record lists `public-address`. Its README says
+  what turns that on, such as a domain of yours that it may name load balancers
+  under. Run `aster-setup` again after it: the wizard reads the record. Setup
+  mentions it when no provider offers addresses, and counts nothing as missing;
+- nothing at Swamp Club: no key, client or collective goes into Aster's
+  settings. Each cluster asks for an approval the first time, and any person
+  with an account may give it.
+
+```sh
+swamp workflow run @ehazlett/aster/aster-cluster-public --input cluster=ci \
+  --input 'admins=["alice","bob"]' --input 'collectives=["example-team"]'
+swamp workflow run @ehazlett/aster/aster-cluster-private --input cluster=ci
+```
+
+While it waits for the approval, the cluster's record `public` has the link and
+the code, and the app shows both. `admins` have every right on the cluster's
+serve, `collectives` may sign in and read. The cluster package's README ("A
+public address") says what each step does, and what is put back when one fails.
+
+For a new cluster `aster-cluster-apply` takes the same two inputs and opens the
+address once the cluster is verified. An address that does not open is a failed
+`public` run; the cluster stays, and its apply stays verified.
 
 ## Environments
 
@@ -663,6 +697,11 @@ exists) starts `aster-cluster-apply` with the previewed revision and fingerprint
 behavior is shown as it came; the wizard repeats none of the rules. A destroyed
 cluster keeps its name, and the form says so.
 
+**Public address**, a switch of a new cluster, off by default: the Swamp Club
+usernames that get every right, and collectives that may look. It is no part of
+the plan, so changing it needs no new check. It is off with a reason when the
+provider offers no addresses. A cluster that exists gets one on its own page.
+
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.
 
@@ -701,7 +740,13 @@ the machine being set up now, and the stages (the plan checked, the serve's
 machine, the serve, each worker, a test job in each pool), each with how long it
 took or has taken so far. One that stopped says at which stage and why, in the
 cluster's words. The run's own steps are under **Every step of the run**. The
-page can be left and opened again at any time.
+page can be left and opened again at any time. With a public address there is
+one more stage, and while it waits for a person the page shows the code and
+**Approve**, which opens Swamp Club in a new tab.
+
+**A public address** is on the map above its cluster, dashed until it is open,
+and then a link. The cluster's page has a card for it: open or copy it, change
+who gets in, or remove it.
 
 **Operations** (`/operations`, `/runs/<runId>`): every run Aster recorded, of a
 cluster or an environment, and one run followed live. A run's view reads the
@@ -773,6 +818,8 @@ should offer.
 **Apply**: propose revisions, create clusters from the template, apply, and the
 lifecycle operations. Leave out of the list what a group should not do: a
 restore, and an upgrade that goes back, lose what the member did since.
+`aster-cluster-public` puts a cluster on the internet, and `aster-cluster-apply`
+can do so too: a grant on either is a grant to publish.
 
 ```sh
 swamp access grant create --subject group:aster-apply --allow run \
@@ -780,6 +827,7 @@ swamp access grant create --subject group:aster-apply --allow run \
 for w in aster-cluster-create aster-cluster-apply aster-cluster-scale \
   aster-cluster-repair aster-cluster-backup aster-cluster-restore \
   aster-cluster-upgrade aster-cluster-rotate \
+  aster-cluster-public aster-cluster-private \
   aster-environment-create aster-environment-apply; do
   swamp access grant create --subject group:aster-apply --allow run \
     --on "workflow:@ehazlett/aster/$w"

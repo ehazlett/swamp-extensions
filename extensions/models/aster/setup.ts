@@ -243,6 +243,7 @@ async function ensureOne(
 }
 
 const limits = z.object({ limits: sizeClassSettings });
+const features = z.object({ features: z.array(z.string()) });
 
 export async function runEnsure(
   args: EnsureArgs,
@@ -286,10 +287,18 @@ export async function runEnsure(
 
   // Each provider's limits, from its latest capabilities record.
   const offered = new Map<string, z.infer<typeof sizeClassSettings>>();
+  const publicAddresses: { provider: string; offered: boolean }[] = [];
   for (const name of providerBehaviors) {
     const [record] = await context.readModelData(name, "capabilities");
     const parsed = limits.safeParse(record?.attributes);
     if (parsed.success) offered.set(name, parsed.data.limits);
+    const has = features.safeParse(record?.attributes);
+    if (has.success) {
+      publicAddresses.push({
+        provider: name,
+        offered: has.data.features.includes("public-address"),
+      });
+    }
   }
   const sizeFits = args.sizeClasses.map((c) => ({
     sizeClass: c.name,
@@ -310,6 +319,7 @@ export async function runEnsure(
       requiredArguments: t.requiredArguments,
     })),
     sizeFits,
+    publicAddresses,
     vaults,
     ensuredAt: new Date().toISOString(),
   });
@@ -327,7 +337,7 @@ async function latest<T>(
 
 export const model = {
   type: "@ehazlett/aster/setup",
-  version: "2026.12.23.1",
+  version: "2026.12.24.1",
   // No global arguments to carry: an aster-setup made by an earlier version
   // (2026.12.18.1 on a live Hub) stays usable, not stranded.
   upgrades: [{
@@ -337,6 +347,10 @@ export const model = {
   }, {
     toVersion: "2026.12.23.1",
     description: "No global arguments (schedule)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.24.1",
+    description: "No global arguments (public addresses)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
