@@ -756,7 +756,10 @@ export const journal = z.strictObject({
     scope: hash,
     changes: z.array(scaleChange),
   }).optional(),
-  /** The last drift report a repair accepted, for the same command again. */
+  /**
+   * The last drift report a repair accepted, for the same command again. The
+   * repair is over once `done`.
+   */
   repairing: repairing.optional(),
   /**
    * The build the cluster runs. Absent: the first one there was, which every

@@ -194,6 +194,11 @@ export const repairing = z.strictObject({
   fingerprint: hash,
   scope: hash,
   findings: z.array(finding),
+  /**
+   * The cluster was verified since. The same command still goes on from this
+   * report, and nothing else has to wait for it.
+   */
+  done: z.literal(true).optional(),
 });
 
 /** A repair under way, in its observation. */

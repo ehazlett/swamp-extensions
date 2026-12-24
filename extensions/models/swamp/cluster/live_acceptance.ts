@@ -24,6 +24,7 @@ import { keyIdOf, readManifest, verifySeal } from "../serve/backup.ts";
 import { seal } from "../serve/seal.ts";
 import { digest } from "../serve/state.ts";
 import { backupKey } from "./backup.ts";
+import type { Drift } from "./finding.ts";
 import { json, run } from "./live_fixture.ts";
 import { current } from "./setup.ts";
 import {
@@ -74,6 +75,10 @@ export interface LiveBed {
     fingerprint: string,
     kinds?: string[],
   ): Promise<RotationRecord & { passed: boolean }>;
+  /** One run of `cluster-inspect`: its drift report. */
+  drift(): Promise<Drift & { passed: boolean }>;
+  /** One run of `cluster-repair`: what it ended with. */
+  repair(fingerprint: string): Promise<Observation & { passed: boolean }>;
   /** One method through the Hub serve: its record. */
   method(
     name: string,
@@ -316,18 +321,24 @@ async function says(c: LiveCase, token: string) {
     { mode: 0o600 },
   );
   try {
-    return (await run("curl", [
-      "-s",
-      "-o",
-      "/dev/null",
-      "-w",
-      "%{http_code}",
-      "--cacert",
-      c.memberRoot + "/ca",
-      "-K",
-      file,
-      "https://localhost:9443/api/v1/health",
-    ])).out;
+    for (let i = 0;; i++) {
+      const { out } = await run("curl", [
+        "-s",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "--cacert",
+        c.memberRoot + "/ca",
+        "-K",
+        file,
+        "https://localhost:9443/api/v1/health",
+      ]);
+      // Every client here has one address, and the serve limits its bursts:
+      // that is no answer about the token.
+      if (out !== "429" || i === 24) return out;
+      await new Promise((r) => setTimeout(r, 5000));
+    }
   } finally {
     await Deno.remove(file);
   }
@@ -1308,12 +1319,24 @@ export const liveAcceptance: Record<string, LiveAcceptance> = {
   "rotate every credential": {
     row: "New SSH keys, certificate, CA and tokens on the running machines, " +
       "one worker at a time; every old token refused; a backup from before " +
-      "says that it brings them back",
+      "says that it brings them back. Right after a repair, too",
     workers: one,
     async run(bed) {
-      const { c, apply, audit, backup, restore, rotate } = bed;
+      const { c, apply, audit, backup, drift, repair, restore, rotate } = bed;
       const first = await apply();
       verified(first, "first apply");
+      // A repair that ended does not keep a rotation from being planned.
+      Deno.kill(
+        Number(
+          await Deno.readTextFile(
+            await c.workerDir("build-0") + "/systemd/swamp-worker.pid",
+          ),
+        ),
+        "SIGKILL",
+      );
+      const report = await drift();
+      equal(report.repair, "available", JSON.stringify(report.findings));
+      verified(await repair(report.fingerprint!), "repair");
       const older = await backup();
       equal(older.status, "stored", older.reason);
 

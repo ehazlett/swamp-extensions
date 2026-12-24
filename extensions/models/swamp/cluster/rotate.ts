@@ -318,7 +318,7 @@ function idle(s: State) {
   requireApply(!s.restoring, "restore in progress");
   requireApply(!s.upgrading, "upgrade in progress");
   requireApply(
-    !s.repairing,
+    !s.repairing || s.repairing.done,
     "a repair is not finished: run cluster-inspect and cluster-repair first",
   );
 }

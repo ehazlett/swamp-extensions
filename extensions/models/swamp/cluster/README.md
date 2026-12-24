@@ -955,6 +955,8 @@ an apply does, with one placed smoke per pool.
 - **The same command goes on** with a repair that stopped, was cancelled or is
   pending: the journal keeps the findings it accepted, and what is found then
   has to be what is left of them.
+- **Until it has ended verified** no rotation is planned or started
+  (`a repair is not finished`). A verified apply ends it too.
 - **A worker it can do nothing for** is left as it is. The others are repaired,
   and the repair ends not verified: `left as it is: <worker>: <reason>`.
 - It is refused while the staged plan is not the one the cluster runs, or the

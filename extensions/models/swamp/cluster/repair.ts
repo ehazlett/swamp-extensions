@@ -175,6 +175,8 @@ export async function acceptRepair(
     });
   }
   if (!resumed) s.repairing = { fingerprint, scope: c.scope, findings };
+  // Open, until the cluster is verified again.
+  else delete last.done;
   const mend = of("serve", "serve").find(repairable)?.action;
   beginScale(s, o, {
     fingerprint,

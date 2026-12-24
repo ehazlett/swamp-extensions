@@ -404,6 +404,8 @@ async function check(archive: string, next: string, names: string[]) {
               "finish",
               "start",
             ),
+          drift: () => step("inspect", {}, "report"),
+          repair: (fingerprint) => step("repair", { fingerprint }, "finalize"),
           async method(name, method, input = {}) {
             const r = await bench.hub([
               "behavior",

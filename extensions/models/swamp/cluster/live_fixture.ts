@@ -530,6 +530,8 @@ export class LiveBench {
         "restore",
         "upgrade",
         "rotate",
+        "inspect",
+        "repair",
         "destroy",
       ]
     ) {
