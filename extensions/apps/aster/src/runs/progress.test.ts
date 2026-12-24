@@ -3,6 +3,7 @@ import type { DataRecord, WorkflowHistoryRunView } from "@swamp-club/app-sdk";
 import { IDLE_RUN } from "@swamp-club/app-sdk";
 import { clusterModels } from "../clusters/clusters.ts";
 import {
+  address,
   apply,
   authoritative,
   plan,
@@ -211,6 +212,57 @@ describe("an apply, told as what it makes", () => {
       startedAt: "2026-12-17T00:00:00.000Z",
     });
     expect(told(history("ensure"), model([], [earlier])).p.first).toBe(false);
+  });
+});
+
+describe("an apply that opens an address", () => {
+  const withAddress = (status: string, public_: string) => {
+    const h = history(null, status) as unknown as {
+      jobs: { steps: Record<string, unknown>[] }[];
+    };
+    h.jobs[0].steps.push({
+      name: "public",
+      status: public_,
+      startedAt: T(20),
+      ...(public_ === "running" ? {} : { completedAt: T(22) }),
+    });
+    return h as unknown as WorkflowHistoryRunView;
+  };
+  const done = () =>
+    runRecord("ci", "run1", "verified", T(19), 2, { startedAt: T(0) });
+  const opening = (status: string, reason = "") =>
+    runRecord("ci", "pub1", status, T(21), 1, {
+      startedAt: T(20),
+      kind: "public",
+      reason,
+    });
+
+  test("none asked for: no stage of it", () => {
+    const t = told(withAddress("succeeded", "skipped"));
+    expect(t.stages.join()).not.toContain("address");
+  });
+
+  test("it waits for the approval, and the cluster is made", () => {
+    const t = told(
+      withAddress("running", "running"),
+      model([address("ci", "waiting")], [done(), opening("running")]),
+    );
+    expect(t.stages.at(-1)).toBe("address active");
+    expect(t.p.done).toBe(true);
+    expect(t.p.stages.at(-1)!.detail).toContain("approval");
+  });
+
+  test("one that does not open leaves the cluster made", () => {
+    const t = told(
+      withAddress("succeeded", "failed"),
+      model([address("ci", "closed")], [
+        done(),
+        opening("failed", "nobody approved"),
+      ]),
+    );
+    expect(t.stages.at(-1)).toBe("address stopped");
+    expect(t.p.done).toBe(true);
+    expect(t.p.stages.at(-1)!.detail).toContain("nobody approved");
   });
 });
 

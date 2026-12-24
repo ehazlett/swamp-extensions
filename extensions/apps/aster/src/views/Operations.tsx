@@ -1,3 +1,5 @@
+import { addressOf, isAddressRun } from "../clusters/address.ts";
+import { Approval } from "./Address.tsx";
 import type { ReactNode } from "react";
 import {
   Alert,
@@ -258,6 +260,10 @@ export function RunView(
   );
   return (
     <>
+      {!told && cluster && models.has(cluster) && recorded &&
+          isAddressRun(recorded)
+        ? <Approval address={addressOf(models.get(cluster)!)} />
+        : null}
       {told
         ? (
           <ApplyProgress

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@swamp-club/ui";
+import { addressOf, isAddressRun } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
 import { clusterPath } from "../routes.ts";
@@ -13,6 +14,7 @@ import {
 } from "../runs/progress.ts";
 import { machinesUp, topologyOf } from "../topology/topology.ts";
 import { Link } from "../ui.tsx";
+import { AddressLinks, Approval } from "./Address.tsx";
 import { Dot, TopologyMap } from "./Topology.tsx";
 
 const TONES: Record<StageStatus, Tone> = {
@@ -89,7 +91,8 @@ export function ApplyProgress(
   const progress = useMemo(() => progressOf(view, model), [view, model]);
   const map = useMemo(() => {
     // An older run's machines are not what the cluster has now.
-    if (!model || model.runs[0]?.runId !== view.runId) return null;
+    const last = model?.runs.find((r) => !isAddressRun(r));
+    if (!model || last?.runId !== view.runId) return null;
     const t = topologyOf(new Map([[cluster, model]]), read);
     return {
       ...t,
@@ -106,6 +109,7 @@ export function ApplyProgress(
     )
     : null;
   const { first, live, done } = progress;
+  const address = model ? addressOf(model) : null;
   const title = live
     ? `${first ? "Creating" : "Applying"} ${cluster}`
     : done
@@ -137,6 +141,7 @@ export function ApplyProgress(
           </Link>
         </Button>
       </div>
+      <Approval address={address} />
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
         {map && node
           ? (
@@ -151,6 +156,13 @@ export function ApplyProgress(
               <StageRow key={s.key} stage={s} now={now} />
             ))}
           </ol>
+          {done && address?.state === "open" && address.hostname
+            ? (
+              <div className="border-t py-3">
+                <AddressLinks hostname={address.hostname} />
+              </div>
+            )
+            : null}
           {live
             ? (
               <p className="border-t py-3 text-sm text-muted-foreground">

@@ -16,6 +16,7 @@ import {
   Label,
   NativeSelect,
   NativeSelectOption,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -24,6 +25,11 @@ import {
   TableRow,
   Textarea,
 } from "@swamp-club/ui";
+import {
+  type AccessForm,
+  accessProblem,
+  noAccess,
+} from "../clusters/address.ts";
 import {
   type ClusterModel,
   formatSize,
@@ -60,6 +66,7 @@ import {
   type WizardForm,
   WORKFLOWS,
 } from "../wizard/wizard.ts";
+import { AccessFields } from "./Address.tsx";
 import { TopologyMap } from "./Topology.tsx";
 
 function Field(
@@ -358,10 +365,16 @@ export function Wizard(
   );
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const [applyError, setApplyError] = useState<string | null>(null);
+  /** Its address on the internet. No part of the plan: a check stays good. */
+  const [access, setAccess] = useState<AccessForm>(noAccess);
   /** What the panel changes: the serve, or a pool by its place. */
   const [part, setPart] = useState<number | null>(null);
   const taken = nameTaken(models, form.cluster);
   const changing = taken === "exists";
+  const from = options.providers.find((p) => p.name === form.provider);
+  // One that is there gets its address on its own page.
+  const open = access.on && !changing && from?.publicAddress === true;
+  const accessWrong = open ? accessProblem(access) : "";
   const busy = stage.kind === "planning" || stage.kind === "applying";
   const change = (next: WizardForm) => {
     setForm(next);
@@ -420,7 +433,7 @@ export function Wizard(
     const started = await startRun(
       client,
       WORKFLOWS.apply,
-      applyInputs(preview),
+      applyInputs(preview, open ? access : undefined),
     );
     if ("runId" in started) navigate(runPath(started.runId));
     else {
@@ -442,9 +455,10 @@ export function Wizard(
         options,
         stage.kind === "planning" ? "checking" : checked ? "checked" : "draft",
         now,
+        open,
       )],
     };
-  }, [models, read, ends, form, options, stage.kind, checked, changing]);
+  }, [models, read, ends, form, options, stage.kind, checked, changing, open]);
   const node = map.clusters[0];
   const totals = totalsOf(node);
   const pools = form.topology === "distributed" ? form.pools : [];
@@ -467,6 +481,8 @@ export function Wizard(
     ]
     : stage.kind === "applying"
     ? ["Starting", "The next page follows it live."]
+    : checked && accessWrong
+    ? ["Who gets in at the public address?", accessWrong]
     : checked
     ? [
       "Plan ready",
@@ -601,6 +617,52 @@ export function Wizard(
               )
               : null}
           </div>
+          {changing ? null : (
+            <section
+              aria-label="Public address"
+              className="flex flex-col gap-4 rounded-xl border bg-card p-5"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <Label htmlFor="public" className="font-semibold">
+                    Public address
+                  </Label>
+                  <p
+                    id="public-about"
+                    className="text-sm text-muted-foreground"
+                  >
+                    {from && !from.publicAddress
+                      ? `${from.name} offers none now. Its README says what that takes.`
+                      : "The cluster's dashboard on the internet, for people you name. They sign in with Swamp Club."}
+                  </p>
+                </div>
+                <Switch
+                  id="public"
+                  aria-describedby="public-about"
+                  checked={open}
+                  disabled={busy || !from?.publicAddress}
+                  onCheckedChange={(on: boolean) =>
+                    setAccess({ ...access, on })}
+                />
+              </div>
+              {open
+                ? (
+                  <>
+                    <AccessFields
+                      id="new-access"
+                      form={access}
+                      disabled={busy}
+                      onChange={setAccess}
+                    />
+                    <p className="text-sm text-muted-foreground">
+                      Once the cluster is ready, its page asks you to approve
+                      the sign-in at Swamp Club. You have about ten minutes.
+                    </p>
+                  </>
+                )
+                : null}
+            </section>
+          )}
           <section
             aria-label="Plan"
             className="flex flex-col gap-4 rounded-xl border bg-card p-5"
@@ -624,7 +686,10 @@ export function Wizard(
               </p>
               {checked
                 ? (
-                  <Button onClick={apply} disabled={busy}>
+                  <Button
+                    onClick={apply}
+                    disabled={busy || accessWrong !== ""}
+                  >
                     {changing ? "Apply" : "Create cluster"}
                   </Button>
                 )

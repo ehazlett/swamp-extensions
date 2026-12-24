@@ -11,6 +11,7 @@ import {
   type Size,
   type Tone,
 } from "../clusters/clusters.ts";
+import { type Address, addressOf } from "../clusters/address.ts";
 import { type MemberRead, memberStatus } from "../clusters/members.ts";
 import { count, list, object, text } from "../clusters/records.ts";
 import { environmentOf } from "../environments/environments.ts";
@@ -69,6 +70,8 @@ export interface ClusterNode {
   simulated: boolean;
   serve: Machine;
   pools: PoolNode[];
+  /** Its address on the internet, or null without one. */
+  address: Address | null;
   health: Health;
   /** The operation under way, to follow. */
   activeRunId: string | null;
@@ -102,6 +105,8 @@ const DOING: Record<string, string> = {
   restore: "Restoring",
   upgrade: "Upgrading",
   rotate: "Rotating credentials",
+  public: "Setting up its address",
+  private: "Removing its address",
   destroy: "Being destroyed",
 };
 
@@ -234,6 +239,10 @@ function healthOf(
     attention: true,
   });
   const run = activeRunOf(m, ends);
+  const address = addressOf(m, ends);
+  if (address?.state === "waiting") {
+    return bad("Waiting for your approval", "warning");
+  }
   if (run) {
     return {
       tone: "running",
@@ -265,6 +274,9 @@ function healthOf(
   }
   if (of("extra")) {
     return bad(`${plural(of("extra"), "worker")} not wanted`, "warning");
+  }
+  if (address?.state === "stopped") {
+    return bad("Public address half done", "warning");
   }
   const drift = driftOf(m);
   if (drift?.status === "drift" && !drift.stale) {
@@ -323,6 +335,7 @@ export function topologyOf(
       simulated: row.simulated,
       serve,
       pools,
+      address: addressOf(m, ends),
       health: healthOf(m, serve, pools, read, ends),
       activeRunId: run?.runId ?? null,
       observedAt: observedOf(m).at,
@@ -400,6 +413,7 @@ export interface Layout {
   hub: Box;
   bands: (Box & { environment: string | null })[];
   clusters: (Box & { node: ClusterNode })[];
+  addresses: (Box & { cluster: string; address: Address })[];
   pools: (Box & { cluster: string; pool: PoolNode })[];
   lines: Line[];
 }
@@ -407,6 +421,8 @@ export interface Layout {
 const PAD = 16;
 const HUB = { w: 152, h: 84 };
 const SERVE = { x: 264, w: 272, h: 68 };
+/** The address, above its cluster: people come in from there. */
+const ADDRESS = { h: 34, gap: 16 };
 const POOL = { x: 600, w: 372 };
 const BAND = { x: 248, w: POOL.x + POOL.w + PAD - 248, head: 36, gap: 16 };
 const CELL = 30;
@@ -430,6 +446,7 @@ export function layoutOf(t: TopologyModel, selected: string | null): Layout {
     hub: { x: 0, y: 0, ...HUB },
     bands: [],
     clusters: [],
+    addresses: [],
     pools: [],
     lines: [],
   };
@@ -453,8 +470,10 @@ export function layoutOf(t: TopologyModel, selected: string | null): Layout {
     const heights = pools.map(poolHeight);
     const stack = heights.reduce((a, h) => a + h, 0) +
       Math.max(0, pools.length - 1) * GAP.pool;
-    const h = Math.max(SERVE.h, stack);
-    const mid = y + h / 2;
+    const above = node.address ? ADDRESS.h + ADDRESS.gap : 0;
+    // The pools are level with their serve, whatever is above it.
+    const mid = y + Math.max(above + SERVE.h / 2, stack / 2);
+    const h = mid - y + Math.max(SERVE.h, stack) / 2;
     middles.push(mid);
     out.clusters.push({
       node,
@@ -463,12 +482,37 @@ export function layoutOf(t: TopologyModel, selected: string | null): Layout {
       w: SERVE.w,
       h: SERVE.h,
     });
+    if (node.address) {
+      const { state } = node.address;
+      const top = mid - SERVE.h / 2 - above;
+      out.addresses.push({
+        cluster: node.name,
+        address: node.address,
+        x: SERVE.x,
+        y: top,
+        w: SERVE.w,
+        h: ADDRESS.h,
+      });
+      out.lines.push({
+        d: `M ${SERVE.x + SERVE.w / 2} ${top + ADDRESS.h} V ${
+          mid - SERVE.h / 2
+        }`,
+        tone: state === "open"
+          ? "success"
+          : state === "working"
+          ? "running"
+          : state === "planned"
+          ? null
+          : "warning",
+        dashed: state !== "open",
+      });
+    }
     out.lines.push({
       d: `M ${TRUNK} ${mid} H ${SERVE.x}`,
       tone: null,
       dashed: node.serve.state !== "up",
     });
-    let top = y + (h - stack) / 2;
+    let top = mid - stack / 2;
     const right = SERVE.x + SERVE.w;
     const bus = right + (POOL.x - right) / 2;
     pools.forEach((pool, i) => {

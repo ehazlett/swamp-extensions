@@ -124,6 +124,8 @@ export function draftNode(
   options: Options,
   phase: DraftPhase,
   now: ClusterNode | null = null,
+  /** It is to get an address on the internet. */
+  open = false,
 ): ClusterNode {
   const fresh: MachineState = phase === "draft" ? "planned" : phase;
   const machine = (name: string, choice: SizeChoice, is?: Machine): Machine => {
@@ -175,6 +177,16 @@ export function draftNode(
     simulated: now?.simulated ?? false,
     serve,
     pools,
+    address: now?.address ?? (open
+      ? {
+        state: "planned",
+        hostname: null,
+        admins: [],
+        collectives: [],
+        signIn: null,
+        reason: "",
+      }
+      : null),
     health,
     // The lines to the machines move while a check runs.
     activeRunId: phase === "checking" ? "check" : null,

@@ -11,6 +11,7 @@ import {
   type RunState,
   type SwampClient,
 } from "@swamp-club/app-sdk";
+import { type AccessForm, accessInputs } from "../clusters/address.ts";
 import { type ClusterModel, scales } from "../clusters/clusters.ts";
 import {
   count,
@@ -37,6 +38,8 @@ export const WORKFLOWS = {
   upgrade: "@ehazlett/aster/aster-cluster-upgrade",
   rotatePlan: "@ehazlett/aster/aster-cluster-rotate-plan",
   rotate: "@ehazlett/aster/aster-cluster-rotate",
+  public: "@ehazlett/aster/aster-cluster-public",
+  private: "@ehazlett/aster/aster-cluster-private",
   destroyPlan: "@ehazlett/aster/aster-cluster-destroy-plan",
   destroy: "@ehazlett/aster/aster-cluster-destroy",
   environmentPlan: "@ehazlett/aster/aster-environment-plan",
@@ -197,6 +200,8 @@ export interface ProviderOption {
   /** The provider's own size classes: hosts that exist. Empty: it makes machines up to `limits`. */
   sizeClasses: SizeClassOption[];
   limits: { cpus: number; memoryMb: number; diskGb: number } | null;
+  /** It gives clusters addresses on the internet. */
+  publicAddress: boolean;
 }
 export interface Options {
   sizeClasses: SizeClassOption[];
@@ -243,6 +248,7 @@ export function optionsOf(records: readonly DataRecord[]): Options {
             diskGb: limits.diskGb,
           }
           : null,
+        publicAddress: strings(f.features).includes("public-address"),
       });
     }
   }
@@ -522,11 +528,15 @@ export function previewOf(
   };
 }
 
-/** Apply the previewed plan: its revision and fingerprint, so a newer plan refuses it. */
-export const applyInputs = (p: Preview) => ({
+/**
+ * Apply the previewed plan: its revision and fingerprint, so a newer plan
+ * refuses it. With `access`, the cluster gets a public address once it stands.
+ */
+export const applyInputs = (p: Preview, access?: AccessForm) => ({
   cluster: p.cluster,
   revision: p.revision,
   fingerprint: p.fingerprint ?? "",
+  ...access?.on ? accessInputs(access) : {},
 });
 
 /** The destroy plan a confirm acts on: the newest one aster-revisions recorded. */
@@ -559,6 +569,8 @@ export interface DestroyPreview {
   notRevoked: string[];
   /** Workers whose network paths to the serve go. */
   networkPaths: string[];
+  /** Its address on the internet, which goes too: its name, or "" without one yet. */
+  publicAddress: string | null;
   joinReservations: number;
 }
 
@@ -597,6 +609,9 @@ export function destroyPreviewOf(
     waiting: strings(plan.waiting),
     notRevoked: strings(plan.notRevoked),
     networkPaths: paths?.action === "remove" ? strings(paths.from) : [],
+    publicAddress: "publicAddress" in plan
+      ? text(plan.publicAddress) ?? ""
+      : null,
     joinReservations: count(member?.joinReservations) ?? 0,
   };
 }

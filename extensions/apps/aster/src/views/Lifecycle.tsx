@@ -30,6 +30,7 @@ import {
   formatBytes,
   LOSES,
   type Open,
+  operationWord,
   ready,
   repairable,
   type Review,
@@ -45,7 +46,7 @@ import { Link, Status, when } from "../ui.tsx";
 import { runWorkflow, startRun, WORKFLOWS } from "../wizard/wizard.ts";
 
 /** Starts a run and goes to it; a refused start is an error to show. */
-function useStart() {
+export function useStart() {
   const { client, app, navigate } = useSwamp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -183,7 +184,7 @@ export function OpenOperation(
       <AlertTitle>
         {run.request?.back === true
           ? "Going back from an upgrade"
-          : `The ${run.kind}`}{" "}
+          : `The ${operationWord(run.kind)}`}{" "}
         {open.cutOff ? "was cut off" : `is ${run.status}`}
       </AlertTitle>
       <AlertDescription className="flex flex-col gap-3">
@@ -205,7 +206,7 @@ export function OpenOperation(
           : null}
         <span className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => start(open.goOn)} disabled={off}>
-            Go on with the {run.kind}
+            Go on with the {operationWord(run.kind)}
           </Button>
           {goBack
             ? (

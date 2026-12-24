@@ -255,6 +255,18 @@ export function Destroy({ model }: { model: ClusterModel }) {
                     </>
                   )
                   : null}
+                {preview.publicAddress !== null
+                  ? (
+                    <>
+                      <dt className="text-muted-foreground">
+                        Public address removed
+                      </dt>
+                      <dd className="break-all">
+                        {preview.publicAddress || "the one being made"}
+                      </dd>
+                    </>
+                  )
+                  : null}
                 {preview.networkPaths.length > 0
                   ? (
                     <>

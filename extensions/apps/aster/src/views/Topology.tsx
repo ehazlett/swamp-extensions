@@ -7,6 +7,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@swamp-club/ui";
+import { type Address, ADDRESS_SAYS } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
 import { clusterPath, newPath, runPath, TABLE_PATH } from "../routes.ts";
@@ -27,6 +28,7 @@ import {
   topologyOf,
 } from "../topology/topology.ts";
 import { Link, when } from "../ui.tsx";
+import { ADDRESS_TONES, AddressLinks, Approval, Outside } from "./Address.tsx";
 import { Refresh } from "./Refresh.tsx";
 
 const TONES: Record<MachineState, Tone> = {
@@ -171,6 +173,57 @@ function ClusterCard(
   );
 }
 
+/** Where people come in: above the cluster, dashed until it is open. */
+function AddressCell(
+  { address, cluster, style }: {
+    address: Address;
+    cluster: string;
+    style: CSSProperties;
+  },
+) {
+  const { state, hostname } = address;
+  const tone = ADDRESS_TONES[state];
+  const open = state === "open" && hostname !== null;
+  const label = open
+    ? hostname
+    : state === "planned"
+    ? "Public address"
+    : ADDRESS_SAYS[state];
+  return (
+    <div
+      title={[hostname, ADDRESS_SAYS[state]].filter(Boolean).join(", ")}
+      className="flex items-center gap-2 rounded-lg border px-3 text-sm"
+      style={{
+        ...style,
+        borderStyle: open ? "solid" : "dashed",
+        borderColor: `color-mix(in srgb, ${token(tone)} 55%, transparent)`,
+        background: open || state === "waiting" ? tint(tone, 10) : undefined,
+      }}
+    >
+      <Dot
+        tone={tone}
+        hollow={!open}
+        pulse={state === "working" || state === "waiting"}
+      />
+      {open
+        ? (
+          <Outside
+            href={`https://${hostname}`}
+            className="min-w-0 truncate text-xs text-foreground no-underline hover:text-primary"
+          >
+            <span className="sr-only">Address of {cluster}:{" "}</span>
+            {label}
+          </Outside>
+        )
+        : (
+          <span className="min-w-0 truncate text-muted-foreground">
+            {label}
+          </span>
+        )}
+    </div>
+  );
+}
+
 function hubLine(t: TopologyModel): string {
   if (!t.members) return "Members not read";
   if (t.members.total === 0) return "No members yet";
@@ -248,6 +301,14 @@ export function TopologyMap(
             {hubLine(model)}
           </span>
         </div>
+        {layout.addresses.map(({ cluster, address, ...box }) => (
+          <AddressCell
+            key={cluster}
+            cluster={cluster}
+            address={address}
+            style={at(box)}
+          />
+        ))}
         {layout.clusters.map(({ node, ...box }) => (
           <ClusterCard
             key={node.name}
@@ -377,6 +438,10 @@ function Details({ node }: { node: ClusterNode }) {
               : null}
           </ul>
         )
+        : null}
+      <Approval address={node.address} />
+      {node.address?.state === "open" && node.address.hostname
+        ? <AddressLinks hostname={node.address.hostname} />
         : null}
       <dl>
         <Fact label="Machines running">{`${up} of ${wanted}`}</Fact>

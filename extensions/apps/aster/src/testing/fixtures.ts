@@ -163,6 +163,35 @@ export function inspection(
   };
 }
 
+/** The cluster's record `public`: how its address stands. */
+export function address(
+  cluster: string,
+  status: string,
+  over: Record<string, unknown> = {},
+  name = "public",
+  createdAt = "2026-12-18T02:00:00.000Z",
+) {
+  return record({
+    modelName: cluster,
+    specName: "public",
+    name,
+    createdAt,
+    content: {
+      simulated: true,
+      run: "pub1",
+      status,
+      phase: "finish",
+      reason: "",
+      hostname: "quiet-river.apps.example",
+      admins: ["alice"],
+      collectives: ["example-team"],
+      signIn: null,
+      at: createdAt,
+      ...over,
+    },
+  });
+}
+
 /** The cluster's own `inspect/cluster` record. */
 export function inspect(
   cluster: string,

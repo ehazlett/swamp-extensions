@@ -2,6 +2,7 @@
 // how far each machine is. From the run's steps (live or recorded) and the
 // cluster's own record, which alone says that a step refused: the step itself
 // succeeds then, and those after it are skipped.
+import { addressOf, failedTry } from "../clusters/address.ts";
 import { type ClusterModel, desiredOf } from "../clusters/clusters.ts";
 import { list, text } from "../clusters/records.ts";
 import type {
@@ -35,7 +36,7 @@ export interface Progress {
   first: boolean;
   /** The run goes on. */
   live: boolean;
-  /** Every stage got through. */
+  /** The cluster is made, whatever came of its address. */
   done: boolean;
   /** Why it stopped, in the cluster's words. */
   reason: string;
@@ -50,6 +51,8 @@ const STAGES = [
   { key: "workers", steps: /^(worker(-\d+)?|workers)$/ },
   { key: "check", steps: /^(place(-\d+)?|smoke)$/ },
   { key: "finish", steps: /^(finalize|record|verdict)$/ },
+  // Only of an apply that was given people to let in.
+  { key: "address", steps: /^public$/ },
 ] as const;
 const LAST: Record<string, string> = {
   review: "propose",
@@ -58,6 +61,7 @@ const LAST: Record<string, string> = {
   workers: "workers",
   check: "smoke",
   finish: "verdict",
+  address: "public",
 };
 
 const slotOf = (step: string) => {
@@ -124,6 +128,8 @@ export function progressOf(
     (r.startedAt ?? "") < startedAt
   );
 
+  const address = m ? addressOf(m) : null;
+  const tried = m ? failedTry(m) : null;
   const stages = STAGES.map((g, i): Stage => {
     const steps = view.steps.filter((s) => g.steps.test(s.step));
     const did = steps.filter(ran);
@@ -152,6 +158,7 @@ export function progressOf(
       workers: "Set up the workers",
       check: pools.length ? "Run a test job in each pool" : "Run a test job",
       finish: "Finish",
+      address: "Open its public address",
     }[g.key];
     const about = {
       review: status === "done" ? "Nothing changed since it was reviewed" : "",
@@ -164,12 +171,21 @@ export function progressOf(
         : "",
       check: "",
       finish: "Records what was made",
+      address: address?.state === "waiting"
+        ? "Waits for your approval at Swamp Club"
+        : status === "done"
+        ? address?.hostname ?? ""
+        : address?.hostname
+        ? "Puts its sign-in in place"
+        : "Gets it from the provider",
     }[g.key];
     return {
       key: g.key,
       label,
       status,
-      detail: status === "stopped" && stop?.reason
+      detail: status === "stopped" && g.key === "address"
+        ? "The cluster works without it. " + (tried?.reason ?? "")
+        : status === "stopped" && stop?.reason
         ? [step, stop.reason].filter(Boolean).join(": ")
         : status === "unreached"
         ? ""
@@ -182,12 +198,15 @@ export function progressOf(
     };
   }).filter((s) =>
     // A cluster without workers has none to set up.
-    s.key !== "workers" || !m || names.length > 0
+    (s.key !== "workers" || !m || names.length > 0) &&
+    // And one that is given none, no address.
+    (s.key !== "address" ||
+      view.steps.some((x) => x.step === "public" && ran(x)))
   );
   return {
     first,
     live: !over,
-    done: stages.every((s) => s.status === "done"),
+    done: stages.every((s) => s.key === "address" || s.status === "done"),
     reason: stop?.reason ?? "",
     stages,
   };
@@ -229,7 +248,10 @@ export function nodeDuring(
       : "down";
   };
   const active = p.stages.find((s) => s.status === "active");
-  const stopped = p.stages.find((s) => s.status === "stopped");
+  // Without its address the cluster is still there.
+  const stopped = p.stages.find((s) =>
+    s.status === "stopped" && s.key !== "address"
+  );
   return {
     ...node,
     serve: { ...node.serve, state: serve ?? node.serve.state },

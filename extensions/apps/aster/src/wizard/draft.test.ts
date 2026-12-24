@@ -23,6 +23,7 @@ const options: Options = {
     name: "lab-vms",
     sizeClasses: [],
     limits: { cpus: 4, memoryMb: 8192, diskGb: 40 },
+    publicAddress: true,
   }],
 };
 const states = (f: WizardForm, phase: "draft" | "checking" | "checked") => {
@@ -33,6 +34,13 @@ const states = (f: WizardForm, phase: "draft" | "checking" | "checked") => {
 const pooled = () => withPool(startForm(options, "ci"), options);
 
 describe("a draft", () => {
+  test("its address is on the map only when it is to get one", () => {
+    const of = (open: boolean) =>
+      draftNode(startForm(options, "ci"), options, "draft", null, open).address;
+    expect(of(false)).toBeNull();
+    expect(of(true)).toMatchObject({ state: "planned", hostname: null });
+  });
+
   test("starts on the only provider, at its smallest size", () => {
     const f = startForm(options, "ci");
     expect(f.provider).toBe("lab-vms");

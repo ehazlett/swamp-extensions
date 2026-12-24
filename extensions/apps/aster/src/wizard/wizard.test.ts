@@ -151,6 +151,7 @@ describe("wizard: the form as the spec propose takes", () => {
         specName: "capabilities",
         name: "capabilities",
         content: {
+          features: ["ensure", "public-address"],
           sizeClasses: [{ name: "box", cpus: 2, memoryMb: 4096, diskGb: 40 }],
           limits: { cpus: 2, memoryMb: 4096, diskGb: 40 },
         },
@@ -190,11 +191,13 @@ describe("wizard: the form as the spec propose takes", () => {
         name: "lab-vms",
         sizeClasses: [],
         limits: { cpus: 4, memoryMb: 8192, diskGb: 64 },
+        publicAddress: false,
       },
       {
         name: "racks",
         sizeClasses: [{ name: "box", cpus: 2, memoryMb: 4096, diskGb: 40 }],
         limits: { cpus: 2, memoryMb: 4096, diskGb: 40 },
+        publicAddress: true,
       },
     ]);
     // hosts that exist offer their own classes; a provider that makes machines, Aster's
@@ -203,6 +206,21 @@ describe("wizard: the form as the spec propose takes", () => {
       "small",
       "large",
     ]);
+  });
+});
+
+test("an apply asks for an address only when the switch is on", () => {
+  const p = { cluster: "ci", revision: 1, fingerprint: "f" } as Parameters<
+    typeof applyInputs
+  >[0];
+  const plain = { cluster: "ci", revision: 1, fingerprint: "f" };
+  const access = { on: true, admins: "@alice, bob alice", collectives: "" };
+  expect(applyInputs(p)).toEqual(plain);
+  expect(applyInputs(p, { ...access, on: false })).toEqual(plain);
+  expect(applyInputs(p, access)).toEqual({
+    ...plain,
+    admins: ["alice", "bob"],
+    collectives: [],
   });
 });
 
@@ -493,6 +511,7 @@ describe("destroy: plan, confirm by name, destroy that plan", () => {
       waiting: [],
       notRevoked: [],
       networkPaths: [],
+      publicAddress: null,
       joinReservations: 0,
     });
     expect(confirmed({ ...preview, refusals: ["a scale is open"] }, "alpha"))

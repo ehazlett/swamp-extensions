@@ -16,10 +16,12 @@ capabilities:
   # Cluster details show the serve's federation member status
   # (federation.member.list on this Hub).
   - federation:read
+  # "Copy" beside a cluster's address and beside a sign-in code.
+  - clipboard:write
 # The workflows the app starts, and nothing else. Each is its own workflow so
 # serve's grants can give them to different operators (the aster README,
 # Grants): viewing (every plan, refresh) changes no machine; applying (create,
-# apply, scale, repair, backup, restore, upgrade, rotate) does, for one cluster
+# apply, scale, repair, backup, restore, upgrade, rotate, public, private) does, for one cluster
 # or an environment; destroying is its own grant. The viewer's own grants still apply on top: an operator without
 # workflow.run on one of these sees the app's button refused.
 run:
@@ -51,6 +53,11 @@ run:
   - "@ehazlett/aster/aster-cluster-upgrade"
   # A rotation of the reviewed plan.
   - "@ehazlett/aster/aster-cluster-rotate"
+  # An address on the internet for a cluster, and who signs in there. Creating
+  # a cluster with one is part of its apply.
+  - "@ehazlett/aster/aster-cluster-public"
+  # That address taken away.
+  - "@ehazlett/aster/aster-cluster-private"
   # The reviewed destroy plan the confirm shows.
   - "@ehazlett/aster/aster-cluster-destroy-plan"
   # The narrow destroy of that plan; refuses a stale or mismatched one.

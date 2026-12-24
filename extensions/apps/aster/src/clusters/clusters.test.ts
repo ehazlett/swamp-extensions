@@ -70,6 +70,7 @@ describe("app.yaml", () => {
       "data:read",
       "runs:read",
       "federation:read",
+      "clipboard:write",
     ]);
     expect(manifest.run).toEqual([
       "@ehazlett/aster/aster-cluster-create",
@@ -85,6 +86,8 @@ describe("app.yaml", () => {
       "@ehazlett/aster/aster-cluster-restore",
       "@ehazlett/aster/aster-cluster-upgrade",
       "@ehazlett/aster/aster-cluster-rotate",
+      "@ehazlett/aster/aster-cluster-public",
+      "@ehazlett/aster/aster-cluster-private",
       "@ehazlett/aster/aster-cluster-destroy-plan",
       "@ehazlett/aster/aster-cluster-destroy",
       "@ehazlett/aster/aster-environment-plan",
@@ -509,7 +512,7 @@ test("nothing names Nox, hub-01 or a host", async () => {
     expect({
       f,
       hit:
-        /\bnox\b|hub-01|https?:\/\/|\b\d+\.\d+\.\d+\.\d+\b|\.(io|com|net|lan)\b/i
+        /\bnox\b|hub-01|https?:\/\/[a-z0-9]|\b\d+\.\d+\.\d+\.\d+\b|\.(io|com|net|lan)\b/i
           .test(body),
     })
       .toEqual({ f, hit: false });

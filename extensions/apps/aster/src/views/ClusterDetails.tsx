@@ -32,6 +32,7 @@ import { environmentOf } from "../environments/environments.ts";
 import { environmentPath, newPath, runPath } from "../routes.ts";
 import { openOperation } from "../lifecycle/lifecycle.ts";
 import type { RunEnd } from "../runs/operation.ts";
+import { PublicAddress } from "./Address.tsx";
 import { Destroy } from "./Destroy.tsx";
 import {
   Backups,
@@ -398,6 +399,7 @@ export function ClusterDetails(
           <>
             <Drift model={model} />
             <Scale model={model} />
+            <PublicAddress model={model} ends={ends} />
             <Upgrade model={model} />
             <Backups model={model} />
             <Credentials model={model} />

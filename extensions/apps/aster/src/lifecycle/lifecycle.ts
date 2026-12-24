@@ -3,6 +3,7 @@
 // operation that is still open, and what each run is started with. The
 // cluster decides what it accepts: a stale plan or a busy cluster is refused
 // there, and its words are shown.
+import { isAddressRun } from "../clusters/address.ts";
 import {
   CHANGES,
   type ClusterModel,
@@ -318,6 +319,21 @@ function again(cluster: string, r: RunEntry): Start | null {
           inputs: { cluster, fingerprint, kinds: strings(request?.kinds) },
         }
         : null;
+    case "public": {
+      const admins = strings(request?.admins);
+      return admins.length
+        ? {
+          workflow: WORKFLOWS.public,
+          inputs: {
+            cluster,
+            admins,
+            collectives: strings(request?.collectives),
+          },
+        }
+        : null;
+    }
+    case "private":
+      return { workflow: WORKFLOWS.private, inputs: { cluster } };
     case "restore": {
       const backup = text(request?.backup);
       return backup
@@ -341,7 +357,13 @@ export function openOperation(
   m: ClusterModel,
   ends: ReadonlyMap<string, RunEnd> = new Map(),
 ): Open | null {
+  // One of the address ends only what an earlier one of it left open.
+  let addressed = false;
   for (const run of m.runs) {
+    if (isAddressRun(run)) {
+      if (addressed) continue;
+      addressed = run.status === "verified" || run.status === "failed";
+    }
     if (run.status === "verified" && CHANGES.includes(run.kind)) return null;
     const cutOff = run.status === "running" && ends.has(run.runId);
     if (run.status !== "pending" && run.status !== "blocked" && !cutOff) {
@@ -360,6 +382,14 @@ export function openOperation(
   }
   return null;
 }
+
+/** An operation in a sentence: "The scale", "Go on with the scale". */
+export const operationWord = (kind: string) =>
+  kind === "public"
+    ? "public address"
+    : kind === "private"
+    ? "removal of the public address"
+    : kind;
 
 export const LOSES = {
   back:

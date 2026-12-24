@@ -86,11 +86,16 @@ export const RUN_KINDS = [
   "restore",
   "upgrade",
   "rotate",
+  "public",
+  "private",
   "destroy",
 ] as const;
 export type RunKind = typeof RUN_KINDS[number];
 
-/** The runs that change a cluster when they succeed. A backup is none. */
+/**
+ * The runs that change a cluster when they succeed. A backup is none, and nor
+ * is its public address: no plan of its machines goes out of date with it.
+ */
 export const CHANGES: readonly RunKind[] = [
   "apply",
   "scale",
@@ -140,6 +145,8 @@ export interface ClusterModel {
   plan: Fields | null;
   apply: Fields | null;
   applyAt: string | null;
+  /** How its address on the internet stands (address.ts). */
+  public: Fields | null;
   inspect: { at: string; body: Fields } | null;
   observation: { at: string; body: Fields } | null;
   authoritative: Fields | null;
@@ -177,6 +184,7 @@ function blank(name: string): ClusterModel {
     plan: null,
     apply: null,
     applyAt: null,
+    public: null,
     inspect: null,
     observation: null,
     authoritative: null,
@@ -212,6 +220,7 @@ export function clusterModels(
   const plans = new Map<string, DataRecord>();
   const applies = new Map<string, DataRecord>();
   const inspects = new Map<string, DataRecord>();
+  const addresses = new Map<string, DataRecord>();
   for (const r of ofType(clusterRecords, CLUSTER_TYPE)) {
     const name = r.modelName;
     if (r.specName === "plan") {
@@ -220,6 +229,11 @@ export function clusterModels(
       const status = fields(r).status;
       if (typeof status !== "string" || !APPLY_STATUSES.has(status)) continue;
       if (newer(r, applies.get(name))) applies.set(name, r);
+    } else if (r.specName === "public") {
+      // Beside it, `refused` says what changed nothing.
+      if (r.name === "public" && newer(r, addresses.get(name))) {
+        addresses.set(name, r);
+      }
     } else if (r.specName === "inspect") {
       if (object(fields(r).serve) && newer(r, inspects.get(name))) {
         inspects.set(name, r);
@@ -240,6 +254,12 @@ export function clusterModels(
   for (const [name, r] of inspects) {
     const m = model(name);
     m.inspect = { at: r.createdAt, body: fields(r) };
+    m.updatedAt = later(m.updatedAt, r.createdAt);
+  }
+
+  for (const [name, r] of addresses) {
+    const m = model(name);
+    m.public = fields(r);
     m.updatedAt = later(m.updatedAt, r.createdAt);
   }
 
@@ -603,10 +623,11 @@ function statusOf(m: ClusterModel): {
   reason: string;
 } {
   // A backup, and an operation that was refused, changed nothing: what the
-  // cluster was before still holds.
+  // cluster was before still holds. Its address says how it is by itself.
   const run = m.runs.find((r) =>
     r.kind === "apply" || r.kind === "destroy" ||
-    r.kind !== "backup" && r.status !== "refused"
+    r.kind !== "backup" && r.kind !== "public" && r.kind !== "private" &&
+      r.status !== "refused"
   );
   const applyNewer = m.applyAt !== null &&
     (!run || (run.finishedAt ?? run.startedAt ?? "") < m.applyAt);
