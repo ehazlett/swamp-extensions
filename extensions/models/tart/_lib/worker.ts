@@ -55,6 +55,12 @@ export const Token = z.string().regex(
   "<name>.<secret>",
 );
 
+/** CA certificates in PEM, for a serve whose certificate no public CA signed. */
+export const CaCert = z.string().regex(
+  /^\s*(-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+$/,
+  "CA certificates in PEM, and nothing else",
+);
+
 /** A swamp release: `stable` or a version such as 20261112.171308.0-sha.1bffe9bc. */
 export const SwampVersion = z.string().regex(
   /^(stable|\d{8}\.\d{6}\.\d+-sha\.[0-9a-f]+)$/,
@@ -167,6 +173,7 @@ export function workerPaths(
     bin: `${home}/.local/bin/swamp`,
     token: `${dir}/token`,
     serverToken: `${dir}/server-token`,
+    caCert: `${dir}/ca.crt`,
     cache: `${dir}/cache`,
     log: `${dir}/worker.log`,
     label,
@@ -202,6 +209,8 @@ export type WorkerSpec = {
   url: string;
   labels: Record<string, string>;
   serverToken: boolean;
+  /** Whether the worker trusts its `ca.crt` besides the system store. */
+  caCert?: boolean;
   /** Dispatch slots, a positive integer or `auto`; unset keeps swamp's 1. */
   concurrency?: string;
   /** The PATH the worker's jobs get; unset, `GUEST_PATH`. */
@@ -212,6 +221,7 @@ export type WorkerSpec = {
 export function connectArgs(p: ReturnType<typeof workerPaths>, w: WorkerSpec) {
   const a = ["worker", "connect", w.url, "--token-file", p.token];
   if (w.serverToken) a.push("--server-token-file", p.serverToken);
+  if (w.caCert) a.push("--ca-cert", p.caCert);
   a.push("--cache-dir", p.cache);
   if (w.concurrency !== undefined) a.push("--concurrency", w.concurrency);
   for (
@@ -1109,8 +1119,8 @@ export async function removeService(
 }
 
 /**
- * Remove a worker's tokens, as its own user (`ush`): the default worker's two
- * token files, or an id's whole directory. Whether any were there.
+ * Remove a worker's tokens and CA, as its own user (`ush`): the default
+ * worker's files, or an id's whole directory. Whether any were there.
  */
 export async function removeWorkerFiles(
   ush: Sh,
@@ -1119,8 +1129,8 @@ export async function removeWorkerFiles(
   const p = targetPaths(t);
   const r = t.id === ""
     ? await ush(
-      'gone=1; for f in "$1" "$2"; do [ -e "$f" ] && gone=0; rm -f "$f"; done; echo $gone',
-      [p.token, p.serverToken],
+      'gone=1; for f in "$@"; do [ -e "$f" ] && gone=0; rm -f "$f"; done; echo $gone',
+      [p.token, p.serverToken, p.caCert],
     )
     : await ush('gone=1; [ -e "$1" ] && gone=0; rm -rf "$1"; echo $gone', [
       p.dir,

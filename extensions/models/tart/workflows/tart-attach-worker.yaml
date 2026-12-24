@@ -41,6 +41,10 @@ inputs:
       type: string
       default: ""
       description: Vault key of the server access token, when the serve or its proxy asks for one
+    caCert:
+      type: string
+      default: ""
+      description: CA certificates (PEM) the worker trusts besides the system's, for a serve with a private one
     workerLabels:
       type: object
       default: {}
@@ -84,6 +88,7 @@ jobs:
             user: ${{ inputs.user }}
             url: ${{ inputs.workerUrl }}
             token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
+            caCert: ${{ inputs.caCert }}
             labels: ${{ inputs.workerLabels }}
       - name: worker-with-server-token
         description: Connect the worker, with an enrollment and a server access token
@@ -98,5 +103,6 @@ jobs:
             url: ${{ inputs.workerUrl }}
             token: ${{ vault.get(inputs.vault, inputs.tokenKey) }}
             serverToken: ${{ vault.get(inputs.vault, inputs.serverTokenKey) }}
+            caCert: ${{ inputs.caCert }}
             labels: ${{ inputs.workerLabels }}
 version: 1

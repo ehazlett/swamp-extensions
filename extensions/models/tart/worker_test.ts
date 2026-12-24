@@ -614,6 +614,39 @@ Deno.test("tokens reach the guest on standard input, never as arguments or in re
   }
 });
 
+const CA = "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----\n";
+
+Deno.test("connectWorker gives the worker a private CA to trust, and only then", async () => {
+  const g = guest(names);
+  const mac = await runningVm(g);
+  const c = ctx();
+  const p = workerPaths("/Users/vmac", "vmac", true);
+  const plist = () => g.files.get(p.plist)!.text;
+  await run("connectWorker", A, mac, c);
+  assert(!plist().includes("--ca-cert"));
+  await run("connectWorker", { ...A, caCert: CA }, mac, c);
+  assertEquals(g.files.get(p.caCert), { text: CA, owner: "vmac" });
+  assertStringIncludes(
+    plist(),
+    `<string>--ca-cert</string>\n\t\t<string>${p.caCert}</string>`,
+  );
+  assertEquals(c.workers[1].changed, true);
+  await run("connectWorker", { ...A, caCert: CA }, mac, c);
+  assertEquals(c.workers[2].changed, false);
+  await run("connectWorker", { ...A, caCert: "" }, mac, c);
+  assert(!plist().includes("--ca-cert"));
+});
+
+Deno.test("caCert takes certificates and nothing else, such as a private key", () => {
+  const arg = model.methods.connectWorker.arguments.shape.caCert;
+  for (const ok of ["", CA, CA + CA]) assert(arg.safeParse(ok).success);
+  const key =
+    "-----BEGIN PRIVATE KEY-----\nTUlJQg==\n-----END PRIVATE KEY-----\n";
+  for (const bad of ["ca.crt", key, CA + key]) {
+    assert(!arg.safeParse(bad).success, bad);
+  }
+});
+
 Deno.test("token arguments are marked sensitive", () => {
   const shape = model.methods.connectWorker.arguments.shape;
   for (const k of ["token", "serverToken"] as const) {
