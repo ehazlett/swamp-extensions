@@ -659,6 +659,12 @@ swamp workflow run @ehazlett/swamp/cluster-rotate \
   [--input 'kinds:json=["ssh-keys","worker-tokens"]']
 ```
 
+**Rotate right after a new CA is in the vault.** An apply, a scale or a repair
+gives the workers it sets up the vault's CA, and the serve has the old
+certificate until the rotation: such a worker does not connect
+(`not-connected`). If that happened, put the old CA back in the vault (it is the
+`ca` file on the serve's machine), repair, and then store the new one again.
+
 A person starts it: no workflow of this package has a schedule. The
 [drift report](#drift-and-repair) says what ends soon (`rotate`). The plan reads
 only. With `kinds`, give the plan and the workflow the same ones; none is all.
