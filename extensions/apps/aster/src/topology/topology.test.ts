@@ -149,6 +149,51 @@ describe("a cluster's machines and health", () => {
     expect(states(only([c]))).toEqual(["build-0 up", "build-1 waiting"]);
   });
 
+  test("workers of an apply under way that nothing checked yet are waited for", () => {
+    const n = only([{
+      clusters: [
+        apply("ci", "ensure", "progress", AT, {
+          workers: ["unchecked", "failed"].map((status, i) => ({
+            name: `build-${i}`,
+            pool: "build",
+            ordinal: i,
+            status,
+            reason: "",
+          })),
+        }),
+      ],
+      revisions: [
+        revision("ci", 1, "distributed", [{ name: "build", replicas: 2 }]),
+        authoritative("ci", 1),
+        runRecord("ci", "run1", "running", AT),
+      ],
+    }]);
+    expect(states(n)).toEqual(["build-0 waiting", "build-1 down"]);
+    expect(n.health.label).toBe("Applying");
+  });
+
+  test("a cancelled run is not under way: a later one verified, or it ended", () => {
+    const old = cluster("ci");
+    old.revisions.push(
+      runRecord("ci", "cut", "running", "2026-12-18T00:10:00.000Z"),
+      runRecord("ci", "good", "verified", AT, 1, { startedAt: AT }),
+    );
+    expect(only([old])).toMatchObject({
+      activeRunId: null,
+      health: { label: "As desired" },
+    });
+    const cut = cluster("ci");
+    cut.revisions.push(runRecord("ci", "cut", "running", AT));
+    const models = clusterModels(cut.clusters, cut.revisions);
+    const end = { status: "cancelled", endedAt: AT, settled: false };
+    const [n] = topologyOf(models, null, new Map([["cut", end]])).clusters;
+    expect(n.activeRunId).toBeNull();
+    expect(n.health).toMatchObject({
+      label: "Stopped part way",
+      attention: true,
+    });
+  });
+
   test("planned only: nothing looked, so nothing is missing", () => {
     const n = only([{
       clusters: [plan("new", [{ pool: "general", ordinal: 0 }])],

@@ -14,6 +14,7 @@ import {
   type Box,
   cellsOf,
   type ClusterNode,
+  type Ends,
   firstOf,
   layoutOf,
   type Machine,
@@ -344,13 +345,18 @@ function Details({ node }: { node: ClusterNode }) {
 
 /** The first screen: the Hub, every cluster and its machines, as a map. */
 export function Topology(
-  { models, read, limited }: {
+  { models, read, ends, limited }: {
     models: Map<string, ClusterModel>;
     read: MemberRead;
+    ends: Ends;
     limited: boolean;
   },
 ) {
-  const model = useMemo(() => topologyOf(models, read), [models, read]);
+  const model = useMemo(() => topologyOf(models, read, ends), [
+    models,
+    read,
+    ends,
+  ]);
   const [chosen, setChosen] = useState<string | null>(null);
   const node = model.clusters.find((c) => c.name === chosen) ?? firstOf(model);
   if (!node) {

@@ -18,6 +18,7 @@ import {
   Skeleton,
 } from "@swamp-club/ui";
 import {
+  activeRunOf,
   CLUSTER_TYPE,
   clusterModels,
   clusterOfRun,
@@ -101,12 +102,15 @@ export function App() {
   );
   // A cancelled run writes no outcome: its history says that it ended.
   const opened = route.view === "cluster" ? models.get(route.name) : undefined;
+  const onMap = route.view === "topology";
   const cut = useRunEnds(
     useMemo(
       () =>
-        (opened?.runs ?? []).filter((r) => r.status === "running")
-          .slice(0, 5).map((r) => r.runId),
-      [opened],
+        onMap
+          ? [...models.values()].flatMap((m) => activeRunOf(m)?.runId ?? [])
+          : (opened?.runs ?? []).filter((r) => r.status === "running")
+            .slice(0, 5).map((r) => r.runId),
+      [opened, onMap, models],
     ),
     version,
   );
@@ -277,7 +281,14 @@ export function App() {
       />
     );
   } else if (route.view === "topology") {
-    body = <Topology models={models} read={memberRead} limited={limited} />;
+    body = (
+      <Topology
+        models={models}
+        read={memberRead}
+        ends={cut}
+        limited={limited}
+      />
+    );
   } else {
     body = (
       <ClusterList

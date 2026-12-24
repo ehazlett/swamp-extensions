@@ -557,9 +557,20 @@ export function replicasOf(m: ClusterModel): Replica[] {
 export const outcomeOf = (r: RunEntry): string | null =>
   r.outcome && r.outcome !== r.status ? r.outcome : r.phase;
 
-/** The run to follow: the newest run record still `running`. */
-export function activeRunOf(m: ClusterModel): RunEntry | null {
-  return m.runs.find((r) => r.status === "running") ?? null;
+/**
+ * The run to follow: the newest run record still `running`. A cancelled run's
+ * record stays that way: it is over when a later one verified (a cluster has
+ * one operation at a time), or when its history says so (`ends`).
+ */
+export function activeRunOf(
+  m: ClusterModel,
+  ends: { has(runId: string): boolean } = new Map(),
+): RunEntry | null {
+  for (const r of m.runs) {
+    if (r.status === "verified") return null;
+    if (r.status === "running" && !ends.has(r.runId)) return r;
+  }
+  return null;
 }
 
 /** One row of the list: one cluster. */

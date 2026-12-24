@@ -14,7 +14,8 @@ import {
 import { type MemberRead, memberStatus } from "../clusters/members.ts";
 import { count, list, object, text } from "../clusters/records.ts";
 import { environmentOf } from "../environments/environments.ts";
-import { driftOf } from "../lifecycle/lifecycle.ts";
+import { driftOf, openOperation } from "../lifecycle/lifecycle.ts";
+import type { RunEnd } from "../runs/operation.ts";
 
 /**
  * `up`: running and not unhealthy. `down`: seen, and not up. `missing`: wanted,
@@ -87,6 +88,17 @@ const DOING: Record<string, string> = {
   destroy: "Being destroyed",
 };
 
+/** How runs ended whose record still says `running`. */
+export type Ends = ReadonlyMap<string, RunEnd>;
+
+/** Whether the newest operation ended without writing how, as a cancelled one. */
+function cutOff(m: ClusterModel, ends: Ends): boolean {
+  const last = m.runs.find((r) =>
+    r.status === "verified" || r.status === "running"
+  );
+  return last?.status === "running" && ends.has(last.runId);
+}
+
 /** Per worker: what was last seen of it, by whichever read is the newest. */
 function seenWorkers(m: ClusterModel) {
   const source = observedOf(m).source;
@@ -115,22 +127,21 @@ function seenWorkers(m: ClusterModel) {
         : "down"
       : w.status === "verified"
       ? "up"
-      : w.status === "pending"
-      ? "waiting"
-      : "down";
+      : w.status === "failed"
+      ? "down"
+      : "waiting";
     seen.set(name, { pool, state, reason: text(w.reason) ?? "" });
   }
   return seen;
 }
 
-function poolsOf(m: ClusterModel): PoolNode[] {
+function poolsOf(m: ClusterModel, active: boolean): PoolNode[] {
   const desired = desiredOf(m);
   const observed = observedOf(m);
   const seen = seenWorkers(m);
   // Only a read of the machines says that one is not there.
   const looked = observed.source === "observation" ||
     observed.source === "inspect";
-  const active = activeRunOf(m) !== null;
   const sizes = new Map<string, Size | null>();
   for (const p of list(object(m.revision?.resolved)?.workerPools)) {
     sizes.set(text(p.name) ?? "", size(p));
@@ -171,13 +182,13 @@ function poolsOf(m: ClusterModel): PoolNode[] {
   return pools;
 }
 
-function serveOf(m: ClusterModel): Machine {
+function serveOf(m: ClusterModel, active: boolean): Machine {
   const observed = observedOf(m);
   const state: MachineState = observed.source === null
     ? "waiting"
     : observed.serve
     ? "up"
-    : activeRunOf(m) || observed.source === "apply" ||
+    : active || observed.source === "apply" ||
         observed.serveState === "pending"
     ? "waiting"
     : observed.serveState === "absent"
@@ -198,13 +209,14 @@ function healthOf(
   serve: Machine,
   pools: PoolNode[],
   read: MemberRead,
+  ends: Ends,
 ): Health {
   const bad = (label: string, tone: Tone = "danger"): Health => ({
     tone,
     label,
     attention: true,
   });
-  const run = activeRunOf(m);
+  const run = activeRunOf(m, ends);
   if (run) {
     return {
       tone: "running",
@@ -214,6 +226,7 @@ function healthOf(
   }
   if (serve.state === "missing") return bad("Serve missing");
   if (serve.state === "down") return bad("Serve down");
+  if (cutOff(m, ends)) return bad("Stopped part way", "warning");
   const row = clusterRow(m);
   if (row.status === "failed") return bad("Last operation failed");
   if (row.status === "blocked") return bad("Blocked");
@@ -261,20 +274,26 @@ function healthOf(
 export function topologyOf(
   models: Map<string, ClusterModel>,
   read: MemberRead,
+  ends: Ends = new Map(),
 ): TopologyModel {
   const clusters: ClusterNode[] = [];
   let removed = 0;
   let online = 0;
   let total = 0;
   for (const m of models.values()) {
-    // One being destroyed is absent already, and still there.
-    if (desiredOf(m).state === "absent" && !activeRunOf(m)) {
+    const run = activeRunOf(m, ends);
+    // One being destroyed is absent already, and still there; so may one be
+    // whose destroy stopped part way.
+    if (
+      desiredOf(m).state === "absent" && !run && !openOperation(m, ends) &&
+      !cutOff(m, ends)
+    ) {
       removed++;
       continue;
     }
     const row = clusterRow(m);
-    const pools = poolsOf(m);
-    const serve = serveOf(m);
+    const pools = poolsOf(m, run !== null);
+    const serve = serveOf(m, run !== null);
     const member = memberStatus(memberIdOf(m), read);
     if (member?.memberId) {
       total++;
@@ -287,8 +306,8 @@ export function topologyOf(
       simulated: row.simulated,
       serve,
       pools,
-      health: healthOf(m, serve, pools, read),
-      activeRunId: row.activeRunId,
+      health: healthOf(m, serve, pools, read, ends),
+      activeRunId: run?.runId ?? null,
       observedAt: observedOf(m).at,
     });
   }
