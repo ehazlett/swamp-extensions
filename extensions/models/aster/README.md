@@ -565,7 +565,25 @@ federation behavior.
 Every link is a dashboard address, so a view survives a reload and opens in a
 new tab.
 
-**Clusters** (`/`): one row per cluster, from every `@ehazlett/swamp/cluster`
+**Map** (`/`): the Hub, each cluster that is or is to be, grouped by
+environment, and each pool with its workers.
+
+- A cluster's card says how it is doing in one phrase (`As desired`,
+  `1 worker missing`, `Upgrading`) and how many of its machines run. The panel
+  beside the map shows the one selected: first the one that needs someone, else
+  one with an operation under way.
+- A worker is running, down, missing, not there yet (planned, coming up, or an
+  operation is making it) or not wanted. What is not there has a dashed outline,
+  and so has the line to its pool; an operation's lines move, unless the viewer
+  asked for reduced motion.
+- With more than 6 clusters, a healthy one shows its workers once selected. A
+  pool draws 12 places, those in trouble first, and counts the rest.
+- The Hub's card counts the members online; without `read` on
+  `access:swamp/federation` it says that they were not read.
+- Removed clusters are only counted: the table lists them. A narrow screen gets
+  a list of the clusters in place of the map.
+
+**Table** (`/table`): one row per cluster, from every `@ehazlett/swamp/cluster`
 behavior with records and every cluster `aster-revisions` names.
 
 | Column   | From                                                                                                                                                                                                                                                                          |
@@ -716,7 +734,7 @@ swamp access grant create --subject group:aster-view --allow read \
   --on 'workflow:@ehazlett/aster/aster-cluster-*'
 swamp access grant create --subject group:aster-view --allow read \
   --on 'workflow:@ehazlett/aster/aster-environment-*'
-# Member status in cluster details.
+# Member status on the map and in cluster details.
 swamp access grant create --subject group:aster-view --allow read \
   --on 'access:swamp/federation'
 swamp access grant create --subject group:aster-view --allow read \

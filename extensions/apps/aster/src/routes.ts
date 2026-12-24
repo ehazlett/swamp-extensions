@@ -1,5 +1,8 @@
 /** The app's views, by the path after `/apps/@ehazlett/aster`. */
 export type Route =
+  /** The first screen: the map. */
+  | { view: "topology" }
+  /** Every cluster in a table, removed ones too. */
   | { view: "list" }
   | { view: "cluster"; name: string }
   | { view: "operations" }
@@ -25,6 +28,7 @@ export function parseRoute(path: string): Route {
   if (first === "operations" && second === undefined) {
     return { view: "operations" };
   }
+  if (first === "table" && second === undefined) return { view: "list" };
   if (first === "new" && second === undefined) {
     return { view: "new", cluster: null };
   }
@@ -48,9 +52,10 @@ export function parseRoute(path: string): Route {
       return { view: "environment", name: value };
     }
   }
-  return { view: "list" };
+  return { view: "topology" };
 }
 
+export const TABLE_PATH = "/table";
 export const clusterPath = (name: string) =>
   `/clusters/${encodeURIComponent(name)}`;
 export const runPath = (runId: string) => `/runs/${encodeURIComponent(runId)}`;

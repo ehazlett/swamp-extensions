@@ -7,11 +7,13 @@ import {
   newPath,
   parseRoute,
   runPath,
+  TABLE_PATH,
 } from "./routes.ts";
 
 test("paths round-trip to views", () => {
-  expect(parseRoute("/")).toEqual({ view: "list" });
-  expect(parseRoute("")).toEqual({ view: "list" });
+  expect(parseRoute("/")).toEqual({ view: "topology" });
+  expect(parseRoute("")).toEqual({ view: "topology" });
+  expect(parseRoute(TABLE_PATH)).toEqual({ view: "list" });
   expect(parseRoute("/operations")).toEqual({ view: "operations" });
   expect(parseRoute(clusterPath("ci"))).toEqual({
     view: "cluster",
@@ -24,12 +26,12 @@ test("paths round-trip to views", () => {
   expect(parseRoute("/runs/4d3c-1/")).toEqual({ view: "run", runId: "4d3c-1" });
 });
 
-test("anything else is the list", () => {
-  expect(parseRoute("/clusters")).toEqual({ view: "list" });
-  expect(parseRoute("/clusters/a/b")).toEqual({ view: "list" });
-  expect(parseRoute("/runs/%E0%A4%A")).toEqual({ view: "list" });
-  expect(parseRoute("/runs/a%2Fb")).toEqual({ view: "list" });
-  expect(parseRoute("/nope/x")).toEqual({ view: "list" });
+test("anything else is the map", () => {
+  expect(parseRoute("/clusters")).toEqual({ view: "topology" });
+  expect(parseRoute("/clusters/a/b")).toEqual({ view: "topology" });
+  expect(parseRoute("/runs/%E0%A4%A")).toEqual({ view: "topology" });
+  expect(parseRoute("/runs/a%2Fb")).toEqual({ view: "topology" });
+  expect(parseRoute("/nope/x")).toEqual({ view: "topology" });
 });
 
 test("environments: the list, one, and one of its runs", () => {
@@ -50,11 +52,11 @@ test("environments: the list, one, and one of its runs", () => {
       "/environments/demo/runs/4d3c-1/x",
       "/clusters/demo/runs/4d3c-1",
     ]
-  ) expect(parseRoute(path)).toEqual({ view: "list" });
+  ) expect(parseRoute(path)).toEqual({ view: "topology" });
 });
 
 test("the wizard: a new cluster, or a new spec for one", () => {
   expect(parseRoute(newPath())).toEqual({ view: "new", cluster: null });
   expect(parseRoute(newPath("ci"))).toEqual({ view: "new", cluster: "ci" });
-  expect(parseRoute("/new/a/b")).toEqual({ view: "list" });
+  expect(parseRoute("/new/a/b")).toEqual({ view: "topology" });
 });

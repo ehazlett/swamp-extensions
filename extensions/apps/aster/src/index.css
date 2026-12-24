@@ -2,3 +2,19 @@
 @import "@swamp-club/app-sdk/theme.css";
 
 @custom-variant dark (&:is(.dark *));
+
+/* The line to machines that an operation is working on. */
+@keyframes aster-flow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+.aster-flow {
+  stroke-dasharray: 6 6;
+  animation: aster-flow 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aster-flow {
+    animation: none;
+  }
+}

@@ -14,6 +14,7 @@ import {
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
+  Button,
   Skeleton,
 } from "@swamp-club/ui";
 import {
@@ -41,11 +42,13 @@ import {
   newPath,
   OPERATIONS_PATH,
   parseRoute,
+  TABLE_PATH,
 } from "./routes.ts";
 import { useRunEnds } from "./runs/useRun.ts";
 import { optionsOf, optionsQuery } from "./wizard/wizard.ts";
 import { Wizard } from "./views/Wizard.tsx";
 import { Link } from "./ui.tsx";
+import { Topology } from "./views/Topology.tsx";
 import { ClusterList } from "./views/ClusterList.tsx";
 import { ClusterDetails } from "./views/ClusterDetails.tsx";
 import {
@@ -60,9 +63,10 @@ export function App() {
   const route = parseRoute(path);
   const clusters = useRequest("data.query", clusterQuery);
   const revisions = useRequest("data.query", revisionsQuery);
-  // Only the details view shows members; a swamp that is not a Hub refuses.
+  // The map and the details show members; a swamp that is not a Hub refuses.
+  const ofMembers = route.view === "cluster" || route.view === "topology";
   const members = useRequest("federation.member.list", undefined, {
-    enabled: route.view === "cluster",
+    enabled: ofMembers,
   });
   // Only the wizard offers providers and size classes.
   const choices = useRequest("data.query", optionsQuery, {
@@ -76,8 +80,8 @@ export function App() {
     if (version === 0) return;
     refetchClusters();
     refetchRevisions();
-    if (route.view === "cluster") refetchMembers();
-  }, [version, refetchClusters, refetchRevisions, refetchMembers, route.view]);
+    if (ofMembers) refetchMembers();
+  }, [version, refetchClusters, refetchRevisions, refetchMembers, ofMembers]);
 
   const models = useMemo(
     () =>
@@ -111,11 +115,15 @@ export function App() {
   const error = clusters.error ?? revisions.error;
   const limited = (clusters.data?.data.limited ?? false) ||
     (revisions.data?.data.limited ?? false);
-  const memberRead: MemberRead = members.error
-    ? { error: members.error }
-    : members.data
-    ? { reply: members.data }
-    : null;
+  const memberRead = useMemo<MemberRead>(
+    () =>
+      members.error
+        ? { error: members.error }
+        : members.data
+        ? { reply: members.data }
+        : null,
+    [members.error, members.data],
+  );
 
   const ofEnvironments = route.view === "environments" ||
     route.view === "environment" || route.view === "environmentRun";
@@ -268,6 +276,8 @@ export function App() {
         ].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))}
       />
     );
+  } else if (route.view === "topology") {
+    body = <Topology models={models} read={memberRead} limited={limited} />;
   } else {
     body = (
       <ClusterList
@@ -279,18 +289,44 @@ export function App() {
     );
   }
 
+  const tabs = [
+    { label: "Map", to: "/", current: route.view === "topology" },
+    { label: "Table", to: TABLE_PATH, current: route.view === "list" },
+    {
+      label: "Environments",
+      to: ENVIRONMENTS_PATH,
+      current: route.view === "environments",
+    },
+    {
+      label: "Operations",
+      to: OPERATIONS_PATH,
+      current: route.view === "operations",
+    },
+  ];
+
   return (
     <main className="flex flex-col gap-4 p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-bold">{app.title}</h1>
-        <nav className="flex items-center gap-4 text-sm">
-          <Link to="/">Clusters</Link>
-          <Link to={ENVIRONMENTS_PATH}>Environments</Link>
-          <Link to={OPERATIONS_PATH}>Operations</Link>
-          <Link to={newPath()}>New cluster</Link>
+        <nav className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+          {tabs.map((t) => (
+            <Link
+              key={t.to}
+              to={t.to}
+              current={t.current}
+              className={`font-medium no-underline hover:text-foreground ${
+                t.current ? "text-foreground" : "text-muted-foreground"
+              }`}
+            >
+              {t.label}
+            </Link>
+          ))}
           <Badge variant={connected ? "secondary" : "outline"}>
             {connected ? "Connected" : "Reconnecting"}
           </Badge>
+          <Button asChild size="sm">
+            <Link to={newPath()} className="">New cluster</Link>
+          </Button>
         </nav>
       </header>
       {crumbs.length > 1

@@ -22,19 +22,26 @@ export function Status(
   );
 }
 
-/** A link to a view: a plain click moves in place, Cmd-click opens a new tab. */
+/**
+ * A link to a view: a plain click moves in place, Cmd-click opens a new tab.
+ * Links are told by their colour: Aster underlines none.
+ */
 export function Link(
-  { to, children, className }: {
+  { to, children, className, current = false }: {
     to: string;
     children: ReactNode;
     className?: string;
+    /** It leads to the view that is open. */
+    current?: boolean;
   },
 ) {
   const link = useAppLink(to);
   return (
     <a
       {...link}
-      className={className ?? "font-medium underline-offset-4 hover:underline"}
+      aria-current={current ? "page" : undefined}
+      className={className ??
+        "font-medium text-primary no-underline hover:opacity-80"}
     >
       {children}
     </a>
