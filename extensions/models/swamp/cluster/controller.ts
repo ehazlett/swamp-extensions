@@ -143,13 +143,29 @@ export function publicPlan(c: Controller, s: State) {
   return {
     provider,
     vmName,
-    resolvedVersion: made(s) ? runs(s) : c.plan.resolvedVersion,
+    resolvedVersion: buildNow(c, s),
     simulated: !c.live,
     synthetic: !c.live,
   };
 }
 /** Something of the cluster is there, of the build its journal says. */
 const made = (s: State) => !!s.binding || s.initialization !== "new";
+/** The build a cluster runs, or is to be made with. */
+const buildNow = (c: Controller, s: State) =>
+  made(s) ? runs(s) : c.plan.resolvedVersion;
+/**
+ * The builds in a plan's fingerprint: another build is another plan. Nothing is
+ * added for the first one, so the plans of clusters from before upgrades stay
+ * what they were. What is not made yet has the plan's build, also before the
+ * claim writes it down: the first apply takes the plan that was reviewed.
+ */
+export const buildFound = (c: Controller, s: State) => {
+  const build = c.plan.resolvedVersion;
+  const now = buildNow(c, s);
+  return build === release.version && now === release.version
+    ? []
+    : [{ build, runs: now }];
+};
 /** The upgrade the plan asks for, or null. */
 export const upgradeOf = (c: Controller, s: State) =>
   made(s) && runs(s) !== c.plan.resolvedVersion
@@ -312,11 +328,7 @@ async function proposeServe(c: Controller, s: State, context: Context) {
     s.binding,
     s.memberId,
     s.initialization,
-    // Another build is another plan. Nothing is added for the first one, so
-    // the plans of clusters from before upgrades stay what they were.
-    ...[c.plan.resolvedVersion, runs(s)].some((v) => v !== release.version)
-      ? [{ build: c.plan.resolvedVersion, runs: runs(s) }]
-      : [],
+    ...buildFound(c, s),
   ];
   return { p, request, action, found } as const;
 }

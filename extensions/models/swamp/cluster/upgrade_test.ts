@@ -15,7 +15,7 @@ import {
 } from "../serve/state.ts";
 import { current, reconfigure, releaseFile, resolvedRelease } from "./setup.ts";
 import { load, runs, save, setBuild } from "./state.ts";
-import { upgradeOf } from "./controller.ts";
+import { buildFound, upgradeOf } from "./controller.ts";
 import { workerSettings } from "./workers.ts";
 
 const newer = builds[1];
@@ -95,6 +95,28 @@ Deno.test("a cluster from before upgrades opens as it is, at the first build", a
       await Deno.readTextFile(root + "/controller.json"),
       old.files["controller.json"],
     );
+  });
+});
+
+Deno.test("a first apply's claim changes nothing in the reviewed plan", async () => {
+  await restored(async (root) => {
+    const first = await load(root);
+    // The first build adds nothing: old plans keep their fingerprints.
+    assert.deepEqual(buildFound(await current(root, first.scope), first), []);
+    await profile(root, newer.version);
+    const s = await load(root);
+    const c = await current(root, s.scope);
+    // A cluster that is made: from the build it runs.
+    const { version } = newer;
+    assert.deepEqual(buildFound(c, s), [
+      { build: version, runs: release.version },
+    ]);
+    // One that is not: the claim writes the build down (setBuild).
+    const fresh = { ...s, binding: null, initialization: "new" as const };
+    const reviewed = buildFound(c, fresh);
+    assert.deepEqual(reviewed, [{ build: version, runs: version }]);
+    setBuild(fresh, c.plan.resolvedVersion);
+    assert.deepEqual(buildFound(c, fresh), reviewed);
   });
 });
 
