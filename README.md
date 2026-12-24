@@ -16,6 +16,7 @@ Extensions for [Swamp](https://github.com/swamp-club/swamp), published under
 | [`@ehazlett/node/packages`](extensions/models/node/packages/README.md)     | Package updates (apt, dnf, brew)                                              |
 | [`@ehazlett/vm`](extensions/models/vm/README.md)                           | VMs on Linux KVM hosts                                                        |
 | [`@ehazlett/tart`](extensions/models/tart/README.md)                       | macOS and Linux VMs on Apple silicon with Tart                                |
+| [`@ehazlett/ward`](extensions/vaults/ward/README.md)                       | Vault provider for Ward: secrets approved with Touch ID                       |
 | [`@ehazlett/network/overlay`](extensions/models/network/overlay/README.md) | WireGuard overlay network between hosts                                       |
 | [`@ehazlett/volume/strata`](extensions/models/volume/strata/README.md)     | Block volumes for VMs                                                         |
 | [`@ehazlett/pki`](extensions/models/pki/README.md)                         | Private CA and Let's Encrypt certificates                                     |
@@ -35,8 +36,8 @@ examples. Click an extension's name in the table above to open it.
 
 ## Development
 
-This repo is a swamp repo, so every extension under `extensions/models/` loads
-as a local type without installing anything. Shared code lives in
+This repo is a swamp repo, so every extension under `extensions/` loads as a
+local type without installing anything. Shared code lives in
 `extensions/models/_lib/` and gets bundled into the extensions that import it.
 
 ```sh

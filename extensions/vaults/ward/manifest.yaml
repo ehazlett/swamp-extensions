@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: "@ehazlett/ward"
+version: "2026.12.24.1"
+license: AGPL-3.0-only
+description: >-
+  Vault provider that reads variables from Ward on a Mac, approved with Touch
+  ID. Respects ward unlock, so a run reading global secrets asks at most once,
+  and checks that a secret exists without asking. Sets marked --always, and
+  spaces other than the current one, ask on every read. Read-only.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+vaults:
+  - mod.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - darwin-aarch64
+labels:
+  - ward
+  - vault
+  - secrets
+  - touch-id
+  - macos
