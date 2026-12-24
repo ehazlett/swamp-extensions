@@ -3,7 +3,8 @@
  * and of the bound member runs, installed at `layout.helper`. It is a POSIX
  * sh script with the layout written into it, so it needs nothing on the
  * member but sh, coreutils, findutils, diffutils, grep, tar, gzip, flock, awk, sed, curl,
- * systemctl and (as root) runuser and useradd.
+ * systemctl and (as root) runuser and useradd. A public member also needs
+ * journalctl, and apt-get where HAProxy is not there yet.
  *
  * Called as `<helper> <scope> <operation> [fixed arguments]`. It prints one
  * JSON value on standard output, nothing on standard error, and exits 0.
@@ -42,6 +43,8 @@ ROOT=@ROOT@
 OWNER=@OWNER@
 UNITS=@UNITS@
 UNIT=swamp-serve.service
+PROXYUNIT=swamp-serve-proxy.service
+PROXYCFG=swamp-serve-proxy.cfg
 SERVER=@SERVER@
 PROBE=user:serve-probe
 CLIENT=serve-probe
@@ -327,7 +330,7 @@ inspect)
     if [ -f "$UNITS/$UNIT" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ]; then
       s=$(sha256sum < "$UNITS/$UNIT") && service=\"\${s%% *}\"
       # The worker-facing address the unit names, if any.
-      a=$(sed -n 's/^ExecStart=.* --trusted-hosts \([0-9.]*\) .*$/\1/p' \
+      a=$(sed -n 's/^ExecStart=.* --trusted-hosts \([0-9.]*\)[ ,].*$/\1/p' \
         "$UNITS/$UNIT" | head -n 1)
       [ -n "$a" ] && listen=\"$a\"
     fi
@@ -560,6 +563,99 @@ reconfigure)
     until curl -fsS --max-time 5 --cacert "$ROOT/ca" "$SERVER/ready" >/dev/null; do
       i=$((i + 1)); [ "$i" -lt 90 ] || fail not-ready; sleep 1
     done
+  fi
+  ok
+  ;;
+public-grant)
+  # public-grant <subject> <action> <resource>: what a public serve's own
+  # admin token and its collectives are granted. The serve is stopped.
+  [ $# -eq 3 ] || fail arguments
+  case $1 in
+    collective:*)
+      case \${1#collective:} in *[!A-Za-z0-9_-]*|'') fail arguments ;; esac
+      case "$2 $3" in
+        "read workflow:*"|"read behavior:*"|"read data:*") ;;
+        *) fail arguments ;;
+      esac ;;
+    "$ADMIN") [ "$2 $3" = "admin access:*" ] || fail arguments ;;
+    *) fail arguments ;;
+  esac
+  ! systemctl is-active --quiet "$UNIT" || fail running
+  sw "$ROOT/repo" access grant create --subject "$1" --allow "$2" --on "$3" \
+    --json >/dev/null || fail grant
+  ok
+  ;;
+publish)
+  # publish <proxy sha> <proxy unit sha> <unit sha>: HAProxy, its settings and
+  # unit, and the serve's unit, then the serve is started. It may wait for a
+  # person's approval (sign-in), so nothing here waits for it.
+  $ROOTUSER || fail login
+  [ $# -eq 3 ] && hash64 "$1" && hash64 "$2" && hash64 "$3" || fail arguments
+  [ -d "$UNITS" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
+    fail not-installed
+  if ! command -v haproxy >/dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    # A fresh image may have no package lists yet.
+    apt-get install -y --no-install-recommends haproxy >/dev/null ||
+      { apt-get update >/dev/null &&
+        apt-get install -y --no-install-recommends haproxy >/dev/null; } ||
+      fail proxy-package
+    systemctl disable --now haproxy.service >/dev/null
+  fi
+  # The serve's unit last: with it in place, all of it is.
+  for part in "proxy $1 $PROXYCFG" "proxy-unit $2 $PROXYUNIT" "unit $3 $UNIT"; do
+    set -- $part
+    tmp="\${UNITS:?}/.\${3:?}.new"
+    as cat -- "$ROOT/$1" > "$tmp" || fail "$1"
+    s=$(sha256sum < "$tmp")
+    [ "\${s%% *}" = "$2" ] || fail "$1-digest"
+    chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$UNITS/$3" || fail "$1"
+  done
+  systemctl daemon-reload || fail daemon-reload
+  # Enabled for the serve's unit: it comes and goes with the serve.
+  systemctl enable "$PROXYUNIT" >/dev/null || fail proxy-enable
+  systemctl enable --now "$UNIT" >/dev/null || fail start
+  ok
+  ;;
+sign-in)
+  # sign-in code|ready: until the serve answers, up to 45 s. With "code", also
+  # until it asks for an approval: the address and code its log has for a
+  # person. No other line of the log is ever shown.
+  case "$*" in code|ready) ;; *) fail arguments ;; esac
+  i=0 state=starting url= code=
+  while [ "$i" -lt 45 ]; do
+    if curl -fsS --max-time 5 --cacert "$ROOT/ca" "$SERVER/ready" >/dev/null; then
+      printf '{"state":"ready"}\n'; exit 0
+    fi
+    systemctl is-active --quiet "$UNIT" ||
+      { printf '{"state":"stopped"}\n'; exit 0; }
+    if [ -z "$code" ]; then
+      run=$(systemctl show -p InvocationID --value "$UNIT")
+      case $run in *[!0-9a-f]*|'') fail journal ;; esac
+      line=$(journalctl "_SYSTEMD_INVOCATION_ID=$run" -o cat --no-pager |
+        sed -n 's/^.*[Vv]isit "\{0,1\}\(https:[A-Za-z0-9.\/?=_%:-]*\)"\{0,1\} and verify code: "\{0,1\}\([A-Z0-9-]*\).*$/\1 \2/p' |
+        tail -n 1)
+      url=\${line%% *} code=\${line#* }
+    fi
+    if [ -n "$code" ]; then
+      state=waiting
+      [ "$1" = ready ] || break
+    fi
+    i=$((i + 1)); sleep 1
+  done
+  if [ "$state" = waiting ]; then
+    printf '{"state":"waiting","url":"%s","code":"%s"}\n' "$url" "$code"
+  else printf '{"state":"%s"}\n' "$state"; fi
+  ;;
+unpublish)
+  # unpublish: the proxy stopped and gone. HAProxy itself stays installed.
+  [ $# -eq 0 ] || fail arguments
+  if [ -e "$UNITS/$PROXYUNIT" ]; then
+    $ROOTUSER || fail login
+    systemctl disable --now "$PROXYUNIT" >/dev/null || fail proxy
+    rm -f -- "\${UNITS:?}/\${PROXYUNIT:?}" "\${UNITS:?}/\${PROXYCFG:?}" ||
+      fail proxy
+    systemctl daemon-reload || fail daemon-reload
   fi
   ok
   ;;

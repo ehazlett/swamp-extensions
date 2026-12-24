@@ -11,6 +11,7 @@ import {
   type Layout,
   measureBehavior,
   pinOf,
+  type PublicAccess,
   type Settings,
   smokeHash,
   smokeWorkflow,
@@ -22,13 +23,23 @@ export interface Execution {
   /** The worker-facing address. Loopback only when left out. */
   listen?: string;
   remoteOnly?: boolean;
+  /** Behind a public address, with Swamp Club sign-in. */
+  public?: PublicAccess;
 }
 /** The serve's listener and execution flags. */
-function flags({ listen, remoteOnly }: Execution) {
-  return (listen
-    ? "--host 0.0.0.0 --trusted-hosts " + listen
-    : "--host 127.0.0.1") +
-    " --port 9443 --auth-mode token --admins user:serve-admin" +
+function flags({ listen, remoteOnly, public: open }: Execution) {
+  const hosts = [listen, open?.hostname].filter((h) => h !== undefined);
+  return "--host " + (listen ? "0.0.0.0" : "127.0.0.1") +
+    (hosts.length ? " --trusted-hosts " + hosts.join(",") : "") +
+    " --port 9443 " + (open
+      // The admins are people here; serve-admin has a grant (publish.ts).
+      ? "--auth-mode oauth --admins " + open.admins.join(",") +
+        " --allowed-users " + open.admins.join(",") +
+        (open.collectives.length
+          ? " --allowed-collectives " + open.collectives.join(",")
+          : "") +
+        " --trust-proxy --dashboard"
+      : "--auth-mode token --admins user:serve-admin") +
     (remoteOnly ? " --remote-only" : "");
 }
 /**
@@ -38,7 +49,9 @@ function flags({ listen, remoteOnly }: Execution) {
  * admin principal: no token is ever minted for it, so nothing reaches admin
  * rights through the API. The grants and the probe's token are made with
  * local commands, before start. With neither setting the unit is the one
- * 2026.12.19.1 wrote, byte for byte.
+ * 2026.12.19.1 wrote, byte for byte. With `public`, people sign in with Swamp
+ * Club, and the serve logs to the journal: its first start asks there for the
+ * approval it needs.
  */
 export const service = ({ root, owner }: Layout, e: Execution = {}) =>
   `[Unit]
@@ -61,8 +74,8 @@ ExecStart=${root}/swamp serve --repo-dir ${root}/repo ${
     flags(e)
   } --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
 NoNewPrivileges=yes
-StandardOutput=null
-StandardError=null
+StandardOutput=${e.public ? "journal" : "null"}
+StandardError=${e.public ? "journal" : "null"}
 [Install]
 WantedBy=multi-user.target
 `;
@@ -145,6 +158,7 @@ export async function observe(c: Channel) {
 export const execution = (cfg: Settings): Execution => ({
   listen: cfg.listen,
   remoteOnly: cfg.remoteOnly === true,
+  public: cfg.public,
 });
 /** The unit's digest for the settings. */
 export const wanted = async (cfg: Settings) =>
@@ -157,9 +171,13 @@ export async function units(cfg: Settings, installed: string | null) {
   const found: string[] = [];
   for (const listen of [undefined, cfg.listen, installed ?? undefined]) {
     for (const remoteOnly of [false, true]) {
-      found.push(
-        await digest(bytes(service(cfg.layout, { listen, remoteOnly }))),
-      );
+      for (const open of [undefined, cfg.public, cfg.publicBefore]) {
+        found.push(
+          await digest(
+            bytes(service(cfg.layout, { listen, remoteOnly, public: open })),
+          ),
+        );
+      }
     }
   }
   return found;

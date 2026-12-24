@@ -124,7 +124,7 @@ Deno.test("the helpers earlier releases shipped are frozen, and none is the curr
   };
   const digests = await previousHelperDigests(layout);
   // 2026.12.19.1; 2026.12.20.1 to 2026.12.21.2; 2026.12.22.1 and .2;
-  // 2026.12.23.2; 2026.12.23.3 and .4; 2026.12.23.5.
+  // 2026.12.23.2; 2026.12.23.3 and .4; 2026.12.23.5; .6 and .7.
   assertEquals(digests, [
     "b4f883154065fe46487aeffcddbedfbad6fda281ae8949c5b9f7fdeffa51ef65",
     "38e6288bd404068e0217786473b0e6ff66862c11557afdfefba82316639855fd",
@@ -132,6 +132,7 @@ Deno.test("the helpers earlier releases shipped are frozen, and none is the curr
     "684cf9754cddf38eeca65eda56e5e3e8140fd91b69c83d37d7765278d4789799",
     "16f2c07101d1dc01b1320f35e059c5ed4d168af10335e4e59e7e0be8242006c1",
     "428d5f54270be59a8cfe2cbeee33634c5ca7087aef6480ab9f19f2fe094e5f61",
+    "0cd30593828e49794b34d8f9ae6cb79001452b1cb094c8f5dc53fbb4672dd461",
   ]);
   // A changed helper needs the one it replaces added there, or no member
   // that runs it can be reached again.

@@ -125,6 +125,25 @@ export const hubFederation = z.strictObject({
 export type HubFederation = z.infer<typeof hubFederation>;
 /** A worker pool, as the label `pool` names it. */
 export const pool = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/);
+/** A Swamp Club username or collective. */
+export const clubName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+/**
+ * The serve behind a public address (publish.ts): people sign in with Swamp
+ * Club, and its dashboard is on.
+ */
+export const publicAccess = z.strictObject({
+  /** The name the provider gave the address: the only Host it answers to. */
+  hostname: z.string().max(253).regex(
+    /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/,
+  ),
+  /** The load balancer: the only machine let through to it. */
+  source: z.ipv4(),
+  /** Swamp Club usernames with every right on this serve. */
+  admins: z.array(clubName).min(1).max(16),
+  /** Collectives whose people may sign in and look. */
+  collectives: z.array(clubName).max(16),
+});
+export type PublicAccess = z.infer<typeof publicAccess>;
 /**
  * The settings a member changes in place, with a restart: they are not part
  * of its scope, so a member set up without them keeps its identity when
@@ -135,6 +154,8 @@ export const reconfigurable = [
   "listen",
   "smoke",
   "build",
+  "public",
+  "publicBefore",
 ] as const;
 export const settings = z.strictObject({
   /**
@@ -193,6 +214,10 @@ export const settings = z.strictObject({
    * it mints the member's join token into.
    */
   federation: hubFederation.optional(),
+  /** Left out: the serve is not public, and takes tokens alone. */
+  public: publicAccess.optional(),
+  /** What `public` was, while a member may still run with it. */
+  publicBefore: publicAccess.optional(),
   // Without sudo every file is written as the login user, so that user has
   // to own the member directory or be root.
 }).refine((c) => loginUserFits(c.target.user, c.layout))

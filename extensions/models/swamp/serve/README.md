@@ -523,6 +523,48 @@ for another pool of the member's (a name like `smoke.pool`, on a member with a
 placed smoke): `@ehazlett/swamp/cluster` runs it once per worker pool, and holds
 the digest each step measured to its own SSH measurement of that pool's workers.
 
+## A public member
+
+`public` in the settings puts a member behind an address on the internet, where
+people sign in with Swamp Club (`publish.ts`). It is `reconfigurable` like the
+three above: left out, the unit is the one it always was.
+
+| Field         | Is                                                                    |
+| ------------- | --------------------------------------------------------------------- |
+| `hostname`    | The address's name, the only Host the member answers to there         |
+| `source`      | The IPv4 address the load balancer connects from, the only one let in |
+| `admins`      | 1 to 16 Swamp Club usernames with every right on this serve           |
+| `collectives` | Up to 16 collectives whose people may sign in and read                |
+
+`publicBefore` is what `public` was, for as long as a member may still run with
+it: without it a unit with other people in it is not recognized.
+
+- `publishMember` stops the serve, grants what is missing (`user:serve-admin`
+  keeps `admin`, since `--admins` takes only usernames in OAuth mode; a
+  collective gets `read` on workflows, behaviors and data), installs HAProxy
+  from the distribution when there is none, puts its settings and both units in
+  place, and starts the serve with
+  `--auth-mode oauth --trust-proxy
+  --dashboard`. Tokens made before go on
+  working.
+- A serve without an OAuth client asks for one approval at its first start, and
+  answers nothing until then. `publishMember` returns `waiting` with the address
+  and code for a person to open; `awaitSignIn` waits up to 45 seconds a call and
+  says `ready`, `waiting`, `starting` or `stopped`. The client is then kept in
+  the member's state. A restart asks for nothing; other `admins` or
+  `collectives` may ask again.
+- `unpublishMember`, with `public` left out, takes the proxy away first, then
+  puts the old unit back.
+
+HAProxy listens on port 9080 with plain HTTP: the load balancer ends TLS. It
+drops connections from any other machine, refuses any other Host, sends a
+browser from `/` to `/dashboard/`, and checks the serve's certificate against
+the member's own CA. `swamp-serve-proxy.service` stops and starts with the
+serve. While a member is public its serve logs to the journal.
+
+`publish_test.ts` runs this against the real helper with stand-ins for swamp,
+systemd and HAProxy. No test signs in at Swamp Club.
+
 ## Hub boundary
 
 Serve makes every Hub request itself, through its own transport (`hubTransport`
@@ -599,7 +641,7 @@ there is none). A missing helper is copied there, 0700, owned by the login user
 rename), and read again. A helper with any other content is someone else's: the
 run ends `foreign-installation` and nothing is written over it, with one
 exception: the helpers earlier releases shipped for this layout (2026.12.19.1,
-2026.12.20.1 to 2026.12.21.2, 2026.12.22.1 and .2, and 2026.12.23.2 to .5;
+2026.12.20.1 to 2026.12.21.2, 2026.12.22.1 and .2, and 2026.12.23.2 to .7;
 `member_helper_previous.ts`, frozen byte for byte) are ours and are replaced
 (with `sudo`, only after the root shell has checked the old file's SHA-256). A
 change to `member_helper.ts` adds the helper it replaces there.
