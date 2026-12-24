@@ -84,6 +84,7 @@ async function check(names: string[]) {
         "federation.ts",
         "member_helper.ts",
         "member_helper_previous.ts",
+        "publish.ts",
         "runtime.ts",
         "backup.ts",
         "seal.ts",

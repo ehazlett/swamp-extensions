@@ -470,7 +470,10 @@ async function check() {
         assert.equal(missing.complete, false);
         assert.equal(missing.items.length, 1, JSON.stringify(missing.items));
         assert.match(missing.items[0].what, /Federation role is none/);
-        assert.equal(missing.manualSteps.length, 2);
+        // The role, the restart, and a hint: neither provider here gives a
+        // cluster a public address.
+        assert.equal(missing.manualSteps.length, 3);
+        assert.match(missing.manualSteps[2], /^Optional.*public address/);
         // Created as behaviors of their types, settings as given.
         const hosts = await viaHub(["behavior", "get", "hosts"]);
         assert.equal(hosts.type, "@ehazlett/provider/ssh");
@@ -587,7 +590,9 @@ async function check() {
       assert.equal(checks.federation.role, "hub");
       const missing = await record(SETUP, "missing");
       assert.deepEqual(missing.items, []);
-      assert.deepEqual(missing.manualSteps, []);
+      // Only the hint is left, and it holds nothing up.
+      assert.equal(missing.manualSteps.length, 1);
+      assert.match(missing.manualSteps[0], /^Optional/);
       assert.equal(missing.complete, true);
       assert.match(out.stdout + out.stderr, /Nothing is missing/);
     });

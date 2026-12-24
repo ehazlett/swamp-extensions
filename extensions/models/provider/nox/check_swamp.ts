@@ -53,6 +53,7 @@ async function check() {
       "provider/nox",
       [
         "nox.ts",
+        "address.ts",
         "reconcile.ts",
         "rotate.ts",
         "network.ts",

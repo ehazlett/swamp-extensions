@@ -81,6 +81,7 @@ export const shipped: Record<string, string[]> = {
   "provider/contract": ["contract.ts", "ssh_session.ts"],
   "provider/nox": [
     "nox.ts",
+    "address.ts",
     "reconcile.ts",
     "rotate.ts",
     "network.ts",
@@ -97,6 +98,7 @@ export const shipped: Record<string, string[]> = {
     "federation.ts",
     "member_helper.ts",
     "member_helper_previous.ts",
+    "publish.ts",
     "runtime.ts",
     "repair.ts",
     "serve.ts",
@@ -127,6 +129,7 @@ export const shipped: Record<string, string[]> = {
     "drift.ts",
     "repair.ts",
     "payloads.ts",
+    "public.ts",
   ],
 };
 

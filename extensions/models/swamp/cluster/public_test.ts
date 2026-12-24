@@ -225,6 +225,18 @@ Deno.test("public: nobody approves, and the cluster is what it was", () =>
     assert.equal(after, before);
   }));
 
+Deno.test("public: a load balancer that takes its time keeps its address", () =>
+  rig(async (r) => {
+    const up = r.says.address.at(-1)!;
+    // About ten minutes of not serving, and then as long without an answer.
+    r.says.address = [...Array(120).fill({ state: "pending" }), up];
+    let looks = 0;
+    const status = r.out.status;
+    r.out.status = (url) => ++looks > 100 ? status(url) : Promise.resolve(null);
+    assert.equal((await r.run()).at(-1), "finish:open");
+    assert(!r.calls.includes("deletePublicAddress"));
+  }));
+
 Deno.test("public: an address that answers wrong, or asks nobody to sign in, is taken back", async () => {
   await rig(async (r) => {
     r.says.ready = 503;

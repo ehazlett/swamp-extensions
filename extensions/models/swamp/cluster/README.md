@@ -670,7 +670,8 @@ serve asks for one approval, and any person with an account may give it.
    `waiting`, with the link and the code in `signIn`.
 3. `publicApprove` waits about ten minutes for the approval.
 4. `publicFinish` asks the address itself: `/ready` has to answer, and the API
-   has to refuse a request without a sign-in.
+   has to refuse a request without a sign-in. A new load balancer may take a
+   while: it is given 15 minutes.
 
 When any of it does not work out, `publicFinish` puts back what there was: no
 address (`closed`, with the reason), or the address with the people it had

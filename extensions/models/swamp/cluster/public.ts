@@ -65,9 +65,15 @@ const outside: Outside = {
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 };
 /** Each is one or a few of the 100 provider or SSH calls a method may make. */
-const ADDRESS_TRIES = 30;
+/**
+ * A load balancer and its name can take minutes to work after the provider
+ * says they are made. Giving up takes the address away again, with the
+ * approval someone gave it, so there is time: this long, or this many looks.
+ */
+const PATIENCE_MS = 15 * 60000;
+const ADDRESS_TRIES = 180;
 const APPROVAL_TRIES = 13;
-const CHECK_TRIES = 12;
+const CHECK_TRIES = 90;
 /** The first install of HAProxy, over a slow mirror. */
 const MEMBER_MS = 600000;
 
@@ -85,7 +91,9 @@ async function settled(
   out: Outside,
 ) {
   let a: PublicAddress | undefined;
+  const until = Date.now() + PATIENCE_MS;
   for (let i = 0; i < ADDRESS_TRIES && (!a || a.state === "pending"); i++) {
+    if (Date.now() > until) break;
     if (a) await out.sleep(5000);
     a = await ask();
     requireApply(
@@ -343,7 +351,8 @@ export function publicFinish(
       if (at.state === "ready") {
         const of = "https://" + p.hostname;
         let ready: number | null = null, api: number | null = null;
-        for (let i = 0; i < CHECK_TRIES; i++) {
+        const until = Date.now() + PATIENCE_MS;
+        for (let i = 0; i < CHECK_TRIES && Date.now() < until; i++) {
           if (i) await out.sleep(10000);
           ready = await out.status(of + "/ready");
           api = await out.status(of + "/api/v1/health");
