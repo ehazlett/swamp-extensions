@@ -29,7 +29,7 @@ import {
 } from "./host.ts";
 import { model as vmModel, VmName } from "./vm.ts";
 
-const HOME4TB = "/Volumes/4TB/tart";
+const HOME_EXTERNAL = "/Volumes/External/tart";
 
 function ctx(args: Record<string, unknown> = {}) {
   const written: HostRecord[] = [];
@@ -74,7 +74,7 @@ function run(
 
 function mac4tb(opts: FakeOptions = {}) {
   const mac = fakeMac(opts);
-  mac.dirs.add(HOME4TB);
+  mac.dirs.add(HOME_EXTERNAL);
   return mac;
 }
 
@@ -84,7 +84,7 @@ Deno.test("sync records the Mac, its data directory, and its VMs", async () => {
   const v = {
     globalArgs: vmModel.globalArguments.parse({
       image: "ghcr.io/cirruslabs/macos-sequoia-base:latest",
-      tartHome: HOME4TB,
+      tartHome: HOME_EXTERNAL,
     }),
     definition: { name: "dev" },
     logger: { info() {}, warning() {} },
@@ -99,7 +99,7 @@ Deno.test("sync records the Mac, its data directory, and its VMs", async () => {
       v,
     );
   }
-  const c = ctx({ tartHome: HOME4TB });
+  const c = ctx({ tartHome: HOME_EXTERNAL });
   await run("sync", {}, mac, c);
   const h = c.last();
   assertEquals([h.macosVersion, h.cpus, h.memoryBytes, h.cpuBrand], [
@@ -115,7 +115,7 @@ Deno.test("sync records the Mac, its data directory, and its VMs", async () => {
   });
   assertEquals(
     [h.tartHome.mountPoint, h.tartHome.fsType, h.tartHome.apfs],
-    ["/Volumes/4TB", "apfs", true],
+    ["/Volumes/External", "apfs", true],
   );
   assertEquals(h.tartHome.freeBytes, 2994178064 * 1024);
   assertEquals(h.tartHome.volumeAccess, "ok");
@@ -134,7 +134,7 @@ Deno.test("sync records the Mac, its data directory, and its VMs", async () => {
 for (const how of ["fails", "hangs"] as const) {
   Deno.test(`sync says how to allow launchd onto a volume when tart ${how}`, async () => {
     const mac = mac4tb({ volumeDenied: how });
-    const c = ctx({ tartHome: HOME4TB });
+    const c = ctx({ tartHome: HOME_EXTERNAL });
     await run("sync", {}, mac, c);
     assertEquals(c.last().tartHome.volumeAccess, "denied");
     assert(c.last().problems.some((p) => p.includes("Full Disk Access")));
@@ -154,7 +154,7 @@ Deno.test("sync names an unmounted volume, missing tart, and non-APFS disks", as
   assert(n.last().problems[0].includes("run install"));
 
   const mac = mac4tb({ fsType: "exfat" });
-  const x = ctx({ tartHome: HOME4TB });
+  const x = ctx({ tartHome: HOME_EXTERNAL });
   await run("sync", { checkVolumeAccess: false }, mac, x);
   assertEquals([x.last().tartHome.apfs, x.last().tartHome.volumeAccess], [
     false,
@@ -221,8 +221,8 @@ Deno.test("host methods refuse a machine that is not an Apple silicon Mac", asyn
 // A project's worker on the Mac itself.
 
 const WURL = "wss://swamp.example.com/";
-const WTOKEN = "sylo-mac.s3cr3t-enrollment";
-const WTOKEN2 = "sylo-mac.r0tated-s3cr3t";
+const WTOKEN = "demo-mac.s3cr3t-enrollment";
+const WTOKEN2 = "demo-mac.r0tated-s3cr3t";
 const WSERVER = "proxy.s3cr3t-server";
 const LA = `${HOME}/Library/LaunchAgents`;
 const label = (id: string) => `dev.ehazlett.tart._host-worker.${id}`;
@@ -295,7 +295,7 @@ async function wrun(
 }
 
 const connect = (extra: Record<string, unknown> = {}) => ({
-  id: "sylo",
+  id: "demo",
   url: WURL,
   token: WTOKEN,
   ...extra,
@@ -331,17 +331,17 @@ Deno.test("host connectWorker from nothing: files, plist, labels, enrollment", a
     mac,
     c,
   );
-  const d = wdir("sylo");
+  const d = wdir("demo");
   assertEquals(mac.modes.get(d), 0o700);
   assertEquals(
     mac.files.get(`${d}/.tart-host-worker`),
-    "@ehazlett/tart host worker sylo\n",
+    "@ehazlett/tart host worker demo\n",
   );
   assertEquals(mac.modes.get(`${d}/.tart-host-worker`), 0o600);
   assertEquals(mac.files.get(`${d}/token`), WTOKEN);
   assertEquals(mac.modes.get(`${d}/token`), 0o600);
   assert(!mac.files.has(`${d}/server-token`));
-  const plistPath = `${LA}/${label("sylo")}.plist`;
+  const plistPath = `${LA}/${label("demo")}.plist`;
   const plist = mac.files.get(plistPath)!;
   assertEquals(mac.modes.get(plistPath), 0o600);
   assert(plist.includes(`<string>${SWAMP_BIN}</string>`));
@@ -355,7 +355,7 @@ Deno.test("host connectWorker from nothing: files, plist, labels, enrollment", a
       "os=macos",
       "tart=host-worker",
       "tart-host=mac-mini",
-      "tart-host-worker=sylo",
+      "tart-host-worker=demo",
     ]
   ) {
     assert(plist.includes(`<string>${l}</string>`), l);
@@ -363,18 +363,18 @@ Deno.test("host connectWorker from nothing: files, plist, labels, enrollment", a
   assert(
     plist.includes("<string>/Users/runner/.cargo/bin:/usr/bin:/bin</string>"),
   );
-  assert(mac.agents.has(`gui/${UID}/${label("sylo")}`));
-  assertEquals(mac.starts.get(label("sylo")), 1);
+  assert(mac.agents.has(`gui/${UID}/${label("demo")}`));
+  assertEquals(mac.starts.get(label("demo")), 1);
   const r = c.last();
-  assertEquals(c.instances, ["worker-sylo"]);
+  assertEquals(c.instances, ["worker-demo"]);
   assertEquals(r.connected, true);
-  assertEquals(r.name, "sylo-worker");
-  assertEquals(r.tokenName, "sylo-mac");
+  assertEquals(r.name, "demo-worker");
+  assertEquals(r.tokenName, "demo-mac");
   assertEquals(r.domain, `gui/${UID}`);
   assertEquals(r.user, "runner");
   assertEquals(r.concurrency, "4");
   assertEquals(r.swampVersion, SWAMP_VERSION);
-  assertEquals(r.service.name, label("sylo"));
+  assertEquals(r.service.name, label("demo"));
   assertEquals(r.changed, true);
   assert(!JSON.stringify(r).includes("s3cr3t"));
   fixedPath(mac);
@@ -385,10 +385,10 @@ Deno.test("host connectWorker re-run with the same inputs changes nothing", asyn
   const c = wctx();
   await wrun("connectWorker", connect(), mac, c);
   await wrun("connectWorker", connect(), mac, c);
-  assertEquals(mac.starts.get(label("sylo")), 1);
+  assertEquals(mac.starts.get(label("demo")), 1);
   assertEquals(c.last().changed, false);
   assert(
-    !mac.files.get(`${LA}/${label("sylo")}.plist`)!.includes("--concurrency"),
+    !mac.files.get(`${LA}/${label("demo")}.plist`)!.includes("--concurrency"),
   );
   assertEquals(c.last().path, GUEST_PATH);
 });
@@ -399,9 +399,9 @@ Deno.test("host connectWorker: a new token restarts only this id", async () => {
   await wrun("connectWorker", connect({ id: "other" }), mac, c);
   await wrun("connectWorker", connect(), mac, c);
   await wrun("connectWorker", connect({ token: WTOKEN2 }), mac, c);
-  assertEquals(mac.starts.get(label("sylo")), 2);
+  assertEquals(mac.starts.get(label("demo")), 2);
   assertEquals(mac.starts.get(label("other")), 1);
-  assertEquals(mac.files.get(`${wdir("sylo")}/token`), WTOKEN2);
+  assertEquals(mac.files.get(`${wdir("demo")}/token`), WTOKEN2);
   assertEquals(mac.files.get(`${wdir("other")}/token`), WTOKEN);
   assertEquals(c.last().changed, true);
   // A label, concurrency or path change restarts it too.
@@ -428,7 +428,7 @@ Deno.test("host connectWorker: a new token restarts only this id", async () => {
     mac,
     c,
   );
-  assertEquals(mac.starts.get(label("sylo")), 5);
+  assertEquals(mac.starts.get(label("demo")), 5);
   assertEquals(mac.starts.get(label("other")), 1);
 });
 
@@ -436,14 +436,14 @@ Deno.test("host connectWorker with and without a server token", async () => {
   const mac = fakeMac();
   const c = wctx();
   await wrun("connectWorker", connect({ serverToken: WSERVER }), mac, c);
-  const d = wdir("sylo");
+  const d = wdir("demo");
   assertEquals(mac.files.get(`${d}/server-token`), WSERVER);
   assertEquals(mac.modes.get(`${d}/server-token`), 0o600);
-  const plist = () => mac.files.get(`${LA}/${label("sylo")}.plist`)!;
+  const plist = () => mac.files.get(`${LA}/${label("demo")}.plist`)!;
   assert(plist().includes(`<string>${d}/server-token</string>`));
   await wrun("connectWorker", connect(), mac, c);
   assert(!plist().includes("--server-token-file"));
-  assertEquals(mac.starts.get(label("sylo")), 2);
+  assertEquals(mac.starts.get(label("demo")), 2);
 });
 
 Deno.test("host connectWorker with a private CA", async () => {
@@ -452,9 +452,9 @@ Deno.test("host connectWorker with a private CA", async () => {
   const caCert =
     "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----\n";
   await wrun("connectWorker", connect({ caCert }), mac, c);
-  const d = wdir("sylo");
+  const d = wdir("demo");
   assertEquals(mac.files.get(`${d}/ca.crt`), caCert);
-  const plist = () => mac.files.get(`${LA}/${label("sylo")}.plist`)!;
+  const plist = () => mac.files.get(`${LA}/${label("demo")}.plist`)!;
   assert(plist().includes(`<string>${d}/ca.crt</string>`));
   await wrun("connectWorker", connect(), mac, c);
   assert(!plist().includes("--ca-cert"));
@@ -464,26 +464,26 @@ Deno.test("host connectWorker honours launchdDomain user/<uid> and moves between
   const mac = fakeMac();
   const c = wctx({ launchdDomain: `user/${UID}` });
   await wrun("connectWorker", connect(), mac, c);
-  const inDir = `${wdir("sylo")}/${label("sylo")}.plist`;
-  const inLa = `${LA}/${label("sylo")}.plist`;
+  const inDir = `${wdir("demo")}/${label("demo")}.plist`;
+  const inLa = `${LA}/${label("demo")}.plist`;
   assert(mac.files.has(inDir));
   assert(!mac.files.has(inLa), "a GUI login would load a second copy");
-  assert(mac.agents.has(`user/${UID}/${label("sylo")}`));
+  assert(mac.agents.has(`user/${UID}/${label("demo")}`));
   assertEquals(c.last().domain, `user/${UID}`);
   // auto, with a GUI session: one copy, in gui/, from LaunchAgents.
   await wrun("connectWorker", connect(), mac, wctx());
   assert(mac.files.has(inLa));
   assert(!mac.files.has(inDir));
-  assert(mac.agents.has(`gui/${UID}/${label("sylo")}`));
-  assert(!mac.agents.has(`user/${UID}/${label("sylo")}`));
+  assert(mac.agents.has(`gui/${UID}/${label("demo")}`));
+  assert(!mac.agents.has(`user/${UID}/${label("demo")}`));
   // A job loaded in both domains is not "running": it is restarted in one.
-  mac.agents.set(`user/${UID}/${label("sylo")}`, { plist: inDir });
-  const before = mac.starts.get(label("sylo"))!;
+  mac.agents.set(`user/${UID}/${label("demo")}`, { plist: inDir });
+  const before = mac.starts.get(label("demo"))!;
   await wrun("connectWorker", connect(), mac, wctx());
-  assertEquals(mac.starts.get(label("sylo")), before + 1);
+  assertEquals(mac.starts.get(label("demo")), before + 1);
   assertEquals(
-    [...mac.agents.keys()].filter((k) => k.endsWith(label("sylo"))),
-    [`gui/${UID}/${label("sylo")}`],
+    [...mac.agents.keys()].filter((k) => k.endsWith(label("demo"))),
+    [`gui/${UID}/${label("demo")}`],
   );
 });
 
@@ -492,7 +492,7 @@ Deno.test("host connectWorker with no GUI session runs in user/", async () => {
   const c = wctx();
   await wrun("connectWorker", connect(), mac, c);
   assertEquals(c.last().domain, `user/${UID}`);
-  assert(mac.files.has(`${wdir("sylo")}/${label("sylo")}.plist`));
+  assert(mac.files.has(`${wdir("demo")}/${label("demo")}.plist`));
 });
 
 Deno.test("host connectWorker refuses a directory it did not make", async () => {
@@ -523,21 +523,21 @@ Deno.test("host connectWorker refuses a directory it did not make", async () => 
 Deno.test("host connectWorker takes over its own label's leftovers", async () => {
   const mac = fakeMac();
   // A plist and job of this extension's label whose directory is gone.
-  const inLa = `${LA}/${label("sylo")}.plist`;
+  const inLa = `${LA}/${label("demo")}.plist`;
   mac.files.set(inLa, "<plist/>");
-  mac.agents.set(`user/${UID}/${label("sylo")}`, { plist: inLa });
+  mac.agents.set(`user/${UID}/${label("demo")}`, { plist: inLa });
   // A claim cut off part way, and a removal cut off part way.
-  mac.dirs.add(`${wdir("sylo")}.tmp.123`);
-  mac.files.set(`${wdir("sylo")}.tmp.123/.tart-host-worker`, "x");
-  mac.dirs.add(`${wdir("sylo")}.rm.456`);
-  mac.files.set(`${wdir("sylo")}.rm.456/.tart-host-worker`, "x");
+  mac.dirs.add(`${wdir("demo")}.tmp.123`);
+  mac.files.set(`${wdir("demo")}.tmp.123/.tart-host-worker`, "x");
+  mac.dirs.add(`${wdir("demo")}.rm.456`);
+  mac.files.set(`${wdir("demo")}.rm.456/.tart-host-worker`, "x");
   const c = wctx();
   await wrun("connectWorker", connect(), mac, c);
-  assert(!mac.dirs.has(`${wdir("sylo")}.tmp.123`));
-  assert(!mac.dirs.has(`${wdir("sylo")}.rm.456`));
+  assert(!mac.dirs.has(`${wdir("demo")}.tmp.123`));
+  assert(!mac.dirs.has(`${wdir("demo")}.rm.456`));
   assertEquals(
-    [...mac.agents.keys()].filter((k) => k.endsWith(label("sylo"))),
-    [`gui/${UID}/${label("sylo")}`],
+    [...mac.agents.keys()].filter((k) => k.endsWith(label("demo"))),
+    [`gui/${UID}/${label("demo")}`],
   );
 });
 
@@ -549,7 +549,7 @@ Deno.test("host connectWorker refuses reserved, empty and invalid ids", () => {
       "token",
       "server-token",
       "cache",
-      "Sylo",
+      "Demo",
       "-x",
       "a/b",
       "a".repeat(32),
@@ -601,8 +601,8 @@ Deno.test("host connectWorker refuses a missing swamp, and records an unreadable
 
 Deno.test("host connectWorker stops before writing when a stale plist cannot be removed", async () => {
   // Last run in user/; now auto takes gui/, and the old plist will not go.
-  const inDir = `${wdir("sylo")}/${label("sylo")}.plist`;
-  const inLa = `${LA}/${label("sylo")}.plist`;
+  const inDir = `${wdir("demo")}/${label("demo")}.plist`;
+  const inLa = `${LA}/${label("demo")}.plist`;
   const mac = fakeMac({ rmFails: [inDir] });
   await wrun(
     "connectWorker",
@@ -611,7 +611,7 @@ Deno.test("host connectWorker stops before writing when a stale plist cannot be 
     wctx({ launchdDomain: `user/${UID}` }),
   );
   assert(mac.files.has(inDir));
-  const before = mac.starts.get(label("sylo"));
+  const before = mac.starts.get(label("demo"));
   const c = wctx();
   const e = await assertRejects(
     () => wrun("connectWorker", connect({ token: WTOKEN2 }), mac, c),
@@ -621,8 +621,8 @@ Deno.test("host connectWorker stops before writing when a stale plist cannot be 
   assert(e.message.includes("on the Mac"), e.message);
   assert(!mac.files.has(inLa), "a login would load the new token");
   // Nothing was written: the old plist still names the old token.
-  assertEquals(mac.files.get(`${wdir("sylo")}/token`), WTOKEN);
-  assertEquals(mac.starts.get(label("sylo")), before);
+  assertEquals(mac.files.get(`${wdir("demo")}/token`), WTOKEN);
+  assertEquals(mac.starts.get(label("demo")), before);
   assertEquals(c.records.length, 0);
 });
 
@@ -643,23 +643,23 @@ Deno.test("host connectWorker stops a worker that does not enroll, naming why", 
     e.message,
   );
   // Stopped in both domains, and no plist left for a login to load.
-  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("sylo"))));
-  assert(!mac.files.has(`${LA}/${label("sylo")}.plist`));
-  assert(!mac.files.has(`${wdir("sylo")}/${label("sylo")}.plist`));
+  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("demo"))));
+  assert(!mac.files.has(`${LA}/${label("demo")}.plist`));
+  assert(!mac.files.has(`${wdir("demo")}/${label("demo")}.plist`));
   // The directory stays; on the same Mac, a good token enrolls it again.
-  assert(mac.files.has(`${wdir("sylo")}/.tart-host-worker`));
-  log = 'Enrolled as "sylo-worker"';
+  assert(mac.files.has(`${wdir("demo")}/.tart-host-worker`));
+  log = 'Enrolled as "demo-worker"';
   const c = wctx();
   await wrun("connectWorker", connect({ token: WTOKEN2 }), mac, c);
   assertEquals(c.last().connected, true);
-  assertEquals(c.last().name, "sylo-worker");
-  assert(mac.files.has(`${LA}/${label("sylo")}.plist`));
-  assert(mac.agents.has(`gui/${UID}/${label("sylo")}`));
-  assertEquals(mac.starts.get(label("sylo")), 2);
+  assertEquals(c.last().name, "demo-worker");
+  assert(mac.files.has(`${LA}/${label("demo")}.plist`));
+  assert(mac.agents.has(`gui/${UID}/${label("demo")}`));
+  assertEquals(mac.starts.get(label("demo")), 2);
 });
 
 Deno.test("host connectWorker removes a restarted worker that then cannot enroll, saying so", async () => {
-  let log = 'Enrolled as "sylo-worker"';
+  let log = 'Enrolled as "demo-worker"';
   const mac = fakeMac({ hostWorkerLog: () => log });
   await wrun("connectWorker", connect(), mac, wctx());
   // A label change restarts it while the serve cannot be reached.
@@ -676,15 +676,15 @@ Deno.test("host connectWorker removes a restarted worker that then cannot enroll
     "did not enroll",
   );
   assert(e.message.includes("run connectWorker again"), e.message);
-  assert(!mac.files.has(`${LA}/${label("sylo")}.plist`));
-  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("sylo"))));
+  assert(!mac.files.has(`${LA}/${label("demo")}.plist`));
+  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("demo"))));
 });
 
 Deno.test("host connectWorker keeps the LaunchAgent of a worker it did not restart", async () => {
   const mac = fakeMac();
   await wrun("connectWorker", connect(), mac, wctx());
   // Running and unchanged, its enrollment long scrolled out of the log.
-  mac.files.set(`${wdir("sylo")}/worker.log`, "Polling...\n".repeat(500));
+  mac.files.set(`${wdir("demo")}/worker.log`, "Polling...\n".repeat(500));
   const e = await assertRejects(
     () =>
       wrun("connectWorker", connect({ enrollTimeoutSeconds: 5 }), mac, wctx()),
@@ -692,8 +692,8 @@ Deno.test("host connectWorker keeps the LaunchAgent of a worker it did not resta
     "did not enroll",
   );
   assert(!e.message.includes("LaunchAgent was removed"), e.message);
-  assertEquals(mac.starts.get(label("sylo")), 1);
-  assert(mac.files.has(`${LA}/${label("sylo")}.plist`));
+  assertEquals(mac.starts.get(label("demo")), 1);
+  assert(mac.files.has(`${LA}/${label("demo")}.plist`));
 });
 
 Deno.test("host connectWorker refuses another Mac", async () => {
@@ -712,19 +712,19 @@ Deno.test("host disconnectWorker needs confirm, and removes only its id", async 
   await wrun("connectWorker", connect({ id: "other" }), mac, c);
   await wrun("connectWorker", connect(), mac, c);
   await assertRejects(
-    () => wrun("disconnectWorker", { id: "sylo" }, mac, c),
+    () => wrun("disconnectWorker", { id: "demo" }, mac, c),
     Error,
     "confirm: true",
   );
-  assert(mac.agents.has(`gui/${UID}/${label("sylo")}`));
+  assert(mac.agents.has(`gui/${UID}/${label("demo")}`));
   // Connected in gui/, disconnected while auto says user/: both plists go.
-  mac.files.set(`${wdir("sylo")}/${label("sylo")}.plist`, "<plist/>");
+  mac.files.set(`${wdir("demo")}/${label("demo")}.plist`, "<plist/>");
   const d = wctx({ launchdDomain: `user/${UID}` });
-  await wrun("disconnectWorker", { id: "sylo", confirm: true }, mac, d);
-  assert(!mac.files.has(`${LA}/${label("sylo")}.plist`));
-  assert(![...mac.files.keys()].some((p) => p.startsWith(wdir("sylo"))));
-  assert(!mac.dirs.has(wdir("sylo")));
-  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("sylo"))));
+  await wrun("disconnectWorker", { id: "demo", confirm: true }, mac, d);
+  assert(!mac.files.has(`${LA}/${label("demo")}.plist`));
+  assert(![...mac.files.keys()].some((p) => p.startsWith(wdir("demo"))));
+  assert(!mac.dirs.has(wdir("demo")));
+  assert(![...mac.agents.keys()].some((k) => k.endsWith(label("demo"))));
   assertEquals(d.last().connected, false);
   assertEquals(d.last().changed, true);
   assert(d.info.some((m) => m.includes("revoke it on the project's serve")));
@@ -733,7 +733,7 @@ Deno.test("host disconnectWorker needs confirm, and removes only its id", async 
   assertEquals(mac.files.get(`${wdir("other")}/token`), WTOKEN);
   assertEquals(mac.files.get(`${wdir("global")}/token`), "global.hand-made");
   // Again: nothing to do.
-  await wrun("disconnectWorker", { id: "sylo", confirm: true }, mac, d);
+  await wrun("disconnectWorker", { id: "demo", confirm: true }, mac, d);
   assertEquals(d.last().changed, false);
 });
 
@@ -752,13 +752,13 @@ Deno.test("host worker directory scripts work in a real shell", async () => {
       run: (cmd, args, t, o) => runCommand(cmd, args, t, commandLocale(), o),
     };
     const sh = hostShell(live);
-    const dir = `${home}/.swamp-worker/sylo`;
+    const dir = `${home}/.swamp-worker/demo`;
     assertEquals(await probeHostDir(sh, dir), "absent");
     // A claim cut off part way is cleared.
     await Deno.mkdir(`${dir}.tmp.1`, { recursive: true });
     await Deno.writeTextFile(`${dir}.tmp.1/.tart-host-worker`, "x");
-    assertEquals(await claimHostDir(sh, dir, "sylo"), true);
-    assertEquals(await claimHostDir(sh, dir, "sylo"), false);
+    assertEquals(await claimHostDir(sh, dir, "demo"), true);
+    assertEquals(await claimHostDir(sh, dir, "demo"), false);
     assertEquals(await probeHostDir(sh, dir), "ours");
     assertEquals((await Deno.stat(dir)).mode! & 0o777, 0o700);
     assertEquals(
@@ -767,7 +767,7 @@ Deno.test("host worker directory scripts work in a real shell", async () => {
     );
     assertEquals(
       await Deno.readTextFile(`${dir}/.tart-host-worker`),
-      "@ehazlett/tart host worker sylo\n",
+      "@ehazlett/tart host worker demo\n",
     );
     await assertRejects(() => Deno.stat(`${dir}.tmp.1`));
     await Deno.writeTextFile(`${dir}/token`, "x");

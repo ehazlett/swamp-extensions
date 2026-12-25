@@ -4,10 +4,10 @@ import { targetDiskPath } from "./migrate.ts";
 Deno.test("targetDiskPath: a disk in the source's volumes dir moves to the target's; others keep their path", () => {
   assertEquals(
     targetDiskPath(
-      "/mnt/vmetal/nox/volumes/brickly-root.raw",
+      "/mnt/data/nox/volumes/shop-root.raw",
       "/mnt/compute/nox/volumes",
     ),
-    "/mnt/compute/nox/volumes/brickly-root.raw",
+    "/mnt/compute/nox/volumes/shop-root.raw",
   );
   assertEquals(
     targetDiskPath("/var/lib/nox/volumes/a-root.raw", "/var/lib/nox/volumes/"),

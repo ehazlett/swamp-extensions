@@ -175,15 +175,15 @@ const SPEC = {
 };
 
 Deno.test("connectArgs adds --concurrency only when it is set", () => {
-  const p = workerPaths("/Users/u", "sylo");
+  const p = workerPaths("/Users/u", "demo");
   assertEquals(connectArgs(p, SPEC), [
     "worker",
     "connect",
     "wss://swamp.example.com/",
     "--token-file",
-    "/Users/u/.swamp-worker/sylo/token",
+    "/Users/u/.swamp-worker/demo/token",
     "--cache-dir",
-    "/Users/u/.swamp-worker/sylo/cache",
+    "/Users/u/.swamp-worker/demo/cache",
     "--label",
     "a=1",
     "--label",
@@ -196,29 +196,29 @@ Deno.test("connectArgs adds --concurrency only when it is set", () => {
 
 Deno.test("host worker names and paths sit beside the guest ones", () => {
   // The guest's are as they were.
-  assertEquals(serviceNames("sylo").label, `${GUEST_LABEL}.sylo`);
-  const g = workerPaths("/Users/u", "sylo");
+  assertEquals(serviceNames("demo").label, `${GUEST_LABEL}.demo`);
+  const g = workerPaths("/Users/u", "demo");
   assertEquals(
     g.plist,
-    `/Users/u/Library/LaunchAgents/${GUEST_LABEL}.sylo.plist`,
+    `/Users/u/Library/LaunchAgents/${GUEST_LABEL}.demo.plist`,
   );
   assertEquals(g.plists, [g.plist]);
-  const label = "dev.ehazlett.tart._host-worker.sylo";
-  assertEquals(serviceNames("sylo", "host").label, label);
-  const gui = workerPaths("/Users/u", "sylo", false, "host", "gui/501");
-  const user = workerPaths("/Users/u", "sylo", false, "host", "user/501");
+  const label = "dev.ehazlett.tart._host-worker.demo";
+  assertEquals(serviceNames("demo", "host").label, label);
+  const gui = workerPaths("/Users/u", "demo", false, "host", "gui/501");
+  const user = workerPaths("/Users/u", "demo", false, "host", "user/501");
   assertEquals(gui.plist, `/Users/u/Library/LaunchAgents/${label}.plist`);
-  assertEquals(user.plist, `/Users/u/.swamp-worker/sylo/${label}.plist`);
+  assertEquals(user.plist, `/Users/u/.swamp-worker/demo/${label}.plist`);
   assertEquals(gui.plists, user.plists);
   assertEquals(gui.plists, [gui.plist, user.plist]);
   assertEquals(gui.dir, g.dir);
-  assertEquals(gui.marker, "/Users/u/.swamp-worker/sylo/.tart-host-worker");
+  assertEquals(gui.marker, "/Users/u/.swamp-worker/demo/.tart-host-worker");
 });
 
 Deno.test("hostPlist sets the jobs' PATH, by default the guest's", () => {
   const u = { home: "/Users/u", uid: 501, user: "u" };
   const t = {
-    id: "sylo",
+    id: "demo",
     user: u,
     daemon: false,
     kind: "host" as const,
@@ -228,7 +228,7 @@ Deno.test("hostPlist sets the jobs' PATH, by default the guest's", () => {
   const plain = hostPlist(u, SPEC, t, bin);
   assert(plain.includes(`<key>PATH</key>\n\t\t<string>${GUEST_PATH}</string>`));
   assert(
-    plain.includes("<string>dev.ehazlett.tart._host-worker.sylo</string>"),
+    plain.includes("<string>dev.ehazlett.tart._host-worker.demo</string>"),
   );
   assert(!plain.includes("<key>UserName</key>"));
   const cargo = hostPlist(

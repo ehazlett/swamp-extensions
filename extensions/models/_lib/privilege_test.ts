@@ -100,7 +100,7 @@ Deno.test("an absolute command is not resolved again", async () => {
   const calls: string[] = [];
   await runAsRoot(
     runner({ "sudo -n -- /bin/launchctl kickstart system/x": ok() }, calls),
-    { uid: 501, user: "hatter" },
+    { uid: 501, user: "operator" },
     "/bin/launchctl",
     ["kickstart", "system/x"],
     1000,

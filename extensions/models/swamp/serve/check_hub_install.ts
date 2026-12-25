@@ -742,7 +742,7 @@ async function check(names: string[]) {
           admins: ["ehazlett"],
           allowedUsers: ["ehazlett"],
         },
-        trustedHosts: ["aster.example", "hub.underland.example"],
+        trustedHosts: ["aster.example", "hub.example"],
       },
       secrets: {
         clubApiKey: { vault: VAULT, key: "club-api-key" },

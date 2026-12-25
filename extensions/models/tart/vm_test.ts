@@ -250,8 +250,8 @@ Deno.test("start that fails reports tart run's output and unloads the job", asyn
 Deno.test("start that hangs on an external volume says how to allow it", async () => {
   const opts = { runHangs: true };
   const mac = fakeMac(opts);
-  mac.dirs.add("/Volumes/4TB/tart");
-  const args = { tartHome: "/Volumes/4TB/tart", startTimeoutMs: 5000 };
+  mac.dirs.add("/Volumes/External/tart");
+  const args = { tartHome: "/Volumes/External/tart", startTimeoutMs: 5000 };
   await exec("create", {}, mac, ctx(args));
   const err = await assertRejects(
     () => exec("start", {}, mac, ctx(args)),

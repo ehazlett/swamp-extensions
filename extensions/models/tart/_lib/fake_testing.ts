@@ -599,13 +599,13 @@ export function fakeMac(opts: FakeOptions = {}) {
         return Promise.resolve(ok(
           [
             "Filesystem   1024-blocks      Used  Available Capacity iused       ifree %iused  Mounted on",
-            "/dev/disk7s1  3906813744 912161848 2994178064    24%   15002 29941780640    0%   /Volumes/4TB",
+            "/dev/disk7s1  3906813744 912161848 2994178064    24%   15002 29941780640    0%   /Volumes/External",
           ].join("\n"),
         ));
       }
       if (cmd === "/sbin/mount") {
         return Promise.resolve(ok(
-          `/dev/disk7s1 on /Volumes/4TB (${
+          `/dev/disk7s1 on /Volumes/External (${
             opts.fsType ?? "apfs"
           }, local, journaled)\n`,
         ));

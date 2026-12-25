@@ -39,7 +39,7 @@ export function parseDf(text: string): Omit<Volume, "fsType"> {
 
 /**
  * The file system type of `mountPoint` from `mount` output, whose lines read
- * `/dev/disk3s1 on /Volumes/4TB (apfs, local, journaled)`.
+ * `/dev/disk3s1 on /Volumes/External (apfs, local, journaled)`.
  */
 export function fsTypeOf(mountText: string, mountPoint: string): string | null {
   for (const line of mountText.split("\n")) {

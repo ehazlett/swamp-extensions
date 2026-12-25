@@ -27,8 +27,8 @@
 #
 # --strata is a Strata checkout with its node and console built for amd64
 # (bin/strata-node-amd64, bin/strata-console-amd64; see its docs/DEPLOY.md).
-# --silo is a SILO binary for linux/amd64: SILO is git.nytra.io/vendor/silo,
-# branch nytra, built with CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build.
+# --silo is a SILO binary for linux/amd64: SILO is an S3 server,
+# built with CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build.
 #
 # HOST is how the swamp running the suites reaches the host (the volume steps
 # run on the serve, or the local swamp in local mode): an IP address or a name,

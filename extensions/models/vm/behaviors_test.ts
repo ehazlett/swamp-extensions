@@ -1319,7 +1319,7 @@ Deno.test("host check: a VM part way through a migration isn't an orphan", async
 
 // ---- migrateIn: the target's spec (nox-3) ----------------------------------
 
-const ROMM_NIC = {
+const MEDIA_NIC = {
   bridge: "rz-apps",
   mac: "02:31:03:a1:5c:17",
   ip: "10.250.0.11",
@@ -1328,17 +1328,17 @@ const ROMM_NIC = {
   mtu: 1420,
   isolated: true,
 };
-const rommExport = (guestCaps: string[] = []) => ({
+const mediaExport = (guestCaps: string[] = []) => ({
   spec: {
     worker: "metal-host-01",
     disks: [{
-      path: "/mnt/vmetal/nox/volumes/romm-root.raw",
-      serial: "romm-0",
+      path: "/mnt/data/nox/volumes/media-root.raw",
+      serial: "media-0",
     }],
-    nics: [ROMM_NIC],
+    nics: [MEDIA_NIC],
   },
   disks: [{
-    path: "/mnt/vmetal/nox/volumes/romm-root.raw",
+    path: "/mnt/data/nox/volumes/media-root.raw",
     sizeBytes: 1,
     allocatedBytes: 1,
   }],
@@ -1351,11 +1351,11 @@ const TARGET = {
 };
 
 Deno.test("incomingSpec: with no targetNics a VM keeps the source's NICs (an overlay move)", () => {
-  const { spec, moves } = incomingSpec("romm", rommExport(), TARGET);
-  assertEquals(spec.nics, [ROMM_NIC]);
+  const { spec, moves } = incomingSpec("media", mediaExport(), TARGET);
+  assertEquals(spec.nics, [MEDIA_NIC]);
   assertEquals(spec.worker, "metal-host-00");
   assertEquals(spec.disks.map((d) => d.path), [
-    "/mnt/compute/nox/volumes/romm-root.raw",
+    "/mnt/compute/nox/volumes/media-root.raw",
   ]);
   assertEquals(moves, []);
 });
@@ -1363,9 +1363,9 @@ Deno.test("incomingSpec: with no targetNics a VM keeps the source's NICs (an ove
 Deno.test("incomingSpec: targetNics with another MAC is refused", () => {
   assertThrows(
     () =>
-      incomingSpec("romm", rommExport(["setip"]), {
+      incomingSpec("media", mediaExport(["setip"]), {
         ...TARGET,
-        targetNics: [{ ...ROMM_NIC, mac: "02:43:ce:11:3e:19" }],
+        targetNics: [{ ...MEDIA_NIC, mac: "02:43:ce:11:3e:19" }],
       }),
     Error,
     "NIC 0's MAC would change (02:31:03:a1:5c:17 -> 02:43:ce:11:3e:19)",
@@ -1375,12 +1375,12 @@ Deno.test("incomingSpec: targetNics with another MAC is refused", () => {
 Deno.test("incomingSpec: targetNics with the same MAC and a new address moves it in the guest", () => {
   const lease = {
     bridge: "nat0",
-    mac: ROMM_NIC.mac,
+    mac: MEDIA_NIC.mac,
     ip: "192.168.50.7",
     prefix: 24,
     gateway: "192.168.50.1",
   };
-  const { spec, moves } = incomingSpec("romm", rommExport(["setip"]), {
+  const { spec, moves } = incomingSpec("media", mediaExport(["setip"]), {
     ...TARGET,
     targetNics: [lease],
   });
@@ -1393,7 +1393,7 @@ Deno.test("incomingSpec: targetNics with the same MAC and a new address moves it
   }]);
   assertThrows(
     () =>
-      incomingSpec("romm", rommExport(), { ...TARGET, targetNics: [lease] }),
+      incomingSpec("media", mediaExport(), { ...TARGET, targetNics: [lease] }),
     Error,
     "can't change it yet",
   );

@@ -334,7 +334,7 @@ function launchdHost(
     run: (cmd, args) => {
       const key = [cmd, ...args].join(" ");
       if (key === "id -u") return Promise.resolve(ok("501\n"));
-      if (key === "id -un") return Promise.resolve(ok("hatter\n"));
+      if (key === "id -un") return Promise.resolve(ok("operator\n"));
       if (key === "/usr/sbin/scutil --get HostName") {
         return Promise.resolve({ code: 1, stdout: "", stderr: "not set" });
       }
