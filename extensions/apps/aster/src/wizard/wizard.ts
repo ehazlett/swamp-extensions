@@ -553,10 +553,19 @@ export const destroyPlanInputs = (cluster: string, c: DestroyChoices) => ({
 
 export interface DestroyPreview {
   cluster: string;
+  /** The run that made it. */
+  runId: string | null;
   status: "planned" | "nothing";
   fingerprint: string;
   plannedAt: string;
-  machines: { name: string; role: string; action: string }[];
+  machines: {
+    name: string;
+    role: string;
+    action: string;
+    /** A worker's own name and its pool: `general-0`, `general`. */
+    worker: string | null;
+    pool: string;
+  }[];
   member: string | null;
   kept: string[];
   /** Why the cluster would refuse this plan. Empty: it would not. */
@@ -585,6 +594,7 @@ export function destroyPreviewOf(
   const paths = object(plan.networkPaths);
   return {
     cluster: model.name,
+    runId: text(d.runId),
     status: d.status === "nothing" ? "nothing" : "planned",
     fingerprint: text(d.fingerprint) ?? "",
     plannedAt: text(d.plannedAt) ?? "",
@@ -592,6 +602,8 @@ export function destroyPreviewOf(
       name: text(m.vmName) ?? "",
       role: text(m.role) ?? "",
       action: text(m.action) ?? "",
+      worker: text(m.worker),
+      pool: text(m.pool) ?? "",
     })),
     member: member
       ? `${text(member.action) ?? ""} ${text(member.memberId) ?? ""}`.trim()

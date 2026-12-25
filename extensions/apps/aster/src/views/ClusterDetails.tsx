@@ -3,6 +3,7 @@ import {
   AlertDescription,
   AlertTitle,
   Badge,
+  Button,
   Card,
   CardContent,
   CardDescription,
@@ -29,11 +30,10 @@ import {
 } from "../clusters/clusters.ts";
 import { formatAge, type MemberStatus } from "../clusters/members.ts";
 import { environmentOf } from "../environments/environments.ts";
-import { environmentPath, newPath, runPath } from "../routes.ts";
+import { destroyPath, environmentPath, newPath, runPath } from "../routes.ts";
 import { openOperation } from "../lifecycle/lifecycle.ts";
 import type { RunEnd } from "../runs/operation.ts";
 import { PublicAddress } from "./Address.tsx";
-import { Destroy } from "./Destroy.tsx";
 import {
   Backups,
   Credentials,
@@ -408,7 +408,26 @@ export function ClusterDetails(
         : null}
       <Placements model={model} />
       <Runs model={model} />
-      <Destroy model={model} />
+      {row.desiredState === "absent" && row.status === "verified"
+        ? null
+        : (
+          <Card>
+            <CardHeader>
+              <CardTitle>Destroy</CardTitle>
+              <CardDescription>
+                You choose what happens to its backups and see what goes before
+                anything is removed.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button asChild variant="outline">
+                <Link to={destroyPath(model.name)} className="">
+                  Destroy this cluster
+                </Link>
+              </Button>
+            </CardContent>
+          </Card>
+        )}
     </div>
   );
 }

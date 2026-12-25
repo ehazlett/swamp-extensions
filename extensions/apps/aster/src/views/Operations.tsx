@@ -25,8 +25,8 @@ import {
 } from "@swamp-club/ui";
 import type { ClusterModel, RunEntry } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
-import { APPLY_WORKFLOW } from "../runs/progress.ts";
-import { ApplyProgress } from "./Progress.tsx";
+import { APPLY_WORKFLOW, DESTROY_WORKFLOW } from "../runs/progress.ts";
+import { ApplyProgress, DestroyProgress } from "./Progress.tsx";
 import type { OperationRow } from "../environments/environments.ts";
 import type { OperationView } from "../runs/operation.ts";
 import { type FollowedRun, useFollowedRun } from "../runs/useRun.ts";
@@ -229,9 +229,17 @@ export function RunView(
 ) {
   const followed = useFollowedRun(runId);
   const { view } = followed;
-  // An apply is told as what it makes; its steps are there to open.
+  // An apply is told as what it makes and a destroy as what it removes; the
+  // steps are there to open.
+  const kind = recorded?.kind ??
+    (view?.workflow === APPLY_WORKFLOW
+      ? "apply"
+      : view?.workflow === DESTROY_WORKFLOW
+      ? "destroy"
+      : null);
   const told = cluster !== null && view !== null &&
-    (recorded?.kind === "apply" || view.workflow === APPLY_WORKFLOW);
+    (kind === "apply" || kind === "destroy");
+  const Told = kind === "destroy" ? DestroyProgress : ApplyProgress;
   const card = (
     <RunCard runId={runId} followed={followed}>
       {cluster
@@ -266,7 +274,7 @@ export function RunView(
         : null}
       {told
         ? (
-          <ApplyProgress
+          <Told
             cluster={cluster}
             view={view}
             models={models}

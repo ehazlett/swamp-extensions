@@ -666,42 +666,48 @@ behavior with records and every cluster `aster-revisions` names.
 - New desired spec: the wizard for this cluster.
 - Refresh: runs `aster-cluster-refresh` (inspect, drift report and backups); the
   view updates when the observation is written.
-- Destroy: whether to take a final backup and keep the earlier ones, then **Plan
-  destroy** runs `aster-cluster-destroy-plan` and shows what the plan would
-  delete, leave and keep, what stays valid, and why the cluster would refuse it.
-  Other choices need another plan. **Destroy** opens only once the cluster's
-  name is typed, and starts `aster-cluster-destroy` with that plan's
-  fingerprint, handing over to its operation.
+- Destroy this cluster: opens its own page, below.
 
 A plan from before the last change, or of another revision, is not offered: plan
 again. The cards from Drift to Credentials show once the cluster was applied.
 
-**New cluster** (`/new`, `/new/<cluster>`): the cluster is planned on the same
-map it later comes up on. Select the serve or a pool there to change it beside
-the map: a size class or explicit CPU, memory and disk, and for a pool its name,
-workers and labels. **Add pool** makes the cluster distributed; without a pool
-it is standalone. Machines that are not there yet are dashed, and the totals
-follow each change. What is over the limits in the provider's catalog is red. It
-can still be checked: the catalog is as old as the provider behavior's last
-`capabilities` run, and the behaviors decide.
+**New cluster** (`/new`, `/new/<cluster>`), in steps beside the map, which shows
+the cluster as it is put together:
 
-**Check plan** starts `aster-cluster-create` for a new cluster and makes no
-machine. For one that exists the form starts from its newest spec, and the map
-shows what stays, what is new and what goes. It runs `propose`, then
-`aster-cluster-scale-plan` if the cluster was applied: the preview is what
-happens to each worker, and **Scale** starts it. When no worker changes, and for
-a cluster not applied yet, it runs `aster-cluster-plan`. The preview is then the
-plan record of that run: each machine and what the plan does with it. A change
-after a check needs another check. **Create cluster** (**Apply** for one that
-exists) starts `aster-cluster-apply` with the previewed revision and fingerprint
-(a newer plan refuses it) and hands over to the run's page. A refusal from any
-behavior is shown as it came; the wizard repeats none of the rules. A destroyed
-cluster keeps its name, and the form says so.
+1. **Name**: the cluster, its environment (one there is, or a new one) and its
+   provider. A destroyed cluster keeps its name, so it cannot be used again.
+2. **Machines**: the size of the serve, and pools with a name, a number of
+   workers, a size and labels. Without a pool the cluster is standalone. A size
+   is one of the classes or your own CPU, memory and disk. A class over the
+   limits in the provider's catalog cannot be chosen and says why. The catalog
+   is as old as the provider behavior's last `capabilities` run: a size of your
+   own is only marked, and the behaviors decide.
+3. **Access**: a public address, off by default: the Swamp Club usernames that
+   get every right, and collectives that may look. It is off with a reason when
+   the provider offers no addresses. A cluster that exists has no such step: it
+   gets an address on its own page.
+4. **Review**: the plan is made at once, with its progress, and makes no
+   machine. **Create cluster** starts `aster-cluster-apply` with the reviewed
+   revision and fingerprint (a newer plan refuses it) and hands over to the
+   run's page.
 
-**Public address**, a switch of a new cluster, off by default: the Swamp Club
-usernames that get every right, and collectives that may look. It is no part of
-the plan, so changing it needs no new check. It is off with a reason when the
-provider offers no addresses. A cluster that exists gets one on its own page.
+For a new cluster the review runs `aster-cluster-create`. For one that exists
+the form starts from its newest spec, and the map shows what stays, what is new
+and what goes. It runs `propose`, then `aster-cluster-scale-plan` if the cluster
+was applied: the review is what happens to each worker, and **Scale** starts it.
+When no worker changes, and for a cluster not applied yet, it runs
+`aster-cluster-plan` and shows what the plan does with each machine, and
+**Apply** starts it. Going back changes nothing; a change to anything but the
+access is checked again. A refusal from any behavior is shown as it came.
+
+**Destroying a cluster** (`/clusters/<cluster>/destroy`), beside the map too:
+
+1. **Backups**: whether to take one last backup and keep the earlier ones.
+2. **Review**: runs `aster-cluster-destroy-plan`, with its progress, and removes
+   nothing. Then it shows what goes for good and what stays, or why the cluster
+   refuses. **Destroy cluster** opens only once the cluster's name is typed. It
+   starts `aster-cluster-destroy` with that plan's fingerprint and hands over to
+   the run's page.
 
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.
@@ -744,6 +750,10 @@ cluster's words. The run's own steps are under **Every step of the run**. The
 page can be left and opened again at any time. With a public address there is
 one more stage, and while it waits for a person the page shows the code and
 **Approve**, which opens Swamp Club in a new tab.
+
+**A destroy** (`/runs/<run>`) is shown the same way: the last backup, each
+worker, the serve, and each machine on the map as it goes. A deletion that still
+runs at the provider ends it as not all gone, with a way to check what is left.
 
 **A public address** is on the map above its cluster, dashed until it is open,
 and then a link. The cluster's page has a card for it: open or copy it, change

@@ -38,6 +38,7 @@ import {
   unsettledRuns,
 } from "./environments/environments.ts";
 import {
+  clusterPath,
   environmentPath,
   ENVIRONMENTS_PATH,
   newPath,
@@ -48,6 +49,7 @@ import {
 import { useRunEnds } from "./runs/useRun.ts";
 import { optionsOf, optionsQuery } from "./wizard/wizard.ts";
 import { Wizard } from "./views/Wizard.tsx";
+import { Destroy } from "./views/Destroy.tsx";
 import { Link } from "./ui.tsx";
 import { Topology } from "./views/Topology.tsx";
 import { ClusterList } from "./views/ClusterList.tsx";
@@ -66,7 +68,7 @@ export function App() {
   const revisions = useRequest("data.query", revisionsQuery);
   // The map and the details show members; a swamp that is not a Hub refuses.
   const ofMembers = route.view === "cluster" || route.view === "topology" ||
-    route.view === "run" || route.view === "new";
+    route.view === "run" || route.view === "new" || route.view === "destroy";
   const members = useRequest("federation.member.list", undefined, {
     enabled: ofMembers,
   });
@@ -144,6 +146,11 @@ export function App() {
     });
   }
   if (route.view === "cluster") crumbs.push({ label: route.name });
+  if (route.view === "destroy") {
+    crumbs.push({ label: route.name, to: clusterPath(route.name) }, {
+      label: "Destroy",
+    });
+  }
   if (route.view === "operations") crumbs.push({ label: "Operations" });
   if (route.view === "new") {
     crumbs.push({
@@ -206,9 +213,19 @@ export function App() {
     );
   } else if (loading) {
     body = <Skeleton className="h-24 w-full" />;
-  } else if (route.view === "cluster") {
+  } else if (route.view === "cluster" || route.view === "destroy") {
     const model = models.get(route.name);
-    body = model
+    body = model && route.view === "destroy"
+      ? (
+        <Destroy
+          key={model.name}
+          model={model}
+          models={models}
+          read={memberRead}
+          ends={ends}
+        />
+      )
+      : model
       ? (
         <ClusterDetails
           model={model}

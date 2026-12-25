@@ -3,18 +3,23 @@ import { Button } from "@swamp-club/ui";
 import { addressOf, isAddressRun } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
-import { clusterPath } from "../routes.ts";
+import { clusterPath, destroyPath } from "../routes.ts";
 import type { OperationView } from "../runs/operation.ts";
 import {
+  destroyProgressOf,
   lasted,
   nodeDuring,
   progressOf,
+  removedBy,
   type Stage,
   type StageStatus,
 } from "../runs/progress.ts";
-import { machinesUp, topologyOf } from "../topology/topology.ts";
+import { machinesUp, topologyOf, withNode } from "../topology/topology.ts";
 import { Link } from "../ui.tsx";
+import { goingNode } from "../wizard/going.ts";
+import { destroyPreviewOf } from "../wizard/wizard.ts";
 import { AddressLinks, Approval } from "./Address.tsx";
+import { Beside, StepHead } from "./Steps.tsx";
 import { Dot, TopologyMap } from "./Topology.tsx";
 
 const TONES: Record<StageStatus, Tone> = {
@@ -75,6 +80,113 @@ function StageRow({ stage, now }: { stage: Stage; now: number }) {
         {time}
       </span>
     </li>
+  );
+}
+
+/** Stages with how long each took, or has taken so far. */
+export function StageList(
+  { stages, live, skewMs = 0 }: {
+    stages: readonly Stage[];
+    live: boolean;
+    skewMs?: number;
+  },
+) {
+  const now = useNow(live) - skewMs;
+  return (
+    <ol aria-label="Progress">
+      {stages.map((s) => <StageRow key={s.key} stage={s} now={now} />)}
+    </ol>
+  );
+}
+
+/** A destroy as what it removes, on the map and beside it. */
+export function DestroyProgress(
+  { cluster, view, models, read }: {
+    cluster: string;
+    view: OperationView;
+    models: Map<string, ClusterModel>;
+    read: MemberRead;
+  },
+) {
+  const model = models.get(cluster);
+  const own = model?.runs.find((r) => r.runId === view.runId);
+  const newest = destroyPreviewOf(model);
+  // A later plan says nothing about this run.
+  const plan = newest && own?.fingerprint === newest.fingerprint
+    ? newest
+    : null;
+  const progress = destroyProgressOf(view, model, plan);
+  const { live, done } = progress;
+  const refused = own?.status === "refused";
+  const all = topologyOf(models, read);
+  const now = all.clusters.find((c) => c.name === cluster) ?? null;
+  const map = model && plan
+    ? withNode(
+      all,
+      goingNode(
+        model,
+        plan,
+        now,
+        live ? "live" : done ? "done" : "stopped",
+        removedBy(view, plan, progress),
+      ),
+    )
+    : all;
+  const kept = plan
+    ? plan.backups.filter((b) => b.action !== "delete").length +
+      (plan.finalBackup?.action === "take" ? 1 : 0)
+    : 0;
+  return (
+    <Beside map={map} selected={cluster} label={`Destroy ${cluster}`}>
+      <StepHead
+        step={null}
+        steps={[]}
+        title={live
+          ? `Destroying ${cluster}`
+          : done
+          ? `${cluster} is gone`
+          : refused
+          ? `${cluster} was not destroyed`
+          : `${cluster} is not all gone`}
+      >
+        {live
+          ? "You can leave this page: the work goes on, and the run stays under Operations."
+          : done
+          ? "Its name can't be used again."
+          : refused
+          ? "Nothing was removed. Check it again to see why."
+          : "Check again what is left, and go on from there."}
+      </StepHead>
+      <StageList
+        stages={progress.stages}
+        live={live}
+        skewMs={view.skewMs}
+      />
+      {done && plan
+        ? (
+          <p className="text-sm">
+            {kept === 0
+              ? "No backups were kept."
+              : kept === 1
+              ? "1 backup was kept."
+              : `${kept} backups were kept.`}
+          </p>
+        )
+        : null}
+      {live ? null : (
+        <div>
+          <Button asChild variant={done ? "outline" : "default"}>
+            <Link to={done ? "/" : destroyPath(cluster)} className="">
+              {done
+                ? "Back to the map"
+                : refused
+                ? "Check again"
+                : "Check what is left"}
+            </Link>
+          </Button>
+        </div>
+      )}
+    </Beside>
   );
 }
 

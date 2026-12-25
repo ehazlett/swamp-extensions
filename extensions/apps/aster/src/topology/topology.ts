@@ -24,7 +24,8 @@ import type { RunEnd } from "../runs/operation.ts";
  * `extra`: there, and not wanted. `working`: an operation is at it now, which
  * only the run itself tells (runs/progress.ts). The others are of a cluster
  * being planned (wizard/draft.ts), and none is there yet: `planned`, `over` the
- * provider's limit, `checking` and `checked`.
+ * provider's limit, `checking` and `checked`. `going` and `gone` are of one
+ * being destroyed (wizard/going.ts).
  */
 export type MachineState =
   | "up"
@@ -36,11 +37,14 @@ export type MachineState =
   | "planned"
   | "over"
   | "checking"
-  | "checked";
+  | "checked"
+  | "going"
+  | "gone";
 
 /** Whether there is a machine, in whatever shape. */
 export const isThere = (s: MachineState) =>
-  s === "up" || s === "down" || s === "extra" || s === "working";
+  s === "up" || s === "down" || s === "extra" || s === "working" ||
+  s === "going";
 
 export interface Machine {
   name: string;
@@ -299,6 +303,19 @@ function healthOf(
   return { tone: "success", label: "As desired", attention: false };
 }
 
+/** By environment, those in none last, and then by name. */
+const inOrder = (a: ClusterNode, b: ClusterNode) =>
+  Number(a.environment === null) - Number(b.environment === null) ||
+  (a.environment ?? "").localeCompare(b.environment ?? "") ||
+  a.name.localeCompare(b.name);
+
+/** The map with this cluster on it, in place of the one of its name. */
+export const withNode = (t: TopologyModel, node: ClusterNode) => ({
+  ...t,
+  clusters: [...t.clusters.filter((c) => c.name !== node.name), node]
+    .sort(inOrder),
+});
+
 /** Every cluster that is, or is to be, by environment and then by name. */
 export function topologyOf(
   models: Map<string, ClusterModel>,
@@ -341,12 +358,7 @@ export function topologyOf(
       observedAt: observedOf(m).at,
     });
   }
-  clusters.sort((a, b) =>
-    // clusters in no environment come last
-    Number(a.environment === null) - Number(b.environment === null) ||
-    (a.environment ?? "").localeCompare(b.environment ?? "") ||
-    a.name.localeCompare(b.name)
-  );
+  clusters.sort(inOrder);
   return {
     clusters,
     removed,
@@ -373,7 +385,32 @@ export const firstOf = (t: TopologyModel): ClusterNode | null =>
 
 /** Most machines one pool draws; the last place then counts the rest. */
 export const POOL_CELLS = 12;
-export const COLUMNS = 4;
+/** The map's measures, in px. `columns`: the workers side by side in a pool. */
+export interface Measures {
+  hub: number;
+  trunk: number;
+  band: number;
+  serve: { x: number; w: number };
+  pool: { x: number; w: number };
+  columns: number;
+}
+export const WIDE: Measures = {
+  hub: 152,
+  trunk: 216,
+  band: 248,
+  serve: { x: 264, w: 272 },
+  pool: { x: 600, w: 372 },
+  columns: 4,
+};
+/** Beside a panel of steps. */
+export const NARROW: Measures = {
+  hub: 128,
+  trunk: 148,
+  band: 164,
+  serve: { x: 176, w: 216 },
+  pool: { x: 424, w: 316 },
+  columns: 3,
+};
 const URGENT: Record<MachineState, number> = {
   missing: 0,
   down: 1,
@@ -384,6 +421,8 @@ const URGENT: Record<MachineState, number> = {
   planned: 4,
   checking: 4,
   checked: 4,
+  going: 2,
+  gone: 4,
   up: 5,
 };
 
@@ -419,27 +458,43 @@ export interface Layout {
 }
 
 const PAD = 16;
-const HUB = { w: 152, h: 84 };
-const SERVE = { x: 264, w: 272, h: 68 };
+const HUB_HEIGHT = 84;
+const SERVE_HEIGHT = 68;
 /** The address, above its cluster: people come in from there. */
 const ADDRESS = { h: 34, gap: 16 };
-const POOL = { x: 600, w: 372 };
-const BAND = { x: 248, w: POOL.x + POOL.w + PAD - 248, head: 36, gap: 16 };
+const BAND_HEAD = 36;
+const BAND_GAP = 16;
 const CELL = 30;
 const GAP = { cell: 6, pool: 10, cluster: 20 };
-const TRUNK = 216;
 
-export const poolHeight = (p: PoolNode) => {
+/** How wide the whole map is. */
+export const widthOf = (by: Measures) => by.pool.x + by.pool.w + PAD;
+
+export const poolHeight = (p: PoolNode, columns = WIDE.columns) => {
   const { machines, more } = cellsOf(p);
   const rows = Math.max(
     1,
-    Math.ceil((machines.length + (more ? 1 : 0)) / COLUMNS),
+    Math.ceil((machines.length + (more ? 1 : 0)) / columns),
   );
   return 20 + rows * CELL + (rows - 1) * GAP.cell;
 };
 
 /** Places everything, in px: the Hub, a band per environment, its clusters. */
-export function layoutOf(t: TopologyModel, selected: string | null): Layout {
+export function layoutOf(
+  t: TopologyModel,
+  selected: string | null,
+  by: Measures = WIDE,
+): Layout {
+  const HUB = { w: by.hub, h: HUB_HEIGHT };
+  const SERVE = { ...by.serve, h: SERVE_HEIGHT };
+  const POOL = by.pool;
+  const BAND = {
+    x: by.band,
+    w: widthOf(by) - by.band,
+    head: BAND_HEAD,
+    gap: BAND_GAP,
+  };
+  const TRUNK = by.trunk;
   const out: Layout = {
     width: BAND.x + BAND.w,
     height: 0,
@@ -467,7 +522,7 @@ export function layoutOf(t: TopologyModel, selected: string | null): Layout {
       y += BAND.head;
     }
     const pools = expanded(t, node, selected) ? node.pools : [];
-    const heights = pools.map(poolHeight);
+    const heights = pools.map((p) => poolHeight(p, by.columns));
     const stack = heights.reduce((a, h) => a + h, 0) +
       Math.max(0, pools.length - 1) * GAP.pool;
     const above = node.address ? ADDRESS.h + ADDRESS.gap : 0;
@@ -567,7 +622,7 @@ export const shortSize = (s: Size | null) =>
 export function machinesUp(c: ClusterNode): { up: number; wanted: number } {
   const all = [c.serve, ...c.pools.flatMap((p) => p.machines)];
   return {
-    up: all.filter((m) => m.state === "up").length,
+    up: all.filter((m) => m.state === "up" || m.state === "going").length,
     wanted: all.filter((m) => m.state !== "extra").length,
   };
 }

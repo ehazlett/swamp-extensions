@@ -22,10 +22,12 @@ import {
   type Machine,
   type MachineState,
   machinesUp,
+  type Measures,
   shortName,
   shortSize,
   type TopologyModel,
   topologyOf,
+  WIDE,
 } from "../topology/topology.ts";
 import { Link, when } from "../ui.tsx";
 import { ADDRESS_TONES, AddressLinks, Approval, Outside } from "./Address.tsx";
@@ -42,6 +44,8 @@ const TONES: Record<MachineState, Tone> = {
   over: "danger",
   checking: "running",
   checked: "success",
+  going: "danger",
+  gone: "cancelled",
 };
 const SAYS: Record<MachineState, string> = {
   up: "Running",
@@ -54,6 +58,8 @@ const SAYS: Record<MachineState, string> = {
   over: "Over the provider's limit",
   checking: "Being checked",
   checked: "Checked, not made yet",
+  going: "To be deleted",
+  gone: "Deleted",
 };
 
 const token = (t: Tone) => `var(--swamp-${t})`;
@@ -231,16 +237,18 @@ function hubLine(t: TopologyModel): string {
 }
 
 export function TopologyMap(
-  { model, selected, onSelect, pool: chosen = null, onPool }: {
+  { model, selected, onSelect, by = WIDE }: {
     model: TopologyModel;
     selected: string | null;
     onSelect?: (name: string) => void;
-    /** The pool that is selected, by its place in the first cluster. */
-    pool?: number | null;
-    onPool?: (index: number) => void;
+    by?: Measures;
   },
 ) {
-  const layout = useMemo(() => layoutOf(model, selected), [model, selected]);
+  const layout = useMemo(() => layoutOf(model, selected, by), [
+    model,
+    selected,
+    by,
+  ]);
   return (
     <div
       className="overflow-x-auto pb-2"
@@ -318,54 +326,33 @@ export function TopologyMap(
             style={at(box)}
           />
         ))}
-        {layout.pools.map(({ cluster, pool, ...box }, index) => {
+        {layout.pools.map(({ cluster, pool, ...box }) => {
           const { machines, more } = cellsOf(pool);
           const over = machines.some((m) => m.state === "over");
-          const ring = index === chosen
-            ? token(over ? "danger" : "info")
-            : undefined;
-          const about = (
-            <>
-              <span className="block truncate text-sm leading-tight font-medium">
-                {pool.name}
-              </span>
-              <span className="block truncate text-xs text-muted-foreground">
-                {shortSize(pool.machines[0]?.size ?? null)}
-              </span>
-            </>
-          );
           return (
             <div
-              key={onPool ? index : `${cluster}/${pool.name}`}
-              className={`flex items-center gap-3 rounded-lg border bg-card px-3 ${
-                onPool ? "hover:bg-accent" : ""
-              }`}
+              // Names being typed may be the same for a moment.
+              key={`${cluster}/${box.y}`}
+              className="flex items-center gap-3 rounded-lg border bg-card px-3"
               style={{
                 ...at(box),
-                borderColor: ring ?? (over ? token("danger") : undefined),
-                boxShadow: ring ? `0 0 0 1px ${ring}` : undefined,
+                borderColor: over ? token("danger") : undefined,
               }}
             >
-              {onPool
-                ? (
-                  // The button covers the whole pool.
-                  <button
-                    type="button"
-                    aria-pressed={index === chosen}
-                    onClick={() => onPool(index)}
-                    className="w-32 shrink-0 cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
-                  >
-                    {about}
-                  </button>
-                )
-                : (
-                  <span className="w-32 shrink-0" title={`pool ${pool.name}`}>
-                    {about}
-                  </span>
-                )}
+              <span className="w-28 shrink-0" title={`pool ${pool.name}`}>
+                <span className="block truncate text-sm leading-tight font-medium">
+                  {pool.name}
+                </span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {shortSize(pool.machines[0]?.size ?? null)}
+                </span>
+              </span>
               <ul
                 aria-label={`Workers of ${cluster}, pool ${pool.name}`}
-                className="grid min-w-0 flex-1 grid-cols-4 gap-1.5"
+                className="grid min-w-0 flex-1 gap-1.5"
+                style={{
+                  gridTemplateColumns: `repeat(${by.columns}, minmax(0, 1fr))`,
+                }}
               >
                 {machines.map((m) => (
                   <MachineCell key={m.name} machine={m} pool={pool.name} />

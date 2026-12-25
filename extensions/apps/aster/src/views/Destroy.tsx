@@ -1,337 +1,395 @@
 import { useState } from "react";
+import type { RunState } from "@swamp-club/app-sdk";
 import { useSwamp } from "@swamp-club/app-sdk/react";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Input,
   Label,
-  NativeSelect,
-  NativeSelectOption,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from "@swamp-club/ui";
 import type { ClusterModel } from "../clusters/clusters.ts";
-import { runPath } from "../routes.ts";
-import { when } from "../ui.tsx";
+import type { MemberRead } from "../clusters/members.ts";
+import { backupsOf } from "../lifecycle/lifecycle.ts";
+import { clusterPath, runPath } from "../routes.ts";
+import { fromRunState } from "../runs/operation.ts";
+import { checkStages } from "../runs/progress.ts";
+import { type Ends, topologyOf, withNode } from "../topology/topology.ts";
+import { Link, when } from "../ui.tsx";
+import { goingNode } from "../wizard/going.ts";
 import {
   confirmed,
   type DestroyChoices,
   destroyInputs,
   destroyPlanInputs,
+  type DestroyPreview,
   destroyPreviewOf,
   runWorkflow,
   startRun,
   WORKFLOWS,
 } from "../wizard/wizard.ts";
+import { StageList } from "./Progress.tsx";
+import { Beside, Choice, Lines, StepFoot, StepHead } from "./Steps.tsx";
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What goes and what stays, each as a name and what it is. */
+function linesOf(p: DestroyPreview) {
+  const goes: [string, string][] = [];
+  const stays: [string, string][] = [];
+  const names = (action: string) =>
+    p.machines.filter((m) => m.action === action).map((m) => m.name);
+  const machines = names("delete");
+  if (machines.length) {
+    goes.push([plural(machines.length, "machine"), machines.join(", ")]);
+  }
+  if (p.publicAddress !== null) {
+    goes.push(["Public address", p.publicAddress || "The one being made"]);
+  }
+  if (p.member?.startsWith("remove")) {
+    goes.push([
+      "Its place on the Hub",
+      p.joinReservations > 0
+        ? `With ${plural(p.joinReservations, "unused join token")}`
+        : "And its tokens",
+    ]);
+  }
+  if (p.networkPaths.length) {
+    goes.push(["Network paths", p.networkPaths.join(", ")]);
+  }
+  for (const b of p.backups) {
+    (b.action === "delete" ? goes : stays).push([
+      "Earlier backup",
+      b.createdAt ? when(b.createdAt) : b.id,
+    ]);
+  }
+  if (p.finalBackup?.action === "take") {
+    stays.push(["One last backup", "Taken before anything goes"]);
+  } else if (p.finalBackup?.reason) {
+    stays.push(["No last backup", p.finalBackup.reason]);
+  }
+  for (const m of p.machines) {
+    if (m.action !== "delete") stays.push([m.name, m.action]);
+  }
+  if (p.notRevoked.length) {
+    stays.push(["Stays valid", p.notRevoked.join(", ")]);
+  }
+  if (p.waiting.length) {
+    stays.push(["Left for another destroy", p.waiting.join(", ")]);
+  }
+  if (p.kept.length) stays.push(["Also kept", p.kept.join(", ")]);
+  return { goes, stays };
+}
+
+type Stage =
+  | { kind: "choose" }
+  | { kind: "checking"; run: RunState | null }
+  | { kind: "refused"; error: string }
+  /** The plan of this run, once its record is here. */
+  | { kind: "review"; runId: string }
+  | { kind: "starting"; runId: string };
 
 /**
- * The narrow destroy: plan it (aster-cluster-destroy-plan), read what it
- * would remove and keep, type the cluster's name, destroy that plan
- * (aster-cluster-destroy). The destroy refuses a plan that is not the
- * newest or no longer matches the cluster.
+ * Destroying a cluster, in steps beside the map: what happens to its backups,
+ * then a plan (aster-cluster-destroy-plan) of what goes and what stays, and
+ * its name typed. Destroy (aster-cluster-destroy) takes that plan only, and
+ * refuses one that is not the newest or no longer matches the cluster.
  */
-export function Destroy({ model }: { model: ClusterModel }) {
+export function Destroy(
+  { model, models, read, ends }: {
+    model: ClusterModel;
+    models: Map<string, ClusterModel>;
+    read: MemberRead;
+    ends: Ends;
+  },
+) {
   const { client, app, navigate } = useSwamp();
-  const [busy, setBusy] = useState<"plan" | "destroy" | null>(null);
+  const cluster = model.name;
+  const [stage, setStage] = useState<Stage>({ kind: "choose" });
   const [error, setError] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
   const [choices, setChoices] = useState<DestroyChoices>({
     finalBackup: null,
     backups: "keep",
   });
-  // A plan is of the choices it was made with: other ones need another plan.
-  const [planned, setPlanned] = useState(true);
-  const choose = (over: Partial<DestroyChoices>) => {
-    setChoices((c) => ({ ...c, ...over }));
-    setPlanned(false);
-    setTyped("");
-  };
-  const preview = destroyPreviewOf(model);
+  const earlier = backupsOf(model)?.backups.length ?? null;
 
-  const plan = async () => {
-    setBusy("plan");
-    setError(null);
+  const check = async () => {
     setTyped("");
-    const { error } = await runWorkflow(
+    setError(null);
+    setStage({ kind: "checking", run: null });
+    const { state, error } = await runWorkflow(
       client,
       WORKFLOWS.destroyPlan,
-      destroyPlanInputs(model.name, choices),
+      destroyPlanInputs(cluster, choices),
+      (run) => setStage({ kind: "checking", run }),
     );
-    setError(error);
-    if (!error) setPlanned(true);
-    setBusy(null);
+    setStage(
+      error || !state.runId
+        ? { kind: "refused", error: error ?? "the check reported no run ID" }
+        : { kind: "review", runId: state.runId },
+    );
   };
 
+  const newest = destroyPreviewOf(model);
+  const reviewing = stage.kind === "review" || stage.kind === "starting";
+  const plan = reviewing && newest?.runId === stage.runId ? newest : null;
+  const refused = (plan?.refusals.length ?? 0) > 0;
+  const nothing = plan?.status === "nothing";
+  /** The plan, when it is one to act on. */
+  const going = plan && !refused && !nothing ? plan : null;
+  const { goes, stays } = going ? linesOf(going) : { goes: [], stays: [] };
+
   const destroy = async () => {
-    if (!preview || !confirmed(preview, typed)) return;
-    setBusy("destroy");
+    if (!plan || stage.kind !== "review" || !confirmed(plan, typed)) return;
+    const back = stage;
     setError(null);
+    setStage({ kind: "starting", runId: stage.runId });
     const started = await startRun(
       client,
       WORKFLOWS.destroy,
-      destroyInputs(preview),
+      destroyInputs(plan),
     );
     if ("runId" in started) navigate(runPath(started.runId));
     else {
       setError(started.error);
-      setBusy(null);
+      setStage(back);
     }
   };
 
+  const all = topologyOf(models, read, ends);
+  const now = all.clusters.find((c) => c.name === cluster) ?? null;
+  const map = going ? withNode(all, goingNode(model, going, now, "plan")) : all;
+  const checking = stage.kind === "checking";
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Destroy</CardTitle>
-        <CardDescription>
-          Removes only the machines this cluster owns, its federation member and
-          its worker tokens. Backups are kept unless you choose otherwise;
-          shared infrastructure and this Hub are never touched.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="final-backup">Final backup</Label>
-            <NativeSelect
-              id="final-backup"
-              value={choices.finalBackup === null
-                ? "default"
-                : choices.finalBackup
-                ? "yes"
-                : "no"}
-              onChange={(e) =>
-                choose({
-                  finalBackup: e.target.value === "default"
-                    ? null
-                    : e.target.value === "yes",
-                })}
-            >
-              <NativeSelectOption value="default">
-                if the cluster can make one
-              </NativeSelectOption>
-              <NativeSelectOption value="yes">
-                yes, or stop
-              </NativeSelectOption>
-              <NativeSelectOption value="no">no</NativeSelectOption>
-            </NativeSelect>
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="old-backups">Earlier backups</Label>
-            <NativeSelect
-              id="old-backups"
+    <Beside map={map} selected={cluster} label={`Destroy ${cluster}`}>
+      <StepHead
+        step={stage.kind === "choose" ? 0 : 1}
+        steps={["Backups", "Review"]}
+        title={stage.kind === "choose"
+          ? `Destroy ${cluster}`
+          : stage.kind === "refused"
+          ? "The check did not finish"
+          : nothing
+          ? "Nothing is left to remove"
+          : refused
+          ? "This cluster can't be destroyed now"
+          : plan
+          ? "This is what goes"
+          : "Working out what goes"}
+      >
+        {stage.kind === "choose"
+          ? "First, decide what happens to its backups."
+          : checking
+          ? "This takes some seconds and removes nothing."
+          : going
+          ? "Nothing is removed until you type the name and choose Destroy."
+          : "Nothing was removed."}
+      </StepHead>
+
+      {stage.kind === "choose"
+        ? (
+          <>
+            <Choice
+              id="last-backup"
+              label="Take one last backup?"
+              value={choices.finalBackup === false ? "no" : "yes"}
+              options={[
+                {
+                  value: "yes",
+                  label: "Yes",
+                  note: "Stops if the backup fails",
+                },
+                {
+                  value: "no",
+                  label: "No",
+                  note: "What is on it now is lost",
+                },
+              ]}
+              onChange={(v) =>
+                setChoices((c) => ({
+                  ...c,
+                  // The cluster's own default: one with nothing to back up
+                  // goes on without.
+                  finalBackup: v === "no" ? false : null,
+                }))}
+            />
+            <Choice
+              id="earlier-backups"
+              label="Its earlier backups"
               value={choices.backups}
-              onChange={(e) =>
-                choose({ backups: e.target.value as "keep" | "delete" })}
-            >
-              <NativeSelectOption value="keep">keep</NativeSelectOption>
-              <NativeSelectOption value="delete">delete</NativeSelectOption>
-            </NativeSelect>
+              options={[
+                {
+                  value: "keep",
+                  label: "Keep them",
+                  note: earlier === null
+                    ? undefined
+                    : `${earlier} at the last refresh`,
+                },
+                {
+                  value: "delete",
+                  label: "Delete them",
+                  note: "They can't be brought back",
+                },
+              ]}
+              onChange={(v) =>
+                setChoices((c) => ({
+                  ...c,
+                  backups: v === "delete" ? "delete" : "keep",
+                }))}
+            />
+            {choices.finalBackup === false && choices.backups === "delete"
+              ? (
+                <Alert variant="destructive">
+                  <AlertTitle>No backup will be left</AlertTitle>
+                  <AlertDescription>
+                    What is on this cluster can't be restored afterwards.
+                  </AlertDescription>
+                </Alert>
+              )
+              : null}
+          </>
+        )
+        : null}
+
+      {checking
+        ? (
+          <div aria-live="polite">
+            <StageList
+              live
+              skewMs={stage.run?.clockOffsetMs}
+              stages={checkStages(
+                "destroy",
+                stage.run ? fromRunState("", stage.run, null).steps : [],
+              )}
+            />
           </div>
-          <Button
-            variant="outline"
-            onClick={plan}
-            disabled={busy !== null || app.local}
-          >
-            {preview ? "Plan the destroy again" : "Plan destroy"}
-          </Button>
-        </div>
-        {error
+        )
+        : null}
+      {stage.kind === "refused"
+        ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>What it said</AlertTitle>
+            <AlertDescription>{stage.error}</AlertDescription>
+          </Alert>
+        )
+        : null}
+      {reviewing && !plan
+        ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Waiting for the plan. If it does not come, someone may have checked
+            again since: check again too.
+          </p>
+        )
+        : null}
+      {plan && refused
+        ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>Why</AlertTitle>
+            <AlertDescription>
+              {plan.refusals.map((r) => <span key={r}>{r}</span>)}
+            </AlertDescription>
+          </Alert>
+        )
+        : null}
+      {goes.length > 0
+        ? (
+          <div>
+            <h3
+              className="text-sm font-semibold"
+              style={{ color: "var(--swamp-danger)" }}
+            >
+              Goes for good
+            </h3>
+            <Lines rows={goes} />
+          </div>
+        )
+        : null}
+      {stays.length > 0
+        ? (
+          <div>
+            <h3
+              className="text-sm font-semibold"
+              style={{ color: "var(--swamp-success)" }}
+            >
+              Stays
+            </h3>
+            <Lines rows={stays} />
+          </div>
+        )
+        : null}
+      {going
+        ? (
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="confirm-destroy">
+              Type {cluster} to destroy it
+            </Label>
+            <Input
+              id="confirm-destroy"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              disabled={stage.kind === "starting"}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </div>
+        )
+        : null}
+      {error
+        ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>Not started</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )
+        : null}
+      {app.local
+        ? (
+          <p className="text-sm text-muted-foreground">
+            The local dashboard starts no runs: open this app on swamp serve.
+          </p>
+        )
+        : null}
+
+      <StepFoot>
+        {stage.kind === "choose"
           ? (
-            <Alert variant="destructive" role="alert">
-              <AlertTitle>Refused</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
+            <Button asChild variant="outline">
+              <Link to={clusterPath(cluster)} className="">Cancel</Link>
+            </Button>
           )
-          : null}
-        {preview && !planned
+          : (
+            <Button
+              variant="outline"
+              disabled={checking || stage.kind === "starting"}
+              onClick={() => setStage({ kind: "choose" })}
+            >
+              Back
+            </Button>
+          )}
+        {stage.kind === "choose"
           ? (
-            <p className="text-sm text-muted-foreground">
-              The plan is of other choices: plan again.
-            </p>
+            <Button disabled={app.local} onClick={check}>
+              Next: Review
+            </Button>
           )
-          : null}
-        {preview && planned
+          : going
           ? (
-            <div className="flex flex-col gap-3">
-              <p className="text-sm">
-                Destroy plan of {when(preview.plannedAt)}
-                {preview.status === "nothing"
-                  ? ": nothing left to remove."
-                  : ":"}
-              </p>
-              {preview.machines.length > 0
-                ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Machine</TableHead>
-                        <TableHead>Role</TableHead>
-                        <TableHead>Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {preview.machines.map((m) => (
-                        <TableRow key={m.name}>
-                          <TableCell>{m.name}</TableCell>
-                          <TableCell>{m.role}</TableCell>
-                          <TableCell>
-                            <Badge
-                              variant="outline"
-                              style={m.action === "delete"
-                                ? {
-                                  color: "var(--swamp-danger)",
-                                  borderColor: "var(--swamp-danger)",
-                                }
-                                : undefined}
-                            >
-                              {m.action}
-                            </Badge>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                )
-                : null}
-              {preview.refusals.length > 0
-                ? (
-                  <Alert variant="destructive" role="alert">
-                    <AlertTitle>The cluster refuses this destroy</AlertTitle>
-                    <AlertDescription>
-                      {preview.refusals.map((r) => <span key={r}>{r}</span>)}
-                    </AlertDescription>
-                  </Alert>
-                )
-                : null}
-              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                <dt className="text-muted-foreground">Federation member</dt>
-                <dd>
-                  {preview.member ?? "none"}
-                  {preview.joinReservations > 0
-                    ? `, ${preview.joinReservations} unused join token(s) revoked`
-                    : ""}
-                </dd>
-                {preview.finalBackup
-                  ? (
-                    <>
-                      <dt className="text-muted-foreground">Final backup</dt>
-                      <dd>
-                        {preview.finalBackup.action}
-                        {preview.finalBackup.reason
-                          ? ` (${preview.finalBackup.reason})`
-                          : ""}
-                      </dd>
-                    </>
-                  )
-                  : null}
-                {preview.backups.length > 0
-                  ? (
-                    <>
-                      <dt className="text-muted-foreground">Backups</dt>
-                      <dd>
-                        {preview.backups.map((b) => (
-                          <div
-                            key={b.id}
-                            style={b.action === "delete"
-                              ? { color: "var(--swamp-danger)" }
-                              : undefined}
-                          >
-                            {b.action} {b.createdAt ? when(b.createdAt) : b.id}
-                          </div>
-                        ))}
-                      </dd>
-                    </>
-                  )
-                  : null}
-                {preview.publicAddress !== null
-                  ? (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Public address removed
-                      </dt>
-                      <dd className="break-all">
-                        {preview.publicAddress || "the one being made"}
-                      </dd>
-                    </>
-                  )
-                  : null}
-                {preview.networkPaths.length > 0
-                  ? (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Network paths removed
-                      </dt>
-                      <dd>{preview.networkPaths.join(", ")}</dd>
-                    </>
-                  )
-                  : null}
-                {preview.notRevoked.length > 0
-                  ? (
-                    <>
-                      <dt className="text-muted-foreground">Stays valid</dt>
-                      <dd>{preview.notRevoked.join(", ")}</dd>
-                    </>
-                  )
-                  : null}
-                {preview.waiting.length > 0
-                  ? (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Left for another destroy
-                      </dt>
-                      <dd>{preview.waiting.join(", ")}</dd>
-                    </>
-                  )
-                  : null}
-              </dl>
-              {preview.kept.length > 0
-                ? (
-                  <p className="text-muted-foreground text-sm">
-                    Kept: {preview.kept.join(", ")}
-                  </p>
-                )
-                : null}
-              {preview.status === "planned" && preview.refusals.length === 0
-                ? (
-                  <div className="flex flex-wrap items-end gap-2">
-                    <div className="flex flex-col gap-1">
-                      <Label htmlFor="confirm-destroy">
-                        Type {preview.cluster} to destroy it
-                      </Label>
-                      <Input
-                        id="confirm-destroy"
-                        value={typed}
-                        autoComplete="off"
-                        onChange={(e) => setTyped(e.target.value)}
-                      />
-                    </div>
-                    <Button
-                      variant="destructive"
-                      onClick={destroy}
-                      disabled={busy !== null || app.local ||
-                        !confirmed(preview, typed)}
-                    >
-                      Destroy
-                    </Button>
-                  </div>
-                )
-                : null}
-            </div>
+            <Button
+              variant="destructive"
+              disabled={stage.kind === "starting" || !confirmed(going, typed)}
+              onClick={destroy}
+            >
+              {stage.kind === "starting" ? "Starting" : "Destroy cluster"}
+            </Button>
           )
-          : null}
-      </CardContent>
-    </Card>
+          : checking || nothing
+          ? null
+          : <Button onClick={check}>Check again</Button>}
+      </StepFoot>
+    </Beside>
   );
 }
