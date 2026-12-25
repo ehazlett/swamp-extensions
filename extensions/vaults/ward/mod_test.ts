@@ -46,6 +46,30 @@ Deno.test("get returns the value exactly, whitespace and newlines included", asy
   ]);
 });
 
+Deno.test("what follows # says what it is for, and is no part of the name", async () => {
+  const { calls } = await withMockedCommand(
+    () => ({ stdout: "v", code: 0 }),
+    async () => {
+      await provider().get("TOKEN#Nightly build");
+      await provider().get("TOKEN#--global");
+      await provider().get("TOKEN# ");
+      await assertRejects(() => provider().get("#Nightly build"));
+      await assertRejects(() => provider().get("--json#Nightly build"));
+    },
+  );
+  const get = ["get", "TOKEN", "--use-unlock", "--global", "--set", "default"];
+  assertEquals(calls.map((c) => c.args), [
+    [...get, "--as", "Nightly build"],
+    [...get, "--as", "--global"],
+    get,
+  ]);
+  const { result } = await withMockedCommand(
+    () => ({ stdout: LISTING, code: 0 }),
+    () => provider().has("TOKEN#Nightly build"),
+  );
+  assertEquals(result, true);
+});
+
 Deno.test("get keeps a BOM and refuses bytes it cannot return exactly", async () => {
   const dir = await Deno.makeTempDir();
   const command = `${dir}/ward`;

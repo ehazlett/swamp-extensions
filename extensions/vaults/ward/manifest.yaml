@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/ward"
-version: "2026.12.24.1"
+version: "2026.12.25.1"
 license: AGPL-3.0-only
 description: >-
   Vault provider that reads variables from Ward on a Mac, approved with Touch

@@ -61,6 +61,16 @@ class SecretNotFound extends Error {
   }
 }
 
+/**
+ * "TOKEN#Nightly build" is TOKEN, for "Nightly build": what Ward shows the
+ * person it asks. Ward's variables have no '#' in their names.
+ */
+function parseKey(key: string): { variable: string; label: string } {
+  const at = key.indexOf("#");
+  if (at < 0) return { variable: key, label: "" };
+  return { variable: key.slice(0, at), label: key.slice(at + 1).trim() };
+}
+
 /** Run ward without a shell. Its output may be a secret: never log it. */
 async function ward(
   command: string,
@@ -161,12 +171,19 @@ export const vault = {
       // that unlocks a space settles every read waiting on it.
       get: async (secretKey: string): Promise<string> => {
         // Ward has no such names, and the CLI would take them as flags.
-        if (!Name.safeParse(secretKey).success) {
+        const { variable, label } = parseKey(secretKey);
+        if (!Name.safeParse(variable).success) {
           throw new SecretNotFound(name, secretKey);
         }
         const { code, stdout, stderr } = await ward(
           command,
-          ["get", secretKey, "--use-unlock", ...where],
+          [
+            "get",
+            variable,
+            "--use-unlock",
+            ...where,
+            ...(label ? ["--as", label] : []),
+          ],
           GET_TIMEOUT_MS,
         );
         if (code === NOT_FOUND) throw new SecretNotFound(name, secretKey);
@@ -189,7 +206,7 @@ export const vault = {
       list,
       /** Whether the variable is there, without reading it or asking. */
       has: async (secretKey: string): Promise<boolean> =>
-        (await list()).includes(secretKey),
+        (await list()).includes(parseKey(secretKey).variable),
       getName: (): string => name,
     };
   },

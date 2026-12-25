@@ -28,6 +28,13 @@ Then reference it from a behavior or workflow:
 token: ${{ vault.get(ward, BUILD_TOKEN) }}
 ```
 
+Ward says that "swamp" asks. To have it say what for, add that after a `#`,
+which needs a `ward` whose `ward get` has `--as`:
+
+```yaml
+token: "${{ vault.get(ward, 'BUILD_TOKEN#Nightly build') }}"
+```
+
 ## Configuration
 
 | Field     | Default   | Meaning                                                |
