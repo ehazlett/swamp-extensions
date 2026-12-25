@@ -395,3 +395,27 @@ Deno.test("status: says who has the machine, and changes nothing", async () => {
     assertEquals(await exists(runDir(mac)), true);
   });
 });
+
+Deno.test("run: says how many pictures it left out", async () => {
+  await withMac(async (mac) => {
+    await mac.checkout("sample", RUN_A);
+    await Deno.mkdir(`${mac.dir}/attachments`);
+    await Deno.writeTextFile(`${mac.dir}/attachments/1.png`, "picture");
+    await Deno.writeTextFile(
+      `${mac.dir}/attachments/manifest.json`,
+      JSON.stringify([{
+        attachments: Array.from(
+          { length: 203 },
+          () => ({
+            exportedFileName: "1.png",
+            suggestedHumanReadableName: "a",
+          }),
+        ),
+      }]),
+    );
+    const c = context();
+    await call("run", request(mac), c);
+    const { pictures, picturesLeftOut, logCut } = c.data.result;
+    assertEquals([pictures.length, picturesLeftOut, logCut], [200, 3, false]);
+  });
+});

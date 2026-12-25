@@ -21,6 +21,18 @@ export type Holder = {
 
 const slotFile = (dir: string, slot: number) => `${dir}/session-${slot}.lock`;
 
+/** Open a lock file, which its maker may be about to open to every user. */
+async function openShared(path: string): Promise<Deno.FsFile> {
+  for (let i = 0;; i++) {
+    try {
+      return await Deno.open(path, { read: true, write: true });
+    } catch (e) {
+      if (!(e instanceof Deno.errors.PermissionDenied) || i === 10) throw e;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+}
+
 /** Take a file's lock if it is free. Null when someone has it. */
 export async function tryLock(
   path: string,
@@ -42,7 +54,7 @@ export async function tryLock(
       if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
     }
   }
-  const f = await Deno.open(path, { read: true, write: true });
+  const f = await openShared(path);
   try {
     const [opened, named] = [await f.stat(), await Deno.lstat(path)];
     if (!named.isFile || opened.ino !== named.ino) {

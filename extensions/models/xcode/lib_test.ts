@@ -213,3 +213,13 @@ Deno.test("sessions: another user's link or lies are not followed", async () => 
     give();
   });
 });
+
+Deno.test("sessions: a lock file still being opened to all is waited for", async () => {
+  await withMac(async ({ lockDir }) => {
+    (await takeSession(want(lockDir)))();
+    const file = `${lockDir}/session-0.lock`;
+    await Deno.chmod(file, 0o000);
+    setTimeout(() => Deno.chmodSync(file, 0o666), 250);
+    (await takeSession(want(lockDir)))();
+  });
+});

@@ -152,6 +152,10 @@ const ResultSchema = z.object({
   failures: z.array(z.object({ name: z.string(), message: z.string() })),
   simulator: z.object({ device: z.string(), os: z.string() }).nullable(),
   pictures: z.array(z.string()),
+  /** Pictures over the most a run keeps. */
+  picturesLeftOut: z.number(),
+  /** Whether the log lost its start, being too long. */
+  logCut: z.boolean(),
   notRemoved: z.array(z.string()),
 });
 type Result = z.infer<typeof ResultSchema>;
@@ -507,10 +511,8 @@ class Session {
       const file = at.exportedFileName ?? "";
       if (!/\.png$/i.test(file) || file.includes("/")) continue;
       if (this.result.pictures.length >= PICTURES_MAX) {
-        this.ctx.logger.warning("kept the first {n} pictures only", {
-          n: PICTURES_MAX,
-        });
-        return;
+        this.result.picturesLeftOut++;
+        continue;
       }
       const base = "picture-" + (pictureName(
         this.t.redact(at.suggestedHumanReadableName ?? ""),
@@ -582,25 +584,6 @@ async function runAll(
   ctx: Context,
 ): Promise<{ dataHandles: Handle[] }> {
   const redact = redactor(Object.values(secrets));
-  let kept: string[] = [], size = 0;
-  const t = await toolsFor(ctx, a, {
-    redact,
-    onLine: (line) => {
-      kept.push(line);
-      size += line.length + 1;
-      if (size > LOG_MAX * 2) {
-        const text = kept.join("\n").slice(-LOG_MAX);
-        kept = [text];
-        size = text.length;
-      }
-    },
-  });
-  const p = places(a.root, a.project);
-  const at = runPlaces(p, a.runId);
-  if (!(await exists(at.dir))) {
-    refuse(`${at.dir} is not there: check makes it, then the checkout goes in`);
-  }
-  const claim = await claimRun(at);
   const result: Result = {
     project: a.project,
     runId: a.runId,
@@ -619,8 +602,30 @@ async function runAll(
     failures: [],
     simulator: null,
     pictures: [],
+    picturesLeftOut: 0,
+    logCut: false,
     notRemoved: [],
   };
+  let kept: string[] = [], size = 0;
+  const t = await toolsFor(ctx, a, {
+    redact,
+    onLine: (line) => {
+      kept.push(line);
+      size += line.length + 1;
+      if (size > LOG_MAX * 2) {
+        const text = kept.join("\n").slice(-LOG_MAX);
+        kept = [text];
+        result.logCut = true;
+        size = text.length;
+      }
+    },
+  });
+  const p = places(a.root, a.project);
+  const at = runPlaces(p, a.runId);
+  if (!(await exists(at.dir))) {
+    refuse(`${at.dir} is not there: check makes it, then the checkout goes in`);
+  }
+  const claim = await claimRun(at);
   const s = new Session(a, at, p.cache, ctx, t, secrets, result);
   let giveBack = () => {};
   try {
@@ -655,7 +660,9 @@ async function runAll(
       claim.close();
     }
   }
-  const text = kept.join("\n").slice(-LOG_MAX);
+  const all = kept.join("\n");
+  const text = all.slice(-LOG_MAX);
+  if (text.length < all.length) result.logCut = true;
   s.handles.push(
     await ctx.createFileWriter("log", "log").writeAll(
       new TextEncoder().encode(text + "\n"),
