@@ -44,6 +44,7 @@ local type without installing anything. Shared code lives in
 deno task check:all   # type-check everything
 deno task test:all    # run all tests
 deno task verify      # fmt, lint, check and test
+deno task hooks       # refuse commits with private information, once per clone
 deno task acceptance  # the cluster acceptance scenarios, both providers, offline
 swamp extension quality extensions/models/probe/system/manifest.yaml --isolated
 ```

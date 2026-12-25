@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse a commit with private information in its message.
+exec deno run --quiet --no-lock --allow-run=git --allow-read --allow-env=HOME scripts/check_private.ts message "$1"

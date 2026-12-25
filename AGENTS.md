@@ -126,6 +126,12 @@ README. In code, tests, examples and commit messages use generic names and
 documentation values (`example.com`, `192.0.2.x`), never a real host, address,
 VM or member ID. Read the staged diff for them before each commit.
 
+`deno task check:private` refuses private information, and runs last in
+`verify` and `test:all`. Run `deno task hooks` once per clone: git then checks
+the files and the message of every commit. Never skip it with `--no-verify`.
+Private names to look for go in `.git/info/private-names`, never in the
+repository; add one there when you find it missing.
+
 ## End-to-end tests (nox and its future packages)
 
 The e2e suites are swamp workflows in `extensions/models/e2e/workflows/`, all
