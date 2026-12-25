@@ -156,9 +156,9 @@ split from it re-runs them. To run them:
    the run's teardown. Records are named with `local` (`host-local`,
    `<network>-local`), and every workflow maps the host `local` to no placement
    (`nox/local_target_test.ts` holds every `target:` to that). It needs swamp to
-   run as root, as a worker does. Don't run it on the machine glyph runs on: a
-   guest there starved glyph of memory. Use a nested-KVM worker VM instead
-   (e2e-host-03 is one).
+   run as root, as a worker does. Don't run it on a machine that runs other
+   services: a guest there can starve them of memory. Use a nested-KVM worker VM
+   instead (e2e-host-03 is one).
 
 The standalone suites (`@ehazlett/e2e/vm`,
 `@ehazlett/e2e/volume-strata-standalone`, `@ehazlett/e2e/lb-standalone`) need a
