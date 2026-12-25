@@ -63,7 +63,6 @@ function settings(stateDir: string, baseUrl: string, deadlineMs: number) {
     policy: Record<string, unknown>;
     jumpIdentityFile?: string;
     sshPort?: number;
-    publicDomain?: string;
   };
 }
 
@@ -273,7 +272,7 @@ Deno.test("direct loopback methods read one VM without writes, create once with 
       sizeClasses: [],
       limits: p.globalArgs.target.limits,
       networks: ["demo-lab"],
-      features: ["stop", "rotate-key"],
+      features: ["stop", "rotate-key", "public-address"],
     });
     const absent = { identity, name, state: "absent", addresses: [] };
     assert.deepEqual(await p.inspect(), absent);
@@ -1153,7 +1152,6 @@ Deno.test("the provider conforms to the contract", () =>
       assert.equal(f.balancers.size, 0);
     },
     2000,
-    { publicDomain: "apps.example.test" },
   ));
 
 Deno.test("start and stop act once on an owned machine and return its end state", () =>
@@ -1602,8 +1600,6 @@ Deno.test("rules that cannot be set say why, and change nothing", async () => {
   }
 });
 
-const open = { publicDomain: "apps.example.test" };
-
 /** Call again until it is not pending, as a caller does. */
 async function reach(act: () => Promise<PublicAddress>) {
   for (let calls = 1;; calls++) {
@@ -1654,7 +1650,6 @@ Deno.test("a cluster gets one load balancer with a generated name that stays", (
       assert.match(await balancerName(long), /^[a-z][a-z0-9-]{0,29}$/);
     },
     2000,
-    open,
   ));
 
 Deno.test("a public address is made once, whatever is lost or slow", async () => {
@@ -1673,7 +1668,6 @@ Deno.test("a public address is made once, whatever is lost or slow", async () =>
         assert.equal(f.balancers.size, 1, what);
       },
       2000,
-      open,
     );
   }
 });
@@ -1691,25 +1685,53 @@ Deno.test("a delete waits for a create under way, and survives a lost reply", as
         assert.equal(f.balancers.size, 0);
       },
       2000,
-      open,
     );
   }
 });
 
+Deno.test("the domain is Nox's own: its default, or the first that names", async () => {
+  const [a, b] = ["a.example.test", "b.example.test"];
+  const cases: [string, Fake["domains"], string | null][] = [
+    ["none", [], null],
+    ["an older Nox", null, null],
+    ["none generates", [{ name: a, default: true }], null],
+    ["no default", [{ name: a }, { name: b, generatedNames: true }], b],
+    ["a default that does not generate", [
+      { name: a, default: true },
+      { name: b, generatedNames: true },
+    ], b],
+    ["a default", [
+      { name: a, generatedNames: true },
+      { name: b, generatedNames: true, default: true },
+    ], b],
+  ];
+  for (const [what, domains, want] of cases) {
+    await scenario(async (f, p) => {
+      f.domains = domains;
+      // Whatever Nox says of domains, the rest of the offer stands.
+      assert.deepEqual((await p.capabilities()).features, [
+        "stop",
+        "rotate-key",
+        ...want ? ["public-address"] : [],
+      ], what);
+      if (want) {
+        const up = await reach(() => p.publish());
+        assert(up.hostname!.endsWith("." + want), what);
+        // The name stays, also once Nox has no such domain.
+        f.domains = [];
+        assert.deepEqual(await reach(() => p.publish(9081)), up, what);
+      } else {
+        await assert.rejects(p.publish(), /no domain for public addresses/);
+        assert.equal(f.count("POST /lbs"), 0, what);
+      }
+      assert.equal((await reach(p.unpublish)).state, "absent", what);
+    });
+  }
+});
+
 Deno.test("a public address that cannot be made says why", async () => {
-  await scenario(async (f, p) => {
-    assert(!(await p.capabilities()).features.includes("public-address"));
-    await assert.rejects(p.publish(), /no public domain configured/);
-    // One made before the setting was taken out can still be removed.
-    assert.equal((await p.unpublish()).state, "absent");
-    assert.equal(f.count("POST /lbs"), 0);
-  });
   await scenario(
     async (f, p) => {
-      f.domains = [];
-      assert(!(await p.capabilities()).features.includes("public-address"));
-      await assert.rejects(p.publish(), /public address refused/);
-      f.domains = [{ name: open.publicDomain, generatedNames: true }];
       f.statuses = ["failed"];
       const failed = await p.publish();
       assert.equal(failed.state, "failed");
@@ -1732,7 +1754,6 @@ Deno.test("a public address that cannot be made says why", async () => {
       );
     },
     2000,
-    open,
   );
 });
 

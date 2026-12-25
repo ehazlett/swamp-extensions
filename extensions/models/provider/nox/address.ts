@@ -14,9 +14,9 @@ import {
   clusterName,
   type PublicAddress,
 } from "../contract/contract.ts";
-import { type Client, problem, retryable } from "./client.ts";
+import { type Client, problem, READ_REFUSED, retryable } from "./client.ts";
 import { credentialChecked } from "./reconcile.ts";
-import { requireSafe } from "./state.ts";
+import { ProviderError, requireSafe } from "./state.ts";
 
 const balancer = z.object({
   name: z.string(),
@@ -45,7 +45,6 @@ const OPEN = ["pending", "queued", "running", "suspended"];
 export interface Backend {
   network: string;
   project: string;
-  domain: string;
   /** The VM as it is called now. */
   vm: string;
   port: number;
@@ -141,6 +140,9 @@ export async function ensureAddress(
   }
   const lb = await find(client, name, to.network);
   if (lb && answers(lb, to)) return view(lb);
+  // Only a new one needs a domain: the name of the one there stays.
+  const domain = lb ? null : await namingDomain(client);
+  requireSafe(lb || domain, "this Nox has no domain for public addresses");
   const pools = [{
     name: "serve",
     select: "vm:" + to.vm,
@@ -155,7 +157,7 @@ export async function ensureAddress(
         name,
         network: to.network,
         project: to.project,
-        domain: to.domain,
+        domain,
         pools,
       },
     )),
@@ -230,11 +232,21 @@ export async function deleteAddress(
 const domains = z.array(z.object({
   name: z.string(),
   generatedNames: z.boolean().nullish(),
+  default: z.boolean().nullish(),
 }));
 
-/** Whether Nox generates names under the domain. */
-export async function generates(client: Client, domain: string) {
-  const list = domains.safeParse((await client.get("/domains")).body);
-  requireSafe(list.success, "invalid Nox domains");
-  return list.data.some((d) => d.name === domain && d.generatedNames === true);
+/**
+ * The managed domain Nox generates names under: its default one, or else the
+ * first that does. Null when it has none, or is too old to say: such a Nox
+ * offers no public addresses, and everything else goes on.
+ */
+export async function namingDomain(client: Client): Promise<string | null> {
+  const reply = await client.get("/domains").catch((e) => {
+    if (e instanceof ProviderError && e.message === READ_REFUSED) return null;
+    throw e;
+  });
+  const list = domains.safeParse(reply?.body);
+  if (!list.success) return null;
+  const able = list.data.filter((d) => d.generatedNames === true);
+  return (able.find((d) => d.default === true) ?? able[0])?.name ?? null;
 }

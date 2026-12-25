@@ -362,10 +362,11 @@ per cluster.
 
 What it takes, once per Hub:
 
-- a provider whose `capabilities` record lists `public-address`. Its README says
-  what turns that on, such as a domain of yours that it may name load balancers
-  under. Run `aster-setup` again after it: the wizard reads the record. Setup
-  mentions it when no provider offers addresses, and counts nothing as missing;
+- a provider whose `capabilities` record lists `public-address`. The provider
+  brings the name and the certificate: with Nox, its default domain. One that
+  cannot give addresses does not list it, and the switch stays off. Run
+  `aster-setup` again after it: the wizard reads the record. Setup mentions it
+  when no provider offers addresses, and counts nothing as missing;
 - nothing at Swamp Club: no key, client or collective goes into Aster's
   settings. Each cluster asks for an approval the first time, and any person
   with an account may give it.

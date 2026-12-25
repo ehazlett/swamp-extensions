@@ -12,6 +12,8 @@ export const DEADLINE =
 /** The run was cancelled while Nox was asked. As with a deadline. */
 export const STOPPED =
   "stopped while waiting for Nox, which may still be working: run it again, nothing is made twice";
+/** Nox does not have what was read, or not for this request. */
+export const READ_REFUSED = "Nox read refused";
 
 export interface Reply {
   status: number;
@@ -171,7 +173,7 @@ export class Client {
         if (refused) throw new ProviderError(refused);
         requireSafe(
           reply.status === 429 || reply.status >= 500,
-          "Nox read refused",
+          READ_REFUSED,
         );
       } catch (e) {
         if (e instanceof ProviderError) throw e;

@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/provider/nox"
-version: "2026.12.24.1"
+version: "2026.12.24.2"
 license: AGPL-3.0-only
 description: >-
   The machine provider contract on the Nox API: ensure, inspect, start, stop and delete VMs with keyed creates, each handed over as an SSH target with its own key, the guest's host key pinned and, optionally, Nox's jump host.

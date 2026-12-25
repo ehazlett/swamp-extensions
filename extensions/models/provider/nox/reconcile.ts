@@ -14,7 +14,7 @@ import {
   retryable,
   STOPPED,
 } from "./client.ts";
-import { generates } from "./address.ts";
+import { namingDomain } from "./address.ts";
 import { ensureKey, type Keys, removeKey, type Stores } from "./keys.ts";
 import {
   id,
@@ -210,7 +210,6 @@ export async function offer(
   client: Client,
   target: Target,
   policy: Policy,
-  publicDomain?: string,
 ) {
   const images = catalog.safeParse((await client.get("/images")).body);
   requireSafe(images.success, "invalid image catalog");
@@ -232,9 +231,7 @@ export async function offer(
     features: [
       "stop",
       "rotate-key",
-      ...publicDomain && await generates(client, publicDomain)
-        ? ["public-address"]
-        : [],
+      ...await namingDomain(client) ? ["public-address"] : [],
     ],
   };
 }

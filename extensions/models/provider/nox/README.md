@@ -31,7 +31,6 @@ swamp behavior create @ehazlett/provider/nox nox \
 | `target`           | The Nox origin (HTTPS; plain HTTP only on `127.0.0.1`, for an offline fake), the project, the one network and image on offer, the vault reference of the API token (`vault:<vault>/<key>`) and the limits          |
 | `policy`           | The Nox worker that hosts new VMs and the deadline of one call, in ms (at most 120000)                                                                                                                             |
 | `jumpIdentityFile` | Optional. A private key file on the runner that Nox's edge jump host admits (a key in the token user's Nox key library). Set, every target goes through the jump host. Unset, targets use the VM's overlay address |
-| `publicDomain`     | Optional. A managed domain of Nox that generates names (`GET /api/v1/domains`). Set, the provider lists the `public-address` feature and gives clusters load balancers with names under it. Unset, it offers none  |
 | `sshPort`          | Optional, without a jump host only: the port the VMs' sshd answers on (default 22)                                                                                                                                 |
 
 The API token is read from the vault inside each method and sent only as the
@@ -257,11 +256,16 @@ owner `cluster-<environment>-<cluster>-<digest>` (63 characters at most):
 
 ## A public address
 
-With `publicDomain` set, `ensurePublicAddress` makes one Nox load balancer per
-cluster, `<environment>-<cluster>-<digest>` (30 characters at most), on the
-provider's network and in its project. Nox generates its hostname, gets the
-certificate and adds the rules the load balancer needs as a set of its own. It
-runs as a small VM and forwards plain HTTP to one port of one VM of the cluster.
+Nothing to set: the provider lists the `public-address` feature when Nox has a
+managed domain that generates names (`GET /api/v1/domains`), and uses Nox's
+default one, or else the first that does. Without one, or on a Nox too old to
+say, it offers no public addresses and everything else works.
+
+`ensurePublicAddress` makes one Nox load balancer per cluster,
+`<environment>-<cluster>-<digest>` (30 characters at most), on the provider's
+network and in its project. Nox generates its hostname, gets the certificate and
+adds the rules the load balancer needs as a set of its own. It runs as a small
+VM and forwards plain HTTP to one port of one VM of the cluster.
 
 - Creating one takes one to three minutes. A call that runs out of time answers
   `pending`; the next one goes on. A create whose reply was lost is found again
@@ -269,7 +273,7 @@ runs as a small VM and forwards plain HTTP to one port of one VM of the cluster.
 - Another port or machine changes the pool and keeps the hostname.
 - A load balancer of that name on another network is refused, never changed.
 - `deletePublicAddress` waits for a create under way before it deletes. It works
-  without `publicDomain` too, so taking the setting out strands nothing. The
+  without such a domain too, so taking it out of Nox strands nothing. The
   hostname is given up for good.
 - The token's user must be a Nox admin.
 

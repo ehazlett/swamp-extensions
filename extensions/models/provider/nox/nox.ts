@@ -92,13 +92,6 @@ const globals = z.strictObject({
   jumpIdentityFile: sshJump.shape.identityFile.optional(),
   /** The port the VMs' sshd answers on, without a jump host. Default 22. */
   sshPort: z.int().min(1).max(65535).optional(),
-  /**
-   * The managed domain of Nox (`GET /api/v1/domains`) public addresses get
-   * their generated names under. Unset, the provider offers none.
-   */
-  publicDomain: z.string().max(200).regex(
-    /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/,
-  ).optional(),
 }).refine(
   (g) => !(g.jumpIdentityFile && g.sshPort),
   "the jump host reaches port 22 only",
@@ -634,7 +627,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/provider/nox",
-  version: "2026.12.24.1",
+  version: "2026.12.24.2",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
   upgrades: [
@@ -645,6 +638,7 @@ export const model = {
     "2026.12.23.4",
     "2026.12.23.5",
     "2026.12.24.1",
+    "2026.12.24.2",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",
@@ -666,7 +660,6 @@ export const model = {
               clientOf(g, await credential(context, g), context.signal),
               g.target,
               g.policy,
-              g.publicDomain,
             ),
           );
           return { dataHandles: [written] };
@@ -890,7 +883,6 @@ export const model = {
         g,
         args: z.infer<typeof methodArguments.ensurePublicAddress>,
       ) => {
-        requireSafe(g.publicDomain, "no public domain configured");
         requireSafe(
           (args.network ?? g.target.network) === g.target.network,
           "network not offered",
@@ -903,14 +895,13 @@ export const model = {
         return await ensureAddress(client, name, {
           network: g.target.network,
           project: g.target.project,
-          domain: g.publicDomain,
           vm: await vmNow(client, g, args.to),
           port: args.port,
         });
       },
     ),
-    // These two work without the setting: an address made before it was taken
-    // out can still be found and removed.
+    // These two need no domain: an address made before Nox lost it can still
+    // be found and removed.
     inspectPublicAddress: addressMethod(
       "inspectPublicAddress",
       "Report a cluster's public address. Reads only",

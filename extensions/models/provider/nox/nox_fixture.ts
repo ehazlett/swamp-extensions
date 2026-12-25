@@ -175,7 +175,13 @@ export class Fake {
   private stale: FakeNetwork | undefined;
   /** The load balancers, by name, once their create's run ended. */
   readonly balancers = new Map<string, FakeBalancer>();
-  domains = [{ name: "apps.example.test", generatedNames: true }];
+  /** Null: a Nox from before it had domains to list. */
+  domains:
+    | { name: string; generatedNames?: boolean; default?: boolean }[]
+    | null = [
+      { name: "other.example.test", generatedNames: true, default: false },
+      { name: "apps.example.test", generatedNames: true, default: true },
+    ];
   /** Every load balancer body that started a run. */
   readonly balancerWrites: Record<string, unknown>[] = [];
   /** Reads that do not show a load balancer yet after its run ended. */
@@ -495,7 +501,11 @@ export class Fake {
       if (this.gone(this.drop, "PUT rules", res)) return;
       return send({ runId, rules: rules.length });
     }
-    if (route === "GET /domains") return send(this.domains);
+    if (route === "GET /domains") {
+      return this.domains
+        ? send(this.domains)
+        : send({ error: "not_found" }, 404);
+    }
     if (route.startsWith("GET /runs?")) {
       const q = new URLSearchParams(route.split("?")[1]).get("q");
       return send(
@@ -760,7 +770,7 @@ export class Fake {
     }
     if (
       !/^[a-z][a-z0-9-]{0,29}$/.test(name) ||
-      input.domain && !this.domains.some((d) => d.name === input.domain)
+      input.domain && !this.domains?.some((d) => d.name === input.domain)
     ) return problem("bad_field", 400);
     if (this.gone(this.lose, method + " lb", res)) return;
     const runId = crypto.randomUUID();
