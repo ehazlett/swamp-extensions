@@ -148,7 +148,7 @@ export function AccessFields(
   const problem = accessProblem(form);
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-4">
         <div className="flex min-w-0 flex-col gap-1.5">
           <Label htmlFor={`${id}-admins`}>Every right on the cluster</Label>
           <Input

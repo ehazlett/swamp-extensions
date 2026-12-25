@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   clusterPath,
+  destroyPath,
   environmentPath,
   environmentRunPath,
   ENVIRONMENTS_PATH,
@@ -24,6 +25,14 @@ test("paths round-trip to views", () => {
     runId: "4d3c-1",
   });
   expect(parseRoute("/runs/4d3c-1/")).toEqual({ view: "run", runId: "4d3c-1" });
+});
+
+test("destroying a cluster has a path of its own", () => {
+  expect(parseRoute(destroyPath("ci"))).toEqual({
+    view: "destroy",
+    name: "ci",
+  });
+  expect(parseRoute("/clusters/ci/destroy/x")).toEqual({ view: "topology" });
 });
 
 test("anything else is the map", () => {

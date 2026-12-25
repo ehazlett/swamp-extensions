@@ -5,6 +5,8 @@ export type Route =
   /** Every cluster in a table, removed ones too. */
   | { view: "list" }
   | { view: "cluster"; name: string }
+  /** Destroying one, in steps. */
+  | { view: "destroy"; name: string }
   | { view: "operations" }
   | { view: "run"; runId: string }
   /** The creation wizard; with a cluster, a new desired spec for it. */
@@ -43,6 +45,10 @@ export function parseRoute(path: string): Route {
     const runId = decode(fourth);
     if (name && runId) return { view: "environmentRun", name, runId };
   }
+  if (first === "clusters" && third === "destroy" && fourth === undefined) {
+    const name = decode(second);
+    if (name) return { view: "destroy", name };
+  }
   if (second !== undefined && third === undefined) {
     const value = decode(second);
     if (value && first === "clusters") return { view: "cluster", name: value };
@@ -58,6 +64,7 @@ export function parseRoute(path: string): Route {
 export const TABLE_PATH = "/table";
 export const clusterPath = (name: string) =>
   `/clusters/${encodeURIComponent(name)}`;
+export const destroyPath = (name: string) => `${clusterPath(name)}/destroy`;
 export const runPath = (runId: string) => `/runs/${encodeURIComponent(runId)}`;
 export const ENVIRONMENTS_PATH = "/environments";
 export const environmentPath = (name: string) =>

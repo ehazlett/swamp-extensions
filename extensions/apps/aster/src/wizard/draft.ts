@@ -230,15 +230,15 @@ export function nameTaken(
   return m.apply || m.inspect ? "exists" : "free";
 }
 
-/** The steps of a check, in the workflows' order and in words. */
-const STEPS: Record<string, string> = {
-  propose: "Recording what you asked for",
-  create: "Adding the cluster",
-  stage: "Reading what you asked for",
-  revise: "Giving it to the cluster",
-  plan: "Working out each machine with the provider",
-  record: "Writing the plan down",
-  verdict: "Writing the plan down",
-};
-export const stepWords = (stepId: string | undefined) =>
-  (stepId && STEPS[stepId]) ?? "Starting the check";
+const NAME = /^[a-z][a-z0-9-]*$/;
+
+/**
+ * What keeps a name from being one, in words. aster-revisions has the rule and
+ * the last word: this only says it before a check does.
+ */
+export const nameProblem = (name: string): string =>
+  !NAME.test(name.trim())
+    ? "Start with a letter. Use small letters, digits and hyphens."
+    : name.trim().length > 41
+    ? "Use at most 41 characters."
+    : "";

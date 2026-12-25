@@ -496,12 +496,25 @@ describe("destroy: plan, confirm by name, destroy that plan", () => {
     const preview = destroyPreviewOf(models.get("alpha"))!;
     expect(preview).toEqual({
       cluster: "alpha",
+      runId: null,
       status: "planned",
       fingerprint: "d".repeat(64),
       plannedAt: "2026-12-18T00:40:00.000Z",
       machines: [
-        { name: "alpha-serve-0", role: "serve", action: "delete" },
-        { name: "alpha-general-0", role: "worker", action: "delete" },
+        {
+          name: "alpha-serve-0",
+          role: "serve",
+          action: "delete",
+          worker: null,
+          pool: "serve",
+        },
+        {
+          name: "alpha-general-0",
+          role: "worker",
+          action: "delete",
+          worker: "general-0",
+          pool: "general",
+        },
       ],
       member: "remove 0b6f1c1e-5a1b-4f7e-9d1a-2f0e7f6c9a11",
       kept: ["state directory", "persistent data"],

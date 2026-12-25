@@ -10,9 +10,11 @@ import type {
   Machine,
   MachineState,
 } from "../topology/topology.ts";
+import type { DestroyPreview } from "../wizard/wizard.ts";
 import { FINISHED, type OperationView, type StepView } from "./operation.ts";
 
 export const APPLY_WORKFLOW = "@ehazlett/aster/aster-cluster-apply";
+export const DESTROY_WORKFLOW = "@ehazlett/aster/aster-cluster-destroy";
 
 /** `stopped`: it began and did not get through. `unreached`: nor will it. */
 export type StageStatus =
@@ -43,26 +45,27 @@ export interface Progress {
   stages: Stage[];
 }
 
-/** The steps of each stage; `last` is the one that ends it. */
+/** The steps of a stage; `last` is the one that ends it. */
+interface Group<K extends string> {
+  key: K;
+  steps: RegExp;
+  last: string;
+}
+const group = <K extends string>(key: K, steps: RegExp, last: string) => ({
+  key,
+  steps,
+  last,
+});
 const STAGES = [
-  { key: "review", steps: /^(stage|revise|validate|claim|propose)$/ },
-  { key: "machine", steps: /^ensure$/ },
-  { key: "serve", steps: /^(certify|bootstrap)$/ },
-  { key: "workers", steps: /^(worker(-\d+)?|workers)$/ },
-  { key: "check", steps: /^(place(-\d+)?|smoke)$/ },
-  { key: "finish", steps: /^(finalize|record|verdict)$/ },
+  group("review", /^(stage|revise|validate|claim|propose)$/, "propose"),
+  group("machine", /^ensure$/, "ensure"),
+  group("serve", /^(certify|bootstrap)$/, "bootstrap"),
+  group("workers", /^(worker(-\d+)?|workers)$/, "workers"),
+  group("check", /^(place(-\d+)?|smoke)$/, "smoke"),
+  group("finish", /^(finalize|record|verdict)$/, "verdict"),
   // Only of an apply that was given people to let in.
-  { key: "address", steps: /^public$/ },
-] as const;
-const LAST: Record<string, string> = {
-  review: "propose",
-  machine: "ensure",
-  serve: "bootstrap",
-  workers: "workers",
-  check: "smoke",
-  finish: "verdict",
-  address: "public",
-};
+  group("address", /^public$/, "public"),
+];
 
 const slotOf = (step: string) => {
   const m = /^(?:worker|place)-(\d+)$/.exec(step);
@@ -99,6 +102,7 @@ function stopOf(m: ClusterModel | undefined, view: OperationView) {
     const phase = text(r?.phase);
     if (
       phase && (status === "blocked" || status === "failed" ||
+        status === "refused" ||
         (status === "pending" && over))
     ) return { phase, reason: text(r?.reason) ?? "" };
   }
@@ -112,6 +116,38 @@ function stopOf(m: ClusterModel | undefined, view: OperationView) {
 const earliest = (xs: (string | null)[]) =>
   xs.filter((x) => x !== null).sort()[0] ?? null;
 
+/** How far each stage is, from the steps that ran and where the run stopped. */
+function walk<K extends string>(
+  groups: readonly Group<K>[],
+  view: OperationView,
+  stop: { phase: string } | null,
+) {
+  const over = FINISHED.has(view.status);
+  const stopAt = stop ? groups.findIndex((g) => g.steps.test(stop.phase)) : -1;
+  return groups.map((g, i) => {
+    const did = view.steps.filter((s) => g.steps.test(s.step)).filter(ran);
+    const status: StageStatus = stopAt >= 0 && i >= stopAt
+      ? i === stopAt ? "stopped" : "unreached"
+      : did.some((s) => s.step === g.last && s.status === "succeeded")
+      ? "done"
+      : did.length
+      ? over ? "stopped" : "active"
+      : over
+      ? "unreached"
+      : "waiting";
+    return {
+      key: g.key,
+      status,
+      did,
+      startedAt: earliest(did.map((s) => s.startedAt)),
+      endedAt: status === "active"
+        ? null
+        : did.map((s) => s.endedAt).filter((x) => x !== null).sort().pop() ??
+          null,
+    };
+  });
+}
+
 export function progressOf(
   view: OperationView,
   m: ClusterModel | undefined,
@@ -120,7 +156,6 @@ export function progressOf(
   const names = workerNames(m, view.runId);
   const pools = m ? desiredOf(m).pools.map((p) => p.name) : [];
   const stop = stopOf(m, view);
-  const stopAt = stop ? STAGES.findIndex((g) => g.steps.test(stop.phase)) : -1;
   const self = m?.runs.find((r) => r.runId === view.runId);
   const startedAt = self?.startedAt ?? view.startedAt ?? "";
   const first = !m?.runs.some((r) =>
@@ -130,18 +165,8 @@ export function progressOf(
 
   const address = m ? addressOf(m) : null;
   const tried = m ? failedTry(m) : null;
-  const stages = STAGES.map((g, i): Stage => {
-    const steps = view.steps.filter((s) => g.steps.test(s.step));
-    const did = steps.filter(ran);
-    const status: StageStatus = stopAt >= 0 && i >= stopAt
-      ? i === stopAt ? "stopped" : "unreached"
-      : did.some((s) => s.step === LAST[g.key] && s.status === "succeeded")
-      ? "done"
-      : did.length
-      ? over ? "stopped" : "active"
-      : over
-      ? "unreached"
-      : "waiting";
+  const stages = walk(STAGES, view, stop).map((g): Stage => {
+    const { did, status } = g;
     const slots = did.filter((s) => slotOf(s.step) !== null);
     const at = slots.find((s) => s.status === "running") ??
       slots[slots.length - 1];
@@ -190,11 +215,8 @@ export function progressOf(
         : status === "unreached"
         ? ""
         : step || about,
-      startedAt: earliest(did.map((s) => s.startedAt)),
-      endedAt: status === "active"
-        ? null
-        : did.map((s) => s.endedAt).filter((x) => x !== null).sort().pop() ??
-          null,
+      startedAt: g.startedAt,
+      endedAt: g.endedAt,
     };
   }).filter((s) =>
     // A cluster without workers has none to set up.
@@ -210,6 +232,143 @@ export function progressOf(
     reason: stop?.reason ?? "",
     stages,
   };
+}
+
+const DESTROY = [
+  group("review", /^(retire|destroy)$/, "destroy"),
+  group("backup", /^backup$/, "backup"),
+  group("worker", /^worker(-\d+)?$/, ""),
+  group("finish", /^finish$/, "finish"),
+  group("record", /^(record|verdict)$/, "verdict"),
+];
+
+/** A destroy told as what it removes, from its run and the plan it acts on. */
+export function destroyProgressOf(
+  view: OperationView,
+  m: ClusterModel | undefined,
+  plan: DestroyPreview | null,
+): Progress {
+  const over = FINISHED.has(view.status);
+  const stop = stopOf(m, view);
+  const workers = workersOf(plan);
+  const walked = walk(DESTROY, view, stop);
+  const stages = walked.map((g, i): Stage => {
+    const at = g.did.find((s) => s.status === "running") ??
+      g.did[g.did.length - 1];
+    const slot = at ? slotOf(at.step) : null;
+    // No step ends the workers: what comes after them does, unless the run
+    // stopped at them.
+    const status = g.key === "worker" &&
+        (g.status === "active" || g.status === "stopped") &&
+        stop?.phase !== "worker" &&
+        walked.slice(i + 1).some((x) => x.did.length)
+      ? "done"
+      : g.status;
+    const label = {
+      review: "Check the plan",
+      backup: "Take a last backup",
+      worker: workers.length === 1
+        ? "Delete the worker"
+        : `Delete the ${workers.length || ""} workers`.replace("  ", " "),
+      finish: "Leave the Hub and delete the serve",
+      record: "Finish",
+    }[g.key];
+    const about = {
+      review: "Nothing changed since it was reviewed",
+      backup: "Nothing is removed until it is there",
+      worker: "Its tokens are revoked first",
+      finish: "With its tokens and its public address, if it has one",
+      record: "Records what was removed",
+    }[g.key];
+    const step = slot !== null && (status === "active" || status === "stopped")
+      ? `${workers[slot] ?? at!.step}, ${slot + 1} of ${
+        Math.max(workers.length, slot + 1)
+      }`
+      : "";
+    return {
+      key: g.key,
+      label,
+      status,
+      detail: status === "stopped"
+        ? [step, stop?.reason].filter(Boolean).join(": ")
+        : status === "active"
+        ? step || about
+        : "",
+      startedAt: g.startedAt,
+      endedAt: status === "done" && g.endedAt === null
+        ? walked[i + 1]?.startedAt ?? null
+        : g.endedAt,
+    };
+  }).filter((s) =>
+    s.key === "backup"
+      ? plan?.finalBackup?.action === "take" || s.startedAt !== null
+      : s.key === "worker"
+      ? workers.length > 0 || s.startedAt !== null
+      : true
+  );
+  return {
+    first: false,
+    live: !over,
+    done: over && !stop && stages.every((s) => s.status === "done"),
+    reason: stop?.reason ?? "",
+    stages,
+  };
+}
+
+/** How far a destroy is with one machine, for the map. */
+export function removedBy(
+  view: OperationView,
+  plan: DestroyPreview | null,
+  progress: Progress,
+) {
+  const workers = workersOf(plan);
+  // A step succeeds also when its deletion still runs: its stage says so.
+  const did = (step: string, stage: string) =>
+    progress.stages.find((s) => s.key === stage)?.status !== "stopped" &&
+    view.steps.some((s) => s.step === step && s.status === "succeeded");
+  return (machine: string): boolean =>
+    machine === "serve"
+      ? did("finish", "finish")
+      : did(`worker-${workers.indexOf(machine)}`, "worker");
+}
+
+const workersOf = (plan: DestroyPreview | null) =>
+  (plan?.machines ?? []).filter((m) => m.role === "worker")
+    .map((m) => m.worker ?? m.name);
+
+/** What a check does, in the workflows' order, by the steps that do it. */
+const CHECKS = {
+  spec: [
+    ["Write down what you asked for", /^(propose|create|stage|revise)$/],
+    ["Work out each machine with the provider", /^plan$/],
+    ["Write the plan", /^(record|verdict)$/],
+  ],
+  destroy: [
+    ["Look up its machines, tokens and backups", /^plan$/],
+    ["Write the plan", /^record$/],
+  ],
+} as const;
+
+/** A plan being made: what is done, what is under way, what comes. */
+export function checkStages(
+  kind: keyof typeof CHECKS,
+  steps: readonly StepView[],
+): Stage[] {
+  const groups = CHECKS[kind].map(([label, of]) => ({
+    label,
+    did: steps.filter((s) => of.test(s.step)).filter(ran),
+  }));
+  const at = Math.max(0, groups.map((g) => g.did.length > 0).lastIndexOf(true));
+  return groups.map(({ label, did }, i): Stage => ({
+    key: label,
+    label,
+    status: i < at ? "done" : i === at ? "active" : "waiting",
+    detail: "",
+    startedAt: earliest(did.map((s) => s.startedAt)),
+    endedAt: i < at
+      ? did.map((s) => s.endedAt).filter((x) => x !== null).sort().pop() ?? null
+      : null,
+  }));
 }
 
 /** The cluster on the map as this run has it, step by step. */
