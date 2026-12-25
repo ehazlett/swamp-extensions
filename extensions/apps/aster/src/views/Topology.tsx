@@ -211,7 +211,7 @@ function AddressCell(
             href={`https://${hostname}`}
             className="min-w-0 truncate text-xs text-foreground no-underline hover:text-primary"
           >
-            <span className="sr-only">Address of {cluster}:{" "}</span>
+            <span className="sr-only">{`Address of ${cluster}: `}</span>
             {label}
           </Outside>
         )
