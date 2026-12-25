@@ -1,0 +1,33 @@
+manifestVersion: 1
+name: "@ehazlett/xcode"
+version: "2026.12.25.1"
+license: AGPL-3.0-only
+description: >-
+  Builds and tests macOS and iOS projects on a Mac that is a swamp worker, such
+  as a macOS VM: one commit of a Swift package or an Xcode project, its unit
+  tests always, its end-to-end tests by name or all of them, in a simulator of
+  the run's own. Runs take turns on the machine, across projects and users; too
+  little disk stops one before it starts; and each removes everything it made,
+  also when it fails or is cancelled. The build-test workflow does it all.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+behaviors:
+  - xcode.ts
+workflows:
+  - workflows/xcode-build-test.yaml
+dependencies:
+  - "@swamp/git"
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - darwin-aarch64
+  - darwin-x86_64
+labels:
+  - xcode
+  - swift
+  - ios
+  - macos
+  - testing

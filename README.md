@@ -16,6 +16,7 @@ Extensions for [Swamp](https://github.com/swamp-club/swamp), published under
 | [`@ehazlett/node/packages`](extensions/models/node/packages/README.md)     | Package updates (apt, dnf, brew)                                              |
 | [`@ehazlett/vm`](extensions/models/vm/README.md)                           | VMs on Linux KVM hosts                                                        |
 | [`@ehazlett/tart`](extensions/models/tart/README.md)                       | macOS and Linux VMs on Apple silicon with Tart                                |
+| [`@ehazlett/xcode`](extensions/models/xcode/README.md)                     | Build and test macOS and iOS projects on a Mac worker                         |
 | [`@ehazlett/ward`](extensions/vaults/ward/README.md)                       | Vault provider for Ward: secrets approved with Touch ID                       |
 | [`@ehazlett/network/overlay`](extensions/models/network/overlay/README.md) | WireGuard overlay network between hosts                                       |
 | [`@ehazlett/volume/strata`](extensions/models/volume/strata/README.md)     | Block volumes for VMs                                                         |

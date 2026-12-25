@@ -1,0 +1,9 @@
+version: 1
+accept:
+  # Workers and clients that load this run a swamp release that reads the
+  # behaviors: key, as @ehazlett/tart's do.
+  - rule: behavior-spelling
+  # tokenKey is the vault key's name; the token itself comes from vault.get.
+  - rule: secret-unsafe-docs
+    file: README.md
+    line: 44

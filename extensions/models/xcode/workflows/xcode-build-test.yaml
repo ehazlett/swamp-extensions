@@ -1,0 +1,309 @@
+id: a8397406-b3aa-4aee-be0b-930a7cacbd9f
+name: "@ehazlett/xcode/build-test"
+description: >-
+  Build and test one pushed commit of a macOS or iOS project on a Mac that is
+  a swamp worker. Checks the free disk, checks the commit out, waits for its
+  turn on the Mac, runs the unit tests (always) and the end-to-end tests asked
+  for, and removes everything it made, also when it fails or is cancelled.
+guidance:
+  description: Use to build or test a macOS or iOS project from a pushed commit
+  body: |
+    Pick e2e by the size of the change:
+    - none: no change a user would see. Unit tests still run.
+    - targeted: a feature or a fix. Name its tests in e2eTests.
+    - full: a change across features, shared code, storage, navigation,
+      dependencies, entitlements or project settings, and before a release.
+    Only pushed commits can be tested. A run waits its turn by itself: don't
+    cancel another run, and don't start the same commit twice. `swamp worker
+    queue` shows waiting runs; the run step's log names who has the Mac.
+tags:
+  domain: apple
+inputs:
+  type: object
+  required: [worker, project, url, branch, sha]
+  properties:
+    worker:
+      type: string
+      minLength: 1
+      description: "The Mac's worker, by the name of its enrollment token"
+    project:
+      type: string
+      description: "Names the project's directory and simulators: a-z 0-9 -"
+    url:
+      type: string
+      description: "The repository, as git clones it"
+    branch:
+      type: string
+      description: "A pushed branch that contains sha"
+    sha:
+      type: string
+      description: "The commit to test, in full"
+    packages:
+      type: array
+      items: { type: string }
+      default: []
+      description: "Swift packages whose tests are unit tests: directories in the checkout"
+    xcodeproj:
+      type: string
+      default: ""
+      description: "The Xcode project in the checkout (or give workspace)"
+    workspace:
+      type: string
+      default: ""
+      description: "The Xcode workspace in the checkout (or give xcodeproj)"
+    scheme:
+      type: string
+      default: ""
+      description: "The shared scheme to build and test"
+    platform:
+      type: string
+      enum: [ios-simulator, macos]
+      default: "ios-simulator"
+      description: "Where the scheme is tested"
+    unitTests:
+      type: array
+      items: { type: string }
+      default: []
+      description: "The scheme's unit test targets. These, packages or both are required: unit tests always run"
+    e2e:
+      type: string
+      enum: [none, targeted, full]
+      default: "none"
+      description: "End-to-end tests: none, those in e2eTests, or all of e2eTargets"
+    e2eTargets:
+      type: array
+      items: { type: string }
+      default: []
+      description: "The scheme's end-to-end (UI) test targets"
+    e2eTests:
+      type: array
+      items: { type: string }
+      default: []
+      description: "With e2e targeted, the tests: Target/Suite or Target/Suite/test"
+    device:
+      type: string
+      default: ""
+      description: "The simulator's device type, such as iPhone 17 (empty = the newest iPhone)"
+    os:
+      type: string
+      default: ""
+      description: "The simulator's iOS version (empty = the newest installed)"
+    testEnv:
+      type: object
+      default: {}
+      description: "Environment variables for the scheme's tests. Not for secrets: they are recorded"
+    vault:
+      type: string
+      default: "default"
+      description: "The vault of gitTokenKey and secretEnvKey"
+    gitTokenKey:
+      type: string
+      default: ""
+      description: "Vault key of a read-only git token, for a private repository"
+    secretEnvKey:
+      type: string
+      default: ""
+      description: "Vault key of the tests' secret variables: a JSON object of strings"
+    developerDir:
+      type: string
+      default: ""
+      description: "The Xcode to use, <name>.app/Contents/Developer (empty = the selected one)"
+    root:
+      type: string
+      default: ""
+      description: "Where the projects' directories go on the Mac (empty = the worker user's caches)"
+    minFreeGb:
+      type: number
+      default: 40
+      description: "Refuse to start with less free disk than this, in GB"
+    maxSessions:
+      type: integer
+      default: 1
+      description: "How many sessions may run on the Mac at once, across projects and users (0 = no limit)"
+    sessionWaitMinutes:
+      type: integer
+      default: 180
+      description: "How long to wait for other projects' sessions"
+    timeoutMinutes:
+      type: integer
+      default: 60
+      description: "How long any one tool may run"
+jobs:
+  - name: build-test
+    target: ${{ inputs.worker }}
+    affinity: true
+    # A step that lost its worker is not sent again: it may still be running.
+    writes: true
+    # How long each step may wait for the worker, which does one at a time.
+    queueTimeout: 10800
+    steps:
+      - name: check
+        description: Check the inputs and the free disk, before anything is fetched
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/xcode"
+          behaviorName: xcode-${{ run.id }}
+          methodName: check
+          inputs:
+            runId: ${{ run.id }}
+            project: ${{ inputs.project }}
+            root: ${{ inputs.root }}
+            sha: ${{ inputs.sha }}
+            developerDir: ${{ inputs.developerDir }}
+            packages: ${{ inputs.packages }}
+            xcodeproj: ${{ inputs.xcodeproj }}
+            workspace: ${{ inputs.workspace }}
+            scheme: ${{ inputs.scheme }}
+            platform: ${{ inputs.platform }}
+            unitTests: ${{ inputs.unitTests }}
+            e2e: ${{ inputs.e2e }}
+            e2eTargets: ${{ inputs.e2eTargets }}
+            e2eTests: ${{ inputs.e2eTests }}
+            device: ${{ inputs.device }}
+            os: ${{ inputs.os }}
+            testEnv: ${{ inputs.testEnv }}
+            minFreeGb: ${{ inputs.minFreeGb }}
+            maxSessions: ${{ inputs.maxSessions }}
+            sessionWaitMinutes: ${{ inputs.sessionWaitMinutes }}
+            timeoutMinutes: ${{ inputs.timeoutMinutes }}
+
+      # Two steps each for checkout and run: a guard is the only thing that
+      # keeps a vault reference from being looked up.
+      - name: checkout
+        guard: ${{ inputs.gitTokenKey != "" }}
+        dependsOn:
+          - step: check
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@swamp/git"
+          behaviorName: xcode-src-${{ run.id }}
+          methodName: ensure_checkout
+          inputs:
+            url: ${{ inputs.url }}
+            path: ${{ steps.check.outputs.checkout }}
+            ref: ${{ inputs.branch }}
+
+      - name: checkout-with-token
+        guard: ${{ inputs.gitTokenKey == "" }}
+        dependsOn:
+          - step: check
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@swamp/git"
+          behaviorName: xcode-src-${{ run.id }}
+          methodName: ensure_checkout
+          inputs:
+            url: ${{ inputs.url }}
+            path: ${{ steps.check.outputs.checkout }}
+            ref: ${{ inputs.branch }}
+            token: ${{ vault.get(inputs.vault, inputs.gitTokenKey) }}
+
+      # One step, so no other run's gets in between and cancelling it cleans up.
+      - name: run
+        description: Wait for a session, build, test, and remove what that made
+        guard: ${{ inputs.secretEnvKey != "" }}
+        dependsOn:
+          - step: check
+            condition: { type: succeeded }
+          - step: checkout
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: checkout-with-token
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/xcode"
+          behaviorName: xcode-${{ run.id }}
+          methodName: run
+          inputs:
+            runId: ${{ run.id }}
+            project: ${{ inputs.project }}
+            root: ${{ inputs.root }}
+            sha: ${{ inputs.sha }}
+            developerDir: ${{ inputs.developerDir }}
+            packages: ${{ inputs.packages }}
+            xcodeproj: ${{ inputs.xcodeproj }}
+            workspace: ${{ inputs.workspace }}
+            scheme: ${{ inputs.scheme }}
+            platform: ${{ inputs.platform }}
+            unitTests: ${{ inputs.unitTests }}
+            e2e: ${{ inputs.e2e }}
+            e2eTargets: ${{ inputs.e2eTargets }}
+            e2eTests: ${{ inputs.e2eTests }}
+            device: ${{ inputs.device }}
+            os: ${{ inputs.os }}
+            testEnv: ${{ inputs.testEnv }}
+            minFreeGb: ${{ inputs.minFreeGb }}
+            maxSessions: ${{ inputs.maxSessions }}
+            sessionWaitMinutes: ${{ inputs.sessionWaitMinutes }}
+            timeoutMinutes: ${{ inputs.timeoutMinutes }}
+
+      - name: run-with-secrets
+        description: The same, with secret variables for the tests
+        guard: ${{ inputs.secretEnvKey == "" }}
+        dependsOn:
+          - step: check
+            condition: { type: succeeded }
+          - step: checkout
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+          - step: checkout-with-token
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/xcode"
+          behaviorName: xcode-${{ run.id }}
+          methodName: run
+          inputs:
+            runId: ${{ run.id }}
+            project: ${{ inputs.project }}
+            root: ${{ inputs.root }}
+            sha: ${{ inputs.sha }}
+            developerDir: ${{ inputs.developerDir }}
+            packages: ${{ inputs.packages }}
+            xcodeproj: ${{ inputs.xcodeproj }}
+            workspace: ${{ inputs.workspace }}
+            scheme: ${{ inputs.scheme }}
+            platform: ${{ inputs.platform }}
+            unitTests: ${{ inputs.unitTests }}
+            e2e: ${{ inputs.e2e }}
+            e2eTargets: ${{ inputs.e2eTargets }}
+            e2eTests: ${{ inputs.e2eTests }}
+            device: ${{ inputs.device }}
+            os: ${{ inputs.os }}
+            testEnv: ${{ inputs.testEnv }}
+            minFreeGb: ${{ inputs.minFreeGb }}
+            maxSessions: ${{ inputs.maxSessions }}
+            sessionWaitMinutes: ${{ inputs.sessionWaitMinutes }}
+            timeoutMinutes: ${{ inputs.timeoutMinutes }}
+            secretEnv: ${{ vault.get(inputs.vault, inputs.secretEnvKey) }}
+
+      # run removes its own files. This is for a checkout it never got to use.
+      - name: clean
+        dependsOn:
+          - step: run
+            condition: { type: always }
+          - step: run-with-secrets
+            condition: { type: always }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/xcode"
+          behaviorName: xcode-${{ run.id }}
+          methodName: clean
+          inputs:
+            runId: ${{ run.id }}
+            project: ${{ inputs.project }}
+            root: ${{ inputs.root }}
+version: 1
