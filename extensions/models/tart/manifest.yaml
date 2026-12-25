@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/tart"
-version: "2026.12.04.1"
+version: "2026.12.24.1"
 license: AGPL-3.0-only
 description: >-
   Tart VMs on an Apple silicon Mac, run locally or on a Mac that is a swamp

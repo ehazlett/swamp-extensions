@@ -312,6 +312,7 @@ at once and leaves the service stopped.
 | `url`                   | required | The serve's worker address                                |
 | `token`                 | required | Enrollment token (sensitive); the worker takes its name   |
 | `serverToken`           | unset    | Server access token, when the serve or a proxy needs one  |
+| `caCert`                | `""`     | CA certificates (PEM) to trust, for a private one         |
 | `labels`                | `{}`     | Extra labels, or overrides of the defaults                |
 | `id`                    | `""`     | Which worker, when a VM has several; empty = the original |
 | `user`                  | `""`     | Guest user to run as, created if missing (needs `id`)     |
@@ -323,6 +324,10 @@ at once and leaves the service stopped.
 - Default labels: `tart=guest`, `os=macos` or `os=linux`, `tart-host=<worker>`
   (when the VM's `worker` is set), `tart-vm=<vm>`, and `tart-worker=<id>` for an
   `id`.
+- A serve that only its VMs reach, such as one on the Mac itself, usually has a
+  certificate no public CA signed. Pass its CA as `caCert` (for a workflow,
+  `--input caCert="$(cat ca.crt)"`); the worker keeps it in `ca.crt` beside its
+  tokens and trusts it besides the system's.
 - Services: macOS `dev.ehazlett.tart.guest-worker[.<id>]` (a LaunchAgent, or a
   LaunchDaemon for a `user`); Linux `swamp-worker[-<id>].service` (systemd, set
   up with `sudo`).

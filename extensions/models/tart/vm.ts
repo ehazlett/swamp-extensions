@@ -41,6 +41,7 @@ import {
 } from "./_lib/guest.ts";
 import { setArgs, Tart, type TartSettings, type TartVm } from "./_lib/tart.ts";
 import {
+  CaCert,
   enrollment,
   ensureSwamp,
   ensureUser,
@@ -1029,6 +1030,9 @@ const ConnectWorkerArgs = z.object({
   serverToken: Token.optional().meta({ sensitive: true }).describe(
     "Server access token, when the serve or its proxy asks for one",
   ),
+  caCert: z.union([z.literal(""), CaCert]).default("").describe(
+    "CA certificates (PEM) the worker trusts besides the system's, for a serve with a private one",
+  ),
   labels: z.record(LabelKey, LabelValue).default({}).describe(
     "Labels on top of tart=guest, os, tart-host, tart-vm, and tart-worker",
   ),
@@ -1231,12 +1235,20 @@ async function connectWorker(
     });
   }
   const labels = guestLabels(s.vm, os, s.g.worker, a.labels, a.id);
-  const spec = { url: a.url, labels, serverToken: a.serverToken !== undefined };
+  const spec = {
+    url: a.url,
+    labels,
+    serverToken: a.serverToken !== undefined,
+    caCert: a.caCert !== "",
+  };
   changed = sw.installed || changed;
   changed = await writePrivate(ush, p.token, a.token) || changed;
   if (a.serverToken !== undefined) {
     changed = await writePrivate(ush, p.serverToken, a.serverToken) ||
       changed;
+  }
+  if (a.caCert !== "") {
+    changed = await writePrivate(ush, p.caCert, a.caCert) || changed;
   }
   changed = await writeService(g.sh, os, t, spec) || changed;
   await startService(g.sh, ush, os, t, changed);
@@ -1590,7 +1602,7 @@ const none = z.object({});
 /** The `@ehazlett/tart/vm` behavior. */
 export const model = {
   type: "@ehazlett/tart/vm",
-  version: "2026.11.27.1",
+  version: "2026.12.24.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     vm: {

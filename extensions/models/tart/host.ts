@@ -22,6 +22,7 @@ import { readImages } from "./_lib/oci.ts";
 import { logPath, stateDir } from "./_lib/paths.ts";
 import { Tart } from "./_lib/tart.ts";
 import {
+  CaCert,
   claimHostDir,
   GUEST_PATH,
   guestUser,
@@ -460,6 +461,9 @@ const ConnectWorkerArgs = z.object({
   serverToken: Token.optional().meta({ sensitive: true }).describe(
     "Server access token, when the serve or its proxy asks for one",
   ),
+  caCert: z.union([z.literal(""), CaCert]).default("").describe(
+    "CA certificates (PEM) the worker trusts besides the system's, for a serve with a private one",
+  ),
   labels: z.record(LabelKey, LabelValue).default({}).describe(
     "Labels on top of tart=host-worker, os, tart-host, and tart-host-worker",
   ),
@@ -562,6 +566,7 @@ async function connectWorker(
     url: a.url,
     labels,
     serverToken: a.serverToken !== undefined,
+    caCert: a.caCert !== "",
     ...(a.concurrency === undefined ? {} : { concurrency: a.concurrency }),
     ...(a.path === undefined ? {} : { path: a.path }),
   };
@@ -576,6 +581,9 @@ async function connectWorker(
   if (a.serverToken !== undefined) {
     changed = await writePrivate(sh, p.serverToken, a.serverToken) ||
       changed;
+  }
+  if (a.caCert !== "") {
+    changed = await writePrivate(sh, p.caCert, a.caCert) || changed;
   }
   changed = await writePrivate(sh, p.plist, hostPlist(user, spec, t, bin)) ||
     changed;
@@ -691,7 +699,7 @@ async function disconnectWorker(
 /** The `@ehazlett/tart/host` behavior. */
 export const model = {
   type: "@ehazlett/tart/host",
-  version: "2026.11.27.3",
+  version: "2026.12.24.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     host: {

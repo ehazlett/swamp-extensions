@@ -446,6 +446,20 @@ Deno.test("host connectWorker with and without a server token", async () => {
   assertEquals(mac.starts.get(label("sylo")), 2);
 });
 
+Deno.test("host connectWorker with a private CA", async () => {
+  const mac = fakeMac();
+  const c = wctx();
+  const caCert =
+    "-----BEGIN CERTIFICATE-----\nTUlJQg==\n-----END CERTIFICATE-----\n";
+  await wrun("connectWorker", connect({ caCert }), mac, c);
+  const d = wdir("sylo");
+  assertEquals(mac.files.get(`${d}/ca.crt`), caCert);
+  const plist = () => mac.files.get(`${LA}/${label("sylo")}.plist`)!;
+  assert(plist().includes(`<string>${d}/ca.crt</string>`));
+  await wrun("connectWorker", connect(), mac, c);
+  assert(!plist().includes("--ca-cert"));
+});
+
 Deno.test("host connectWorker honours launchdDomain user/<uid> and moves between domains", async () => {
   const mac = fakeMac();
   const c = wctx({ launchdDomain: `user/${UID}` });
