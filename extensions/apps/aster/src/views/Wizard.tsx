@@ -814,7 +814,7 @@ export function Wizard(
                   <Lines
                     rows={actions.map((m) => [
                       m.name,
-                      <span className="flex items-center gap-2">
+                      <span key={m.name} className="flex items-center gap-2">
                         {m.size ? shortSize(m.size) : "size not in this plan"}
                         <Badge variant="outline">{m.action}</Badge>
                       </span>,
