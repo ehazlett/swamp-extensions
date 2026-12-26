@@ -23,9 +23,22 @@ import {
   ListenerSpecSchema,
   publishedPorts,
 } from "./_lib/edgeports.ts";
+import {
+  AccessRulesSchema,
+  initAccess,
+  type LbAccess,
+  LbAccessSchema,
+  published,
+  settleAccess,
+} from "./_lib/access.ts";
 
 const PortsSchema = z.object({
   ports: z.array(EdgePortSchema),
+  updatedAt: z.string(),
+});
+
+const AccessSchema = z.object({
+  lbs: z.array(LbAccessSchema),
   updatedAt: z.string(),
 });
 
@@ -173,6 +186,47 @@ async function load(ctx: Ctx): Promise<Routes | null> {
   return r.success ? r.data : null;
 }
 
+/**
+ * The access table; none yet is an empty one. One that can't be read is an
+ * error: taken for empty, the next write would drop every list and open the
+ * load balancers they are for.
+ */
+async function loadAccess(ctx: Ctx): Promise<LbAccess[]> {
+  const rec = await ctx.readResource("access");
+  if (!rec) return [];
+  const r = AccessSchema.safeParse(rec);
+  if (!r.success) {
+    throw new Error(
+      `the stored access rules can't be read, so they are left as they are: ${r.error.message}`,
+    );
+  }
+  return r.data.lbs;
+}
+
+/** Store the table when it differs from what is there. */
+async function saveAccess(ctx: Ctx, prev: LbAccess[], next: LbAccess[]) {
+  if (JSON.stringify(prev) === JSON.stringify(next)) return [];
+  return [
+    await ctx.writeResource(
+      "access",
+      "access",
+      AccessSchema.parse({ lbs: next, updatedAt: new Date().toISOString() }),
+    ),
+  ];
+}
+
+const AccessArgs = z.object({
+  lb: LbName,
+  rules: AccessRulesSchema.nullish().describe(
+    "Who may reach it: [{subnet, note}]; empty: nobody. Left out: a copy of from's, else what it has, else 0.0.0.0/0",
+  ),
+  from: z.string().default("").describe(
+    "A rename: the load balancer whose rules it takes, when rules is left out",
+  ),
+});
+const AccessInitArgs = z.object({ lbs: z.array(LbName) });
+const AccessRemoveArgs = z.object({ lb: LbName });
+
 const SetArgs = z.object({ route: RouteSchema });
 const PortsArgs = z.object({
   lb: LbName,
@@ -199,7 +253,7 @@ const RenameArgs = z.object({
 /** The `@ehazlett/gateway/routes` behavior: the route table every edge serves. */
 export const behavior = {
   type: "@ehazlett/gateway/routes",
-  version: "2026.12.14.1",
+  version: "2026.12.26.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -246,6 +300,12 @@ export const behavior = {
         "reach method and resource: the gateway's owned rule set on each overlay network (edge → each route's upstream, edge → SSH targets), which gateway-apply sets; arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.26.1",
+      description:
+        "access, accessInit and accessRemove methods and access resource: who may reach each load balancer through the edges (IPv4 subnets); one without an entry is public, as before; arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -267,6 +327,13 @@ export const behavior = {
       description:
         "Published TCP/UDP ports on every edge (28000-32678), each relayed to a load balancer's listener",
       schema: PortsSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    access: {
+      description:
+        "Who may reach each load balancer through the edges: the IPv4 subnets let in, for its hostnames, custom hostnames and published ports. No entry: anyone; an entry with no rules: nobody",
+      schema: AccessSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
@@ -326,6 +393,60 @@ export const behavior = {
             ),
           ],
         };
+      },
+    },
+    access: {
+      description:
+        "Settle who may reach one load balancer through the edges: the given rules (an empty list: nobody), or without them a copy of from's, else what it has, else 0.0.0.0/0; gateway-apply pushes them to the edges",
+      arguments: AccessArgs,
+      execute: async (a: z.infer<typeof AccessArgs>, ctx: Ctx) => {
+        const prev = await loadAccess(ctx);
+        const next = settleAccess(prev, a.lb, a.rules ?? null, a.from);
+        ctx.logger.info("{lb} lets in {who}", {
+          lb: a.lb,
+          who: next.find((e) => e.lb === a.lb)!.rules.map((r) => r.subnet)
+            .join(", ") || "nobody",
+        });
+        return { dataHandles: await saveAccess(ctx, prev, next) };
+      },
+    },
+    accessInit: {
+      description:
+        "Store 0.0.0.0/0 for the load balancers that have no entry (they are public already); existing entries, empty ones too, are left as they are. No edge's config changes",
+      arguments: AccessInitArgs,
+      execute: async (a: z.infer<typeof AccessInitArgs>, ctx: Ctx) => {
+        const prev = await loadAccess(ctx);
+        const next = initAccess(prev, a.lbs);
+        ctx.logger.info("{n} load balancers had no access entry", {
+          n: next.length - prev.length,
+        });
+        return { dataHandles: await saveAccess(ctx, prev, next) };
+      },
+    },
+    accessRemove: {
+      description:
+        "Forget a deleted load balancer's access rules. Kept while the edges' route or port table still has anything of it: without its entry, what is left would be open to anyone",
+      arguments: AccessRemoveArgs,
+      execute: async (a: z.infer<typeof AccessRemoveArgs>, ctx: Ctx) => {
+        const prev = await loadAccess(ctx);
+        const routes = await ctx.readResource("routes");
+        const ports = await ctx.readResource("ports");
+        // Parsed, not guessed: a table that can't be read may still publish it.
+        if (
+          published(
+            a.lb,
+            routes ? RoutesSchema.parse(routes).routes : [],
+            ports ? PortsSchema.parse(ports).ports : [],
+          )
+        ) {
+          ctx.logger.info(
+            "{lb} is still in the edges' tables; its access rules stay",
+            { lb: a.lb },
+          );
+          return { dataHandles: [] };
+        }
+        const next = prev.filter((e) => e.lb !== a.lb);
+        return { dataHandles: await saveAccess(ctx, prev, next) };
       },
     },
     ssh: {

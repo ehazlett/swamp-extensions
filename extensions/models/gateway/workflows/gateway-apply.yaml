@@ -114,4 +114,5 @@ jobs:
             ssh: '${{ data.latest("gateway-routes", "ssh").?attributes.orValue(null) }}'
             sshHostKey: '${{ data.latest("gateway-routes", "sshHostKey").?attributes.?privateKey.orValue("") }}'
             ports: '${{ data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]) }}'
+            access: '${{ data.latest("gateway-routes", "access").?attributes.?lbs.orValue([]) }}'
 version: 1

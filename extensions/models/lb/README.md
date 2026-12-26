@@ -217,20 +217,41 @@ the set and records it as its `rules` data.
 
 The LB VM is also tagged `lb` on the network.
 
+### Who may reach it through the edges
+
+`lb-create` takes `access`, a list of IPv4 subnets that covers the load
+balancer's hostnames, custom hostnames and published ports:
+
+```yaml
+access:
+  - { subnet: 203.0.113.0/24, note: Office }
+  - { subnet: 198.51.100.7, note: Home }
+```
+
+Left out, a new load balancer is public (`0.0.0.0/0`), and running `lb-create`
+again keeps what is stored. An empty list lets nobody in. Change it later with
+`@ehazlett/gateway/gateway-access`; `lb-update` doesn't touch it. The
+[gateway README](../gateway/README.md#who-may-reach-a-load-balancer) says what
+the edges need for it and what it doesn't cover.
+
 ### What the workflows do
 
-- **`lb-create`** records the spec, leases the VM's address on the overlay
-  network, has the host apply its membership, checks the host has the network's
-  bridge, creates the VM with `@ehazlett/vm/create-vm` (the lease as its NIC),
-  brings every member in line, sets its firewall rules, sends the config,
-  publishes its ports and routes its hostnames (`gateway-route`, route
-  `lb-<name>`).
+- **`lb-create`** stores who may reach it through the edges, records the spec,
+  leases the VM's address on the overlay network, has the host apply its
+  membership, checks the host has the network's bridge, creates the VM with
+  `@ehazlett/vm/create-vm` (the lease as its NIC), brings every member in line,
+  sets its firewall rules, sends the config, publishes its ports and routes its
+  hostnames (`gateway-route`, route `lb-<name>`).
+- **`lb-rename`** gives the new load balancer the old one's access rules before
+  it is recorded, and again right before its ports and route move. If that
+  fails, nothing moves and the old one stays.
 - **`lb-update`** records the new spec, replaces its owned rule set with the
   rules the new spec needs, sends the config and updates the edge route.
 - **`lb-delete`** reverses `lb-create`: removes the edge route and published
   ports, deletes the VM with `@ehazlett/vm/delete-vm`, releases the lease,
-  removes its owned rule set and forgets the balancer (it fails when it can't
-  remove the balancer's record). It deletes the VM only when the VM has a
+  removes its owned rule set, forgets the balancer (it fails when it can't
+  remove the balancer's record) and then its access rules, unless the edges'
+  tables still have something of it. It deletes the VM only when the VM has a
   record: a directory or root disk left by a create that failed before that
   stays on the host, and a later `lb-create` with `requireNew` is refused until
   you run `@ehazlett/vm/delete-vm` for `lb-<name>`.

@@ -31,24 +31,26 @@ In practice you drive everything through the workflows.
 
 ## At a glance
 
-| Type or workflow                          | Purpose                                                                           |
-| ----------------------------------------- | --------------------------------------------------------------------------------- |
-| `@ehazlett/gateway/edge`                  | The gateway service on one edge host (behavior `gateway-<worker>`)                |
-| `@ehazlett/gateway/routes`                | The route table, SSH jump host, published ports and edge reach (`gateway-routes`) |
-| `@ehazlett/gateway/domains`               | Managed domains and custom-hostname ACME settings (behavior `gateway-domains`)    |
-| `gateway-add`                             | Make a host an edge and serve the current table                                   |
-| `gateway-remove`                          | Stop being an edge: remove the service, config, certificates and user             |
-| `gateway-apply`                           | Push the table and its certificates to every edge (or one)                        |
-| `gateway-status`                          | Record each edge's state, traffic, errors and certificate expiry (every 5 min)    |
-| `gateway-ca`                              | Make the private CA that signs internal names                                     |
-| `gateway-route`, `gateway-route-remove`   | Add, change or remove a route                                                     |
-| `gateway-route-rename`                    | Rename a route and repoint it, in one reload                                      |
-| `gateway-hostname`                        | Add a custom hostname to a route, with an ACME (HTTP-01) certificate              |
-| `gateway-custom`                          | Set the ACME contact, server and HTTP-01 forwarding for custom hostnames          |
-| `gateway-domain`, `gateway-domain-remove` | Add, change or remove a managed domain                                            |
-| `gateway-domain-cert`                     | Issue or renew a managed domain's wildcard (DNS-01)                               |
-| `gateway-ssh`                             | Turn the SSH jump host on or off and set who and what it reaches                  |
-| `gateway-renew`                           | Renew every certificate that is due, then push (daily)                            |
+| Type or workflow                          | Purpose                                                                                                         |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `@ehazlett/gateway/edge`                  | The gateway service on one edge host (behavior `gateway-<worker>`)                                              |
+| `@ehazlett/gateway/routes`                | The route table, SSH jump host, published ports, load balancers' access rules and edge reach (`gateway-routes`) |
+| `@ehazlett/gateway/domains`               | Managed domains and custom-hostname ACME settings (behavior `gateway-domains`)                                  |
+| `gateway-add`                             | Make a host an edge and serve the current table                                                                 |
+| `gateway-remove`                          | Stop being an edge: remove the service, config, certificates and user                                           |
+| `gateway-apply`                           | Push the table and its certificates to every edge (or one)                                                      |
+| `gateway-status`                          | Record each edge's state, traffic, errors and certificate expiry (every 5 min)                                  |
+| `gateway-ca`                              | Make the private CA that signs internal names                                                                   |
+| `gateway-route`, `gateway-route-remove`   | Add, change or remove a route                                                                                   |
+| `gateway-route-rename`                    | Rename a route and repoint it, in one reload                                                                    |
+| `gateway-access`                          | Change who may reach a load balancer through the edges                                                          |
+| `gateway-access-init`                     | Store the public rule for load balancers that have none                                                         |
+| `gateway-hostname`                        | Add a custom hostname to a route, with an ACME (HTTP-01) certificate                                            |
+| `gateway-custom`                          | Set the ACME contact, server and HTTP-01 forwarding for custom hostnames                                        |
+| `gateway-domain`, `gateway-domain-remove` | Add, change or remove a managed domain                                                                          |
+| `gateway-domain-cert`                     | Issue or renew a managed domain's wildcard (DNS-01)                                                             |
+| `gateway-ssh`                             | Turn the SSH jump host on or off and set who and what it reaches                                                |
+| `gateway-renew`                           | Renew every certificate that is due, then push (daily)                                                          |
 
 Every workflow is named `@ehazlett/gateway/<name>`.
 
@@ -161,11 +163,11 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 
 ### Behaviors and methods
 
-| Type      | Methods                                                       | Runs on         |
-| --------- | ------------------------------------------------------------- | --------------- |
-| `edge`    | `install`, `apply`, `status`, `disconnect`, `remove`, `adopt` | The edge host   |
-| `routes`  | `set`, `rename`, `remove`, `ssh`, `ports`, `reach`, `adopt`   | Anywhere (data) |
-| `domains` | `set`, `remove`, `setCustom`, `release`, `adopt`              | Anywhere (data) |
+| Type      | Methods                                                                                             | Runs on         |
+| --------- | --------------------------------------------------------------------------------------------------- | --------------- |
+| `edge`    | `install`, `apply`, `status`, `disconnect`, `remove`, `adopt`                                       | The edge host   |
+| `routes`  | `set`, `rename`, `remove`, `ssh`, `ports`, `access`, `accessInit`, `accessRemove`, `reach`, `adopt` | Anywhere (data) |
+| `domains` | `set`, `remove`, `setCustom`, `release`, `adopt`                                                    | Anywhere (data) |
 
 - `edge` takes one global argument, `worker` (the edge host's worker name).
 - `install` creates an unprivileged `nox-gateway` user that may bind low ports,
@@ -193,6 +195,8 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 | `gateway-route`         | `name`, `hosts`, `upstream`  | `kind` (`http` or `passthrough`), `httpUpstream`, `certificate`, `ca` (`nox`), `upstreamCA`, `upstreamServerName`, `holdSeconds` (10), `system` (false)           |
 | `gateway-route-remove`  | `name`                       |                                                                                                                                                                   |
 | `gateway-route-rename`  | `from`, `to`, `upstream`     |                                                                                                                                                                   |
+| `gateway-access`        | `lb`, `rules`                |                                                                                                                                                                   |
+| `gateway-access-init`   |                              |                                                                                                                                                                   |
 | `gateway-hostname`      | `hostname`, `name`, `parent` |                                                                                                                                                                   |
 | `gateway-custom`        | `custom`                     |                                                                                                                                                                   |
 | `gateway-domain`        | `domain`                     | `force` (false)                                                                                                                                                   |
@@ -202,13 +206,58 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 | `gateway-renew`         |                              | `force` (false)                                                                                                                                                   |
 
 `gateway-add`, `gateway-apply`, `gateway-route` and `gateway-ssh` also take two
-overlay inputs, both defaulting to `[]`:
+overlay inputs, both defaulting to `[]` (`gateway-access` takes the second):
 
 - `edgeNetworks`: `[{network, host}]`. Give these edges an address on an overlay
   network first (runs `@ehazlett/network/overlay/network-edge`). Leave it empty
   when the edges already have one there.
 - `skipMembers`: overlay members (workers) that are offline and should be left
   out of member applies. Re-apply them when they're back.
+
+### Who may reach a load balancer
+
+`gateway-routes`' `access` data has one list of IPv4 subnets per load balancer
+([`@ehazlett/lb`](../lb/README.md)), each with a note. The edges check it
+against the address that connects to them, for the load balancer's route
+`lb-<name>`, its custom hostnames' routes (`parent: lb-<name>`) and its
+published ports:
+
+| Its rules                  | Who gets in                      |
+| -------------------------- | -------------------------------- |
+| None stored                | Anyone, IPv6 too                 |
+| `0.0.0.0/0` is one of them | Anyone, IPv6 too                 |
+| Other subnets              | Only IPv4 clients in one of them |
+| An empty list              | Nobody                           |
+
+A refused client gets a 403 over HTTP and HTTPS, and a closed connection on a
+published TCP port or a `passthrough` route; its UDP datagrams are dropped.
+Narrowing a list also ends the connections it no longer allows. ACME HTTP-01
+challenges are always answered.
+
+```bash
+swamp workflow run @ehazlett/gateway/gateway-access \
+  --input '{"lb": "shop", "rules": [{"subnet": "203.0.113.0/24", "note": "Office"}]}'
+```
+
+`rules` replaces the whole list. A bare address is a `/32`; IPv6, repeats, an
+address with host bits set and more than 100 rules are refused.
+
+- **Update the edges first.** A list that isn't public is written to an edge's
+  config as `allow`, which needs a `nox-gateway` whose status lists the feature
+  `access`. An older one refuses the whole config and keeps serving the one it
+  has, for every route. The pinned helper release may not have it yet; use a
+  build that does (`binarySource`, `binaryVersion` and `binarySha256`). A public
+  load balancer adds nothing to the config, so older edges take that as before.
+- **Before going back** to an older version of this extension or of
+  `nox-gateway`, set every load balancer to `0.0.0.0/0`. An older extension
+  ignores the rules, so restricted load balancers would open.
+- **What it doesn't cover:** connections from the load balancer's own network
+  (its firewall rules decide those), and other routes, even one that points at a
+  load balancer's address.
+- **An edge behind NAT or another proxy** sees that address, not the client's.
+
+`gateway-access-init` stores `0.0.0.0/0` for each load balancer that has no
+rules, which changes no edge, and leaves the others as they are.
 
 ### Overlay firewall rules
 
