@@ -65,7 +65,9 @@ swamp workflow run @ehazlett/xcode/build-test --server https://swamp.example.com
   --input 'e2eTests:json=["SampleUITests/LoginUITests"]'
 ```
 
-Then read what it did. `<run-id>` is in the workflow's output:
+Then read what it did. `<run-id>` is in the workflow's output. In the result,
+each of `phases` has the number of `tests` that ran and, apart from them,
+`skipped`:
 
 ```sh
 swamp data query 'workflowRunId == "<run-id>" && name == "result"' --select content

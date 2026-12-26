@@ -64,7 +64,23 @@ Deno.test("swift test's totals: XCTest's last, plus Swift Testing's", () => {
   c.line("\t Executed 2 tests, with 0 failures (0 unexpected) in 0.1 seconds");
   c.line("\t Executed 5 tests, with 0 failures (0 unexpected) in 0.1 seconds");
   c.line("Test run with 3 tests in 1 suite passed after 0.001 seconds.");
-  assertEquals(c.total(), 8);
+  assertEquals(c.counts(), { ran: 8, skipped: 0 });
+});
+
+Deno.test("swift test's skipped tests are not among those that ran", () => {
+  const c = swiftTestCounter();
+  c.line("Test Case '-[Kit.A b]' skipped (0.1 seconds).");
+  c.line(
+    "\t Executed 5 tests, with 1 test skipped and 0 failures (0 unexpected)",
+  );
+  c.line(
+    "\t Executed 6 tests, with 2 tests skipped and 0 failures (0 unexpected)",
+  );
+  c.line("➜ Test needsAServer() skipped.");
+  c.line('➜ Test "needs a key" skipped: "there is none"');
+  c.line('✔ Test "what is skipped." passed after 0.001 seconds.');
+  c.line("✔ Test run with 4 tests in 1 suite passed after 0.001 seconds.");
+  assertEquals(c.counts(), { ran: 6, skipped: 4 });
 });
 
 Deno.test("a filter names a target, a suite or a test, nested or not", () => {

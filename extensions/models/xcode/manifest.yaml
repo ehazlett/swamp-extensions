@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/xcode"
-version: "2026.12.25.1"
+version: "2026.12.26.1"
 license: AGPL-3.0-only
 description: >-
   Builds and tests macOS and iOS projects on a Mac that is a swamp worker, such

@@ -126,7 +126,9 @@ const PhaseSchema = z.object({
   name: z.string(),
   result: z.enum(["passed", "failed", "skipped"]),
   seconds: z.number(),
+  /** Tests that ran; those skipped are counted apart. */
   tests: z.number(),
+  skipped: z.number(),
   detail: z.string(),
 });
 const ResultSchema = z.object({
@@ -260,7 +262,7 @@ async function checkUnchanged(
   }
 }
 
-type Phase = { tests?: number; detail?: string };
+type Phase = { tests?: number; skipped?: number; detail?: string };
 
 /** One run, from its turn to the last test. */
 class Session {
@@ -286,9 +288,16 @@ class Session {
         result,
         seconds: Math.round((Date.now() - from) / 1000),
         tests: p.tests ?? 0,
+        skipped: p.skipped ?? 0,
         detail: p.detail ?? "",
       });
-      this.ctx.logger.info("{name}: {result}", { name, result });
+      this.ctx.logger.info("{name}: {result}{tests}", {
+        name,
+        result,
+        tests: p.tests === undefined
+          ? ""
+          : `, ${p.tests} tests run, ${p.skipped ?? 0} skipped`,
+      });
       return result === "passed";
     };
     try {
@@ -306,6 +315,7 @@ class Session {
       result: "skipped",
       seconds: 0,
       tests: 0,
+      skipped: 0,
       detail,
     });
   }
@@ -328,9 +338,9 @@ class Session {
       "--cache-path",
       `${this.cache}/swiftpm`,
     ], t);
-    const tests = counter.total();
-    if (tests === 0) refuse(`the package ${dir} ran no tests`);
-    return { tests };
+    const { ran, skipped } = counter.counts();
+    if (ran + skipped === 0) refuse(`the package ${dir} ran no tests`);
+    return { tests: ran, skipped };
   }
 
   async makeSimulator(): Promise<Phase> {
@@ -359,6 +369,7 @@ class Session {
 
   private xcodebuild(action: string[], tests: boolean): string[] {
     const { a } = this;
+    const arch = Deno.build.arch === "aarch64" ? "arm64" : "x86_64";
     return [
       ...action,
       ...(a.workspace
@@ -368,12 +379,12 @@ class Session {
       a.scheme,
       "-destination",
       a.platform === "macos"
-        ? `platform=macOS,arch=${
-          Deno.build.arch === "aarch64" ? "arm64" : "x86_64"
-        }`
+        ? `platform=macOS,arch=${arch}`
         : this.simulator
         ? `id=${this.simulator.udid}`
         : "generic/platform=iOS Simulator",
+      // Any simulator would be built for every processor.
+      ...(a.platform === "macos" || this.simulator ? [] : [`ARCHS=${arch}`]),
       "-derivedDataPath",
       `${this.at.work}/derived-data`,
       "-clonedSourcePackagesDirPath",
@@ -444,11 +455,11 @@ class Session {
       });
     }
     const none = filters.filter((f) => !rows.some((r) => testMatches(f, r)));
-    const { failed: bad } = count(rows);
+    const { failed: bad, skipped } = count(rows);
     if (bad > 0) refuse(`${bad} of ${rows.length} tests failed`);
     if (failed) throw failed;
     if (none.length > 0) refuse(`no test ran for ${none.join(", ")}`);
-    return { tests: rows.length };
+    return { tests: rows.length - skipped, skipped };
   }
 
   /** Copy a result bundle's tests, failures and pictures into the result. */
@@ -678,10 +689,15 @@ const month = { lifetime: "30d" as const, garbageCollection: 10 };
 /** The `@ehazlett/xcode` behavior. */
 export const model = {
   type: "@ehazlett/xcode",
-  version: "2026.12.25.1",
+  version: "2026.12.26.1",
   description:
     "Builds and tests one commit of a Swift package or an Xcode project, for the iOS simulator or macOS: unit tests always, end-to-end tests by name or all, one session at a time on the machine, and nothing left behind",
   globalArguments: z.object({}),
+  upgrades: [{
+    toVersion: "2026.12.26.1",
+    description: "No global arguments",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   resources: {
     status: {
       description:

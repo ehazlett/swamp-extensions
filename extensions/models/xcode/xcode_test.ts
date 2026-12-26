@@ -419,3 +419,38 @@ Deno.test("run: says how many pictures it left out", async () => {
     assertEquals([pictures.length, picturesLeftOut, logCut], [200, 3, false]);
   });
 });
+
+Deno.test("run: skipped tests are counted apart, in a package and in a scheme", async () => {
+  await withMac(async (mac) => {
+    await mac.checkout("sample", RUN_A);
+    await mac.onSwift(
+      'echo "➜ Test a() skipped."; echo "✔ Test run with 3 tests in 1 suite passed after 0.1 seconds."',
+    );
+    await mac.setTests({
+      testNodes: [
+        bundle("UnitTests", "S", ["a()", "b()"]),
+        bundle("UnitTests", "S", ["c()"], "Skipped"),
+      ],
+    });
+    const c = context();
+    await call("run", request(mac), c);
+    const got = c.data.result.phases
+      .filter((p: { tests: number }) => p.tests > 0)
+      .map((p: { tests: number; skipped: number }) => [p.tests, p.skipped]);
+    assertEquals(got, [[2, 1], [2, 1]]);
+    assert(c.lines.includes("package Kit: passed, 2 tests run, 1 skipped"));
+  });
+});
+
+Deno.test("run: a build without tests is for this Mac's processor only", async () => {
+  await withMac(async (mac) => {
+    await mac.checkout("sample", RUN_A);
+    await call("run", request(mac, { unitTests: [], e2eTargets: [] }));
+    const arch = Deno.build.arch === "aarch64" ? "arm64" : "x86_64";
+    const built = (await mac.calls()).filter((l) =>
+      l.startsWith("xcodebuild build ")
+    );
+    assertEquals(built.length, 1);
+    assert(built[0].includes(` ARCHS=${arch} `), built[0]);
+  });
+});

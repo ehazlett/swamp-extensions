@@ -59,22 +59,35 @@ export function count(rows: TestRow[]): Counts {
 }
 
 /**
- * How many tests `swift test` ran, line by line. XCTest and Swift Testing
- * each print a total; XCTest's comes once per suite, the whole run's last.
+ * How many tests `swift test` ran and skipped, line by line. XCTest and Swift
+ * Testing each print a total, with the skipped ones in it. XCTest's comes once
+ * per suite, the whole run's last, and says how many it skipped; Swift Testing
+ * only names each skipped test.
  */
 export function swiftTestCounter(): {
   line(s: string): void;
-  total(): number;
+  counts(): { ran: number; skipped: number };
 } {
-  let xctest = 0, testing = 0;
+  let xctest = 0, xctestSkipped = 0, testing = 0, testingSkipped = 0;
   return {
     line(s) {
-      const x = /^\s*Executed (\d+) tests?, with /.exec(s);
-      if (x) xctest = Number(x[1]);
+      const x = /^\s*Executed (\d+) tests?, with (?:(\d+) tests? skipped)?/
+        .exec(s);
+      if (x) {
+        xctest = Number(x[1]);
+        xctestSkipped = Number(x[2] ?? 0);
+      }
       const t = /Test run with (\d+) tests? /.exec(s);
       if (t) testing = Number(t[1]);
+      // Not a test that passed and has "skipped" in its name.
+      if (/^\s*\S+\s+Test .+ skipped(?:\.|: ".*")$/.test(s.trimEnd())) {
+        testingSkipped++;
+      }
     },
-    total: () => xctest + testing,
+    counts() {
+      const skipped = xctestSkipped + testingSkipped;
+      return { ran: xctest + testing - skipped, skipped };
+    },
   };
 }
 
