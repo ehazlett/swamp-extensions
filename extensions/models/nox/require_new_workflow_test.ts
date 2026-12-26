@@ -5,10 +5,15 @@
  * word), and checked before any step that makes, leases or records something.
  * The asserts and guards are evaluated as swamp does (the same CEL library and
  * options, `data.latest` null on a miss).
+ *
+ * And, with the same means, who may reach a load balancer (its access rules):
+ * stored before the load balancer is, moved by a rename before anything else
+ * is, and never replaced by a run that doesn't name any.
  */
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
 import { parse } from "jsr:@std/yaml@1.0.10";
 import { Environment } from "npm:@marcbachmann/cel-js@7.6.1";
+import { behavior as gatewayRoutes } from "../gateway/gateway-routes.ts";
 
 type Step = {
   name: string;
@@ -285,6 +290,8 @@ function ranWhen(wf: Workflow, failing: string): string[] {
 Deno.test("lb-create: when its record, or its VM, is refused or fails later on, nothing is applied or routed", async () => {
   const wf = await read("lb-create");
   assertEquals(ranWhen(wf, "spec/set").filter((s) => !s.startsWith("new/")), [
+    "access/record-check",
+    "access/set",
     "spec/set",
   ]);
   const after = ranWhen(wf, "vm/create");
@@ -299,6 +306,194 @@ Deno.test("lb-rename: a refused or failed create leaves the old load balancer, i
   for (const failing of ["ports/set", "ports/apply", "switch/route"]) {
     assert(!ranWhen(wf, failing).includes("retire/delete"), failing);
   }
+});
+
+Deno.test("lb-create: when its access rules can't be stored, it is no load balancer and nothing after runs", async () => {
+  const wf = await read("lb-create");
+  const ran = (failing: string) =>
+    ranWhen(wf, failing).filter((s) => !s.startsWith("new/"));
+  assertEquals(ran("access/set"), ["access/record-check", "access/set"]);
+  assertEquals(ran("access/record-check"), ["access/record-check"]);
+  // The one that lost a race for the name is told so before it replaces the other's rules.
+  const check = wf.jobs.find((j) => j.name === "access")!.steps[0];
+  const first = wf.jobs[0].steps[0];
+  assertEquals([check.guard, check.task], [first.guard, first.task]);
+});
+
+Deno.test("lb-rename: nothing moves, and the old one stays, unless its access rules were copied", async () => {
+  const wf = await read("lb-rename");
+  assertEquals(ranWhen(wf, "access/copy"), ["create/create", "access/copy"]);
+  const order = ranWhen(wf, "");
+  assert(order.indexOf("access/copy") < order.indexOf("ports/set"));
+  assert(order.indexOf("access/copy") < order.indexOf("switch/route"));
+  assert(order.indexOf("switch/route") < order.indexOf("retire/delete"));
+});
+
+Deno.test("lb-delete: its access rules go last, only once its record is gone; lb-update never names them", async () => {
+  const at = async (f: string) =>
+    await Deno.readTextFile(
+      new URL(`../lb/workflows/${f}.yaml`, import.meta.url),
+    );
+  const wf = parse(await at("lb-delete")) as Workflow;
+  assertEquals(ranWhen(wf, "").at(-1), "unaccess/remove");
+  assert(!ranWhen(wf, "forget/delete").includes("unaccess/remove"));
+  const t = wf.jobs.at(-1)!.steps[0].task;
+  assertEquals(t.methodName, "accessRemove");
+  assertEquals(evalIn(unwrap(String(t.inputs!.lb)), inputs), "web");
+  assert(!/access/i.test(await at("lb-update")));
+});
+
+/** The access rules after these runs, each a workflow's step with these inputs, by the real method. */
+type Rules = { subnet: string; note?: string }[];
+type Table = { lb: string; rules: Rules }[];
+async function settle(
+  table: Table | null,
+  ...runs: [keyof typeof FILES, string, Record<string, unknown>][]
+): Promise<Table> {
+  let rec = table && { lbs: table, updatedAt: "" } as Record<string, unknown>;
+  for (const [k, step, given] of runs) {
+    const wf = await read(k);
+    const [job, name] = step.split("/");
+    const t = wf.jobs.find((j) =>
+      j.name === job
+    )!.steps.find((s) => s.name === name)!.task;
+    assertEquals([t.behaviorName, t.methodName], ["gateway-routes", "access"]);
+    const defaults = Object.fromEntries(
+      Object.entries(wf.inputs.properties).filter(([, p]) => "default" in p)
+        .map(([n, p]) => [n, p.default]),
+    );
+    const args = Object.fromEntries(
+      Object.entries(t.inputs!).map(([n, e]) => [
+        n,
+        evalIn(unwrap(String(e)), { ...defaults, ...given }),
+      ]),
+    );
+    const m = gatewayRoutes.methods.access;
+    await m.execute(m.arguments.parse(args), {
+      logger: { info() {} },
+      readResource: () => Promise.resolve(rec),
+      writeResource: (_s, n, d) => {
+        rec = d;
+        return Promise.resolve({ name: n });
+      },
+    });
+  }
+  return rec!.lbs as Table;
+}
+const LIST = [{ subnet: "203.0.113.0/24", note: "office" }];
+const OPEN = [{ subnet: "0.0.0.0/0", note: "" }];
+
+Deno.test("lb-create: stores the given rules; without any, public for a new one, and a rerun keeps what is there", async () => {
+  const create = (
+    o: object = {},
+  ): [keyof typeof FILES, string, Record<string, unknown>] => [
+    "lb-create",
+    "access/set",
+    {
+      name: "web",
+      ...o,
+    },
+  ];
+  assertEquals(await settle(null, create()), [{ lb: "web", rules: OPEN }]);
+  for (const rules of [LIST, []]) {
+    const want = [{ lb: "web", rules }];
+    assertEquals(await settle(null, create({ access: rules })), want);
+    assertEquals(await settle(want, create()), want, "a rerun");
+  }
+  // An entry left under the name doesn't outlive a create that says what it wants.
+  assertEquals(
+    await settle([{ lb: "web", rules: LIST }], create({ access: OPEN })),
+    [{ lb: "web", rules: OPEN }],
+  );
+  // No default: swamp would hand one on as if it had been given.
+  const p = (await read("lb-create")).inputs.properties;
+  assert(p.access && !("default" in p.access));
+});
+
+Deno.test("lb-rename: the new one has the old one's rules at each step, also in a rerun after the old one is gone", async () => {
+  const names = { from: "web", to: "web2" };
+  const wf = await read("lb-rename");
+  const nested = wf.jobs[0].steps[0].task.inputs!;
+  assert(!("access" in nested));
+  const made: [keyof typeof FILES, string, Record<string, unknown>] = [
+    "lb-create",
+    "access/set",
+    {
+      name: evalIn(unwrap(String(nested.name)), names),
+      accessFrom: evalIn(unwrap(String(nested.accessFrom)), names),
+    },
+  ];
+  const copy: typeof made = ["lb-rename", "access/copy", names];
+  for (const rules of [LIST, [], OPEN]) {
+    const old = { lb: "web", rules };
+    const both = [old, { lb: "web2", rules }];
+    assertEquals(await settle([old], made), both, "before it is recorded");
+    assertEquals(await settle([old], made, copy), both);
+    assertEquals(
+      await settle([{ lb: "web2", rules }], made, copy),
+      [{ lb: "web2", rules }],
+      "a rerun once the old one's are gone",
+    );
+  }
+  // Narrowed while the new one was being made: the second copy takes that.
+  assertEquals(
+    await settle(
+      [{ lb: "web", rules: LIST }, { lb: "web2", rules: OPEN }],
+      copy,
+    ),
+    [{ lb: "web", rules: LIST }, { lb: "web2", rules: LIST }],
+  );
+  // None stored is public, and stays so.
+  assertEquals(await settle(null, made, copy), [{ lb: "web2", rules: OPEN }]);
+});
+
+Deno.test("gateway-access pushes what it stored; gateway-access-init covers every recorded load balancer and pushes nothing", async () => {
+  const at = async (f: string) =>
+    parse(
+      await Deno.readTextFile(
+        new URL(`../gateway/workflows/${f}.yaml`, import.meta.url),
+      ),
+    ) as Workflow;
+  const wf = await at("gateway-access");
+  assertEquals(ranWhen(wf, ""), ["access/set", "apply/apply"]);
+  assertEquals(ranWhen(wf, "access/set"), ["access/set"]);
+  assertEquals(
+    wf.jobs[1].steps[0].task.workflowIdOrName,
+    "@ehazlett/gateway/gateway-apply",
+  );
+  const init = await at("gateway-access-init");
+  assertEquals(ranWhen(init, ""), ["init/init"]);
+  const t = init.jobs[0].steps[0].task;
+  assertEquals(t.methodName, "accessInit");
+  const e = new Environment({ unlistedVariablesAreDyn: true });
+  class QueryNs {}
+  e.registerType("QueryNs", QueryNs);
+  let asked = "";
+  e.registerFunction("QueryNs.query(string): dyn", (_: QueryNs, q: string) => {
+    asked = q;
+    return [{ attributes: { name: "web" } }, { attributes: { name: "db" } }];
+  });
+  assertEquals(
+    e.evaluate(unwrap(String(t.inputs!.lbs)), { data: new QueryNs() }),
+    [
+      "web",
+      "db",
+    ],
+  );
+  assertEquals(
+    asked,
+    'modelType == "@ehazlett/lb/balancer" && name == "spec"',
+  );
+  // The edges get the table, whichever run pushes it.
+  const apply = await at("gateway-apply");
+  const access = apply.jobs.at(-1)!.steps[0].task.inputs!.access;
+  const x = unwrap(String(access));
+  assertEquals(evalIn(x, {}), []);
+  const lbs = [{ lb: "web", rules: [] }];
+  assertEquals(
+    evalIn(x, {}, { "gateway-routes/access": { attributes: { lbs } } }),
+    lbs,
+  );
 });
 
 for (const pkg of ["vm", "nox"]) {

@@ -1,0 +1,26 @@
+id: d343ac09-e572-4d67-b73d-8693e6cb94ce
+name: "@ehazlett/gateway/gateway-access-init"
+description: >-
+  Store 0.0.0.0/0 as the access rules of every load balancer that has none, so
+  that what is public already says so. Existing rules, empty lists too, are left
+  as they are, and running it again changes nothing. No edge's config changes,
+  so nothing is pushed.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  properties: {}
+writes: true
+jobs:
+  - name: init
+    steps:
+      - name: init
+        description: Every load balancer that has a spec (one still being made has none yet)
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: accessInit
+          inputs:
+            lbs: '${{ data.query(''modelType == "@ehazlett/lb/balancer" && name == "spec"'').map(s, s.attributes.name) }}'
+version: 1

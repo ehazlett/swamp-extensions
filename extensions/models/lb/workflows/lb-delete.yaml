@@ -3,7 +3,7 @@ name: "@ehazlett/lb/lb-delete"
 description: >-
   Delete a load balancer: remove its edge route and published ports, delete
   its VM, remove its owned rule set lb-<name> from the network (the other
-  rules aren't touched), and forget it.
+  rules aren't touched), and forget it, last of all who may reach it.
 tags:
   domain: lb
 inputs:
@@ -173,4 +173,18 @@ jobs:
           behaviorType: "@ehazlett/lb/balancer"
           behaviorName: ${{ "loadbalancer-" + inputs.name }}
           methodName: delete
+  - name: unaccess
+    description: Forget who may reach it through the edges (kept while the edges' tables still have anything of it, which would open)
+    dependsOn:
+      - job: forget
+        condition: { type: succeeded }
+    steps:
+      - name: remove
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: accessRemove
+          inputs:
+            lb: ${{ inputs.name }}
 version: 1

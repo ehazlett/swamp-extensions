@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.15.1
+version: 2026.12.26.1
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -15,6 +15,8 @@ behaviors:
   - gateway-routes.ts
   - gateway-domains.ts
 workflows:
+  - workflows/gateway-access-init.yaml
+  - workflows/gateway-access.yaml
   - workflows/gateway-add.yaml
   - workflows/gateway-apply.yaml
   - workflows/gateway-ca.yaml
@@ -35,7 +37,16 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  The edge's systemd unit is labelled @ehazlett/gateway instead of
+  Access rules: each load balancer can have a list of IPv4 subnets that may
+  reach it through the edges (its hostnames, custom hostnames and published
+  ports). Without one it is public, and the edges' config is unchanged. New
+  workflows gateway-access (change a list and push it) and gateway-access-init
+  (store 0.0.0.0/0 where there is none), and gateway-routes methods access,
+  accessInit and accessRemove. A list that isn't public needs a nox-gateway
+  whose status has the feature access on every edge (an older one refuses the
+  config), which the pinned helper release doesn't have yet. Set every load
+  balancer to 0.0.0.0/0 before going back to an earlier version. Earlier
+  (2026.12.15.1): The edge's systemd unit is labelled @ehazlett/gateway instead of
   @ehazlett/nox (its comment and Description=; the unit and binary stay
   nox-gateway). install rewrites a unit whose labels alone changed and reloads
   systemd without restarting the edge, so this upgrade drops no connections.

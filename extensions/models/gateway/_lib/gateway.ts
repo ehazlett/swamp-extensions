@@ -6,6 +6,7 @@
  */
 import { z } from "npm:zod@4";
 import type { EdgePort } from "./edgeports.ts";
+import { allowOf, type LbAccess, lbOfRoute } from "./access.ts";
 import { DNS_NAME, GATEWAY_VAULT } from "../../pki/_lib/pki.ts";
 
 export { GATEWAY_VAULT };
@@ -165,6 +166,7 @@ export function renderConfig(
   acmeHttp01: string | null = null,
   ssh: SshConfig | null = null,
   ports: EdgePort[] = [],
+  access: LbAccess[] = [],
 ): string {
   const have = new Set(certs.map((c) => c.name));
   for (const n of usedCertificates(routes)) {
@@ -199,6 +201,8 @@ export function renderConfig(
         }
         if (r.upstreamServerName) o.upstreamServerName = r.upstreamServerName;
         if (r.holdSeconds != null) o.holdSeconds = r.holdSeconds;
+        const allow = allowOf(access, lbOfRoute(r));
+        if (allow) o.allow = allow;
         return o;
       },
     ),
@@ -209,14 +213,18 @@ export function renderConfig(
     // Published TCP/UDP ports, relayed to load balancers with PROXY v2 (they always parse it from the edges).
     cfg.ports = [...ports].sort((a, b) =>
       a.port - b.port || a.protocol.localeCompare(b.protocol)
-    ).map((p) => ({
-      name: p.name,
-      protocol: p.protocol,
-      listen: `:${p.port}`,
-      upstream: p.upstream,
-      proxyProtocol: true,
-      ...(p.idleSeconds ? { idleSeconds: p.idleSeconds } : {}),
-    }));
+    ).map((p) => {
+      const allow = allowOf(access, p.lb);
+      return {
+        name: p.name,
+        protocol: p.protocol,
+        listen: `:${p.port}`,
+        upstream: p.upstream,
+        proxyProtocol: true,
+        ...(p.idleSeconds ? { idleSeconds: p.idleSeconds } : {}),
+        ...(allow ? { allow } : {}),
+      };
+    });
   }
   if (ssh?.enabled) {
     cfg.ssh = {
@@ -298,12 +306,19 @@ WantedBy=multi-user.target
 `;
 }
 
+const AllowSchema = z.array(z.string()).optional().describe(
+  "The only subnets it lets in; left out: anyone, empty: nobody",
+);
+
 /** What `nox-gateway status` prints (the parts recorded). */
 export const GatewayStatusSchema = z.object({
   version: z.string(),
   role: z.string(),
   config: z.string(),
   loadedAt: z.string(),
+  features: z.array(z.string()).optional().describe(
+    "What this nox-gateway can do that an older one refuses in its config (access: allow lists)",
+  ),
   reloadError: z.string().optional(),
   restartNeeded: z.boolean(),
   handoff: z.boolean().optional().describe(
@@ -321,6 +336,7 @@ export const GatewayStatusSchema = z.object({
     lastOkAt: z.string().optional().describe(
       "When the upstream last answered; a later success outdates lastError",
     ),
+    allow: AllowSchema,
   })),
   certificates: z.array(
     z.object({
@@ -343,6 +359,7 @@ export const GatewayStatusSchema = z.object({
     lastError: z.string().optional(),
     lastErrorAt: z.string().optional(),
     lastOkAt: z.string().optional(),
+    allow: AllowSchema,
   })).optional().describe(
     "Published TCP/UDP ports (nox-gateway with listeners)",
   ),

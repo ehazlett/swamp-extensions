@@ -118,6 +118,8 @@ export const PACKAGES: Record<string, Package> = {
       "gateway/gateway.ts",
       "gateway/gateway-routes.ts",
       "gateway/gateway-domains.ts",
+      "gateway/_lib/access.ts",
+      "gateway/_lib/access_test.ts",
       "gateway/_lib/gateway.ts",
       "gateway/_lib/gateway_test.ts",
       "gateway/_lib/domains.ts",

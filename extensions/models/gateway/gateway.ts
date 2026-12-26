@@ -32,6 +32,7 @@ import {
 import { Systemd } from "../_lib/host/systemd.ts";
 import { certInfo } from "../pki/_lib/pki.ts";
 import { EdgePortSchema } from "./_lib/edgeports.ts";
+import { LbAccessSchema } from "./_lib/access.ts";
 import {
   agentSource,
   fetchGateway,
@@ -139,6 +140,9 @@ const ApplyArgs = z.object({
   ),
   ports: z.array(EdgePortSchema).default([]).describe(
     "Published TCP/UDP ports, each relayed to a load balancer's listener",
+  ),
+  access: z.array(LbAccessSchema).default([]).describe(
+    "Who may reach each load balancer (gateway-routes' access table); one without an entry is public. A list that isn't public needs a nox-gateway with the feature access: an older one refuses the config",
   ),
 });
 
@@ -399,7 +403,7 @@ async function journalTail(runner: Runner): Promise<string> {
 /** The `@ehazlett/gateway/edge` behavior: nox-gateway on one edge host. */
 export const behavior = {
   type: "@ehazlett/gateway/edge",
-  version: "2026.12.12.2",
+  version: "2026.12.26.1",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -463,6 +467,12 @@ export const behavior = {
       toVersion: "2026.12.12.2",
       description:
         "install fetches nox-gateway from the pinned helper release (or a mirror: new optional binarySource, binaryCaCert, binaryVersion, binarySha256) on any host; hosts nox manages keep nox's route unless a source is chosen; data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.26.1",
+      description:
+        "apply takes access (who may reach each load balancer) and writes allow lists for the ones that aren't public; edge status records them and the gateway's features; other arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -660,6 +670,7 @@ export const behavior = {
           a.acmeHttp01 || null,
           ssh,
           a.ports,
+          a.access,
         );
         const used = new Set(usedCertificates(a.routes));
         // A renewed certificate or a new upstream CA changes files, not the config: reload for those too.

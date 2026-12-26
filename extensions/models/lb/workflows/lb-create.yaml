@@ -5,7 +5,8 @@ description: >-
   1 vCPU, 256 MiB) on the network, set its firewall rules (edge → LB on HTTP,
   any → its listeners, LB → each pool's port) as the network's owned rule set
   lb-<name>, send it nox-gateway and its config, then route its hostnames to
-  it on the edges. The network's other rules aren't touched.
+  it on the edges. The network's other rules aren't touched. Who may reach it
+  through the edges (access) is stored before anything else is.
 tags:
   domain: lb
 inputs:
@@ -72,6 +73,18 @@ inputs:
       items: { type: string }
       default: []
       description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+    access:
+      type: array
+      items: {
+        type: object,
+        properties: { subnet: { type: string }, note: { type: string } },
+      }
+      description: "Who may reach it through the edges: [{subnet (IPv4), note}]; empty: nobody. Left out: accessFrom's, else what is stored for it (a rerun changes nothing), else 0.0.0.0/0 (anyone)"
+    accessFrom: {
+      type: string,
+      default: "",
+      description: "Copy this load balancer's access when access is left out (lb-rename: the old name)",
+    }
     requireNew:
       type: boolean
       default: false
@@ -121,9 +134,45 @@ jobs:
           behaviorType: "@ehazlett/vm/cloud-hypervisor"
           behaviorName: ${{ "lb-" + inputs.name }}
           methodName: checkNew
-  - name: spec
+  - name: access
+    description: >-
+      Who may reach it through the edges, stored before the spec: the spec is what makes it a load balancer, which
+      gateway-access-init would store 0.0.0.0/0 for and lb-update would publish. So a failure here leaves nothing to open.
     dependsOn:
       - job: new
+        condition: { type: succeeded }
+    steps:
+      # Two creates of one name can both pass the job new. Asked again right before the rules are written, so that the
+      # one that lost doesn't replace the other's; a spec recorded between this step and the next is still missed.
+      - name: record-check
+        description: With requireNew, still no record
+        guard: ${{ !inputs.requireNew }}
+        task:
+          type: assert
+          expr: >-
+            data.latest("loadbalancer-" + inputs.name, "spec") == null
+          message: >-
+            Load balancer ${{ inputs.name }} already exists: its record. This run asked for a new one (requireNew). Nothing was changed
+      - name: set
+        description: The given rules; without them accessFrom's, else the ones it has (never replaced by a rerun), else 0.0.0.0/0
+        dependsOn:
+          - step: record-check
+            condition: {
+              type: or,
+              conditions: [{ type: succeeded }, { type: skipped }],
+            }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: access
+          inputs:
+            lb: ${{ inputs.name }}
+            rules: ${{ inputs.?access.orValue(null) }}
+            from: ${{ inputs.accessFrom }}
+  - name: spec
+    dependsOn:
+      - job: access
         condition: { type: succeeded }
     steps:
       - name: set
