@@ -1,0 +1,46 @@
+id: ac4bec29-2055-409d-a531-ed8b34f9ab70
+name: "@ehazlett/gateway/gateway-theme"
+description: >-
+  Set the colors of the page the edges show a browser for an error they answer
+  themselves (no route, not allowed, the upstream is down), then push them to
+  every edge. An edge whose nox-gateway doesn't have the feature theme is
+  pushed its config without them and keeps its plain answers.
+tags:
+  domain: gateway
+inputs:
+  type: object
+  properties:
+    theme:
+      type: object
+      properties: { dark: { type: object }, light: { type: object } }
+      description: "The colors: {dark, light}, one or both, each surface-0, surface-1, line, fg, fg-dim and fg-faint as #rrggbb (lowercase). Left out: nox-gateway's own"
+    skipMembers:
+      type: array
+      items: { type: string }
+      default: []
+      description: Members (workers) of overlay networks to leave out of member applies, because they're offline; the caller re-applies them when they're back
+writes: true
+vaults: [gateway, nox-gateway]
+jobs:
+  - name: theme
+    steps:
+      - name: set
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: theme
+          inputs:
+            theme: ${{ inputs.?theme.orValue(null) }}
+  - name: apply
+    dependsOn:
+      - job: theme
+        condition: { type: succeeded }
+    steps:
+      - name: apply
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-apply"
+          inputs:
+            skipMembers: ${{ inputs.skipMembers }}
+version: 1

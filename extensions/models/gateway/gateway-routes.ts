@@ -1,7 +1,8 @@
 /**
  * `@ehazlett/gateway/routes` (behavior `gateway-routes`): the route table
  * every edge serves — hostnames and where they go — and the published TCP/UDP
- * ports, each relayed to a load balancer's listener. Pure data, so its methods
+ * ports, each relayed to a load balancer's listener, and the colors of their
+ * error page. Pure data, so its methods
  * run on serve; `gateway-apply` pushes it to the edges.
  *
  * @module
@@ -13,6 +14,7 @@ import {
   type GatewayRoute,
   RouteSchema,
   SshConfigSchema,
+  ThemeSchema,
 } from "./_lib/gateway.ts";
 import { generateSshKeypair } from "../_lib/host/sshkey.ts";
 import { GATEWAY_OWNER, gatewayRules, type LeaseLike } from "./_lib/reach.ts";
@@ -39,6 +41,11 @@ const PortsSchema = z.object({
 
 const AccessSchema = z.object({
   lbs: z.array(LbAccessSchema),
+  updatedAt: z.string(),
+});
+
+const EdgeThemeSchema = z.object({
+  theme: ThemeSchema.nullable().describe("null: nox-gateway's own colors"),
   updatedAt: z.string(),
 });
 
@@ -240,6 +247,11 @@ const PortsArgs = z.object({
     "A rename: the old name, whose ports move to lb",
   ),
 });
+const ThemeArgs = z.object({
+  theme: ThemeSchema.nullish().describe(
+    "{dark, light}, one or both, each surface-0, surface-1, line, fg, fg-dim and fg-faint as #rrggbb; null or left out: nox-gateway's own colors",
+  ),
+});
 const SshArgs = SshConfigSchema;
 const RemoveArgs = z.object({ name: z.string().min(1) });
 const RenameArgs = z.object({
@@ -253,7 +265,7 @@ const RenameArgs = z.object({
 /** The `@ehazlett/gateway/routes` behavior: the route table every edge serves. */
 export const behavior = {
   type: "@ehazlett/gateway/routes",
-  version: "2026.12.26.1",
+  version: "2026.12.27.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -306,6 +318,12 @@ export const behavior = {
         "access, accessInit and accessRemove methods and access resource: who may reach each load balancer through the edges (IPv4 subnets); one without an entry is public, as before; arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.27.2",
+      description:
+        "theme method and theme resource: the colors of the page the edges show a browser for an error they answer themselves; without it they have nox-gateway's own; arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: z.object({}),
   resources: {
@@ -334,6 +352,13 @@ export const behavior = {
       description:
         "Who may reach each load balancer through the edges: the IPv4 subnets let in, for its hostnames, custom hostnames and published ports. No entry: anyone; an entry with no rules: nobody",
       schema: AccessSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    theme: {
+      description:
+        "The colors of the page the edges show a browser for an error they answer themselves, dark and light; null, or nothing stored: nox-gateway's own",
+      schema: EdgeThemeSchema,
       lifetime: "infinite",
       garbageCollection: 20,
     },
@@ -447,6 +472,40 @@ export const behavior = {
         }
         const next = prev.filter((e) => e.lb !== a.lb);
         return { dataHandles: await saveAccess(ctx, prev, next) };
+      },
+    },
+    theme: {
+      description:
+        "Set the colors of the edges' error page (null: nox-gateway's own); gateway-apply pushes them to the edges",
+      arguments: ThemeArgs,
+      execute: async (a: z.infer<typeof ThemeArgs>, ctx: Ctx) => {
+        const theme = a.theme ?? null;
+        const prev = EdgeThemeSchema.safeParse(await ctx.readResource("theme"));
+        // Parsed both times, so the keys are in one order.
+        if (
+          prev.success &&
+          JSON.stringify(prev.data.theme) === JSON.stringify(theme)
+        ) {
+          ctx.logger.info("The edges' theme is unchanged");
+          return { dataHandles: [] };
+        }
+        ctx.logger.info("The edges' error page has {what}", {
+          what: theme
+            ? `a theme (${Object.keys(theme).join(", ")})`
+            : "nox-gateway's own colors",
+        });
+        return {
+          dataHandles: [
+            await ctx.writeResource(
+              "theme",
+              "theme",
+              EdgeThemeSchema.parse({
+                theme,
+                updatedAt: new Date().toISOString(),
+              }),
+            ),
+          ],
+        };
       },
     },
     ssh: {

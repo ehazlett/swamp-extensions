@@ -42,6 +42,7 @@ import {
 } from "../_lib/host/components.ts";
 import { checkCaCert, resolveHelperSource } from "../_lib/host/release.ts";
 import {
+  acceptedConfig,
   type ApplyCert,
   ApplyCertSchema,
   binaryRoute,
@@ -65,6 +66,7 @@ import {
   renderUnit,
   RouteSchema,
   SshConfigSchema,
+  themeFor,
   unitRunsSame,
   usedCertificates,
 } from "./_lib/gateway.ts";
@@ -143,6 +145,10 @@ const ApplyArgs = z.object({
   ),
   access: z.array(LbAccessSchema).default([]).describe(
     "Who may reach each load balancer (gateway-routes' access table); one without an entry is public. A list that isn't public needs a nox-gateway with the feature access: an older one refuses the config",
+  ),
+  // Not checked here: a theme apply can't use is left out, and never fails it.
+  theme: z.unknown().optional().describe(
+    "The error page's colors (gateway-routes' theme): {dark, light}, one or both, each surface-0, surface-1, line, fg, fg-dim and fg-faint as #rrggbb; null: nox-gateway's own. Left out, and logged, when this edge's nox-gateway doesn't take it",
   ),
 });
 
@@ -403,7 +409,7 @@ async function journalTail(runner: Runner): Promise<string> {
 /** The `@ehazlett/gateway/edge` behavior: nox-gateway on one edge host. */
 export const behavior = {
   type: "@ehazlett/gateway/edge",
-  version: "2026.12.26.1",
+  version: "2026.12.27.2",
   upgrades: [
     {
       toVersion: "2026.11.05.1",
@@ -473,6 +479,12 @@ export const behavior = {
       toVersion: "2026.12.26.1",
       description:
         "apply takes access (who may reach each load balancer) and writes allow lists for the ones that aren't public; edge status records them and the gateway's features; other arguments and data unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.27.2",
+      description:
+        "apply takes theme (the error page's colors) and writes it when the running nox-gateway knows it; a config refused with it is tried without; edge status records it; other arguments and data unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -646,7 +658,7 @@ export const behavior = {
     },
     apply: {
       description:
-        "Serve this route table: write the certificates its routes use, check the config with nox-gateway, then reload in place. A refused config leaves the running one alone.",
+        "Serve this route table: write the certificates its routes use, check the config with nox-gateway, then reload in place. A refused config leaves the running one alone; one refused only for its theme is served without it.",
       arguments: ApplyArgs,
       execute: async (a: z.infer<typeof ApplyArgs>, ctx: Ctx) => {
         requireLinux();
@@ -663,14 +675,28 @@ export const behavior = {
             "The SSH jump host has no host key yet; leaving it off",
           );
         }
-        const cfg = renderConfig(
-          listen,
-          a.routes,
-          certs,
-          a.acmeHttp01 || null,
-          ssh,
-          a.ports,
-          a.access,
+        const sd = new Systemd(runner);
+        const { theme, leftOut } = themeFor(
+          a.theme,
+          a.theme == null ||
+            (await sd.show(GATEWAY_UNIT)).activeState !== "active"
+            ? null
+            : await readStatus(runner, listen).catch(() => null) ?? "unknown",
+        );
+        const noTheme = (why: string) =>
+          ctx.logger.info("Left the error pages' theme out: {why}", { why });
+        if (leftOut) noTheme(leftOut);
+        const configs = [...(theme ? [theme] : []), null].map((t) =>
+          renderConfig(
+            listen,
+            a.routes,
+            certs,
+            a.acmeHttp01 || null,
+            ssh,
+            a.ports,
+            a.access,
+            t,
+          )
         );
         const used = new Set(usedCertificates(a.routes));
         // A renewed certificate or a new upstream CA changes files, not the config: reload for those too.
@@ -702,22 +728,14 @@ export const behavior = {
           }
         }
         const next = `${GATEWAY_CONFIG}.next`;
-        await writeSecret(next, cfg, group);
-        const chk = await runner.run(
+        const cfg = await acceptedConfig(
+          runner,
           gatewayBin(),
-          ["check", "--config", next],
-          {
-            allowFailure: true,
-          },
+          next,
+          configs,
+          (path, text) => writeSecret(path, text, group),
+          noTheme,
         );
-        if (chk.code !== 0) {
-          await Deno.remove(next).catch(() => {});
-          throw new Error(
-            `nox-gateway refused the config (still serving the old one): ${
-              (chk.stderr || chk.stdout).trim()
-            }`,
-          );
-        }
         const hash = await configHash(cfg);
         let changed = true;
         try {
@@ -737,7 +755,6 @@ export const behavior = {
             ) filesChanged = true;
           }
         }
-        const sd = new Systemd(runner);
         let since: string | undefined;
         if ((await sd.show(GATEWAY_UNIT)).activeState !== "active") {
           await sd.systemctl("start", GATEWAY_UNIT);
