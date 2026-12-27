@@ -84,7 +84,8 @@ A step placed on the test host, as `@ehazlett/e2e/vm-nonox` does:
 
 ## Test hosts
 
-A test host is a Linux KVM host with nested KVM, running a worker labelled
+A test host is a Linux host with `/dev/kvm`, x86_64 or aarch64 (a VM will do,
+where its own host gives it nested virtualization), running a worker labelled
 `e2e: vm`. The suites never create one. Bind the label to the worker's token and
 reserve it on the serve (`reserved-worker-labels: [e2e]` in `serve.yaml`, then
 restart), so no other worker can take test work:
@@ -103,8 +104,7 @@ swamp worker token create e2e-1 --duration 720h --label e2e=vm
 - One run per host at a time: the NAT subnets have fixed defaults.
 - Local mode (`host: local`, `local: true`) runs the steps on the machine
   running swamp. Only from a local swamp (never through a serve), as root, on
-  Linux with `/dev/kvm` and nested KVM, and only on a machine you are happy to
-  change.
+  Linux with `/dev/kvm`, and only on a machine you are happy to change.
 - The standalone suites (`vm`, `vm-nonox`, `lb-standalone`,
   `volume-strata-standalone`) check that the hosts can't reach nox: `noxUrls`
   lists nox servers they must not reach, and with `isolate: true` the suite
@@ -119,7 +119,7 @@ swamp worker token create e2e-1 --duration 720h --label e2e=vm
 
 | Workflow                     | Covers                                                              | Hosts |
 | ---------------------------- | ------------------------------------------------------------------- | ----- |
-| `@ehazlett/e2e/vm-preflight` | The host is fit: `/dev/kvm`, nested KVM, memory, disk, tools        | 1     |
+| `@ehazlett/e2e/vm-preflight` | The host is fit: `/dev/kvm`, memory, disk, tools                    | 1     |
 | `@ehazlett/e2e/vm-lifecycle` | Image import, create, resize, stop, start, delete                   | 1     |
 | `@ehazlett/e2e/vm-helpers`   | Helper install and upgrade; a checksum mismatch is refused          | 1     |
 | `@ehazlett/e2e/vm`           | All of vm, including live and offline migration with `hostB`        | 1–2   |

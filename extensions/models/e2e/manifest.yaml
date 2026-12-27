@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/e2e"
-version: 2026.12.27.1
+version: 2026.12.27.2
 license: AGPL-3.0-only
 description: "The end-to-end suites of @ehazlett/vm and the packages built on it (network/overlay, volume/strata, gateway, lb, pki and nox), and the test-only hooks they run on a dedicated test host: whether it can reach a nox server (and blocking it from one), pings and VMM processes watched across a change, loss and round-trip times to a guest or from inside one (for overlay QoS link profiles and path rules), a host move made to fail part way, and an empty host put back on its pre-move names. Depends on the packages it tests; never for fleet hosts."
 repository: https://github.com/ehazlett/swamp-extensions

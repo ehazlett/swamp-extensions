@@ -23,6 +23,7 @@ type Step = {
     expr?: string;
     message?: string;
     workflowIdOrName?: string;
+    inputs?: Record<string, unknown>;
     behaviorType?: string;
   };
 };
@@ -934,4 +935,60 @@ Deno.test("e2e lb teardown: what a run published without a load balancer goes, a
   assertEquals(deps("routes"), ["published"]);
   assertEquals(deps("access"), ["routes"]);
   assert(deps("verify")!.includes("access"));
+});
+
+Deno.test("e2e preflight: an aarch64 host with /dev/kvm is fit; nested is only checked when a suite asks", async () => {
+  const wf = (await all()).get("vm-preflight.yaml")!;
+  const e = env();
+  // CEL's int is a BigInt here; a plain number is a double.
+  const GiB = 1073741824n;
+  const defaults = Object.fromEntries(
+    Object.entries(wf.inputs!.properties!).map((
+      [k, p],
+    ) => [k, typeof p.default === "number" ? BigInt(p.default) : p.default]),
+  );
+  const failed = (
+    inputs: Record<string, unknown>,
+    capabilities: Record<string, unknown>,
+  ) => {
+    const ctx = {
+      inputs: { ...defaults, host: "t1", ...inputs },
+      data: new DataNs([], {
+        "host-t1/host": {
+          attributes: {
+            capabilities: { noxHost: { version: "1" }, ...capabilities },
+            memoryAvailableBytes: 8n * GiB,
+            storage: { freeBytes: 40n * GiB },
+            missingTools: [],
+          },
+        },
+      }),
+    };
+    return wf.jobs.find((j) => j.name === "fit")!.steps.filter((s) =>
+      !(s.guard && e.evaluate(expressions(s.guard)[0], ctx) === true) &&
+      e.evaluate(s.task.expr!, ctx) !== true
+    ).map((s) => s.name);
+  };
+  // What vm/host reports on aarch64: KVM, and never nested.
+  assertEquals(failed({}, { kvm: true, nested: false }), []);
+  assertEquals(failed({}, { kvm: false, nested: false }), ["kvm"]);
+  assertEquals(failed({ nested: true }, { kvm: true, nested: false }), [
+    "nested",
+  ]);
+  assertEquals(failed({ nested: true }, { kvm: true, nested: true }), []);
+});
+
+Deno.test("e2e: a suite that makes a VM with nested on asks the preflight for it", async () => {
+  for (const [f, wf] of await all()) {
+    const steps = wf.jobs.flatMap((j) => j.steps);
+    const asks = (s: Step) =>
+      ![undefined, false, ""].includes(
+        s.task.inputs?.nested as undefined,
+      );
+    const preflight = (s: Step) =>
+      s.task.workflowIdOrName === "@ehazlett/e2e/vm-preflight";
+    if (steps.some((s) => !preflight(s) && asks(s))) {
+      assert(steps.some((s) => preflight(s) && asks(s)), f);
+    }
+  }
 });

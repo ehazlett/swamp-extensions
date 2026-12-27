@@ -43,7 +43,7 @@ jobs:
           message: >-
             ${{ inputs.host == "" ? "host is empty" : "host is local, which runs every step on this machine (local mode)" }}.
             Pass a worker labelled e2e=vm, or host: local with local: true from a local swamp on a Linux machine
-            with nested KVM. Never through a serve: there host: local runs on the orchestrator.
+            with /dev/kvm. Never through a serve: there host: local runs on the orchestrator.
       - name: isolate-needs-urls
         task:
           type: assert

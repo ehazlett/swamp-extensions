@@ -3,7 +3,7 @@ name: "@ehazlett/e2e/vm-preflight"
 description: >-
   Check that one e2e test host is fit before a suite changes anything on it:
   refresh its facts (vm/host sync) on the worker labelled e2e: vm, then assert
-  /dev/kvm, nested KVM, free memory and disk, the tools vm needs and nox-host
+  /dev/kvm, free memory and disk, the tools vm needs and nox-host
   (and nox-migrate, when asked). A worker without the label, or an offline
   one, fails within queueTimeout. host: local is local mode: the steps run
   on this machine, and only with local: true.
@@ -30,8 +30,10 @@ inputs:
       description: Free space the host's VM storage must have
     nested:
       type: boolean
-      default: true
-      description: Require nested KVM on the host (test hosts are VMs, so their VMs are nested)
+      default: false
+      description: >-
+        Also require that the host's VMs can run VMs of their own (x86_64 only), for a suite that makes a VM
+        with nested on. Not needed for the host to run VMs, even when it is a VM itself: that is /dev/kvm
     migration:
       type: boolean
       default: false
@@ -47,7 +49,7 @@ jobs:
           message: >-
             ${{ inputs.host == "" ? "host is empty" : "host is local, which runs every step on this machine (local mode)" }}.
             Pass a worker labelled e2e=vm, or host: local with local: true from a local swamp on a Linux machine
-            with nested KVM. Never through a serve: there host: local runs on the orchestrator.
+            with /dev/kvm. Never through a serve: there host: local runs on the orchestrator.
   - name: facts
     dependsOn:
       - job: mode
@@ -85,7 +87,7 @@ jobs:
           expr: data.latest("host-" + inputs.host, "host").attributes.capabilities.?nested.orValue(false) == true
           message: >-
             ${{ inputs.host == "local" ? "this machine" : inputs.host }}'s KVM has nested virtualization off
-            (kvm_intel/kvm_amd nested=1); its test VMs need it
+            (kvm_intel/kvm_amd nested=1; x86_64 only); this suite makes a VM that runs VMs
       - name: memory
         task:
           type: assert

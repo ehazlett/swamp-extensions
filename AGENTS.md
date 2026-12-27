@@ -150,7 +150,7 @@ split from it re-runs them. To run them:
    one match, two-host is skipped and says why.
 3. If there are none, run locally (`host: local` and `local: true`; an empty
    host is refused), but only with a local swamp (never through a serve: `local`
-   runs on the orchestrator), only on Linux with `/dev/kvm` and nested KVM, and
+   runs on the orchestrator), only on Linux with `/dev/kvm`, and
    only after the person agrees. Local mode changes this machine: a bridge, an
    nftables table and systemd units under the run's `e2e-` prefix, removed by
    the run's teardown. Records are named with `local` (`host-local`,
