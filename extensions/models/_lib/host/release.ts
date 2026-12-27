@@ -111,6 +111,30 @@ export const HELPER_RELEASES: Record<string, HelperRelease> = {
         "9c4e505d537c3dc334b42d81e23cb624cc1c717acbe31ea2f0e3f079d448ad6c",
     },
   },
+  // nox-gateway gains access lists (the feature access); vm's helpers are the
+  // same bytes as before.
+  "2026.12.27.1": {
+    noxCommit: "d72100035d360b54e52fe8d700c91d677446ab82",
+    go: "go1.27.4",
+    sha256: {
+      "nox-agent-linux-aarch64":
+        "00dda106b1af1361e9bd98d75917662004ec622c2a1a5ad022cf80671b4b678f",
+      "nox-agent-linux-x86_64":
+        "74138b648f77a2606618af6299affaf53a0cffee8e1db5eb4591baa8736daf52",
+      "nox-gateway-linux-aarch64":
+        "ad2127955cc821a300e3be6e4f550dc1217a14a2293a9f67f57b2a5c4f7ed93f",
+      "nox-gateway-linux-x86_64":
+        "77127457a1fd378118f075f9ca7ab157519f649a3d299246ca919668bb89415a",
+      "nox-host-linux-aarch64":
+        "9a0e114d1b8e52b27d255cc4c408629ed5d941f10eb52d5d3cb267ef7d81ac00",
+      "nox-host-linux-x86_64":
+        "72393375c7c55cb2a7d705b004a8bcfe6336732e2b0d1c324f0aec170a055c51",
+      "nox-migrate-linux-aarch64":
+        "fb38f00562294ed1533f0b63e733f85ac15c91f6e4fe9c8b49ef215a4dee048e",
+      "nox-migrate-linux-x86_64":
+        "8e8b57dd3b577ffd38d19473135875b3562f844da2a35735d167ff4c6867a43b",
+    },
+  },
 };
 
 /** The newest pinned helper release. */

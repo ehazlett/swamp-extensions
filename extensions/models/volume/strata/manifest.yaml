@@ -25,30 +25,8 @@ workflows:
 dependencies:
   - "@ehazlett/vm"
 releaseNotes: >-
-  volume-create and volume-clone take requireNew (default false, everything as
-  before): refuse a new volume that already has a record, or a console volume of
-  its name or with its labels, before anything is made, instead of adopting it.
-  The create and clone methods take it too. clone records the console id of the
-  volume it made (clone, kept 7 days), and create takes one (providerId) and
-  records only that volume. A clone whose labelling failed is named in the
-  error. Earlier (2026.12.15.1): The e2e suites moved to @ehazlett/e2e, which now depends on volume/strata
-  (volume/strata no longer depends on it). Renamed:
-  @ehazlett/volume/strata/e2e → @ehazlett/e2e/volume-strata-standalone (nox's
-  @ehazlett/e2e/volume-strata keeps its name),
-  @ehazlett/volume/strata/e2e-teardown → @ehazlett/e2e/volume-strata-teardown;
-  pull @ehazlett/e2e to run them. No other change. Earlier (2026.12.13.1):
-  An attach the Strata node refuses (a guardrail, such as journals on the root
-  filesystem) now fails with the node's reason instead of "failed". Earlier
-  (2026.12.12.4): The host name local is this machine (local mode): records are named with it
-  (host-local, <network>-local) instead of ending in '-', and every workflow
-  step placed on a host runs unplaced, here, when that host is local; a worker
-  named local can't be placed on. @ehazlett/volume/strata/e2e takes host: local
-  with local: true. Earlier (2026.12.12.3): Vaults renamed: the workflows read
-  the Strata token from the providers vault (was nox-providers): copy it there
-  before upgrading (scripts/vault-rename.sh does). The workflows allow the old
-  vault names too, so earlier records still resolve. Docs no longer assume nox.
-  Earlier (2026.12.12.2): volume-attach and volume-detach moved here from
-  @ehazlett/nox, and the e2e suite @ehazlett/volume/strata/e2e.
+  First release. Needs a Strata console, a Strata node on each host that
+  attaches a volume, and the console's token in the providers vault.
 platforms:
   - linux-x86_64
   - linux-aarch64

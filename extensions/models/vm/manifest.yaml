@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.23.1
+version: 2026.12.27.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -34,67 +34,9 @@ workflows:
   - workflows/host-configure.yaml
   - workflows/host-upgrade.yaml
 releaseNotes: >-
-  create-vm takes requireNew (default false, everything as before): refuse a
-  name that already has a VM record, a VM directory or a root disk on the host,
-  or a lease on the NAT network, before anything is made, instead of adopting
-  what is there. The create methods of disk and cloud-hypervisor take it too and
-  check again; cloud-hypervisor's new checkNew only looks. A refused run leaves
-  what exists as it was. Fixed: create-vm's refusal of another id stops the run
-  (the jobs after it still ran). Earlier (2026.12.18.1): A VM has an immutable ID: the cloud-hypervisor record's new id field (a
-  lowercase UUID v4), kept in the file vm-id in its dir. It is set once, at
-  create, and kept through rename, migration (online and offline: the export
-  carries it), stop and start, update, resize and host upgrade; a VM deleted
-  and created again under its name gets a new one. create takes it as an
-  argument (id), else makes one; a create with another ID than the VM's is
-  refused with nothing changed ("VM <name> already exists with id <its id>;
-  this create asked for id <id>. Nothing was changed"). A VM from before IDs
-  gets one at its first record write (sync, the host's check or any method).
-  create-vm, delete-vm and rename-vm take an optional id input (first): with
-  one, a VM whose record carries another ID is refused before anything is made
-  or changed. Earlier (2026.12.15.1):
-  The e2e suites moved to @ehazlett/e2e, which now depends on vm (vm no longer
-  depends on it, so pulling vm doesn't install the testhost). Renamed:
-  @ehazlett/vm/e2e → @ehazlett/e2e/vm, @ehazlett/vm/e2e-preflight →
-  @ehazlett/e2e/vm-preflight, @ehazlett/vm/e2e-lifecycle →
-  @ehazlett/e2e/vm-lifecycle, @ehazlett/vm/e2e-helpers →
-  @ehazlett/e2e/vm-helpers, @ehazlett/vm/e2e-nonox → @ehazlett/e2e/vm-nonox,
-  @ehazlett/vm/e2e-teardown → @ehazlett/e2e/vm-teardown; pull @ehazlett/e2e to
-  run them. No other change. Earlier (2026.12.14.1):
-  delete-vm and rename-vm forget the console key in a job of its own with no
-  placement, after the host's job: delete-vm places its host on the teardown
-  job, not the workflow. A caller runs them from a step with no placement, so
-  nothing passes a host down to the forget (on nox's serve a nested delete-vm's
-  forget ran on the host and was refused, leaving the key in the vault).
-  Earlier (2026.12.13.1): The registry lists cloud-hypervisor and the arguments to adopt on all six
-  types. New image copy and migration tokens use the vm-keys vault. Create it
-  before copying images or moving VMs. Earlier (2026.12.12.9):
-  The host name local is this machine (local mode): records are named with it
-  (host-local, <network>-local) instead of ending in '-', and every workflow
-  step placed on a host runs unplaced, here, when that host is local; a worker
-  named local can't be placed on. The e2e suites take host: local with local:
-  true and refuse an empty host; their steps drop the e2e=vm label for local.
-  Earlier (2026.12.12.8): The host's check no longer reads load balancer or
-  overlay data: host data drops lbsDue and overlayDue (the load balancer and
-  overlay packages each record what is due on a host themselves now; nox's
-  check-hosts reads those), and the LB gateway status reader moved to the lb
-  package. Earlier (2026.12.12.7): helper release 2026.12.12.2: the same
-  nox-host, nox-migrate and nox-agent bytes as 2026.12.12.1 (upgrade changes no
-  file), plus the gateway package's nox-gateway. Earlier (2026.12.12.6): a
-  deleted or renamed VM's console key leaves the vault (it stayed behind
-  before). cloud-hypervisor's delete and renameCleanup forget it when they run
-  on the serve; on a worker, which can't delete vault keys, the consoleKey
-  record stays for the new forget method, which delete-vm and rename-vm now run
-  on the serve (delete-vm allows the vm-keys and nox-vm-keys vaults). It also
-  deletes scripts/vault-rename.sh's copy in the other vault. delete also forgets
-  the VM's migration record. e2e-teardown forgets any console key left without
-  its VM, and verify counts them. Earlier (2026.12.12.5): Vaults renamed: new VM
-  console keys go to the vm-keys vault (was nox-vm-keys; create it before
-  upgrading, or run scripts/vault-rename.sh, which also copies the old keys).
-  Keys stored before stay in nox-vm-keys and keep resolving; the workflows allow
-  both names. Docs and descriptions no longer assume nox: README sections on
-  vaults, running the e2e suites and using vm with nox. Earlier (2026.12.12.4):
-  host data's layout.staged and the standalone e2e suites @ehazlett/vm/e2e and
-  e2e-nonox.
+  First release. Every host needs a swamp worker and Linux with KVM. Create
+  the vm-keys vault before the first VM: it holds the VMs' console keys and
+  the one-time tokens for image copies and migrations.
 platforms:
   - linux-x86_64
   - linux-aarch64

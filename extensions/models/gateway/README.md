@@ -245,9 +245,10 @@ address with host bits set and more than 100 rules are refused.
 - **Update the edges first.** A list that isn't public is written to an edge's
   config as `allow`, which needs a `nox-gateway` whose status lists the feature
   `access`. An older one refuses the whole config and keeps serving the one it
-  has, for every route. The pinned helper release may not have it yet; use a
-  build that does (`binarySource`, `binaryVersion` and `binarySha256`). A public
-  load balancer adds nothing to the config, so older edges take that as before.
+  has, for every route. The pinned helper release has it from 2026.12.27.1 on;
+  run `gateway-add` with `upgrade` and its current addresses on an edge that has
+  an older one. A public load balancer adds nothing to the config, so older
+  edges take that as before.
 - **Before going back** to an older version of this extension or of
   `nox-gateway`, set every load balancer to `0.0.0.0/0`. An older extension
   ignores the rules, so restricted load balancers would open.

@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.26.1
+version: 2026.12.27.1
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -37,49 +37,12 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  Access rules: each load balancer can have a list of IPv4 subnets that may
-  reach it through the edges (its hostnames, custom hostnames and published
-  ports). Without one it is public, and the edges' config is unchanged. New
-  workflows gateway-access (change a list and push it) and gateway-access-init
-  (store 0.0.0.0/0 where there is none), and gateway-routes methods access,
-  accessInit and accessRemove. A list that isn't public needs a nox-gateway
-  whose status has the feature access on every edge (an older one refuses the
-  config), which the pinned helper release doesn't have yet. Set every load
-  balancer to 0.0.0.0/0 before going back to an earlier version. Earlier
-  (2026.12.15.1): The edge's systemd unit is labelled @ehazlett/gateway instead of
-  @ehazlett/nox (its comment and Description=; the unit and binary stay
-  nox-gateway). install rewrites a unit whose labels alone changed and reloads
-  systemd without restarting the edge, so this upgrade drops no connections.
-  Earlier (2026.12.14.1): gateway-apply sets what the edges must reach on each overlay network itself
-  (edge → each route's upstream there on its port, edge → the SSH jump host's
-  targets on tcp 22) as the network's owned rule set gateway, through
-  @ehazlett/network/overlay/network-set-rules (needs network/overlay
-  2026.12.14.1 on every member). It's worked out from the whole route table
-  (the new gateway-routes reach method), so a removed route's rule goes with it,
-  and the network's other rules aren't touched. The networkRules inputs of
-  gateway-add, gateway-apply, gateway-route and gateway-ssh are gone (extra
-  inputs are ignored). Earlier (2026.12.13.1): gateway-add takes binarySource, binaryCaCert, binaryVersion and
-  binarySha256 (optional, default empty: unchanged) and hands them to the
-  edge's install, so one run puts a mirror's nox-gateway on a host; the edge
-  keeps the source for later runs. Earlier (2026.12.12.6): the host name local
-  is this machine (local mode): records are named with it
-  (host-local, <network>-local) instead of ending in '-', and every workflow
-  step placed on a host runs unplaced, here, when that host is local; a worker
-  named local can't be placed on. Earlier (2026.12.12.5): edge install puts
-  nox-gateway in place on any host: from the pinned, checksummed vm-helpers
-  release (2026.12.12.2 on) by default, or a mirror named with the new
-  binarySource (kept for later installs; binaryCaCert, binaryVersion and
-  binarySha256 too). Hosts nox manages keep getting it from nox unless a source
-  is chosen. A new host's copy goes to /opt/vm/nox-gateway/ (where nox-bootstrap
-  put one, it stays). Earlier (2026.12.12.4): vaults renamed: secrets go to the
-  gateway vault (was nox-gateway), and gateway-domain-cert reads DNS credentials
-  from it: create it and copy the old keys before upgrading
-  (scripts/vault-rename.sh). The workflows allow both names, so earlier records
-  still resolve. gateway-ca's default common name is "gateway CA".
-  gateway-route's system input description no longer breaks the input's schema.
-  Docs no longer assume nox; nox-gateway still comes from nox (nox-bootstrap or
-  its console agent) on hosts nox manages and must be in place elsewhere.
-  Earlier (2026.12.12.3): leave refuses while VMs run on vm@ units.
+  First release. Create the gateway vault first: it holds certificate keys and
+  DNS credentials. A new edge gets nox-gateway from the pinned, checksummed
+  vm-helpers release, 2026.12.27.1, the first with access rules (who may reach
+  a load balancer). An edge that already runs an older nox-gateway must be
+  upgraded before a load balancer is restricted: run gateway-add on it with
+  upgrade and its current addresses.
 platforms:
   - linux-x86_64
   - linux-aarch64

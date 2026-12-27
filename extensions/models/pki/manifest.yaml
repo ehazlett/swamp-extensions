@@ -15,18 +15,8 @@ behaviors:
   - certificate.ts
   - acme-certificate.ts
 releaseNotes: >-
-  The delete helper moved to the shared host helpers, for vm's use too; a
-  delete run on a worker (which can't delete vault keys) now says so and keeps
-  the record. Earlier (2026.12.12.2): ca and certificate have a delete method: it deletes the keys the record's
-  versions name from their vault (and scripts/vault-rename.sh's copy in the
-  other of gateway/nox-gateway), then the data. A CA refuses while a
-  certificate it issued exists, unless force. acme's delete now removes its
-  key and lego's files from the vault too (it left them before). Earlier
-  (2026.12.12.1): vaults renamed: new keys go to the gateway vault (was nox-gateway; create it
-  before upgrading, or run scripts/vault-rename.sh, which also copies the old
-  keys). Keys stored before stay in nox-gateway and keep resolving. The CA's
-  default common name is "gateway CA" (was "nox gateway CA"; existing CAs keep
-  theirs). Docs no longer assume nox.
+  First release. Keys are kept in the gateway vault: create it before the
+  first CA or certificate.
 dependencies:
   - "@zts/lego-certificate"
 platforms:

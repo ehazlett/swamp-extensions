@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.26.1
+version: 2026.12.27.1
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -26,55 +26,9 @@ dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/network/overlay"
 releaseNotes: >-
-  lb-create takes access, the IPv4 subnets that may reach the load balancer
-  through the edges (left out: public, and a rerun keeps what is stored). It is
-  stored before the load balancer is recorded. lb-rename gives the new one the
-  old one's before anything moves, and lb-delete forgets it. Needs
-  @ehazlett/gateway 2026.12.26.1. Earlier (2026.12.23.1):
-  lb-create and lb-rename take requireNew (default false, everything as before):
-  refuse a name that already has a load balancer record, or whose VM lb-<name>
-  has a record, a directory or a root disk on the host, or a lease on the
-  network, before anything is recorded. Needs @ehazlett/vm 2026.12.23.1. The
-  balancer's set takes it too. lb-delete now fails when it can't remove the load
-  balancer's record (it ignored that before). Fixed: when
-  the create in lb-rename fails, the old load balancer, its ports and its route
-  stay (the old one was deleted); when the VM in lb-create fails, no config,
-  port or route is applied. Earlier (2026.12.15.1): The e2e suites moved to @ehazlett/e2e, which now depends on lb (lb no longer
-  depends on it). Renamed: @ehazlett/lb/e2e → @ehazlett/e2e/lb-standalone
-  (nox's @ehazlett/e2e/lb keeps its name), @ehazlett/lb/e2e-teardown →
-  @ehazlett/e2e/lb-teardown, @ehazlett/lb/e2e-overlay-vm →
-  @ehazlett/e2e/lb-overlay-vm, @ehazlett/lb/e2e-overlay-vm-delete →
-  @ehazlett/e2e/lb-overlay-vm-delete; pull @ehazlett/e2e to run them. No other
-  change. Earlier (2026.12.14.1):
-  lb-create and lb-update set the load balancer's own firewall rules (edge →
-  LB on HTTP, any → its listeners, LB → each pool's port) as its network's
-  owned rule set lb-<name>, through @ehazlett/network/overlay/network-set-rules
-  (needs network/overlay 2026.12.14.1 on every member); lb-delete removes it.
-  The network's other rules aren't touched, and nothing is applied when the set
-  is unchanged. The new balancer method rules works out the set. The
-  networkRules inputs (and lb-rename's finalRules) are gone: callers no
-  longer build the LB's rules. Earlier (2026.12.12.8):
-  lb-create, lb-update and lb-rename accept a listener without publish (the
-  ports step's guard read it as required). The host name local is this machine
-  (local mode): records are named with it (host-local, <network>-local) instead
-  of ending in '-', and every workflow step placed on a host runs unplaced,
-  here, when that host is local; a worker named local can't be placed on.
-  @ehazlett/lb/e2e takes host: local with local: true, and its teardown releases
-  an overlay lease whose VM was never made. Earlier (2026.12.12.7): New
-  @ehazlett/lb/watch (one per host, lb-watch-<worker>): its check asks each LB
-  VM's gateway on the host for its status and records the LBs whose state record
-  is out of date (due), so a fleet check runs status only for those (was
-  @ehazlett/vm/host's lbsDue). Earlier (2026.12.12.6): apply fetches a missing
-  nox-gateway from the pinned vm-helpers release (through the vm host's helper
-  source and CA) when the host has no nox console agent, so an LB needs no
-  hand-installed binary. Earlier (2026.12.12.5): @ehazlett/lb/e2e-teardown
-  deletes the run's certificates (once their route is gone), then its CA, with
-  their keys in the gateway vault (pki 2026.12.12.2's delete); verify fails when
-  any is left. Earlier (2026.12.12.4): vaults renamed: lb's workflows use the
-  gateway and vm-keys vaults (were nox-gateway and nox-vm-keys) and allow the
-  old names, so earlier records still resolve; see gateway's and vm's notes and
-  scripts/vault-rename.sh. Docs no longer assume nox. Earlier (2026.12.12.3):
-  the e2e suite @ehazlett/lb/e2e.
+  First release. Needs the gateway and vm-keys vaults. To restrict who may
+  reach a load balancer, every edge needs nox-gateway from vm-helpers release
+  2026.12.27.1 or later.
 platforms:
   - linux-x86_64
   - linux-aarch64
