@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.26.1
+version: 2026.12.27.2
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -32,12 +32,18 @@ workflows:
   - workflows/gateway-route.yaml
   - workflows/gateway-ssh.yaml
   - workflows/gateway-status.yaml
+  - workflows/gateway-theme.yaml
 dependencies:
   - "@ehazlett/pki"
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  Access rules: each load balancer can have a list of IPv4 subnets that may
+  Error page colors: a nox-gateway with the feature theme shows browsers a page
+  for the errors it answers itself, and the new workflow gateway-theme sets that
+  page's colors on every edge. An edge whose nox-gateway doesn't know themes is
+  given its config without them; with none set, the edges' config is unchanged.
+  Before going back to an older nox-gateway, run gateway-theme without a theme.
+  Earlier (2026.12.26.1): Access rules: each load balancer can have a list of IPv4 subnets that may
   reach it through the edges (its hostnames, custom hostnames and published
   ports). Without one it is public, and the edges' config is unchanged. New
   workflows gateway-access (change a list and push it) and gateway-access-init

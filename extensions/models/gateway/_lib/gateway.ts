@@ -8,6 +8,7 @@ import { z } from "npm:zod@4";
 import type { EdgePort } from "./edgeports.ts";
 import { allowOf, type LbAccess, lbOfRoute } from "./access.ts";
 import { DNS_NAME, GATEWAY_VAULT } from "../../pki/_lib/pki.ts";
+import type { Runner } from "../../_lib/host/exec.ts";
 
 export { GATEWAY_VAULT };
 
@@ -143,6 +144,86 @@ export const ApplyCertSchema = z.object({
 });
 export type ApplyCert = z.infer<typeof ApplyCertSchema>;
 
+const Color = z.string().regex(/^#[0-9a-f]{6}$/, "#rrggbb, in lowercase");
+const Colors = z.strictObject({
+  "surface-0": Color,
+  "surface-1": Color,
+  "line": Color,
+  "fg": Color,
+  "fg-dim": Color,
+  "fg-faint": Color,
+});
+
+/** The colors of the page an edge shows a browser for an error it answers itself. */
+export const ThemeSchema = z.strictObject({
+  dark: Colors.optional(),
+  light: Colors.optional(),
+}).refine((t) => t.dark || t.light, "dark, light or both");
+export type EdgeTheme = z.infer<typeof ThemeSchema>;
+
+/** What a nox-gateway whose config may have a theme lists among its features. */
+export const FEATURE_THEME = "theme";
+
+/**
+ * The theme an edge's config may ask for, or why it is left out. The
+ * nox-gateway that has to load the config is the running one, which can be
+ * older than the binary on disk (an upgrade it refused); `running` is null
+ * when none runs, "unknown" when one does and doesn't say what it can do.
+ * Never throws: colors must not keep an edge from getting its routes.
+ */
+export function themeFor(
+  given: unknown,
+  running: Pick<GatewayStatus, "features"> | "unknown" | null,
+): { theme: EdgeTheme | null; leftOut?: string } {
+  if (given == null) return { theme: null };
+  const t = ThemeSchema.safeParse(given);
+  if (!t.success) {
+    return { theme: null, leftOut: `it can't be read: ${t.error.message}` };
+  }
+  if (running === "unknown") {
+    return {
+      theme: null,
+      leftOut: "the running nox-gateway doesn't say whether it knows themes",
+    };
+  }
+  if (running && !running.features?.includes(FEATURE_THEME)) {
+    return {
+      theme: null,
+      leftOut: "the running nox-gateway is too old for one; upgrade it",
+    };
+  }
+  return { theme: t.data };
+}
+
+/**
+ * The first of these configs that the nox-gateway at `bin` accepts, left at
+ * `path`. When it refuses them all, nothing is left there and this throws with
+ * what it said about the last one. `refused` hears about the others.
+ */
+export async function acceptedConfig(
+  runner: Runner,
+  bin: string,
+  path: string,
+  configs: string[],
+  write: (path: string, text: string) => Promise<void>,
+  refused: (why: string) => void,
+): Promise<string> {
+  let why = "";
+  for (const [i, cfg] of configs.entries()) {
+    await write(path, cfg);
+    const chk = await runner.run(bin, ["check", "--config", path], {
+      allowFailure: true,
+    });
+    if (chk.code === 0) return cfg;
+    why = (chk.stderr || chk.stdout).trim();
+    if (i < configs.length - 1) refused(why);
+  }
+  await Deno.remove(path).catch(() => {});
+  throw new Error(
+    `nox-gateway refused the config (still serving the old one): ${why}`,
+  );
+}
+
 /** Which certificates a route table uses. */
 export function usedCertificates(routes: GatewayRoute[]): string[] {
   return [
@@ -167,6 +248,7 @@ export function renderConfig(
   ssh: SshConfig | null = null,
   ports: EdgePort[] = [],
   access: LbAccess[] = [],
+  theme: EdgeTheme | null = null,
 ): string {
   const have = new Set(certs.map((c) => c.name));
   for (const n of usedCertificates(routes)) {
@@ -236,6 +318,7 @@ export function renderConfig(
       ),
     };
   }
+  if (theme) cfg.theme = theme;
   return JSON.stringify(cfg, null, 2) + "\n";
 }
 
@@ -317,8 +400,12 @@ export const GatewayStatusSchema = z.object({
   config: z.string(),
   loadedAt: z.string(),
   features: z.array(z.string()).optional().describe(
-    "What this nox-gateway can do that an older one refuses in its config (access: allow lists)",
+    "What this nox-gateway can do that an older one refuses in its config (access: allow lists; theme: the error page's colors)",
   ),
+  theme: z.record(z.string(), z.record(z.string(), z.string())).optional()
+    .describe(
+      "The error page's colors, dark and light, as its config has them; left out: its own",
+    ),
   reloadError: z.string().optional(),
   restartNeeded: z.boolean(),
   handoff: z.boolean().optional().describe(

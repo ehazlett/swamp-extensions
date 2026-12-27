@@ -45,6 +45,7 @@ In practice you drive everything through the workflows.
 | `gateway-route-rename`                    | Rename a route and repoint it, in one reload                                                                    |
 | `gateway-access`                          | Change who may reach a load balancer through the edges                                                          |
 | `gateway-access-init`                     | Store the public rule for load balancers that have none                                                         |
+| `gateway-theme`                           | Set the colors of the edges' error page                                                                         |
 | `gateway-hostname`                        | Add a custom hostname to a route, with an ACME (HTTP-01) certificate                                            |
 | `gateway-custom`                          | Set the ACME contact, server and HTTP-01 forwarding for custom hostnames                                        |
 | `gateway-domain`, `gateway-domain-remove` | Add, change or remove a managed domain                                                                          |
@@ -163,11 +164,11 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 
 ### Behaviors and methods
 
-| Type      | Methods                                                                                             | Runs on         |
-| --------- | --------------------------------------------------------------------------------------------------- | --------------- |
-| `edge`    | `install`, `apply`, `status`, `disconnect`, `remove`, `adopt`                                       | The edge host   |
-| `routes`  | `set`, `rename`, `remove`, `ssh`, `ports`, `access`, `accessInit`, `accessRemove`, `reach`, `adopt` | Anywhere (data) |
-| `domains` | `set`, `remove`, `setCustom`, `release`, `adopt`                                                    | Anywhere (data) |
+| Type      | Methods                                                                                                      | Runs on         |
+| --------- | ------------------------------------------------------------------------------------------------------------ | --------------- |
+| `edge`    | `install`, `apply`, `status`, `disconnect`, `remove`, `adopt`                                                | The edge host   |
+| `routes`  | `set`, `rename`, `remove`, `ssh`, `ports`, `access`, `accessInit`, `accessRemove`, `theme`, `reach`, `adopt` | Anywhere (data) |
+| `domains` | `set`, `remove`, `setCustom`, `release`, `adopt`                                                             | Anywhere (data) |
 
 - `edge` takes one global argument, `worker` (the edge host's worker name).
 - `install` creates an unprivileged `nox-gateway` user that may bind low ports,
@@ -197,6 +198,7 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 | `gateway-route-rename`  | `from`, `to`, `upstream`     |                                                                                                                                                                   |
 | `gateway-access`        | `lb`, `rules`                |                                                                                                                                                                   |
 | `gateway-access-init`   |                              |                                                                                                                                                                   |
+| `gateway-theme`         |                              | `theme` (left out: `nox-gateway`'s own colors)                                                                                                                    |
 | `gateway-hostname`      | `hostname`, `name`, `parent` |                                                                                                                                                                   |
 | `gateway-custom`        | `custom`                     |                                                                                                                                                                   |
 | `gateway-domain`        | `domain`                     | `force` (false)                                                                                                                                                   |
@@ -206,7 +208,8 @@ swamp workflow run @ehazlett/gateway/gateway-ssh --input enabled=true \
 | `gateway-renew`         |                              | `force` (false)                                                                                                                                                   |
 
 `gateway-add`, `gateway-apply`, `gateway-route` and `gateway-ssh` also take two
-overlay inputs, both defaulting to `[]` (`gateway-access` takes the second):
+overlay inputs, both defaulting to `[]` (`gateway-access` and `gateway-theme`
+take the second):
 
 - `edgeNetworks`: `[{network, host}]`. Give these edges an address on an overlay
   network first (runs `@ehazlett/network/overlay/network-edge`). Leave it empty
@@ -258,6 +261,29 @@ address with host bits set and more than 100 rules are refused.
 
 `gateway-access-init` stores `0.0.0.0/0` for each load balancer that has no
 rules, which changes no edge, and leaves the others as they are.
+
+### The error page's colors
+
+A `nox-gateway` whose status lists the feature `theme` shows a browser a page
+when it answers with an error itself: 403 (not allowed), 404 (no route), 421 or
+502 (the upstream is down). Other clients get plain text. The page has colors of
+its own; `gateway-theme` sets others on every edge, for dark, for light or for
+both (with one, that one always shows):
+
+```bash
+swamp workflow run @ehazlett/gateway/gateway-theme --input '{"theme": {"dark": {
+  "surface-0": "#101418", "surface-1": "#181d23", "line": "#2c333b",
+  "fg": "#e8edf2", "fg-dim": "#c2cad3", "fg-faint": "#8c96a1"}}}'
+```
+
+- Each variant has exactly these six colors, as `#rrggbb` in lowercase. A run
+  without `theme` goes back to the page's own.
+- **Colors never keep an edge from getting its routes.** When the running
+  `nox-gateway` doesn't have the feature, or refuses the config with the theme,
+  `apply` leaves the theme out, says so in its log and applies the rest.
+- **Before going back** to an older `nox-gateway` or to an older version of this
+  extension, run `gateway-theme` without a theme and check that every edge took
+  it. An older `nox-gateway` doesn't start on a config with a theme.
 
 ### Overlay firewall rules
 
