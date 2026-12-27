@@ -1,17 +1,21 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import type { Runner } from "../_lib/host/exec.ts";
 import {
+  BACKEND_BODY,
   behavior,
   BREAK_MARKER,
   breakPath,
+  clientOutcome,
   GUEST_PING,
   hostPort,
   isolateRuleset,
   pingRtt,
   pingSummary,
+  requestComplete,
   resetBlockers,
   resetOldLayout,
   samePids,
+  startBackend,
 } from "./testhost.ts";
 
 const linux = Deno.build.os === "linux";
@@ -372,5 +376,85 @@ Deno.test({
       "2",
     ], "the guest has no ping: python3's ICMP echo");
     assertEquals(calls[3].timeout, 37);
+  },
+});
+
+Deno.test("testhost: a refusal is the edge's own answer, never a failure to connect", () => {
+  const ok = `${BACKEND_BODY}\n200`;
+  assertEquals(clientOutcome("https", 0, ok), "served");
+  assertEquals(clientOutcome("tcp", 0, ok), "served");
+  assertEquals(clientOutcome("https", 0, "Forbidden\n\n403"), "refused");
+  assertEquals(clientOutcome("tcp", 52, "\n000"), "refused");
+  assertEquals(clientOutcome("tcp", 56, "\n000"), "refused");
+  // The edge is down, times out, or its backend is: not a refusal.
+  assertEquals(clientOutcome("https", 7, "\n000"), "failed");
+  assertEquals(clientOutcome("https", 52, "\n000"), "failed");
+  assertEquals(clientOutcome("tcp", 7, "\n000"), "failed");
+  assertEquals(clientOutcome("tcp", 28, "\n000"), "failed");
+  assertEquals(clientOutcome("https", 0, "Bad Gateway\n502"), "failed");
+  // A 200 that isn't the backend's.
+  assertEquals(clientOutcome("https", 0, "hello\n200"), "failed");
+});
+
+Deno.test("testhost: the backend answers with and without a PROXY v2 header", async () => {
+  const b = startBackend(0);
+  try {
+    const head = new TextEncoder().encode("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    const sig = [13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10];
+    const proxy = new Uint8Array([
+      ...sig,
+      0x21,
+      0x11,
+      0,
+      12,
+      ...[127, 0, 0, 2, 127, 0, 0, 1, 1, 2, 3, 4],
+      ...head,
+    ]);
+    // The signature itself holds a blank line: it isn't the end of the request.
+    assertEquals(requestComplete(proxy.slice(0, 12)), false);
+    assertEquals(requestComplete(proxy.slice(0, 28)), false);
+    assertEquals(requestComplete(proxy), true);
+    for (const sent of [head, proxy]) {
+      const c = await Deno.connect({ hostname: "127.0.0.1", port: b.port });
+      await c.write(sent);
+      const got = await new Response(c.readable).text();
+      assert(got.startsWith("HTTP/1.1 200 OK"), got);
+      assert(got.endsWith(BACKEND_BODY), got);
+    }
+  } finally {
+    b.stop();
+  }
+});
+
+Deno.test({
+  name: "testhost: clients asks from every source and records each outcome",
+  ignore: !linux,
+  fn: async () => {
+    const r = new FakeRunner((line) => {
+      const inside = line.includes("--interface 127.0.0.2 ");
+      if (inside) return { code: 0, stdout: `${BACKEND_BODY}\n200` };
+      return line.includes("https://")
+        ? { code: 0, stdout: "Forbidden\n403" }
+        : { code: 52, stdout: "\n000" };
+    });
+    const { c, store } = ctx("", r);
+    await behavior.methods.clients.execute({
+      name: "subnet",
+      sources: ["127.0.0.2", "127.0.0.4"],
+      hosts: ["a.e2e.internal", "b.e2e.internal"],
+      httpsPort: 8443,
+      tcpPort: 32601,
+      backendPort: 0,
+    }, c);
+    const got = (store.get("clients-subnet")!.results as {
+      source: string;
+      https: Record<string, string>;
+      tcp: string;
+    }[]).map((x) => [x.source, ...Object.values(x.https), x.tcp]);
+    assertEquals(got, [
+      ["127.0.0.2", "served", "served", "served"],
+      ["127.0.0.4", "refused", "refused", "refused"],
+    ]);
+    assertEquals(r.calls.length, 6);
   },
 });

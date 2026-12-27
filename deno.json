@@ -37,7 +37,7 @@
     "check:gateway": "deno check extensions/models/gateway/",
     "test:gateway": "deno test --allow-read --allow-write --allow-env --allow-run extensions/models/gateway/",
     "check:e2e": "deno check extensions/models/e2e/",
-    "test:e2e": "deno test --allow-read --allow-write --allow-env --allow-run extensions/models/e2e/",
+    "test:e2e": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net=127.0.0.1 extensions/models/e2e/",
     "check:lb": "deno check extensions/models/lb/",
     "test:lb": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net extensions/models/lb/"
   },

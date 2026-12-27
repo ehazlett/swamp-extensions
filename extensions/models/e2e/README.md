@@ -93,9 +93,9 @@ restart), so no other worker can take test work:
 swamp worker token create e2e-1 --duration 720h --label e2e=vm
 ```
 
-- Every suite runs `vm-preflight` first. On a small disk, lower `minDiskGb`
-  (default 20). `hostB` must have the same architecture; without it migrations
-  are skipped.
+- Every suite but `gateway-access` runs `vm-preflight` first. On a small disk,
+  lower `minDiskGb` (default 20). `hostB` must have the same architecture;
+  without it migrations are skipped.
 - Resources are named `e2e-<first 8 characters of the run id>-...` (or the
   `prefix` input). The last job tears them down even after a failure.
   `keep: true` skips it. A cancelled or crashed run leaves them: clean up with
@@ -131,14 +131,18 @@ cloud-hypervisor their kernels run, since migration needs matched versions.
 
 ### lb
 
-| Workflow                             | Covers                                                                                                  | Hosts |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------- | ----- |
-| `@ehazlett/e2e/lb-standalone`        | pki, gateway and lb together: a CA, an edge on test ports, a route, two overlay backends, an LB, delete | 1     |
-| `@ehazlett/e2e/lb-overlay-vm`        | A VM on an overlay network, made the way `lb-create` makes its own (for the lb suites)                  | -     |
-| `@ehazlett/e2e/lb-overlay-vm-delete` | Deletes one, releasing its overlay lease                                                                | -     |
-| `@ehazlett/e2e/lb-teardown`          | Deletes the run's LBs, overlay VMs, vm resources, routes, overlay networks, certificates and CA         | -     |
+| Workflow                             | Covers                                                                                                                                                                                                | Hosts |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `@ehazlett/e2e/lb-standalone`        | pki, gateway and lb together: a CA, an edge on test ports, a route, two overlay backends, an LB, delete                                                                                               | 1     |
+| `@ehazlett/e2e/gateway-access`       | Who may reach a load balancer through an edge: no rules, a subnet, nobody, everyone, from three source addresses, over HTTPS and a published TCP port. Makes no VM: needs Linux with systemd, not KVM | 1     |
+| `@ehazlett/e2e/lb-overlay-vm`        | A VM on an overlay network, made the way `lb-create` makes its own (for the lb suites)                                                                                                                | -     |
+| `@ehazlett/e2e/lb-overlay-vm-delete` | Deletes one, releasing its overlay lease                                                                                                                                                              | -     |
+| `@ehazlett/e2e/lb-teardown`          | Deletes the run's LBs, overlay VMs, vm resources, routes, overlay networks, certificates and CA                                                                                                       | -     |
 
-The edge listens on test ports (`https` default `:8443`).
+The edge listens on test ports (`https` default `:8443`, `gateway-access`'s
+`httpsPort` 8443). After a cancelled `gateway-access` run, clean up with
+`lb-teardown` and the run's prefix, then `gateway-remove`: `sweep` doesn't see
+what it published.
 
 ### volume/strata
 
@@ -180,6 +184,7 @@ repository does that.
 | `isolate`, `release`       | Block the host's traffic to the addresses of `urls` (at least one) with an nft table of its own, `inet e2e_nonox`, replaced whole each time; `release` removes it                                                                                                                                                                                                                                                                                                                                                                |
 | `watch`, `watchStop`       | Ping each of `targets` (`name`, `ip`) five times a second from a transient unit `e2e-ping-<name>`, and record each of `vms`' VMM process. `watchStop` reports lost pings per target and whether every VM kept its process                                                                                                                                                                                                                                                                                                        |
 | `probe`                    | Wait (up to `waitSeconds`, 180) for `ip` to answer, then ping it `count` times (100), `interval` seconds apart (0.05), and record loss and round-trip times as `probe-<name>`. The host's pings cross the overlay bridge both ways, so a guest's QoS link profile shows in them. With `vsockSocket` (a guest's vm record's) the pings go from inside that guest, through its nox-agent's exec (guests without `ping`, such as Ubuntu's minimal images, get an ICMP echo from python3), so a path between two VMs can be measured |
+| `clients`                  | Connects to an edge on the host from each of `sources` (loopback addresses): over HTTPS to each of `hosts` and to a published `tcpPort`, with a small backend on `backendPort` meanwhile. Records `served`, `refused` (a 403, or a connection closed without a byte) or `failed` (anything else) for each as `clients-<name>`                                                                                                                                                                                                    |
 | `breakMove`, `unbreakMove` | Put a file where a NAT `network`'s new unit drop-in directory goes, so `vm/host install` fails part way through moving it and undoes its changes; `unbreakMove` removes only that file                                                                                                                                                                                                                                                                                                                                           |
 | `resetOldLayout`           | On an empty host (no VM or network units or directories), move vm's paths and names back to the ones nox used (`/var/lib/nox`, `/opt/nox`, `90-nox.conf`) and remove vm's unit templates                                                                                                                                                                                                                                                                                                                                         |
 
@@ -193,16 +198,17 @@ informational.
 | `@ehazlett/e2e/vm-nonox`, `@ehazlett/e2e/vm`                                                | `noxCheck`, `isolate` (vm-nonox); `release` (vm)                                     |
 | `@ehazlett/e2e/volume-strata-standalone`, `@ehazlett/e2e/lb-standalone`                     | `release`, after running `@ehazlett/e2e/vm-nonox`                                    |
 | `@ehazlett/e2e/qos` (overlay link profiles and path rules, for `@ehazlett/network/overlay`) | `probe`                                                                              |
+| `@ehazlett/e2e/gateway-access`                                                              | `clients`                                                                            |
 | `@ehazlett/e2e/upgrade-setup`, `@ehazlett/e2e/upgrade` (in-place upgrade from nox's layout) | `resetOldLayout` (setup); `watch`, `watchStop`, `breakMove`, `unbreakMove` (upgrade) |
 
 ### Commands it runs
 
 `nft` (`isolate`, `release`), `getent` (for names DNS doesn't resolve, such as
 `/etc/hosts` entries), `systemd-run`, `systemctl` and `ping` (`watch`, `probe`),
-`ping` or `python3` inside a guest through its nox-agent's exec (`probe` with
-`vsockSocket`), and `systemctl daemon-reload` (`resetOldLayout`). Every argument
-comes from validated inputs: URLs, IPv4 addresses, and names matching
-`[a-z0-9-]`.
+`curl` (`clients`), `ping` or `python3` inside a guest through its nox-agent's
+exec (`probe` with `vsockSocket`), and `systemctl daemon-reload`
+(`resetOldLayout`). Every argument comes from validated inputs: URLs, IPv4
+addresses, and names matching `[a-z0-9-]`.
 
 ## License
 

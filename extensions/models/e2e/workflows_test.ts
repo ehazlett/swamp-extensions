@@ -194,6 +194,7 @@ const SUITES = [
   "vm.yaml",
   "volume-strata.yaml",
   "gateway.yaml",
+  "gateway-access.yaml",
   "two-host.yaml",
   "lb.yaml",
   "upgrade.yaml",
@@ -838,4 +839,99 @@ Deno.test("every workflow: a ${{ expression }} has no }} inside it (it would end
     await walk(`${root}${pkg.name}`);
   }
   assertEquals(bad, []);
+});
+
+Deno.test("e2e gateway-access: each check wants exactly the clients its rules let in, and takes no failure for a refusal", async () => {
+  const wf = (await all()).get("gateway-access.yaml")!;
+  const e = env();
+  const SOURCES = ["127.0.0.2", "127.0.0.3", "127.0.0.4"];
+  const passes = (job: string, outcome: (s: string) => string, n = 3) =>
+    e.evaluate(
+      wf.jobs.find((j) => j.name === job)!.steps.find((s) =>
+        s.name === "check"
+      )!.task.expr!,
+      {
+        inputs: { host: "t1" },
+        data: new DataNs([], {
+          [`testhost-t1/clients-${job}`]: {
+            attributes: {
+              results: SOURCES.slice(0, n).map((source) => ({
+                source,
+                https: { a: outcome(source), b: outcome(source) },
+                tcp: outcome(source),
+                detail: "",
+              })),
+            },
+          },
+        }),
+      },
+    );
+  for (
+    const [job, served] of [
+      ["open", SOURCES],
+      ["subnet", SOURCES.slice(0, 2)],
+      ["nobody", []],
+      ["reopen", SOURCES],
+    ] as [string, string[]][]
+  ) {
+    const right = (s: string) => served.includes(s) ? "served" : "refused";
+    assertEquals(passes(job, right), true, job);
+    assertEquals(passes(job, right, 2), false, `${job}: a client missing`);
+    assertEquals(passes(job, () => "failed"), false, `${job}: all failed`);
+    assertEquals(
+      passes(job, (s) => right(s) === "served" ? "refused" : "served"),
+      false,
+      `${job}: the other way round`,
+    );
+  }
+});
+
+Deno.test("e2e lb teardown: what a run published without a load balancer goes, and verify says when it didn't", async () => {
+  const wf = (await all()).get("lb-teardown.yaml")!;
+  const e = env();
+  const P = "e2e-aaaaaaaa";
+  const tables = (lb: string) => ({
+    "gateway-routes/routes": { attributes: { routes: [{ name: `lb-${lb}` }] } },
+    "gateway-routes/ports": { attributes: { ports: [{ lb }] } },
+    "gateway-routes/access": { attributes: { lbs: [{ lb, rules: [] }] } },
+  });
+  const ctx = (latest: Record<string, unknown>, prefix = P) => ({
+    data: new DataNs([], latest),
+    inputs: { prefix, olderThanHours: 0 },
+  });
+  const step = (job: string, name: string) =>
+    wf.jobs.find((j) => j.name === job)!.steps.find((s) => s.name === name)!;
+  // A guard that holds skips its step.
+  const skipped = (c: Record<string, unknown>) =>
+    [
+      step("published", "route"),
+      step("published", "ports"),
+      step("access", "remove"),
+    ].map((s) => e.evaluate(expressions(s.guard!)[0], c));
+  assertEquals(skipped(ctx(tables(P))), [false, false, false]);
+  assertEquals(skipped(ctx({})), [true, true, true], "nothing published");
+  assertEquals(skipped(ctx(tables("shop"))), [true, true, true], "another's");
+  assertEquals(
+    skipped(ctx(tables(P), "e2e-")),
+    [true, true, true],
+    "the sweep's prefix is no one run's",
+  );
+  assertEquals(
+    skipped(ctx({ ...tables(P), [`loadbalancer-${P}/spec`]: {} })),
+    [true, true, true],
+    "a load balancer that is still there keeps its rules",
+  );
+  const none = step("verify", "published-none").task.expr!;
+  assertEquals(e.evaluate(none, ctx({})), true);
+  assertEquals(e.evaluate(none, ctx(tables("shop"))), true);
+  for (
+    const k of Object.keys(tables(P)) as (keyof ReturnType<typeof tables>)[]
+  ) {
+    assertEquals(e.evaluate(none, ctx({ [k]: tables(P)[k] })), false, k);
+  }
+  const deps = (job: string) =>
+    wf.jobs.find((j) => j.name === job)!.dependsOn?.map((d) => d.job);
+  assertEquals(deps("routes"), ["published"]);
+  assertEquals(deps("access"), ["routes"]);
+  assert(deps("verify")!.includes("access"));
 });

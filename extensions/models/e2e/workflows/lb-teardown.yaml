@@ -2,7 +2,8 @@ id: 6b1dd6e0-5442-4868-ad94-c7d0c3741146
 name: "@ehazlett/e2e/lb-teardown"
 description: >-
   Delete the lb suite's resources whose names start with prefix:
-  load balancers (lb-delete), VMs on overlay networks (lb-overlay-vm-delete,
+  load balancers (lb-delete), what a run published without one (gateway-access),
+  VMs on overlay networks (lb-overlay-vm-delete,
   which releases their leases), the vm family (vm-teardown: VMs, local
   networks, images), gateway routes (gateway-route-remove) and overlay
   networks (network-delete), the run's certificates, then its CA (pki
@@ -70,10 +71,42 @@ jobs:
           inputs:
             prefix: ${{ inputs.prefix }}
             olderThanHours: ${{ inputs.olderThanHours }}
-  - name: routes
-    description: Remove each gateway route (found by its certificate, cert-<route>, which says how old it is)
+  - name: published
+    description: >-
+      What a run published on the edges under its prefix with no load balancer behind it
+      (gateway-access makes none): its route lb-<prefix> and its ports, then, once the edges have
+      dropped them, its access rules. Only for one run's prefix: the tables don't say how old an entry is
     dependsOn:
       - job: lbs
+        condition: { type: always }
+    steps:
+      - name: route
+        guard: '${{ data.latest("loadbalancer-" + inputs.prefix, "spec") != null || !data.latest("gateway-routes", "routes").?attributes.?routes.orValue([]).exists(r, r.name == "lb-" + inputs.prefix) }}'
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-route-remove"
+          inputs:
+            name: ${{ "lb-" + inputs.prefix }}
+      - name: ports
+        dependsOn:
+          - step: route
+            condition: { type: always }
+        guard: '${{ data.latest("loadbalancer-" + inputs.prefix, "spec") != null || !data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).exists(p, p.lb == inputs.prefix) }}'
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: ports
+          inputs:
+            lb: ${{ inputs.prefix }}
+            address: ""
+            listeners: []
+  - name: routes
+    description: Remove each gateway route (found by its certificate, cert-<route>, which says how old it is), which also pushes the tables to the edges
+    dependsOn:
+      - job: published
         condition: { type: always }
     steps:
       - name: remove-${{ self.c.modelName.substring(5) }}
@@ -87,6 +120,22 @@ jobs:
           workflowIdOrName: "@ehazlett/gateway/gateway-route-remove"
           inputs:
             name: ${{ self.c.modelName.substring(5) }}
+  - name: access
+    description: The prefix's access rules, once nothing of it is published (accessRemove keeps them until then)
+    dependsOn:
+      - job: routes
+        condition: { type: always }
+    steps:
+      - name: remove
+        guard: '${{ data.latest("loadbalancer-" + inputs.prefix, "spec") != null || !data.latest("gateway-routes", "access").?attributes.?lbs.orValue([]).exists(l, l.lb == inputs.prefix) }}'
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: accessRemove
+          inputs:
+            lb: ${{ inputs.prefix }}
   - name: certificates
     description: >-
       Delete each certificate (cert-<prefix>-...: its key from the gateway vault, then its data) once
@@ -180,7 +229,19 @@ jobs:
         condition: { type: always }
       - job: overlays
         condition: { type: always }
+      - job: access
+        condition: { type: always }
     steps:
+      - name: published-none
+        description: Nothing of a run's prefix is left in the edges' tables
+        task:
+          type: assert
+          expr: >-
+            !data.latest("gateway-routes", "routes").?attributes.?routes.orValue([]).exists(r, r.name == "lb-" + inputs.prefix) &&
+            !data.latest("gateway-routes", "ports").?attributes.?ports.orValue([]).exists(p, p.lb == inputs.prefix) &&
+            !data.latest("gateway-routes", "access").?attributes.?lbs.orValue([]).exists(l, l.lb == inputs.prefix)
+          message: >-
+            the edges' tables still have a route, a published port or access rules of ${{ inputs.prefix }}
       - name: vm-family
         task:
           type: assert

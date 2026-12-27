@@ -1,0 +1,404 @@
+id: 86f3ef2a-1851-4f58-99a8-368a5ec29b50
+name: "@ehazlett/e2e/gateway-access"
+description: >-
+  e2e: who may reach a load balancer through the edges (gateway-access), on one
+  test host. An edge on test ports serves what a load balancer publishes, its
+  own route, a custom hostname's route and a TCP port, with a small backend in
+  place of the load balancer, so the suite makes no VM and needs no KVM: only
+  Linux with systemd. The host connects from three source addresses
+  (@ehazlett/e2e/testhost clients): with no rules every one is served; with a
+  subnet only the two in it (403 over HTTPS and a closed TCP connection for the
+  third); with an empty list none; with 0.0.0.0/0 every one again. The rules
+  must stay for as long as something is published. Refused when the host is
+  already an edge, or when this serve has an edge that isn't a test worker.
+  UDP ports and lb-create's own handling of the rules aren't covered here
+  (lb-standalone checks the latter). Needs the gateway vault.
+tags:
+  domain: e2e
+inputs:
+  type: object
+  properties:
+    host:
+      type: string
+      default: ""
+      description: Worker name of the test host (labelled e2e=vm); local runs on this machine (local mode)
+    local:
+      type: boolean
+      default: false
+      description: Allow local mode (host set to local); only with a local swamp
+    prefix:
+      type: string
+      default: ""
+      pattern: "^(e2e-[a-z0-9]{8})?$"
+      description: Name prefix of every resource (empty = e2e-<first 8 characters of the run id>)
+    httpsPort:
+      type: integer
+      default: 8443
+      description: The test edge's TLS port (not 443, so a host's own services keep it)
+    status:
+      type: string
+      default: 127.0.0.1:7491
+      description: The test edge's loopback status address
+    publicPort:
+      type: integer
+      minimum: 28000
+      maximum: 32678
+      default: 32601
+      description: The published TCP port; must be free on the host
+    backendPort:
+      type: integer
+      default: 18081
+      description: The backend's port on 127.0.0.1; must be free on the host
+    keep:
+      type: boolean
+      default: false
+      description: Leave the run's resources and the edge in place for debugging (delete them later with lb-teardown and the prefix, then gateway-remove)
+jobs:
+  - name: preflight
+    steps:
+      - name: local-mode
+        description: host local runs every step on this machine; refuse it unless the caller said local, and refuse an empty host
+        task:
+          type: assert
+          expr: inputs.host != "" && (inputs.host != "local" || inputs.local == true)
+          message: >-
+            ${{ inputs.host == "" ? "host is empty" : "host is local, which runs every step on this machine (local mode)" }}.
+            Pass a worker labelled e2e=vm, or host: local with local: true from a local swamp on a Linux machine
+            with systemd. Never through a serve: there host: local runs on the orchestrator.
+      - name: noedge
+        description: The suite owns the edge it makes, and its routes reach test edges only
+        task:
+          type: assert
+          expr: >-
+            size(data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true && e.modelName == "gateway-" + inputs.host)) == 0 &&
+            cel.bind(e2e, workers.connected().filter(w, w.attributes.?labels.?e2e.orValue("") == "vm").map(w, w.attributes.name),
+              size(data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true && !(e.attributes.worker in e2e)))) == 0
+          message: >-
+            refused: '${{ inputs.host == "local" ? "this machine" : inputs.host }} is already an edge, or this serve has an edge'
+            that isn't a connected e2e=vm worker
+            (${{ data.query('modelType == "@ehazlett/gateway/edge" && name == "gateway" && lifecycle != "deleted"').filter(e, e.attributes.installed == true).map(e, e.attributes.worker).join(", ") }});
+            gateway-apply would push the suite's routes to it
+  - name: edge
+    dependsOn:
+      - job: preflight
+        condition: { type: succeeded }
+    steps:
+      - name: ca
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-ca"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            commonName: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + " e2e CA" }}'
+            validityDays: 30
+      - name: add
+        description: With upgrade, since a host that was an edge before keeps its old nox-gateway
+        dependsOn:
+          - step: ca
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-add"
+          inputs:
+            host: ${{ inputs.host }}
+            http: ""
+            https: '${{ ":" + string(inputs.httpsPort) }}'
+            status: ${{ inputs.status }}
+            upgrade: true
+      - name: feature
+        dependsOn:
+          - step: add
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            "access" in data.latest("gateway-" + inputs.host, "gateway").attributes.status.?features.orValue([])
+          message: >-
+            the edge's nox-gateway has no access rules (its status doesn't list the feature access): it is older than
+            vm-helpers 2026.12.27.1
+  - name: publish
+    description: What lb-create publishes for a load balancer named after the run, leading to the test backend
+    dependsOn:
+      - job: edge
+        condition: { type: succeeded }
+    steps:
+      - name: route
+        description: A custom hostname's route (its parent is the load balancer's), issuing the certificate both routes use
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-route"
+          inputs:
+            name: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web" }}'
+            hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal", "custom." + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
+            upstream: '${{ "http://127.0.0.1:" + string(inputs.backendPort) }}'
+            ca: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: custom
+        dependsOn:
+          - step: route
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: set
+          inputs:
+            route: '${{ {"name": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web", "hosts": ["custom." + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"], "kind": "http", "upstream": "http://127.0.0.1:" + string(inputs.backendPort), "certificate": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web", "parent": "lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix)} }}'
+      - name: own
+        dependsOn:
+          - step: custom
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: set
+          inputs:
+            route: '${{ {"name": "lb-" + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix), "hosts": [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"], "kind": "http", "upstream": "http://127.0.0.1:" + string(inputs.backendPort), "certificate": (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + "-web"} }}'
+      - name: port
+        dependsOn:
+          - step: own
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: ports
+          inputs:
+            lb: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            address: 127.0.0.1
+            listeners: '${{ [{"name": "web", "protocol": "tcp", "port": inputs.backendPort, "pool": "web", "publish": true, "publicPort": inputs.publicPort}] }}'
+      - name: apply
+        dependsOn:
+          - step: port
+            condition: { type: succeeded }
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-apply"
+          inputs:
+            host: ${{ inputs.host }}
+  - name: open
+    description: No rules stored, so anyone may connect
+    dependsOn:
+      - job: publish
+        condition: { type: succeeded }
+    steps:
+      - name: clients
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: clients
+          inputs:
+            name: open
+            sources: [127.0.0.2, 127.0.0.3, 127.0.0.4]
+            hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal", "custom." + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
+            httpsPort: ${{ inputs.httpsPort }}
+            tcpPort: ${{ inputs.publicPort }}
+            backendPort: ${{ inputs.backendPort }}
+      - name: check
+        dependsOn:
+          - step: clients
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            size(data.latest("testhost-" + inputs.host, "clients-open").attributes.results) == 3 &&
+            data.latest("testhost-" + inputs.host, "clients-open").attributes.results.all(r,
+              cel.bind(want, r.source in ["127.0.0.2", "127.0.0.3", "127.0.0.4"] ? "served" : "refused",
+                r.tcp == want && size(r.https) == 2 && r.https.all(h, r.https[h] == want)))
+          message: >-
+            with no rules every client should be served:
+            ${{ data.latest("testhost-" + inputs.host, "clients-open").attributes.results.map(r, r.source + " " + r.detail).join(" | ") }}
+  - name: subnet
+    description: Only the clients in 127.0.0.2/31
+    dependsOn:
+      - job: open
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-access"
+          inputs:
+            lb: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            rules: [{ subnet: 127.0.0.2/31, note: e2e }]
+      - name: clients
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: clients
+          inputs:
+            name: subnet
+            sources: [127.0.0.2, 127.0.0.3, 127.0.0.4]
+            hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal", "custom." + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
+            httpsPort: ${{ inputs.httpsPort }}
+            tcpPort: ${{ inputs.publicPort }}
+            backendPort: ${{ inputs.backendPort }}
+      - name: check
+        dependsOn:
+          - step: clients
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            size(data.latest("testhost-" + inputs.host, "clients-subnet").attributes.results) == 3 &&
+            data.latest("testhost-" + inputs.host, "clients-subnet").attributes.results.all(r,
+              cel.bind(want, r.source in ["127.0.0.2", "127.0.0.3"] ? "served" : "refused",
+                r.tcp == want && size(r.https) == 2 && r.https.all(h, r.https[h] == want)))
+          message: >-
+            only 127.0.0.2 and 127.0.0.3 should be served, and 127.0.0.4 refused:
+            ${{ data.latest("testhost-" + inputs.host, "clients-subnet").attributes.results.map(r, r.source + " " + r.detail).join(" | ") }}
+  - name: nobody
+    description: An empty list lets nobody in
+    dependsOn:
+      - job: subnet
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-access"
+          inputs:
+            lb: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            rules: []
+      - name: clients
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: clients
+          inputs:
+            name: nobody
+            sources: [127.0.0.2, 127.0.0.3, 127.0.0.4]
+            hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal", "custom." + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
+            httpsPort: ${{ inputs.httpsPort }}
+            tcpPort: ${{ inputs.publicPort }}
+            backendPort: ${{ inputs.backendPort }}
+      - name: check
+        dependsOn:
+          - step: clients
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            size(data.latest("testhost-" + inputs.host, "clients-nobody").attributes.results) == 3 &&
+            data.latest("testhost-" + inputs.host, "clients-nobody").attributes.results.all(r,
+              cel.bind(want, r.source in [] ? "served" : "refused",
+                r.tcp == want && size(r.https) == 2 && r.https.all(h, r.https[h] == want)))
+          message: >-
+            with an empty list every client should be refused:
+            ${{ data.latest("testhost-" + inputs.host, "clients-nobody").attributes.results.map(r, r.source + " " + r.detail).join(" | ") }}
+  - name: reopen
+    description: 0.0.0.0/0 lets everyone in again
+    dependsOn:
+      - job: nobody
+        condition: { type: succeeded }
+    steps:
+      - name: set
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-access"
+          inputs:
+            lb: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+            rules: [{ subnet: 0.0.0.0/0 }]
+      - name: clients
+        dependsOn:
+          - step: set
+            condition: { type: succeeded }
+        target: '${{ inputs.host == "local" ? "" : inputs.host }}'
+        labels:
+          e2e: '${{ inputs.host == "local" ? "" : "vm" }}'
+        queueTimeout: 120
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/e2e/testhost"
+          behaviorName: ${{ "testhost-" + inputs.host }}
+          methodName: clients
+          inputs:
+            name: reopen
+            sources: [127.0.0.2, 127.0.0.3, 127.0.0.4]
+            hosts: '${{ [(inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal", "custom." + (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) + ".e2e.internal"] }}'
+            httpsPort: ${{ inputs.httpsPort }}
+            tcpPort: ${{ inputs.publicPort }}
+            backendPort: ${{ inputs.backendPort }}
+      - name: check
+        dependsOn:
+          - step: clients
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            size(data.latest("testhost-" + inputs.host, "clients-reopen").attributes.results) == 3 &&
+            data.latest("testhost-" + inputs.host, "clients-reopen").attributes.results.all(r,
+              cel.bind(want, r.source in ["127.0.0.2", "127.0.0.3", "127.0.0.4"] ? "served" : "refused",
+                r.tcp == want && size(r.https) == 2 && r.https.all(h, r.https[h] == want)))
+          message: >-
+            with 0.0.0.0/0 every client should be served again:
+            ${{ data.latest("testhost-" + inputs.host, "clients-reopen").attributes.results.map(r, r.source + " " + r.detail).join(" | ") }}
+  - name: forget
+    description: The rules can't be forgotten while something is published, since without them it would be open
+    dependsOn:
+      - job: reopen
+        condition: { type: succeeded }
+    steps:
+      - name: remove
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/gateway/routes"
+          behaviorName: gateway-routes
+          methodName: accessRemove
+          inputs:
+            lb: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: kept
+        dependsOn:
+          - step: remove
+            condition: { type: succeeded }
+        task:
+          type: assert
+          expr: >-
+            data.latest("gateway-routes", "access").attributes.lbs.exists(l, l.lb == (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix))
+          message: accessRemove forgot the rules of a load balancer that is still published
+  - name: teardown
+    description: Remove what the run published and its certificates, then the edge the suite made, passed or not (skipped with keep)
+    dependsOn:
+      - job: forget
+        condition: { type: always }
+    steps:
+      - name: teardown
+        guard: ${{ inputs.keep == true }}
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/e2e/lb-teardown"
+          inputs:
+            prefix: '${{ (inputs.prefix == "" ? "e2e-" + run.id.substring(0, 8) : inputs.prefix) }}'
+      - name: edge-remove
+        description: Only an edge this run made (the noedge check passed) and only once its routes are gone
+        dependsOn:
+          - step: teardown
+            condition: { type: always }
+        guard: '${{ inputs.keep == true || !has(steps.noedge) || steps.noedge.status != "succeeded" || data.latest("gateway-" + inputs.host, "gateway") == null }}'
+        task:
+          type: workflow
+          workflowIdOrName: "@ehazlett/gateway/gateway-remove"
+          inputs:
+            host: ${{ inputs.host }}
+version: 1

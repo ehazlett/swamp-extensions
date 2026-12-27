@@ -16,6 +16,9 @@
  *   before and after QoS shapes it. The host's pings go out the overlay's
  *   bridge and the replies come back through it, so they cross the guest's
  *   down and up shaping both.
+ * - `clients`: connect to an edge on this host from several source addresses,
+ *   with a small backend behind it for as long as that takes, and record who
+ *   was served and who was refused, for the access rules suite.
  * - `breakMove` / `unbreakMove`: make a NAT network's host move fail part way
  *   (after its bridge is renamed and its table swapped), by putting a file
  *   where the network's new unit drop-in dir goes.
@@ -112,6 +115,27 @@ const ProbeSchema = z.object({
   /** Where the pings were sent from: this host, or a guest (vsockSocket); absent before 2026.12.15.2. */
   from: z.enum(["host", "guest"]).optional(),
   probedAt: z.string(),
+});
+
+/**
+ * How one connection ended. refused is the edge's own answer (403, or a TCP
+ * connection closed without a byte); an edge that is down, or a backend that
+ * didn't answer, is failed, so it never passes for a refusal.
+ */
+const Outcome = z.enum(["served", "refused", "failed"]);
+type Outcome = z.infer<typeof Outcome>;
+
+const ClientsSchema = z.object({
+  name: z.string(),
+  results: z.array(z.object({
+    source: z.string(),
+    /** One per host name asked for over HTTPS. */
+    https: z.record(z.string(), Outcome),
+    /** The published TCP port. */
+    tcp: Outcome,
+    detail: z.string(),
+  })),
+  checkedAt: z.string(),
 });
 
 const BreakSchema = z.object({
@@ -295,6 +319,69 @@ export function pingRtt(
     : null;
 }
 
+/** What the backend answers, so a reply is known to be its own. */
+export const BACKEND_BODY = "swamp-e2e-backend";
+const PROXY_V2 = [13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10];
+
+/** Whether these bytes hold a whole request head, after a PROXY v2 header if there is one. */
+export function requestComplete(b: Uint8Array): boolean {
+  let from = 0;
+  if (b.length && PROXY_V2.every((x, i) => i >= b.length || b[i] === x)) {
+    if (b.length < 16) return false;
+    from = 16 + b[14] * 256 + b[15];
+  }
+  return new TextDecoder().decode(b.slice(from)).includes("\r\n\r\n");
+}
+
+/** A backend on loopback: answers every HTTP request with BACKEND_BODY, PROXY v2 or not. */
+export function startBackend(port: number): { port: number; stop(): void } {
+  const l = Deno.listen({ hostname: "127.0.0.1", port });
+  const serve = async (c: Deno.TcpConn) => {
+    try {
+      let got = new Uint8Array();
+      const buf = new Uint8Array(4096);
+      while (!requestComplete(got)) {
+        const n = await c.read(buf);
+        if (n === null || got.length > 65536) return;
+        got = new Uint8Array([...got, ...buf.subarray(0, n)]);
+      }
+      const reply = new TextEncoder().encode(
+        `HTTP/1.1 200 OK\r\nContent-Length: ${BACKEND_BODY.length}\r\nConnection: close\r\n\r\n${BACKEND_BODY}`,
+      );
+      for (let o = 0; o < reply.length;) o += await c.write(reply.subarray(o));
+    } catch {
+      /* the client went away */
+    } finally {
+      try {
+        c.close();
+      } catch { /* closed */ }
+    }
+  };
+  (async () => {
+    try {
+      for await (const c of l) serve(c);
+    } catch { /* stopped */ }
+  })();
+  return { port: (l.addr as Deno.NetAddr).port, stop: () => l.close() };
+}
+
+/** Reads curl's exit code and its output (the body, then the status on a line of its own). */
+export function clientOutcome(
+  kind: "https" | "tcp",
+  code: number,
+  stdout: string,
+): Outcome {
+  const at = stdout.lastIndexOf("\n");
+  const body = stdout.slice(0, Math.max(at, 0));
+  const status = stdout.slice(at + 1).trim();
+  if (code === 0 && status === "200" && body === BACKEND_BODY) return "served";
+  if (kind === "https") {
+    return code === 0 && status === "403" ? "refused" : "failed";
+  }
+  // 52: closed without a byte; 56: reset. Nobody listening is 7, a timeout 28.
+  return code === 52 || code === 56 ? "refused" : "failed";
+}
+
 /** The transient unit pinging one target. */
 export function pingUnit(name: string): string {
   return `e2e-ping-${name.replace(/[^A-Za-z0-9-]/g, "-")}`;
@@ -447,7 +534,7 @@ export async function resetOldLayout(root = ""): Promise<string[]> {
 /** testhost behavior definition. */
 export const behavior = {
   type: "@ehazlett/e2e/testhost",
-  version: "2026.12.15.2",
+  version: "2026.12.27.1",
   upgrades: [
     {
       toVersion: "2026.12.12.1",
@@ -464,6 +551,12 @@ export const behavior = {
       toVersion: "2026.12.15.2",
       description:
         "probe can ping from inside a guest (vsockSocket, through its nox-agent), for the QoS suite's path rules; probes record from (host or guest); arguments and data otherwise unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.27.1",
+      description:
+        "Adds clients (who an edge on this host serves and refuses, by source address), for the access rules suite; arguments and data otherwise unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -492,6 +585,13 @@ export const behavior = {
       description:
         "Round-trip times and loss from this host to a guest (instance probe-<name>)",
       schema: ProbeSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    clients: {
+      description:
+        "Who an edge on this host served and refused, by source address (instance clients-<name>)",
+      schema: ClientsSchema,
       lifetime: "infinite",
       garbageCollection: 10,
     },
@@ -825,6 +925,106 @@ export const behavior = {
         return {
           dataHandles: [
             await ctx.writeResource("probe", `probe-${args.name}`, data),
+          ],
+        };
+      },
+    },
+    clients: {
+      description:
+        "Connect to an edge on this host from each source address: over HTTPS to each host name, and to a published TCP port. A small backend answers on 127.0.0.1:backendPort meanwhile, where the edge's routes and port must lead. Records served, refused or failed for each as clients-<name>.",
+      arguments: z.object({
+        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/),
+        sources: z.array(z.string().regex(/^127(\.\d{1,3}){3}$/)).min(1).max(
+          20,
+        ).describe("Loopback addresses to connect from, such as 127.0.0.2"),
+        hosts: z.array(z.string().regex(/^[a-z0-9][a-z0-9.-]{0,252}$/)).min(1)
+          .max(10).describe("Host names routed to the backend"),
+        httpsPort: z.number().int().min(1).max(65535),
+        tcpPort: z.number().int().min(1).max(65535).describe(
+          "The published port relayed to the backend",
+        ),
+        backendPort: z.number().int().min(1).max(65535),
+      }),
+      execute: async (
+        args: {
+          name: string;
+          sources: string[];
+          hosts: string[];
+          httpsPort: number;
+          tcpPort: number;
+          backendPort: number;
+        },
+        ctx: Ctx,
+      ) => {
+        linux();
+        const runner = ctx._runner ?? denoRunner;
+        const backend = startBackend(args.backendPort);
+        const results: z.infer<typeof ClientsSchema>["results"] = [];
+        try {
+          const curl = async (
+            kind: "https" | "tcp",
+            source: string,
+            rest: string[],
+          ) => {
+            const r = await runner.run("curl", [
+              "-sS",
+              "--noproxy",
+              "*",
+              "--max-time",
+              "15",
+              "--interface",
+              source,
+              "-w",
+              "\n%{http_code}",
+              ...rest,
+            ], { allowFailure: true });
+            return {
+              outcome: clientOutcome(kind, r.code, r.stdout),
+              detail: `${kind} exit ${r.code} status ${
+                r.stdout.slice(r.stdout.lastIndexOf("\n") + 1).trim()
+              }${r.stderr.trim() ? ` (${r.stderr.trim()})` : ""}`,
+            };
+          };
+          for (const source of args.sources) {
+            const https: Record<string, Outcome> = {};
+            const detail: string[] = [];
+            for (const host of args.hosts) {
+              // The certificate is a test CA's; the gateway suite checks who issued it.
+              const r = await curl("https", source, [
+                "--insecure",
+                "--resolve",
+                `${host}:${args.httpsPort}:127.0.0.1`,
+                `https://${host}:${args.httpsPort}/`,
+              ]);
+              https[host] = r.outcome;
+              detail.push(r.detail);
+            }
+            const t = await curl("tcp", source, [
+              `http://127.0.0.1:${args.tcpPort}/`,
+            ]);
+            detail.push(t.detail);
+            results.push({
+              source,
+              https,
+              tcp: t.outcome,
+              detail: detail.join("; "),
+            });
+            ctx.logger.info("{source}: https {https}, tcp {tcp}", {
+              source,
+              https: Object.values(https).join(" "),
+              tcp: t.outcome,
+            });
+          }
+        } finally {
+          backend.stop();
+        }
+        return {
+          dataHandles: [
+            await ctx.writeResource("clients", `clients-${args.name}`, {
+              name: args.name,
+              results,
+              checkedAt: now(),
+            }),
           ],
         };
       },
