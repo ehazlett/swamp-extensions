@@ -266,8 +266,8 @@ export async function ensureArtifact(
     recursive: true,
     mode: 0o755,
   });
-  const tmp = `${dest}.partial`;
-  await Deno.remove(tmp).catch(() => {});
+  // A name of its own: another behavior on this host can fetch the same file at once.
+  const tmp = `${dest}.partial-${crypto.randomUUID()}`;
   try {
     await runner.run("curl", [
       "-fsSL",

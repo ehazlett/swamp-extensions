@@ -79,6 +79,7 @@ export const PACKAGES: Record<string, Package> = {
       "vm/_lib/helpers.ts",
       "vm/_lib/helpers_test.ts",
       "vm/_lib/hostconfig.ts",
+      "vm/_lib/hostfiles_testing.ts",
       "vm/_lib/hostmove.ts",
       "vm/_lib/hostmove_test.ts",
       "vm/_lib/install.ts",

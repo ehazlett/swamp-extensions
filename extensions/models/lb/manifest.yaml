@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/lb"
-version: 2026.12.27.1
+version: 2026.12.27.2
 license: AGPL-3.0-only
 description: "Load balancers on overlay networks: a small @ehazlett/vm VM on an @ehazlett/network/overlay network runs the gateway in its load-balancer role with HTTP routes and TCP/UDP listeners over health-checked pools picked by tag, its hostnames routed and its ports published on the @ehazlett/gateway edges, with metrics history."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -26,9 +26,13 @@ dependencies:
   - "@ehazlett/vm"
   - "@ehazlett/network/overlay"
 releaseNotes: >-
-  First release. Needs the gateway and vm-keys vaults. To restrict who may
-  reach a load balancer, every edge needs nox-gateway from vm-helpers release
-  2026.12.27.1 or later.
+  Load balancers on one host can be updated at the same time: each nox-gateway
+  download has a temporary file of its own (before, an overlapping lb-apply
+  could fail with "No such file or directory" for nox-gateway.download), and a
+  load balancer is sent the very file whose version was read.
+  Earlier (2026.12.27.1): First release. Needs the gateway and vm-keys vaults.
+  To restrict who may reach a load balancer, every edge needs nox-gateway from
+  vm-helpers release 2026.12.27.1 or later.
 platforms:
   - linux-x86_64
   - linux-aarch64

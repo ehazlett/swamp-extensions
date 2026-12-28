@@ -21,6 +21,16 @@ export interface FakeScript {
   /** The reply to hello (default: ok with caps gateway and exec). */
   hello?: AgentReply;
   exec?: FakeExec;
+  /** Run nox-gateway as an LB VM's nox-agent does (the op gateway); refused without it. */
+  gateway?: FakeGateway;
+}
+
+/** The fake guest's nox-gateway: it takes binaries and configs, and serves the last config. */
+export interface FakeGateway {
+  /** The version a binary it got reports. */
+  versionOf(binary: Uint8Array): string;
+  /** Called before each status is answered. */
+  onStatus?(): Promise<void>;
 }
 
 export interface FakeAgent {
@@ -28,6 +38,8 @@ export interface FakeAgent {
   path: string;
   /** Every request line it got, parsed. */
   requests: Record<string, unknown>[];
+  /** Every nox-gateway binary it got (only with a script's gateway). */
+  binaries: Uint8Array[];
   close(): Promise<void>;
 }
 
@@ -123,6 +135,29 @@ async function readLine(
   }
 }
 
+/** The `size` bytes after a request line. */
+async function readBody(
+  conn: Deno.Conn,
+  pending: { buf: Uint8Array },
+  size: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const body = new Uint8Array(size);
+  let off = Math.min(size, pending.buf.length);
+  body.set(pending.buf.subarray(0, off));
+  while (off < size) {
+    const n = await conn.read(body.subarray(off));
+    if (n === null) throw new Error("the body ended early");
+    off += n;
+  }
+  return body;
+}
+
+const sha256 = async (b: Uint8Array<ArrayBuffer>) =>
+  Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", b)),
+    (x) => x.toString(16).padStart(2, "0"),
+  ).join("");
+
 const tick = () => new Promise((r) => setTimeout(r, 2));
 
 /** Start a fake nox-agent; close() it when done. */
@@ -131,7 +166,40 @@ export async function fakeAgent(script: FakeScript): Promise<FakeAgent> {
   const path = `${dir}/vsock.sock`;
   const listener = Deno.listen({ transport: "unix", path });
   const requests: Record<string, unknown>[] = [];
+  const binaries: Uint8Array[] = [];
+  let version = "";
+  let config = "";
   const conns = new Set<Deno.Conn>();
+
+  const gateway = async (
+    gw: FakeGateway,
+    req: Record<string, unknown>,
+    conn: Deno.Conn,
+    pending: { buf: Uint8Array },
+  ): Promise<AgentReply> => {
+    if (req.kind === "status") {
+      await gw.onStatus?.();
+      if (!version) return { ok: false, error: "nox-gateway isn't running" };
+      return {
+        ok: true,
+        output: JSON.stringify({
+          version,
+          role: "lb",
+          config,
+          loadedAt: "2026-11-15T12:00:00Z",
+          pools: [],
+        }),
+      };
+    }
+    const body = await readBody(conn, pending, Number(req.size));
+    const sha = await sha256(body);
+    if (sha !== req.sha256) return { ok: false, error: "checksum mismatch" };
+    if (req.kind === "binary") {
+      binaries.push(body);
+      version = gw.versionOf(body);
+    } else config = sha.slice(0, 16); // as nox-gateway names a config
+    return { ok: true };
+  };
   const handlers: Promise<void>[] = [];
 
   const handle = async (conn: Deno.Conn) => {
@@ -153,6 +221,11 @@ export async function fakeAgent(script: FakeScript): Promise<FakeAgent> {
             ) + "\n",
           ),
         );
+        return;
+      }
+      if (req.op === "gateway" && script.gateway) {
+        const r = await gateway(script.gateway, req, conn, pending);
+        await conn.write(enc.encode(JSON.stringify(r) + "\n"));
         return;
       }
       if (req.op !== "exec" || !script.exec) {
@@ -207,6 +280,7 @@ export async function fakeAgent(script: FakeScript): Promise<FakeAgent> {
   return {
     path,
     requests,
+    binaries,
     close: async () => {
       try {
         listener.close();

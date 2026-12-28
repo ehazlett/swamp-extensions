@@ -6,6 +6,9 @@ import {
 } from "jsr:@std/assert@1.0.19";
 import { behavior as lb } from "./load-balancer.ts";
 import { agentExec, agentRequest, FRAME } from "../_lib/host/noxagent.ts";
+import { fetchGateway, gatewayBin, hostArch } from "../_lib/host/components.ts";
+import { denoRunner, type Runner } from "../_lib/host/exec.ts";
+import { hostFiles } from "../vm/_lib/hostfiles_testing.ts";
 import {
   EXAMPLE_METRICS,
   execFrames,
@@ -375,4 +378,287 @@ Deno.test("lb delete: fails when it can't remove the spec, which would keep the 
   // Nothing recorded (again, after a delete): nothing to fail on.
   store.clear();
   await lb.methods.delete.execute({}, broken);
+});
+
+// ---- apply: nox-gateway fetched, read and sent while other runs replace it
+
+/** A stand-in for nox-gateway: a script that prints its version, as big as asked. */
+const gatewayBinary = (version: string, size = 200) =>
+  new TextEncoder().encode(
+    `#!/bin/sh\necho ${version}\nexit 0\n`.padEnd(size, "#"),
+  );
+const versionOf = (binary: Uint8Array) =>
+  new TextDecoder().decode(binary.subarray(0, 200)).match(/echo (\S+)/)?.[1] ??
+    "";
+
+/** Wait until `ok` says so, for 10 s at most. */
+async function until(what: string, ok: () => boolean) {
+  for (const end = Date.now() + 10_000; !ok();) {
+    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/**
+ * A host with nox's console agent whose nox UI is `serve`, on 127.0.0.1. Its
+ * files are in a temporary directory; curl and nox-gateway really run.
+ */
+async function gatewayHost(serve: () => Response | Promise<Response>) {
+  const files = await hostFiles();
+  const wanted = `/api/v1/agent/download/gateway/${hostArch()}`;
+  const server = Deno.serve(
+    {
+      hostname: "127.0.0.1",
+      port: 0,
+      onListen() {},
+      onError: () => new Response(null, { status: 500 }),
+    },
+    (req) =>
+      new URL(req.url).pathname === wanted
+        ? serve()
+        : new Response(null, { status: 404 }),
+  );
+  const url = `http://127.0.0.1:${server.addr.port}`;
+  await Deno.mkdir("/etc/nox-console-agent", { recursive: true });
+  await Deno.writeTextFile(
+    "/etc/nox-console-agent/config.json",
+    JSON.stringify({ url }),
+  );
+  const bin = gatewayBin();
+  const dir = bin.slice(0, bin.lastIndexOf("/"));
+  await Deno.mkdir(dir, { recursive: true });
+  /** As every installer does: a new file renamed over the old one. */
+  const replace = async (binary: Uint8Array) => {
+    await Deno.writeFile(`${bin}.new`, binary, { mode: 0o755 });
+    await Deno.rename(`${bin}.new`, bin);
+  };
+  await replace(gatewayBinary("v1"));
+  const tmps: string[] = [];
+  const runner: Runner = {
+    run(cmd, args, opts) {
+      if (cmd === "curl") tmps.push(args[args.indexOf("-o") + 1]);
+      return denoRunner.run(files.real(cmd), args.map(files.real), opts);
+    },
+  };
+  return {
+    url,
+    bin,
+    dir,
+    replace,
+    runner,
+    /** Where each download was told to write. */
+    tmps,
+    /** The files in nox-gateway's directory. */
+    left: () => files.list().filter((f) => f.startsWith(`${dir}/`)),
+    close: async () => {
+      await server.shutdown();
+      await files.restore();
+    },
+  };
+}
+
+/** `apply` for the load balancer `name`, whose VM's nox-agent is faked. */
+async function applyRun(
+  name: string,
+  runner: Runner,
+  onStatus?: () => Promise<void>,
+) {
+  const agent = await fakeAgent({ gateway: { versionOf, onStatus } });
+  const { ctx, store } = fakeCtx(`loadbalancer-${name}`, {});
+  store.set("spec", {
+    spec: "spec",
+    data: { ...LB_SPEC, name, vm: `lb-${name}` },
+  });
+  /** The versions it logged that it sends. */
+  const sending: unknown[] = [];
+  return {
+    agent,
+    store,
+    sending,
+    run: (refresh: boolean) =>
+      lb.methods.apply.execute(
+        { vsockSocket: agent.path, worker: "hv-1", refresh, bootSeconds: 5 },
+        {
+          ...ctx,
+          logger: {
+            info(m: string, p?: Record<string, unknown>) {
+              if (m.startsWith("Sending nox-gateway")) sending.push(p?.v);
+            },
+          },
+          _runner: runner,
+        },
+      ),
+  };
+}
+
+Deno.test("lb apply: two load balancers whose nox-gateway downloads overlap both get the whole binary", async () => {
+  const binary = gatewayBinary("v2", 512 << 10);
+  const half = binary.length / 2;
+  let asked = 0;
+  // The second download is caught midway: curl has made its file and has half of it when the
+  // first one starts, and gets the rest once the first one has replaced the binary. (Held back
+  // whole, it would make its file only after that rename, and nothing would overlap.)
+  const host = await gatewayHost(async () => {
+    if (++asked === 1) {
+      await until(
+        "the other download's file",
+        () =>
+          host.left().some((f) => f !== host.bin && Deno.statSync(f).size > 0),
+      );
+      return new Response(binary);
+    }
+    return new Response(
+      new ReadableStream({
+        async start(c) {
+          c.enqueue(binary.slice(0, half));
+          await until(
+            "the first run's binary",
+            () => Deno.statSync(host.bin).size === binary.length,
+          );
+          c.enqueue(binary.slice(half));
+          c.close();
+        },
+      }),
+    );
+  });
+  const a = await applyRun("shop", host.runner);
+  const b = await applyRun("blog", host.runner);
+  try {
+    const done = await Promise.allSettled([a.run(true), b.run(true)]);
+    assertEquals(
+      done.map((d) => d.status === "rejected" ? String(d.reason) : "ok"),
+      ["ok", "ok"],
+    );
+    assertEquals(asked, 2);
+    for (const r of [a, b]) {
+      assertEquals(r.agent.binaries, [binary]);
+      assertEquals(r.store.get("state")!.data.gatewayVersion, "v2");
+    }
+    assertEquals(await Deno.readFile(host.bin), binary);
+    assertEquals(host.left(), [host.bin]);
+  } finally {
+    await a.agent.close();
+    await b.agent.close();
+    await host.close();
+  }
+});
+
+Deno.test("fetchGateway: a temporary file of its own beside the binary, gone afterwards; a failure keeps the old binary", async () => {
+  const old = gatewayBinary("v1");
+  const next = gatewayBinary("v2", 64 << 10);
+  let answer: () => Response = () => new Response(next);
+  const host = await gatewayHost(() => answer());
+  const fetch = () => fetchGateway(host.runner, host.url, null);
+  const kept = async () => {
+    assertEquals(await Deno.readFile(host.bin), old);
+    assertEquals(host.left(), [host.bin]);
+  };
+  const rename = Deno.rename;
+  try {
+    answer = () => new Response(null, { status: 404 });
+    assert((await fetch()).startsWith("nox-gateway not available from"));
+    await kept();
+
+    // Half of it, then the connection goes away.
+    let partial = false;
+    answer = () =>
+      new Response(
+        new ReadableStream({
+          async start(c) {
+            c.enqueue(next.slice(0, next.length / 2));
+            await until(
+              "the partial file",
+              () => partial = host.left().length > 1,
+            );
+            c.error(new Error("cut off"));
+          },
+        }),
+      );
+    assert((await fetch()).startsWith("nox-gateway not available from"));
+    assert(partial);
+    await kept();
+
+    answer = () => new Response(next);
+    Deno.rename = () => Promise.reject(new Error("can't be moved"));
+    await assertRejects(fetch, Error, "can't be moved");
+    Deno.rename = rename;
+    await kept();
+
+    assertEquals(await fetch(), `${host.bin} (${hostArch()})`);
+    assertEquals(await Deno.readFile(host.bin), next);
+    assertEquals((await Deno.stat(host.bin)).mode! & 0o777, 0o755);
+    assertEquals(host.left(), [host.bin]);
+
+    assertEquals(host.tmps.length, 4);
+    assertEquals(new Set(host.tmps).size, 4);
+    for (const t of host.tmps) assert(t.startsWith(`${host.dir}/`), t);
+  } finally {
+    Deno.rename = rename;
+    await host.close();
+  }
+});
+
+Deno.test("lb apply: a binary replaced while its version is read, or before it is sent, never goes out under another version", async () => {
+  const host = await gatewayHost(() => new Response(null, { status: 404 }));
+  const v = (n: number) => gatewayBinary(`v${n}`);
+  let versions = 0;
+  /** Replace the binary just before or just after the first `version` runs. */
+  const replacing = (when: "before" | "after"): Runner => ({
+    async run(cmd, args, opts) {
+      const first = cmd === host.bin && ++versions === 1;
+      if (first && when === "before") await host.replace(v(2));
+      const r = await host.runner.run(cmd, args, opts);
+      if (first && when === "after") await host.replace(v(2));
+      return r;
+    },
+  });
+  try {
+    for (const when of ["before", "after"] as const) {
+      versions = 0;
+      await host.replace(v(1));
+      const t = await applyRun("shop", replacing(when));
+      try {
+        await t.run(false);
+        assertEquals(versions, 2, when);
+        assertEquals(t.sending, ["v2"], when);
+        assertEquals(t.agent.binaries, [v(2)], when);
+      } finally {
+        await t.agent.close();
+      }
+    }
+    // Between reading it and sending: what goes out is still the file whose version was read.
+    await host.replace(v(1));
+    const t = await applyRun("shop", host.runner, () => host.replace(v(3)));
+    try {
+      await t.run(false);
+      assertEquals(t.sending, ["v1"]);
+      assertEquals(t.agent.binaries, [v(1)]);
+      assertEquals(await Deno.readFile(host.bin), v(3));
+    } finally {
+      await t.agent.close();
+    }
+  } finally {
+    await host.close();
+  }
+});
+
+Deno.test("lb apply: a binary replaced on every try fails after 5, with nothing sent", async () => {
+  const host = await gatewayHost(() => new Response(null, { status: 404 }));
+  let versions = 0;
+  const t = await applyRun("shop", {
+    async run(cmd, args, opts) {
+      const r = await host.runner.run(cmd, args, opts);
+      if (cmd === host.bin) await host.replace(gatewayBinary(`v${++versions}`));
+      return r;
+    },
+  });
+  try {
+    await assertRejects(() => t.run(false), Error, "keeps being replaced");
+    assertEquals(versions, 5);
+    assertEquals(t.agent.binaries, []);
+    assertEquals(t.store.get("state"), undefined);
+  } finally {
+    await t.agent.close();
+    await host.close();
+  }
 });
