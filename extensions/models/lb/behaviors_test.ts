@@ -785,3 +785,31 @@ Deno.test("lb apply: on a host without nox's console agent, two overlapping rele
     await host.close();
   }
 });
+
+Deno.test(
+  "lb apply: closes nox-gateway whether it is sent, already there or can't be read",
+  {
+    // Fails the test for a file left open.
+    sanitizeResources: true,
+  },
+  async () => {
+    const host = await gatewayHost(() => new Response(null, { status: 404 }));
+    let broken = false;
+    const t = await applyRun("shop", {
+      run: (cmd, args, opts) =>
+        broken && cmd === host.bin
+          ? Promise.reject(new Error("can't run"))
+          : host.runner.run(cmd, args, opts),
+    });
+    try {
+      await t.run(false);
+      await t.run(false);
+      assertEquals(t.sending, ["v1"], "the second run has nothing to send");
+      broken = true;
+      await assertRejects(() => t.run(false), Error, "can't run");
+    } finally {
+      await t.agent.close();
+      await host.close();
+    }
+  },
+);
