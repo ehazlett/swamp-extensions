@@ -209,6 +209,56 @@ async function send(
   return r.output ?? "";
 }
 
+/** nox-gateway on this host: its version, and the file that version was read from, open. */
+interface HostGateway {
+  version: string;
+  /** Whoever gets it closes it. */
+  file: Deno.FsFile;
+}
+
+/** How often a nox-gateway replaced while its version is read is tried again. */
+const GATEWAY_TRIES = 5;
+
+/**
+ * Open nox-gateway and read its version. Another behavior on this host can
+ * replace the binary at any moment (always by renaming a new file over it), so
+ * the version counts only when the path still is the open file afterwards. An
+ * open file keeps its content and its inode, so what is read from it later is
+ * what gave that version.
+ */
+async function openGateway(runner: Runner): Promise<HostGateway> {
+  for (let i = 0; i < GATEWAY_TRIES; i++) {
+    const path = gatewayBin();
+    const file = await Deno.open(path, { read: true });
+    let same = false;
+    try {
+      const version = (await runner.run(path, ["version"])).stdout.trim();
+      const opened = await file.stat();
+      const now = await Deno.stat(path);
+      same = opened.dev === now.dev && opened.ino === now.ino;
+      if (same) return { version, file };
+    } finally {
+      if (!same) file.close();
+    }
+  }
+  throw new Error(
+    `nox-gateway on this host keeps being replaced while its version is read (${GATEWAY_TRIES} tries); try again when the other updates are done`,
+  );
+}
+
+/** All of an open file that nothing has read from yet. */
+async function readOpen(file: Deno.FsFile): Promise<Uint8Array<ArrayBuffer>> {
+  const body = new Uint8Array((await file.stat()).size);
+  for (let off = 0; off < body.length;) {
+    const n = await file.read(body.subarray(off));
+    if (n === null) {
+      throw new Error("nox-gateway got shorter while it was read");
+    }
+    off += n;
+  }
+  return body;
+}
+
 /**
  * nox-gateway on this host, fetched when missing or asked: on a host running
  * nox's console agent from its nox UI, otherwise from the pinned helper
@@ -218,7 +268,7 @@ async function hostGateway(
   ctx: Ctx,
   runner: Runner,
   refresh: boolean,
-): Promise<string> {
+): Promise<HostGateway> {
   if (refresh || !(await pathExists(gatewayBin()))) {
     const src = await agentSource();
     if (src) {
@@ -238,7 +288,7 @@ async function hostGateway(
       });
     }
   }
-  return (await runner.run(gatewayBin(), ["version"])).stdout.trim();
+  return await openGateway(runner);
 }
 
 function record(
@@ -496,19 +546,22 @@ export const behavior = {
         const hash = await configHash(c.config);
         await awaitAgent(a.vsockSocket, a.bootSeconds * 1000);
         const attempt = async (refresh: boolean) => {
-          const want = await hostGateway(ctx, runner, refresh);
-          const before = await gatewayStatus(a.vsockSocket);
-          if (refresh || before?.version !== want) {
-            ctx.logger.info("Sending nox-gateway {v} to {vm} (it runs {old})", {
-              v: want,
-              vm: s.vm,
-              old: before?.version ?? "none",
-            });
-            await send(
-              a.vsockSocket,
-              "binary",
-              await Deno.readFile(gatewayBin()),
-            );
+          const { version: want, file } = await hostGateway(
+            ctx,
+            runner,
+            refresh,
+          );
+          try {
+            const before = await gatewayStatus(a.vsockSocket);
+            if (refresh || before?.version !== want) {
+              ctx.logger.info(
+                "Sending nox-gateway {v} to {vm} (it runs {old})",
+                { v: want, vm: s.vm, old: before?.version ?? "none" },
+              );
+              await send(a.vsockSocket, "binary", await readOpen(file));
+            }
+          } finally {
+            file.close();
           }
           const out = await send(
             a.vsockSocket,

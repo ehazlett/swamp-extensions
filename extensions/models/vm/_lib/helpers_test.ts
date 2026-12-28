@@ -5,6 +5,7 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1.0.19";
 import type { CommandResult, Runner } from "../../_lib/host/exec.ts";
+import { ensureArtifact } from "../../_lib/host/release.ts";
 import {
   checkCaCert,
   checkHelperSource,
@@ -346,6 +347,87 @@ Deno.test("helpers: a checksum mismatch is refused and the old copy kept", async
     assertEquals(left, ["nox-host"]);
   } finally {
     await Deno.remove(t.dir, { recursive: true });
+  }
+});
+
+Deno.test("ensureArtifact: two at once for one destination both succeed and leave only the verified file", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const dest = `${dir}/nox-gateway`;
+    const art = { url: "https://m/gateway", sha256: await sha(bytes("good")) };
+    const net = fakeNet({ [art.url]: bytes("good") });
+    // Neither download returns before both are written: they always overlap.
+    const both = Promise.withResolvers<void>();
+    const tmps: string[] = [];
+    const runner: Runner = {
+      async run(cmd, args, opts) {
+        const r = await net.runner.run(cmd, args, opts);
+        if (cmd === "curl") {
+          tmps.push(args[args.indexOf("-o") + 1]);
+          if (tmps.length === 2) both.resolve();
+          await both.promise;
+        }
+        return r;
+      },
+    };
+    assertEquals(
+      await Promise.all([
+        ensureArtifact(runner, art, dest, 0o755),
+        ensureArtifact(runner, art, dest, 0o755),
+      ]),
+      [true, true],
+    );
+    assertEquals(new Set(tmps).size, 2);
+    assert(tmps.every((t) => t.startsWith(`${dest}.partial-`)), tmps.join());
+    assertEquals(await Deno.readTextFile(dest), "good");
+    assertEquals([...Deno.readDirSync(dir)].map((e) => e.name), [
+      "nox-gateway",
+    ]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("ensureArtifact: of two at once, the one with a wrong checksum throws and leaves the other's file and nothing else", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const dest = `${dir}/nox-gateway`;
+    await Deno.writeTextFile(dest, "old");
+    const good = { url: "https://m/good", sha256: await sha(bytes("good")) };
+    const bad = { url: "https://m/bad", sha256: await sha(bytes("other")) };
+    const net = fakeNet({
+      [good.url]: bytes("good"),
+      [bad.url]: bytes("tampered"),
+    });
+    // Both are written before either returns, and the good one goes on after the bad one is done.
+    const both = Promise.withResolvers<void>();
+    const badDone = Promise.withResolvers<void>();
+    let curls = 0;
+    const runner: Runner = {
+      async run(cmd, args, opts) {
+        const r = await net.runner.run(cmd, args, opts);
+        if (cmd === "curl") {
+          if (++curls === 2) both.resolve();
+          await both.promise;
+          if (args.at(-1) === good.url) await badDone.promise;
+        }
+        return r;
+      },
+    };
+    const first = ensureArtifact(runner, good, dest, 0o755);
+    await assertRejects(
+      () => ensureArtifact(runner, bad, dest, 0o755).finally(badDone.resolve),
+      Error,
+      "checksum mismatch for https://m/bad",
+    );
+    assertEquals(await Deno.readTextFile(dest), "old");
+    assertEquals(await first, true);
+    assertEquals(await Deno.readTextFile(dest), "good");
+    assertEquals([...Deno.readDirSync(dir)].map((e) => e.name), [
+      "nox-gateway",
+    ]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
 });
 

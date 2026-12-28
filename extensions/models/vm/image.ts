@@ -477,6 +477,7 @@ export const behavior = {
         }
 
         await Deno.mkdir(L.images, { recursive: true });
+        // Two runs can't overlap on this path: it has this behavior's own name, and swamp holds its lock.
         const dl = `${L.images}/.${name}.download`;
         await Deno.remove(dl).catch(() => {});
         try {

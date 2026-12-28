@@ -13,6 +13,7 @@ import {
 import {
   AGENT_ETC,
   agentSource,
+  downloadBinary,
   fetchGateway,
   gatewayBin,
   HOST_BIN,
@@ -94,102 +95,44 @@ export async function installAgent(
     await Deno.remove(ca).catch(() => {});
   }
   const arch = hostArch();
-  const tmp = `${AGENT_BIN}.download`;
-  await runner.run("curl", [
-    "-fsSL",
-    "--retry",
-    "3",
-    ...(a.caCert.trim() ? ["--cacert", ca] : []),
-    "-o",
-    tmp,
-    `${a.url}/api/v1/agent/download/${arch}`,
-  ]);
-  await Deno.chmod(tmp, 0o755);
-  await Deno.rename(tmp, AGENT_BIN);
+  const caFile = a.caCert.trim() ? ca : null;
+  const download = `${a.url}/api/v1/agent/download`;
+  const error = await downloadBinary(
+    runner,
+    `${download}/${arch}`,
+    caFile,
+    AGENT_BIN,
+  );
+  if (error !== null) {
+    throw new Error(
+      `nox-console-agent not available from ${download}/${arch}: ${
+        error.slice(0, 2000)
+      }`,
+    );
+  }
   changed.push(`${AGENT_BIN} (${arch})`);
-  // The in-guest agent comes from the same UI. An older UI doesn't serve it: carry on without.
-  await Deno.mkdir(GUEST_AGENT.replace(/\/[^/]+$/, ""), {
-    recursive: true,
-    mode: 0o755,
-  });
-  const gtmp = `${GUEST_AGENT}.download`;
-  const g = await runner.run("curl", [
-    "-fsSL",
-    "--retry",
-    "3",
-    ...(a.caCert.trim() ? ["--cacert", ca] : []),
-    "-o",
-    gtmp,
-    `${a.url}/api/v1/agent/download/guest/${arch}`,
-  ], { allowFailure: true });
-  if (g.code === 0) {
-    await Deno.chmod(gtmp, 0o755);
-    await Deno.rename(gtmp, GUEST_AGENT);
-    changed.push(`${GUEST_AGENT} (${arch})`);
-  } else {
-    await Deno.remove(gtmp).catch(() => {});
-    changed.push(
-      `nox-agent not available from ${a.url} (${
-        g.stderr.trim().slice(0, 120)
-      })`,
+  // The rest come from the same UI. An older UI doesn't serve them all: carry on without.
+  for (
+    const [name, kind, dest] of [
+      ["nox-agent", "guest", GUEST_AGENT], // the in-guest agent
+      ["nox-migrate", "migrate", MIGRATE_BIN], // for live migration
+      ["nox-host", "host", HOST_BIN], // behaviors use their generated scripts on a host without it
+    ]
+  ) {
+    const error = await downloadBinary(
+      runner,
+      `${download}/${kind}/${arch}`,
+      caFile,
+      dest,
     );
-  }
-  // nox-migrate, for live migration (optional: a UI without it still installs the agent).
-  await Deno.mkdir(MIGRATE_BIN.replace(/\/[^/]+$/, ""), {
-    recursive: true,
-    mode: 0o755,
-  });
-  const mtmp = `${MIGRATE_BIN}.download`;
-  const mg = await runner.run("curl", [
-    "-fsSL",
-    "--retry",
-    "3",
-    ...(a.caCert.trim() ? ["--cacert", ca] : []),
-    "-o",
-    mtmp,
-    `${a.url}/api/v1/agent/download/migrate/${arch}`,
-  ], { allowFailure: true });
-  if (mg.code === 0) {
-    await Deno.chmod(mtmp, 0o755);
-    await Deno.rename(mtmp, MIGRATE_BIN);
-    changed.push(`${MIGRATE_BIN} (${arch})`);
-  } else {
-    await Deno.remove(mtmp).catch(() => {});
     changed.push(
-      `nox-migrate not available from ${a.url} (${
-        mg.stderr.trim().slice(0, 120)
-      })`,
-    );
-  }
-  // nox-host (optional: behaviors use their generated scripts on a host without it).
-  await Deno.mkdir(HOST_BIN.replace(/\/[^/]+$/, ""), {
-    recursive: true,
-    mode: 0o755,
-  });
-  const htmp = `${HOST_BIN}.download`;
-  const hg = await runner.run("curl", [
-    "-fsSL",
-    "--retry",
-    "3",
-    ...(a.caCert.trim() ? ["--cacert", ca] : []),
-    "-o",
-    htmp,
-    `${a.url}/api/v1/agent/download/host/${arch}`,
-  ], { allowFailure: true });
-  if (hg.code === 0) {
-    await Deno.chmod(htmp, 0o755);
-    await Deno.rename(htmp, HOST_BIN);
-    changed.push(`${HOST_BIN} (${arch})`);
-  } else {
-    await Deno.remove(htmp).catch(() => {});
-    changed.push(
-      `nox-host not available from ${a.url} (${
-        hg.stderr.trim().slice(0, 120)
-      })`,
+      error === null
+        ? `${dest} (${arch})`
+        : `${name} not available from ${a.url} (${error.slice(0, 120)})`,
     );
   }
   // nox-gateway (optional; it only runs where the gateway behavior installs it).
-  changed.push(await fetchGateway(runner, a.url, a.caCert.trim() ? ca : null));
+  changed.push(await fetchGateway(runner, a.url, caFile));
   await writeFileAtomic(
     `${AGENT_ETC}/config.json`,
     JSON.stringify({ url: a.url, worker: a.worker, allow: a.allow }, null, 2) +

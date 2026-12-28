@@ -8,7 +8,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import type { Runner } from "./exec.ts";
+import { durableRename, type Runner } from "./exec.ts";
 import { hostRoots, OLD_OPT_DIR, optRoot } from "./paths.ts";
 import {
   checkCaCert,
@@ -65,6 +65,43 @@ export function gatewayBin(): string {
 }
 
 /**
+ * Download a binary to `dest`, over the copy that is there. Behaviors with
+ * different locks can fetch the same one on a host at once, so each download
+ * has a temporary file of its own, beside `dest` so the rename stays on one
+ * filesystem. Returns null, or curl's error when the download fails (the old
+ * copy stays then); anything else that goes wrong throws.
+ */
+export async function downloadBinary(
+  runner: Runner,
+  url: string,
+  caFile: string | null,
+  dest: string,
+): Promise<string | null> {
+  await Deno.mkdir(dest.replace(/\/[^/]+$/, ""), {
+    recursive: true,
+    mode: 0o755,
+  });
+  const tmp = `${dest}.download-${crypto.randomUUID()}`;
+  try {
+    const r = await runner.run("curl", [
+      "-fsSL",
+      "--retry",
+      "3",
+      ...(caFile ? ["--cacert", caFile] : []),
+      "-o",
+      tmp,
+      url,
+    ], { allowFailure: true });
+    if (r.code !== 0) return r.stderr.trim() || `curl exited ${r.code}`;
+    await Deno.chmod(tmp, 0o755);
+    await durableRename(tmp, dest);
+    return null;
+  } finally {
+    await Deno.remove(tmp).catch(() => {}); // already renamed after a success
+  }
+}
+
+/**
  * Download nox-gateway from a nox UI (the one the console agent uses) and put
  * it in place. Returns a line for the log; never throws for a UI that doesn't
  * serve it.
@@ -75,28 +112,15 @@ export async function fetchGateway(
   caFile: string | null,
 ): Promise<string> {
   const dest = gatewayBin();
-  await Deno.mkdir(dest.replace(/\/[^/]+$/, ""), {
-    recursive: true,
-    mode: 0o755,
-  });
-  const tmp = `${dest}.download`;
-  const r = await runner.run("curl", [
-    "-fsSL",
-    "--retry",
-    "3",
-    ...(caFile ? ["--cacert", caFile] : []),
-    "-o",
-    tmp,
+  const error = await downloadBinary(
+    runner,
     `${url}/api/v1/agent/download/gateway/${hostArch()}`,
-  ], { allowFailure: true });
-  if (r.code !== 0) {
-    await Deno.remove(tmp).catch(() => {});
-    return `nox-gateway not available from ${url} (${
-      r.stderr.trim().slice(0, 120)
-    })`;
+    caFile,
+    dest,
+  );
+  if (error !== null) {
+    return `nox-gateway not available from ${url} (${error.slice(0, 120)})`;
   }
-  await Deno.chmod(tmp, 0o755);
-  await Deno.rename(tmp, dest);
   return `${dest} (${hostArch()})`;
 }
 

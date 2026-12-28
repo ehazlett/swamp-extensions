@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/gateway"
-version: 2026.12.27.2
+version: 2026.12.27.3
 license: AGPL-3.0-only
 description: "Edge gateways run through swamp workers: a gateway service on edge hosts, a route table (HTTP, TLS passthrough, SSH jump host, published TCP/UDP ports) pushed to every edge, certificates from @ehazlett/pki, and managed domains with ACME wildcards. Edges reach upstreams on @ehazlett/network/overlay networks."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -38,9 +38,12 @@ dependencies:
   - "@ehazlett/network/overlay"
   - "@zts/lego-certificate"
 releaseNotes: >-
-  Error page colors: a nox-gateway with the feature theme shows browsers a page
-  for the errors it answers itself, and the new workflow gateway-theme sets that
-  page's colors on every edge. An edge whose nox-gateway doesn't know themes is
+  Fetching nox-gateway on an edge no longer collides with a load balancer's
+  update or a host install that fetches it at the same time: each download has
+  a temporary file of its own.
+  Earlier (2026.12.27.2): Error page colors: a nox-gateway with the feature
+  theme shows browsers a page for the errors it answers itself, and the new
+  workflow gateway-theme sets that page's colors on every edge. An edge whose nox-gateway doesn't know themes is
   given its config without them; with none set, the edges' config is unchanged.
   Before going back to an older nox-gateway, run gateway-theme without a theme.
   Earlier (2026.12.27.1): First release. Create the gateway vault first: it holds certificate keys and
