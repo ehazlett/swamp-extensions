@@ -6,7 +6,12 @@ import {
 } from "jsr:@std/assert@1.0.19";
 import { behavior as lb } from "./load-balancer.ts";
 import { agentExec, agentRequest, FRAME } from "../_lib/host/noxagent.ts";
-import { fetchGateway, gatewayBin, hostArch } from "../_lib/host/components.ts";
+import {
+  fetchGateway,
+  gatewayBin,
+  gatewayDownload,
+  hostArch,
+} from "../_lib/host/components.ts";
 import { denoRunner, type Runner } from "../_lib/host/exec.ts";
 import { hostFiles } from "../vm/_lib/hostfiles_testing.ts";
 import {
@@ -659,6 +664,124 @@ Deno.test("lb apply: a binary replaced on every try fails after 5, with nothing 
     assertEquals(t.store.get("state"), undefined);
   } finally {
     await t.agent.close();
+    await host.close();
+  }
+});
+
+Deno.test("fetchGateway: a download cut off beside another one leaves the other alone", async () => {
+  const binary = gatewayBinary("v2", 64 << 10);
+  const half = binary.length / 2;
+  /** The temporary files that have something in them. */
+  const partial = () =>
+    host.left().filter((f) => f !== host.bin && Deno.statSync(f).size > 0)
+      .length;
+  let asked = 0;
+  // Both are halfway at the same time; the first is cut off then, and the second gets its
+  // rest only once the first one's file is gone.
+  const host = await gatewayHost(() => {
+    const first = ++asked === 1;
+    return new Response(
+      new ReadableStream({
+        async start(c) {
+          c.enqueue(binary.slice(0, half));
+          await until("both downloads' files", () => partial() === 2);
+          if (first) return c.error(new Error("cut off"));
+          await until("the other's cleanup", () => partial() === 1);
+          c.enqueue(binary.slice(half));
+          c.close();
+        },
+      }),
+    );
+  });
+  try {
+    const lines = await Promise.all([
+      fetchGateway(host.runner, host.url, null),
+      fetchGateway(host.runner, host.url, null),
+    ]);
+    assertEquals(
+      lines.map((l) => l.startsWith("nox-gateway not available from")).sort(),
+      [false, true],
+      lines.join("\n"),
+    );
+    assertEquals(await Deno.readFile(host.bin), binary);
+    assertEquals(host.left(), [host.bin]);
+  } finally {
+    await host.close();
+  }
+});
+
+Deno.test("lb apply: a refresh the nox UI can't serve sends the host's copy", async () => {
+  const host = await gatewayHost(() => new Response(null, { status: 404 }));
+  const t = await applyRun("shop", host.runner);
+  try {
+    await t.run(true);
+    assertEquals(t.sending, ["v1"]);
+    assertEquals(t.agent.binaries, [gatewayBinary("v1")]);
+    assertEquals(host.left(), [host.bin]);
+  } finally {
+    await t.agent.close();
+    await host.close();
+  }
+});
+
+Deno.test("lb apply: nox-gateway replaced after a refresh fetched it never goes out under another version", async () => {
+  const host = await gatewayHost(() => new Response(gatewayBinary("v2")));
+  const t = await applyRun(
+    "shop",
+    host.runner,
+    () => host.replace(gatewayBinary("v3")),
+  );
+  try {
+    await t.run(true);
+    assertEquals(t.sending, ["v2"]);
+    assertEquals(t.agent.binaries, [gatewayBinary("v2")]);
+    assertEquals(t.store.get("state")!.data.gatewayVersion, "v2");
+  } finally {
+    await t.agent.close();
+    await host.close();
+  }
+});
+
+Deno.test("lb apply: on a host without nox's console agent, two overlapping release downloads both succeed", async () => {
+  const host = await gatewayHost(() => new Response(null, { status: 404 }));
+  await Deno.remove("/etc/nox-console-agent/config.json");
+  const binary = gatewayBinary("v2", 64 << 10);
+  const both = Promise.withResolvers<void>();
+  let curls = 0;
+  const runner: Runner = {
+    async run(cmd, args, opts) {
+      if (cmd === "curl") {
+        // The pinned release's download; neither returns before both are written.
+        await Deno.writeFile(args[args.indexOf("-o") + 1], binary);
+        if (++curls === 2) both.resolve();
+        await both.promise;
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (cmd === "sha256sum") {
+        // The whole new binary carries the pinned checksum, anything else doesn't.
+        const got = await Deno.readFile(args[0]);
+        const sum = got.length === binary.length ? pinned : "0".repeat(64);
+        return { code: 0, stdout: `${sum}  ${args[0]}\n`, stderr: "" };
+      }
+      return host.runner.run(cmd, args, opts);
+    },
+  };
+  const pinned = gatewayDownload({}, hostArch()).sha256;
+  const a = await applyRun("shop", runner);
+  const b = await applyRun("blog", runner);
+  try {
+    const done = await Promise.allSettled([a.run(true), b.run(true)]);
+    assertEquals(
+      done.map((d) => d.status === "rejected" ? String(d.reason) : "ok"),
+      ["ok", "ok"],
+    );
+    assertEquals(curls, 2);
+    for (const r of [a, b]) assertEquals(r.agent.binaries, [binary]);
+    assertEquals(await Deno.readFile(host.bin), binary);
+    assertEquals(host.left(), [host.bin]);
+  } finally {
+    await a.agent.close();
+    await b.agent.close();
     await host.close();
   }
 });

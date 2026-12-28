@@ -388,6 +388,49 @@ Deno.test("ensureArtifact: two at once for one destination both succeed and leav
   }
 });
 
+Deno.test("ensureArtifact: of two at once, the one with a wrong checksum throws and leaves the other's file and nothing else", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const dest = `${dir}/nox-gateway`;
+    await Deno.writeTextFile(dest, "old");
+    const good = { url: "https://m/good", sha256: await sha(bytes("good")) };
+    const bad = { url: "https://m/bad", sha256: await sha(bytes("other")) };
+    const net = fakeNet({
+      [good.url]: bytes("good"),
+      [bad.url]: bytes("tampered"),
+    });
+    // Both are written before either returns, and the good one goes on after the bad one is done.
+    const both = Promise.withResolvers<void>();
+    const badDone = Promise.withResolvers<void>();
+    let curls = 0;
+    const runner: Runner = {
+      async run(cmd, args, opts) {
+        const r = await net.runner.run(cmd, args, opts);
+        if (cmd === "curl") {
+          if (++curls === 2) both.resolve();
+          await both.promise;
+          if (args.at(-1) === good.url) await badDone.promise;
+        }
+        return r;
+      },
+    };
+    const first = ensureArtifact(runner, good, dest, 0o755);
+    await assertRejects(
+      () => ensureArtifact(runner, bad, dest, 0o755).finally(badDone.resolve),
+      Error,
+      "checksum mismatch for https://m/bad",
+    );
+    assertEquals(await Deno.readTextFile(dest), "old");
+    assertEquals(await first, true);
+    assertEquals(await Deno.readTextFile(dest), "good");
+    assertEquals([...Deno.readDirSync(dir)].map((e) => e.name), [
+      "nox-gateway",
+    ]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("helpers: an unreachable source fails the install", async () => {
   const t = await tempPlan({});
   try {
