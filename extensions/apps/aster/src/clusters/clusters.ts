@@ -144,7 +144,9 @@ export interface ClusterModel {
   name: string;
   plan: Fields | null;
   apply: Fields | null;
+  planAt: string | null;
   applyAt: string | null;
+  publicAt: string | null;
   /** How its address on the internet stands (address.ts). */
   public: Fields | null;
   inspect: { at: string; body: Fields } | null;
@@ -183,7 +185,9 @@ function blank(name: string): ClusterModel {
     name,
     plan: null,
     apply: null,
+    planAt: null,
     applyAt: null,
+    publicAt: null,
     public: null,
     inspect: null,
     observation: null,
@@ -243,6 +247,7 @@ export function clusterModels(
   for (const [name, r] of plans) {
     const m = model(name);
     m.plan = fields(r);
+    m.planAt = r.createdAt;
     m.updatedAt = later(m.updatedAt, r.createdAt);
   }
   for (const [name, r] of applies) {
@@ -260,6 +265,7 @@ export function clusterModels(
   for (const [name, r] of addresses) {
     const m = model(name);
     m.public = fields(r);
+    m.publicAt = r.createdAt;
     m.updatedAt = later(m.updatedAt, r.createdAt);
   }
 
@@ -355,11 +361,44 @@ export function clusterModels(
       (wanted === null || (r.revision as number) <= wanted)
     ) ?? null;
     m.runs.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
+    forgetBefore(m);
     m.plans.sort((a, b) =>
       (b.plannedAt ?? "").localeCompare(a.plannedAt ?? "")
     );
   }
   return models;
+}
+
+const isDestroy = (r: ClusterModel["runs"][number]) =>
+  r.kind === "destroy" && r.status === "verified" && r.revision !== null;
+
+/** Destroyed, and its destroy has finished: its name is free. */
+export const isDestroyed = (m: ClusterModel): boolean => {
+  const { state, revision } = desiredOf(m);
+  return state === "absent" &&
+    m.runs.some((r) => isDestroy(r) && r.revision === revision);
+};
+
+/**
+ * Its name was used again: what was read of the destroyed cluster says nothing
+ * about this one. The runs stay, as history.
+ */
+function forgetBefore(m: ClusterModel) {
+  const { revision } = desiredOf(m);
+  const at = m.runs.find((r) => isDestroy(r) && r.revision! < (revision ?? 0))
+    ?.finishedAt;
+  if (!at) return;
+  const old = (t: unknown) => typeof t === "string" && t <= at;
+  if (old(m.planAt)) m.plan = m.planAt = null;
+  if (old(m.applyAt)) m.apply = m.applyAt = null;
+  if (old(m.publicAt)) m.public = m.publicAt = null;
+  if (old(m.inspect?.at)) m.inspect = null;
+  if (old(m.observation?.at)) m.observation = null;
+  if (old(m.report?.at)) m.report = null;
+  if (old(m.destroyPlan?.plannedAt)) m.destroyPlan = null;
+  for (const kind of ["scale", "upgrade", "rotate"] as const) {
+    if (old(m.reviews[kind]?.plannedAt)) m.reviews[kind] = null;
+  }
 }
 
 function sizeOf(serve: unknown): Size | null {

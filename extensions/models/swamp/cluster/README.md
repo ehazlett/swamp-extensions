@@ -495,8 +495,15 @@ The workflow succeeds; the record says `pending`. Plan and run it again.
 When nothing is left the journal says `destroyed`: the binding, provider id and
 operation are cleared, and apply, plan and revise refuse with
 `cluster destroyed`. A repeat plans `nothing` and its destroy changes nothing.
-The method is not named `destroy`: swamp reads a method of that name as a delete
-and would mark every record of the cluster deleted.
+
+The name can be used again: `initialize` with another `member` name (the Hub
+removed the old one for good) starts a fresh cluster at the same state
+directory, on any environment or provider. The old directory stays beside it as
+`<stateDir>.destroyed-<n>`, with the backups that were kept. From then on they
+are no longer this cluster's: its methods neither list nor delete them, so
+delete them before (`backups=delete`) or remove that directory by hand. The
+method is not named `destroy`: swamp reads a method of that name as a delete and
+would mark every record of the cluster deleted.
 
 | Record        | Name            | Holds                                                                                                                                                                                                             |
 | ------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

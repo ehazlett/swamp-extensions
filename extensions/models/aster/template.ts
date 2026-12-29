@@ -13,6 +13,7 @@
  * cluster's in its `initialize`.
  */
 import { z } from "npm:zod@4";
+import { destroyedBefore } from "../swamp/cluster/destroyed.ts";
 import { type Runner, spawnRunner, swampJson } from "./cli.ts";
 import {
   authoritativeRecord,
@@ -236,18 +237,31 @@ async function existing(context: Pick<Context, "repoDir">, name: string) {
  * member's name, also of one that was removed, and swamp makes no cluster by a
  * name some behavior has. No cluster name has a `_`, so the two never meet.
  */
-export const memberOf = (cluster: string) => cluster + "_member";
+export const memberOf = (cluster: string, nth = 1) =>
+  // The Hub takes a member's name once: the next cluster of a name has another.
+  cluster + (nth === 1 ? "_member" : "_m" + nth);
 
-/** The member name the cluster at this state directory was made with, if any. */
-async function madeMember(stateDir: string): Promise<string | null> {
+/**
+ * The member name of the cluster at this state directory: the one it was made
+ * with, or a new one when there is none or it was destroyed.
+ */
+async function memberAt(stateDir: string, cluster: string): Promise<string> {
+  const file = async (name: string) =>
+    JSON.parse(await Deno.readTextFile(`${stateDir}/${name}.json`));
+  let ended = 0;
   try {
-    return z.object({ member: z.string() }).parse(
-      JSON.parse(await Deno.readTextFile(stateDir + "/config.json")),
-    ).member;
+    const { member } = z.object({ member: z.string() }).parse(
+      await file("config"),
+    );
+    const { data } = z.object({
+      data: z.object({ destroyed: z.boolean().optional() }),
+    }).parse(await file("controller"));
+    if (!data.destroyed) return member;
+    ended = 1;
   } catch {
     // None yet, or no whole one: `initialize` says which.
-    return null;
   }
+  return memberOf(cluster, await destroyedBefore(stateDir) + ended + 1);
 }
 
 /** Refuse a name that a behavior of another type has. */
@@ -338,7 +352,7 @@ export async function create(
       );
     }
   }
-  const member = await madeMember(stateDir) ?? memberOf(cluster);
+  const member = await memberAt(stateDir, cluster);
   const v = vaults(context);
   const tls = await ensureTls(v, t.tlsVault, cluster);
   const k = tlsKeys(cluster);
@@ -627,7 +641,7 @@ export async function check(context: Context) {
 
 export const model = {
   type: "@ehazlett/aster/cluster-template",
-  version: "2026.12.29.1",
+  version: "2026.12.29.2",
   upgrades: [{
     toVersion: "2026.12.22.1",
     description: "Global arguments unchanged (createEnvironment)",
@@ -635,6 +649,11 @@ export const model = {
   }, {
     toVersion: "2026.12.29.1",
     description: "Global arguments unchanged (checkNames)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.29.2",
+    description:
+      "Global arguments unchanged (a destroyed cluster's name again)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: templateSettings,

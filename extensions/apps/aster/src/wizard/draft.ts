@@ -217,16 +217,17 @@ export function totalsOf(node: ClusterNode) {
 }
 
 /**
- * What a name already stands for: nothing, a cluster, or one destroyed. One
- * that was only planned has no machine yet, so it is still a new cluster.
+ * What a name already stands for: nothing, a cluster, or one whose destroy is
+ * not finished. One that was only planned has no machine yet, so it is still a
+ * new cluster; the name of a destroyed one is free again.
  */
 export function nameTaken(
   models: Map<string, ClusterModel>,
   name: string,
-): "free" | "exists" | "destroyed" {
+): "free" | "exists" | "destroying" {
   const m = models.get(name.trim());
   if (!m || !hasCluster(models, name.trim())) return "free";
-  if (desiredOf(m).state === "absent") return "destroyed";
+  if (desiredOf(m).state === "absent") return "destroying";
   return m.apply || m.inspect ? "exists" : "free";
 }
 

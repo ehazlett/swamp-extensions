@@ -597,15 +597,17 @@ partial set, or a certificate that CA did not sign, is refused and nothing is
 replaced. The apply's `certify` adds the serve machine's address later.
 
 A new cluster's member at the Hub is `<cluster>_member`; one made before keeps
-the member name it has. The Hub keeps a behavior by each member's name, also of
-a removed one, and swamp makes no cluster by a name that a behavior has. No
-cluster name has a `_`, so a member never takes one. `checkNames` refuses a name
-that another behavior has, before a spec is recorded. When that is an old member
-of the same name, already removed, `swamp behavior delete <name>` frees it. A
-cluster of that name in another state directory is refused too. A repeat with
-the same revision changes nothing; `create` records `cluster-<name>` with what
-it made. `createEnvironment` does the same for several clusters in one call: one
-that is refused says why in `environment-<environment>` and stops no other.
+the member name it has. The Hub takes a member's name only once, so the next
+cluster of a destroyed cluster's name is `<cluster>_m2`, then `<cluster>_m3`.
+The Hub keeps a behavior by each member's name, also of a removed one, and swamp
+makes no cluster by a name that a behavior has. No cluster name has a `_`, so a
+member never takes one. `checkNames` refuses a name that another behavior has,
+before a spec is recorded. When that is an old member of the same name, already
+removed, `swamp behavior delete <name>` frees it. A cluster of that name in
+another state directory is refused too. A repeat with the same revision changes
+nothing; `create` records `cluster-<name>` with what it made.
+`createEnvironment` does the same for several clusters in one call: one that is
+refused says why in `environment-<environment>` and stops no other.
 
 `check` (setup's create method) checks that each named provider has a
 capabilities record, that the vaults exist, and that live mode names a
@@ -690,7 +692,8 @@ again. The cards from Drift to Credentials show once the cluster was applied.
 the cluster as it is put together:
 
 1. **Name**: the cluster, its environment (one there is, or a new one) and its
-   provider. A destroyed cluster keeps its name, so it cannot be used again.
+   provider. The name of a destroyed cluster can be used again once its destroy
+   has finished.
 2. **Machines**: the size of the serve, and pools with a name, a number of
    workers, a size and labels. Without a pool the cluster is standalone. A size
    is one of the classes or your own CPU, memory and disk. A class over the

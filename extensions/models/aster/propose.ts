@@ -18,6 +18,7 @@ import {
   type Resolved,
   type RevisionRecord,
   revisionRecord,
+  runRecord,
   type Sizes,
   type Spec,
   SpecError,
@@ -32,6 +33,7 @@ import {
   one,
   presentClusters,
   revisions,
+  self,
 } from "./store.ts";
 
 const plannedCluster = z.object({ vmName: z.string().min(1) });
@@ -63,6 +65,31 @@ async function sameCluster(
         `serve is machine ${plan.data.vmName}`,
     );
   }
+}
+
+/**
+ * The revision whose destroy finished last, 0 for none: what comes after it is
+ * a new cluster of the same name. A destroy still open does not count, as its
+ * machines may be there.
+ */
+async function destroyedRevision(
+  context: Context,
+  cluster: string,
+  earlier: RevisionRecord[],
+) {
+  const absent = new Set(
+    earlier.filter((r) => r.state === "absent").map((r) => r.revision),
+  );
+  if (absent.size === 0) return 0;
+  const ended = [...(await newest(context, self(context), "run")).values()]
+    .map((r) => runRecord.safeParse(r.attributes))
+    .flatMap((r) =>
+      r.success && r.data.cluster === cluster && r.data.kind === "destroy" &&
+        r.data.status === "verified" && absent.has(r.data.revision)
+        ? [r.data.revision]
+        : []
+    );
+  return Math.max(0, ...ended);
 }
 
 /** The Aster size classes a spec names, from their `sizeClass` records. */
@@ -146,7 +173,10 @@ export async function checkProposal(
 
   const cluster = input.cluster;
   const earlier = await revisions(context, cluster);
-  const first = earlier.find((r) => r.state === "present" && r.spec);
+  const gone = await destroyedRevision(context, cluster, earlier);
+  const first = earlier.find((r) =>
+    r.revision > gone && r.state === "present" && r.spec
+  );
   if (first?.spec) {
     for (const field of ["environment", "name", "provider"] as const) {
       if (first.spec[field] !== s[field]) {
@@ -157,7 +187,7 @@ export async function checkProposal(
       }
     }
   }
-  if (!first) await sameCluster(context, cluster, s);
+  if (!first && !gone) await sameCluster(context, cluster, s);
   await identityIsFree(context, cluster, s);
   const digest = await digestOf({ state: "present", spec: s });
   const current = await authoritative(context, cluster);

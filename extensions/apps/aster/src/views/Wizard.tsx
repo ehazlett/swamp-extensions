@@ -490,7 +490,7 @@ export function Wizard(
   const missing = step === "name"
     ? !cluster || !form.environment.trim() || !form.provider ||
       nameProblem(form.environment) !== "" ||
-      (!changing && nameProblem(cluster) !== "") || taken === "destroyed"
+      (!changing && nameProblem(cluster) !== "") || taken === "destroying"
     : step === "machines"
     ? resolvedSize(form.serve, form, options) === null ||
       pools.some((p) =>
@@ -555,8 +555,8 @@ export function Wizard(
             <Field
               label="Cluster name"
               id="cluster"
-              hint={taken === "destroyed"
-                ? "A destroyed cluster had this name, and its records keep it. Choose another."
+              hint={taken === "destroying"
+                ? "The cluster of this name is not fully destroyed yet. Finish that first, or choose another name."
                 : changing && !initial
                 ? "This cluster exists: you are changing it."
                 : cluster && !changing

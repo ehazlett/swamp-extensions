@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { clusterModels } from "../clusters/clusters.ts";
-import { apply, plan, revision } from "../testing/fixtures.ts";
+import type { DataRecord } from "@swamp-club/app-sdk";
+import { clusterModels, isDestroyed } from "../clusters/clusters.ts";
+import {
+  apply,
+  authoritative,
+  plan,
+  revision,
+  runRecord,
+} from "../testing/fixtures.ts";
 import { layoutOf, topologyOf } from "../topology/topology.ts";
 import {
   draftNode,
@@ -144,12 +151,44 @@ describe("a draft", () => {
     expect(nameTaken(models, "new")).toBe("free");
   });
 
-  test("a destroyed cluster keeps its name", () => {
-    const models = clusterModels([plan("old")], [
-      revision("old", 1, "standalone"),
-      revision("old", 2, null, [], "absent"),
-    ]);
-    expect(nameTaken(models, "old")).toBe("destroyed");
+  test("a destroyed cluster's name is free once its destroy has finished", () => {
+    const gone = (status: string, more: DataRecord[] = []) =>
+      clusterModels([
+        plan("old"),
+        apply("old", "finalize", "verified", "2026-12-18T00:00:00.000Z"),
+      ], [
+        revision("old", 1, "standalone"),
+        revision("old", 2, null, [], "absent"),
+        runRecord("old", "d1", status, "2026-12-20T00:00:00.000Z", 1, {
+          kind: "destroy",
+          revision: 2,
+        }),
+        ...more,
+      ]);
+    expect(nameTaken(gone("blocked"), "old")).toBe("destroying");
+    expect(nameTaken(gone("verified"), "old")).toBe("free");
+    // Used again: nothing read of the old one counts.
+    const next = [revision("old", 3, "standalone"), authoritative("old", 3)];
+    const again = gone("verified", next).get("old")!;
+    expect([again.plan, again.apply]).toEqual([null, null]);
+    expect(gone("blocked", next).get("old")!.apply).not.toBeNull();
+    // Destroyed again, not finished: the first destroy does not free it.
+    const second = [
+      ...next,
+      revision("old", 4, null, [], "absent"),
+      authoritative("old", 4, "absent", 2),
+    ];
+    const newer = clusterModels(
+      [plan("old", [], "2026-12-21T00:00:00.000Z")],
+      [
+        ...second,
+        runRecord("old", "d1", "verified", "2026-12-20T00:00:00.000Z", 1, {
+          kind: "destroy",
+          revision: 2,
+        }),
+      ],
+    );
+    expect(isDestroyed(newer.get("old")!)).toBe(false);
   });
 
   test("one that was only planned is still a new cluster", () => {

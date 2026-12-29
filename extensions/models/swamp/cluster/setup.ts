@@ -30,6 +30,7 @@ import {
   save,
   write,
 } from "./state.ts";
+import { destroyedBefore } from "./destroyed.ts";
 import { behaviorText, placedWorkflowText, workflowText } from "./payloads.ts";
 
 const origin = z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/).refine(
@@ -644,6 +645,15 @@ async function sameCluster(
   );
 }
 
+/** Whether `root` holds a destroyed cluster whose member was not `member`. */
+async function endedAs(root: string, member: unknown) {
+  const [state, was] = await Promise.all([
+    load(root),
+    read(root + "/config.json"),
+  ]).catch(() => []);
+  return state?.destroyed === true && isFields(was) && was.member !== member;
+}
+
 /**
  * Create a cluster's state directory from settings, a desired spec and an
  * operator configuration, with the payloads this package carries. A cluster
@@ -653,6 +663,10 @@ async function sameCluster(
  * On a state directory that holds this cluster it changes nothing (`exists`),
  * with the same desired spec or a changed one: `revise` stages that. Anything
  * else already there is refused ({@link sameCluster}).
+ *
+ * Except a destroyed cluster, when the settings give another member name (the
+ * Hub removed the old one for good): its directory is kept, with its backups,
+ * as `<root>.destroyed-<n>`, and the new cluster starts fresh.
  */
 export async function initializeFrom(
   root: string,
@@ -698,6 +712,31 @@ export async function initializeFrom(
     if (e instanceof Deno.errors.NotFound) return false;
     throw e;
   });
+  const make = (at: string) =>
+    initializeSimulation(
+      at,
+      { ...setup, desired, operator: input.operator } as Setup,
+      payloads,
+    );
+  if (existing && await endedAs(root, parsed.data.member)) {
+    // Whole before the old one moves: a refused setup changes nothing.
+    const fresh = `${root}.new-${crypto.randomUUID()}`;
+    try {
+      await make(fresh);
+      await locked(root, async (s) => {
+        requireApply(s.destroyed && !s.owner, "controller busy");
+        await Deno.rename(
+          root,
+          `${root}.destroyed-${await destroyedBefore(root) + 1}`,
+        );
+        await Deno.rename(fresh, root);
+      });
+    } catch (error) {
+      await Deno.remove(fresh, { recursive: true }).catch(() => {});
+      throw error;
+    }
+    return "created";
+  }
   if (existing) {
     await sameCluster(root, {
       config: parsed.data,
@@ -708,10 +747,6 @@ export async function initializeFrom(
   }
   const parent = root.slice(0, root.lastIndexOf("/")) || "/";
   await Deno.mkdir(parent, { recursive: true, mode: 0o700 });
-  await initializeSimulation(
-    root,
-    { ...setup, desired, operator: input.operator } as Setup,
-    payloads,
-  );
+  await make(root);
   return "created";
 }

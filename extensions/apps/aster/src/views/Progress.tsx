@@ -152,7 +152,7 @@ export function DestroyProgress(
         {live
           ? "You can leave this page: the work goes on, and the run stays under Operations."
           : done
-          ? "Its name can't be used again."
+          ? "You can use its name again."
           : refused
           ? "Nothing was removed. Check it again to see why."
           : "Check again what is left, and go on from there."}

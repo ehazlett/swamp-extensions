@@ -394,6 +394,50 @@ Deno.test("revisions: environment, name and provider are fixed", async () => {
   assert.equal(store.of("aster-revisions", "revision").length, 1);
 });
 
+Deno.test("revisions: a destroyed cluster's name takes another environment once its destroy finished", async () => {
+  const store = bench();
+  const ctx = store.context();
+  await propose({ cluster: "ci", spec: standalone }, ctx);
+  const first = store.latest("aster-revisions", "revision-ci-1")!;
+  store.put("aster-revisions", "revision", "revision-ci-2", {
+    ...first,
+    revision: 2,
+    state: "absent",
+    spec: null,
+    resolved: null,
+    desired: null,
+    catalog: null,
+    previous: 1,
+  });
+  const elsewhere = { ...standalone, environment: "production" };
+  const destroy = (status: string) =>
+    store.put("aster-revisions", "run", "run-ci-d1", {
+      cluster: "ci",
+      revision: 2,
+      digest: first.digest,
+      runId: "0b6f1c1e-5a1b-4f7e-9d1a-2f0e7f6c9a11",
+      kind: "destroy",
+      status,
+      phase: null,
+      reason: "",
+      fingerprint: null,
+      simulated: true,
+      startedAt: "2026-12-20T00:00:00.000Z",
+      finishedAt: null,
+    });
+  destroy("blocked");
+  await refused(
+    () => propose({ cluster: "ci", spec: elsewhere }, ctx),
+    /spec\.environment cannot change/,
+  );
+  destroy("verified");
+  await propose({ cluster: "ci", spec: elsewhere }, ctx);
+  assert.equal(
+    store.latest("aster-revisions", "authoritative-ci")!.revision,
+    3,
+  );
+});
+
 Deno.test("revisions: a first revision of a cluster that planned keeps its identity", async () => {
   const store = bench();
   const ctx = store.context();

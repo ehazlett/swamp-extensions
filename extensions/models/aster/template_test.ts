@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { model as clusterModel } from "../swamp/cluster/cluster.ts";
 import { current } from "../swamp/cluster/setup.ts";
-import { load } from "../swamp/cluster/state.ts";
+import { load, save } from "../swamp/cluster/state.ts";
 import { release } from "../swamp/serve/state.ts";
 import { names, SpecError } from "./revision.ts";
 import {
@@ -257,6 +257,34 @@ Deno.test("create: a cluster made with its own name as member keeps it", async (
     const again = await create({ cluster: "ci" }, store.template(t));
     assert.equal(again.status, "exists");
     assert.equal(again.member, "ci");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("create: the name of a destroyed cluster again is a new cluster and member", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    await propose({ cluster: "ci", spec }, store.revisions());
+    const { stateDir } = await create({ cluster: "ci" }, store.template(t));
+    for (const [n, member] of [[1, "ci_m2"], [2, "ci_m3"]] as const) {
+      const old = await load(stateDir);
+      await save(stateDir, { ...old, destroyed: true });
+      await Deno.mkdir(stateDir + "/backups", { mode: 0o700 });
+      await Deno.writeTextFile(stateDir + "/backups/kept", String(n));
+      const again = await create({ cluster: "ci" }, store.template(t));
+      assert.deepEqual([again.status, again.member], ["created", member]);
+      const s = await load(stateDir);
+      assert.equal(s.destroyed, undefined);
+      assert.equal((await current(stateDir, s.scope)).member, member);
+      // The old one is whole beside it, with its backups.
+      const kept = `${stateDir}.destroyed-${n}`;
+      assert.equal((await load(kept)).destroyed, true);
+      assert.equal(await Deno.readTextFile(kept + "/backups/kept"), String(n));
+      // The same again is this cluster, not a third.
+      const same = await create({ cluster: "ci" }, store.template(t));
+      assert.deepEqual([same.status, same.member], ["exists", member]);
+    }
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

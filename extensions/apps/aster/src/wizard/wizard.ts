@@ -12,7 +12,11 @@ import {
   type SwampClient,
 } from "@swamp-club/app-sdk";
 import { type AccessForm, accessInputs } from "../clusters/address.ts";
-import { type ClusterModel, scales } from "../clusters/clusters.ts";
+import {
+  type ClusterModel,
+  isDestroyed,
+  scales,
+} from "../clusters/clusters.ts";
 import {
   count,
   fields,
@@ -392,7 +396,8 @@ export async function proposeSpec(
  */
 export const hasCluster = (models: Map<string, ClusterModel>, name: string) => {
   const m = models.get(name);
-  return !!m && (m.plan !== null || m.apply !== null || m.inspect !== null);
+  return !!m && !isDestroyed(m) &&
+    (m.plan !== null || m.apply !== null || m.inspect !== null);
 };
 
 /** What the wizard submits, by whether the cluster exists. */

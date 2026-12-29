@@ -708,7 +708,7 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.29.1",
+  version: "2026.12.29.2",
   // No global arguments to carry: an aster-revisions made by an earlier
   // version stays usable.
   upgrades: [{
@@ -734,6 +734,11 @@ export const model = {
   }, {
     toVersion: "2026.12.29.1",
     description: "No global arguments (clusters that were never made)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.29.2",
+    description:
+      "Global arguments unchanged (a destroyed cluster's name again)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
