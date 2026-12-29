@@ -543,6 +543,22 @@ Deno.test("stage: an upgrade's build is the one given, else the template's for i
 });
 
 Deno.test("a refused destroy: before desired state changes, or put back after", async () => {
+  const kept = io.runner;
+  io.runner = () =>
+    Promise.resolve({
+      code: 0,
+      stdout: new TextEncoder().encode(
+        JSON.stringify({ type: "@ehazlett/swamp/cluster" }),
+      ),
+    });
+  try {
+    await refusedDestroy();
+  } finally {
+    io.runner = kept;
+  }
+});
+
+async function refusedDestroy() {
   const { store, ctx } = await present();
   const planned = async (refusals: string[]) => {
     store.put(CLUSTER, "destroyPlan", "destroy-plan", {
@@ -590,7 +606,7 @@ Deno.test("a refused destroy: before desired state changes, or put back after", 
   // The cluster comes back as a new revision after all of them.
   await propose({ cluster: CLUSTER, spec }, ctx);
   assert.equal(desired().revision, 4);
-});
+}
 
 Deno.test("observe: this refresh's drift and backups, never older ones", async () => {
   const { store, ctx } = await present();

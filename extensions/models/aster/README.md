@@ -244,6 +244,7 @@ On `aster-revisions`; `<cluster>` is the cluster behavior, `<n>` the revision.
 | `plan`          | `plan-<cluster>-<n>`      | `cluster, revision, digest, runId, environmentRunId, status (planned, refused, failed), reason, fingerprint, proposal, plannedAt`                                                                                |
 | `run`           | `run-<cluster>-<runId>`   | `cluster, revision, digest, runId, environmentRunId, kind, status, outcome, request, phase, reason, fingerprint, simulated, startedAt, finishedAt`                                                               |
 | `observation`   | `observation-<cluster>`   | `cluster, revision, observedAt, runId, inspection, drift, backups`: written only by refresh                                                                                                                      |
+| `target`        | `target-<cluster>`        | `cluster, made, checkedAt`: whether a cluster to destroy has a behavior, or only desired state                                                                                                                   |
 | `destroyPlan`   | `destroy-plan-<cluster>`  | `cluster, runId, status (planned, nothing), fingerprint, plan, plannedAt`: the newest reviewed destroy plan; `plan` is the cluster's own `destroyPlan` record                                                    |
 | `review`        | `<kind>-plan-<cluster>`   | `cluster, kind (scale, upgrade, rotate), revision, digest, runId, status (planned, nothing, refused, failed), reason, fingerprint, plan, plannedAt`: the newest plan of each; `plan` is the cluster's own record |
 | `certify`       | `certify-<cluster>`       | `cluster, status (issued, kept, waiting, skipped, failed), address, reason, at`: what the apply's `certify` step did with the member certificate                                                                 |
@@ -282,7 +283,7 @@ a public address.
 | `aster-cluster-apply`        | `cluster`, `revision`, `fingerprint`, `environmentRun`, `admins`, `collectives` | `stage` and a `running` run record, `revise`, the steps of `@ehazlett/swamp/cluster-apply` as they are (so every phase records this run's ID), `recordApply`. Fails unless verified. With `admins`, `aster-cluster-public` then runs as a run of its own |
 | `aster-cluster-refresh`      | `cluster`, `expiresWithinDays`                                                  | View only: the cluster's `inspect`, its drift report (`driftLook`, `drift`; credentials that end within 14 days unless told otherwise) and its `backups`, then `observe`. Writes no desired state                                                        |
 | `aster-fleet-refresh`        | `expiresWithinDays`                                                             | View only: `aster-cluster-refresh` of every present cluster, three at once                                                                                                                                                                               |
-| `aster-cluster-create`       | `cluster`, `spec`                                                               | `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                                                                                          |
+| `aster-cluster-create`       | `cluster`, `spec`                                                               | The template's `checkNames`, `propose`, the template's `create`, then `aster-cluster-plan`'s steps on the new revision. Fails unless planned                                                                                                             |
 | `aster-cluster-scale-plan`   | `cluster`                                                                       | View only: `stage`, `revise`, the cluster's `scalePlan`, `recordReview`                                                                                                                                                                                  |
 | `aster-cluster-scale`        | `cluster`, `fingerprint`                                                        | `stage`, `revise`, the steps of `cluster-scale`, `recordRun`                                                                                                                                                                                             |
 | `aster-cluster-repair`       | `cluster`, `fingerprint`                                                        | `begin`, the steps of `cluster-repair`, `recordRun`. The fingerprint is the drift report's of the last refresh                                                                                                                                           |
@@ -294,7 +295,7 @@ a public address.
 | `aster-cluster-rotate`       | `cluster`, `fingerprint`, `kinds`                                               | `begin`, the steps of `cluster-rotate`, `recordRun`. The kinds the plan was made for                                                                                                                                                                     |
 | `aster-cluster-public`       | `cluster`, `admins`, `collectives`                                              | `begin`, the steps of `cluster-public`, `recordRun`. See [A public address](#a-public-address)                                                                                                                                                           |
 | `aster-cluster-private`      | `cluster`                                                                       | `begin`, the step of `cluster-private`, `recordRun`                                                                                                                                                                                                      |
-| `aster-cluster-destroy-plan` | `cluster`, `finalBackup`, `backups`                                             | View only: the cluster's `destroyPlan` with what to keep, then `recordDestroyPlan`. Removes nothing                                                                                                                                                      |
+| `aster-cluster-destroy-plan` | `cluster`, `finalBackup`, `backups`                                             | View only: `findTarget`, the cluster's `destroyPlan` with what to keep, then `recordDestroyPlan`. Removes nothing. A cluster whose create was refused has no behavior to ask: its plan is `nothing`                                                      |
 | `aster-cluster-destroy`      | `cluster`, `fingerprint`                                                        | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified, or `pending` (what is left: plan and destroy again)             |
 
 `environmentRun` is set only by the environment workflows. Every operation fails
@@ -593,12 +594,18 @@ swamp workflow run @ehazlett/aster/aster-setup \
 `create` makes the member's TLS files when none of the four is there: a CA for
 the cluster and a certificate for `localhost` and `127.0.0.1`, signed by it. A
 partial set, or a certificate that CA did not sign, is refused and nothing is
-replaced. The apply's `certify` adds the serve machine's address later. A
-cluster behavior of that name the template did not make (another type, or
-another state directory) is refused. A repeat with the same revision changes
-nothing; `create` records `cluster-<name>` with what it made.
-`createEnvironment` does the same for several clusters in one call: one that is
-refused says why in `environment-<environment>` and stops no other.
+replaced. The apply's `certify` adds the serve machine's address later.
+
+A new cluster's member at the Hub is `<cluster>_member`; one made before keeps
+the member name it has. The Hub keeps a behavior by each member's name, also of
+a removed one, and swamp makes no cluster by a name that a behavior has. No
+cluster name has a `_`, so a member never takes one. `checkNames` refuses a name
+that another behavior has, before a spec is recorded. When that is an old member
+of the same name, already removed, `swamp behavior delete <name>` frees it. A
+cluster of that name in another state directory is refused too. A repeat with
+the same revision changes nothing; `create` records `cluster-<name>` with what
+it made. `createEnvironment` does the same for several clusters in one call: one
+that is refused says why in `environment-<environment>` and stops no other.
 
 `check` (setup's create method) checks that each named provider has a
 capabilities record, that the vaults exist, and that live mode names a
@@ -716,10 +723,10 @@ access is checked again. A refusal from any behavior is shown as it came.
    refuses. **Destroy cluster** opens only once the cluster's name is typed. It
    starts `aster-cluster-destroy` with that plan's fingerprint and hands over to
    the run's page. A cluster with nothing left to remove (its first apply made
-   no machine, or `@ehazlett/swamp/cluster-destroy` was run on its own) is still
-   listed: **Remove cluster** runs the same workflow, which then only makes
-   desired state `absent` and takes it off the map. The table lists it under
-   **Show removed**.
+   no machine, its create was refused, or `@ehazlett/swamp/cluster-destroy` was
+   run on its own) is still listed: **Remove cluster** runs the same workflow,
+   which then only makes desired state `absent` and takes it off the map. The
+   table lists it under **Show removed**.
 
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.

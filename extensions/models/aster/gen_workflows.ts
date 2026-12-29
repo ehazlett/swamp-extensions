@@ -128,7 +128,8 @@ serve's machine deleted; only machines the cluster owns; its state, records
 and vault keys kept), then the outcome is recorded. A fingerprint that is not
 the newest plan's, a plan that says it would be refused, or one gone stale
 stops it before anything is removed. A deletion still running at the provider
-ends it as pending: plan and run it again.`,
+ends it as pending: plan and run it again. A cluster that was never made has
+only its desired state to remove.`,
     message:
       "The destroy did not finish. Read its run record in aster-revisions and the cluster's destroy record.",
   },
@@ -162,7 +163,9 @@ function lead(w: Wrapped, inputs: string[]) {
       return {
         first: "retire",
         steps: own("retire", "retire", [FINGERPRINT, RUN]),
-        wait: after("retire", "succeeded"),
+        // A cluster that was never made has no behavior to ask.
+        wait: after("retire", "succeeded") +
+          guard(ran("retire") + ' && steps.retire.outputs.status == "running"'),
       };
     case "scale":
       return {

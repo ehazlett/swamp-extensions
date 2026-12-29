@@ -155,15 +155,15 @@ Set `live: true` in the settings `initialize(root, settings, payloads)` writes
 into the controller's scope, so a state directory is one mode or the other for
 good.
 
-| Setting      | Live mode                                                                                                       |
-| ------------ | --------------------------------------------------------------------------------------------------------------- |
-| `live`       | `true`                                                                                                          |
-| `hub`        | The Hub's HTTPS origin as members reach it (`https://<host>[:<port>]`, no path). Members join it                |
-| `hubName`    | The Hub's federation name. Checked against the Hub's own member list                                            |
-| `member`     | The member's name at the Hub                                                                                    |
-| `federation` | `{ behavior, vault }`: the Hub's `@ehazlett/swamp/federation` behavior, and the Hub vault join tokens go into   |
-| `sources`    | The vault and key of each of the member's five secret files (`club`, `signin`, `key`, `cert`, `ca`), in the Hub |
-| `layout`     | Where the serve lives on the member (serve's default when absent)                                               |
+| Setting      | Live mode                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `live`       | `true`                                                                                                             |
+| `hub`        | The Hub's HTTPS origin as members reach it (`https://<host>[:<port>]`, no path). Members join it                   |
+| `hubName`    | The Hub's federation name. Checked against the Hub's own member list                                               |
+| `member`     | The member's name at the Hub, where a `_` may be in it. Not the cluster's own name: the Hub keeps a behavior by it |
+| `federation` | `{ behavior, vault }`: the Hub's `@ehazlett/swamp/federation` behavior, and the Hub vault join tokens go into      |
+| `sources`    | The vault and key of each of the member's five secret files (`club`, `signin`, `key`, `cert`, `ca`), in the Hub    |
+| `layout`     | Where the serve lives on the member (serve's default when absent)                                                  |
 
 The simulation's settings have no `federation`, and their `hub` is a loopback
 origin. A live `hub` must be HTTPS.

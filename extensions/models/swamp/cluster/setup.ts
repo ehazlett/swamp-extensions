@@ -11,6 +11,7 @@ import {
   hash,
   layout,
   liveOrigin,
+  memberName,
   release,
 } from "../serve/state.ts";
 import {
@@ -59,7 +60,7 @@ const config = z.strictObject({
   /** The Hub's origin as members reach it. Loopback in the simulation. */
   hub: z.union([origin, liveOrigin]),
   hubName: name,
-  member: name,
+  member: memberName,
   /** Where the serve lives on the member. The generic names when not set. */
   layout: layout.default({ ...defaultLayout }),
   /**

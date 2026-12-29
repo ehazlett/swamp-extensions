@@ -208,12 +208,20 @@ Deno.test("aster-cluster-create: propose, the template's create, then the plan's
   const ours = (await load(new URL("aster-cluster-create.yaml", dir))).jobs[0]
     .steps;
   assert.deepEqual(ours.map((s) => s.name), [
+    "names",
     "propose",
     "create",
     ...plan.map((s) => s.name),
   ]);
   const task = (n: string) =>
     ours.find((s) => s.name === n)!.task as Record<string, unknown>;
+  // Nothing is recorded for a name that another behavior has.
+  assert.equal(task("names").behavior, "aster-cluster-template");
+  assert.equal(task("names").methodName, "checkNames");
+  assert.deepEqual(ours.find((s) => s.name === "propose")!.dependsOn, [{
+    step: "names",
+    condition: { type: "succeeded" },
+  }]);
   assert.equal(task("propose").behaviorName, "aster-revisions");
   assert.equal(task("propose").methodName, "propose");
   assert.equal(task("create").behavior, "aster-cluster-template");
@@ -290,7 +298,8 @@ Deno.test("aster-cluster-<operation>: Aster's first steps, the cluster's as they
         step: first.at(-1),
         condition: { type: name === "scale" ? "always" : "succeeded" },
       }]);
-      assert.equal(guard !== undefined, name === "scale");
+      // A cluster never made has no behavior: its destroy ends in `retire`.
+      assert.equal(guard !== undefined, ["scale", "destroy"].includes(name));
     }
     const task = (n: string) =>
       ours.find((s) => s.name === n)!.task as {
@@ -369,6 +378,7 @@ Deno.test("the plans: hand over the revision, ask the cluster, record", async ()
     "recordReview",
   ]);
   assert.deepEqual(await methods("aster-cluster-destroy-plan"), [
+    "findTarget",
     "destroyPlan",
     "recordDestroyPlan",
   ]);
@@ -451,7 +461,7 @@ Deno.test("aster-environment-create: propose, the template's create, then the pl
     (await load(new URL("aster-environment-create.yaml", dir))).jobs;
   assert.deepEqual(
     create.steps.map((s) => (s.task as { methodName: string }).methodName),
-    ["proposeEnvironment", "createEnvironment"],
+    ["checkNames", "proposeEnvironment", "createEnvironment"],
   );
   assert.deepEqual(rest, plan.slice(1));
   // Its select also takes the clusters the template refused.
@@ -488,7 +498,13 @@ function ranWhen(steps: Step[], bad: string, how: "fails" | "refuses") {
   const outputs: Record<string, unknown> = {};
   let judged = false;
   const good = (name: string) => ({
-    status: name === "revise" ? "staged" : name === "look" ? "ok" : "progress",
+    status: name === "revise"
+      ? "staged"
+      : name === "look"
+      ? "ok"
+      : name === "retire"
+      ? "running"
+      : "progress",
     revision: 1n,
     parts: 9n,
     workers: ["a"],
@@ -585,6 +601,15 @@ Deno.test("a step that fails or refuses: nothing after it changes the cluster", 
       name,
     );
   }
+  // A cluster that was never made is not asked: `retire` ended its destroy.
+  const unmade = (await jobs("aster-cluster-destroy")).find((s) =>
+    s.name === "destroy"
+  )!;
+  assert.equal(
+    unmade.guard,
+    "${{ !(has(steps.retire) && has(steps.retire.outputs) && " +
+      'steps.retire.outputs.status == "running") }}',
+  );
   // The plans never go past a refusal but to record it.
   for (const name of ["plan", "scale-plan", "upgrade-plan"]) {
     const all = await jobs("aster-cluster-" + name);

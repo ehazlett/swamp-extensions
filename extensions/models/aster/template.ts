@@ -36,10 +36,10 @@ export const TEMPLATE = "aster-cluster-template";
 
 const behaviorName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/);
 const vaultRef = z.strictObject({ vault: behaviorName, key: z.string() });
-/** A cluster the template makes: its name is its member name at the Hub. */
+/** A cluster the template makes. */
 const clusterName = z.string().regex(
   /^[a-z][a-z0-9-]{0,40}$/,
-  "a cluster made from the template needs a lowercase name of at most 41 characters (it is the member's name)",
+  "a cluster made from the template needs a lowercase name of at most 41 characters",
 );
 
 /** The template's settings: the Hub's, the same for every cluster. */
@@ -231,6 +231,52 @@ async function existing(context: Pick<Context, "repoDir">, name: string) {
   }
 }
 
+/**
+ * The member name of a new cluster. The Hub keeps a behavior of its own by each
+ * member's name, also of one that was removed, and swamp makes no cluster by a
+ * name some behavior has. No cluster name has a `_`, so the two never meet.
+ */
+export const memberOf = (cluster: string) => cluster + "_member";
+
+/** The member name the cluster at this state directory was made with, if any. */
+async function madeMember(stateDir: string): Promise<string | null> {
+  try {
+    return z.object({ member: z.string() }).parse(
+      JSON.parse(await Deno.readTextFile(stateDir + "/config.json")),
+    ).member;
+  } catch {
+    // None yet, or no whole one: `initialize` says which.
+    return null;
+  }
+}
+
+/** Refuse a name that a behavior of another type has. */
+function requireFree(cluster: string, type: string | undefined) {
+  if (!type || type === CLUSTER_TYPE) return;
+  throw new SpecError(
+    type === "swamp/serve-member"
+      ? `the name ${cluster} is taken by the Hub's record of a member called ` +
+        `${cluster}: use another name, or delete the record of a removed ` +
+        `member with swamp behavior delete ${cluster}`
+      : `the name ${cluster} is taken by a behavior of type ${type}: use ` +
+        `another name`,
+  );
+}
+
+/**
+ * Before a spec is recorded: each cluster's name is free, or is a cluster's
+ * already. A cluster refused later would stay as desired state only.
+ */
+export async function checkNames(
+  input: { clusters: string[] },
+  context: Pick<Context, "repoDir">,
+) {
+  for (const cluster of input.clusters) {
+    requireFree(cluster, (await existing(context, cluster))?.type);
+  }
+  return namesRecord.parse({ clusters: input.clusters, checkedAt: now() });
+}
+
 /** The authoritative revision of a cluster, which must be present. */
 async function presentRevision(context: Context, cluster: string) {
   const a = authoritativeRecord.safeParse(
@@ -283,10 +329,8 @@ export async function create(
   }
   const stateDir = t.stateRoot + "/" + cluster;
   const found = await existing(context, cluster);
+  requireFree(cluster, found?.type);
   if (found) {
-    if (found.type !== CLUSTER_TYPE) {
-      throw new SpecError(`behavior ${cluster} exists with type ${found.type}`);
-    }
     if (found.globalArguments.stateDir !== stateDir) {
       throw new SpecError(
         `cluster ${cluster} exists and the template did not make it ` +
@@ -294,6 +338,7 @@ export async function create(
       );
     }
   }
+  const member = await madeMember(stateDir) ?? memberOf(cluster);
   const v = vaults(context);
   const tls = await ensureTls(v, t.tlsVault, cluster);
   const k = tlsKeys(cluster);
@@ -301,7 +346,7 @@ export async function create(
     live: t.live,
     hub: t.hub,
     hubName: t.hubName,
-    member: cluster,
+    member,
     ...t.layout ? { layout: t.layout } : {},
     sources: {
       club: t.memberToken.club,
@@ -348,7 +393,7 @@ export async function create(
   return madeRecord.parse({
     cluster,
     stateDir,
-    member: cluster,
+    member,
     revision: r.revision,
     provider,
     status: init.data.status,
@@ -526,6 +571,12 @@ export async function stableBuild(
 
 const clusterArg = z.object({ cluster: behaviorName });
 
+/** `names`: the names `checkNames` found free, or a cluster's. */
+export const namesRecord = z.strictObject({
+  clusters: z.array(behaviorName),
+  checkedAt: z.string(),
+});
+
 /** `check`: what the template refers to, and whether it is there. */
 export const checkRecord = z.strictObject({
   ok: z.boolean(),
@@ -576,10 +627,14 @@ export async function check(context: Context) {
 
 export const model = {
   type: "@ehazlett/aster/cluster-template",
-  version: "2026.12.22.1",
+  version: "2026.12.29.1",
   upgrades: [{
     toVersion: "2026.12.22.1",
     description: "Global arguments unchanged (createEnvironment)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.29.1",
+    description: "Global arguments unchanged (checkNames)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: templateSettings,
@@ -587,6 +642,12 @@ export const model = {
     check: {
       description: "What the template refers to, and whether it is there",
       schema: checkRecord,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    names: {
+      description: "The cluster names checkNames found free",
+      schema: namesRecord,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
@@ -613,6 +674,23 @@ export const model = {
         return {
           dataHandles: [
             await context.writeResource("check", "check", await check(context)),
+          ],
+        };
+      },
+    },
+    checkNames: {
+      description:
+        "Refuse a new cluster's name that another behavior has, before its " +
+        "spec is recorded. A cluster's own name is fine",
+      arguments: z.object({ clusters: z.array(behaviorName).min(1) }),
+      async execute(args: { clusters: string[] }, context: Context) {
+        return {
+          dataHandles: [
+            await context.writeResource(
+              "names",
+              "names",
+              await checkNames(args, context),
+            ),
           ],
         };
       },

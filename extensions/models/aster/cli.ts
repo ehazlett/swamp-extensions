@@ -9,7 +9,7 @@
 export type Runner = (
   args: string[],
   options: { cwd: string; signal: AbortSignal },
-) => Promise<{ code: number; stdout: Uint8Array }>;
+) => Promise<{ code: number; stdout: Uint8Array; stderr?: Uint8Array }>;
 
 /** The environment of a command: this one, without serve settings. */
 function childEnv() {
@@ -25,7 +25,7 @@ function childEnv() {
   return env;
 }
 
-/** Runs `swamp` from PATH. Standard error is dropped unread. */
+/** Runs `swamp` from PATH. Only {@link behaviorType} reads standard error. */
 export const spawnRunner: Runner = async (args, options) => {
   // swamp-quality-ignore deno-command: the serve fingerprint, type catalog and app platform exist only as the swamp CLI
   const result = await new Deno.Command("swamp", {
@@ -35,10 +35,10 @@ export const spawnRunner: Runner = async (args, options) => {
     clearEnv: true,
     stdin: "null",
     stdout: "piped",
-    stderr: "null",
+    stderr: "piped",
     signal: options.signal,
   }).output();
-  return { code: result.code, stdout: result.stdout };
+  return { code: result.code, stdout: result.stdout, stderr: result.stderr };
 };
 
 /** A command that failed. Names the command, never holds its output. */
@@ -71,6 +71,36 @@ export async function swampJson(
   } catch {
     throw new CliError(command + " (no JSON)", result.code);
   }
+}
+
+/**
+ * The type of the behavior of that name, or null when swamp says there is none.
+ * Any other failure throws: it says nothing about the behavior. (`behavior
+ * list` leaves out the ones a workflow made, as every cluster is.)
+ */
+export async function behaviorType(
+  runner: Runner,
+  cwd: string,
+  name: string,
+): Promise<string | null> {
+  const result = await runner(["behavior", "get", name, "--json"], {
+    cwd,
+    signal: AbortSignal.timeout(60000),
+  });
+  const text = (b?: Uint8Array) => new TextDecoder().decode(b);
+  try {
+    if (result.code === 0) {
+      const { type } = JSON.parse(text(result.stdout));
+      if (typeof type === "string") return type;
+    } else {
+      const said = text(result.stderr);
+      const { error } = JSON.parse(said.slice(said.indexOf("{")));
+      if (error === "Behavior not found: " + name) return null;
+    }
+  } catch {
+    // No answer to go by.
+  }
+  throw new CliError("behavior get " + name, result.code);
 }
 
 /** Run `fn` over `items`, at most `limit` at once, keeping their order. */

@@ -13,8 +13,9 @@ description: >-
   kept), then the outcome is recorded. A fingerprint that is not the newest
   plan's, a plan that says it would be refused, or one gone stale stops it
   before anything is removed. A deletion still running at the provider ends it
-  as pending: plan and run it again. Every step runs on the orchestrator: none
-  takes a placement.
+  as pending: plan and run it again. A cluster that was never made has only
+  its desired state to remove. Every step runs on the orchestrator: none takes
+  a placement.
 inputs:
   type: object
   additionalProperties: false
@@ -45,6 +46,7 @@ jobs:
         dependsOn:
           - step: retire
             condition: { type: succeeded }
+        guard: ${{ !(has(steps.retire) && has(steps.retire.outputs) && steps.retire.outputs.status == "running") }}
         task:
           type: behavior
           behavior: ${{ inputs.cluster }}

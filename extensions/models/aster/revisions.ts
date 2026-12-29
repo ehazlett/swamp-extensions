@@ -73,7 +73,16 @@ import {
   recordRun,
   running,
 } from "./lifecycle.ts";
-import { certify, certifyRecord, stableBuild } from "./template.ts";
+import {
+  certify,
+  certifyRecord,
+  CLUSTER_TYPE,
+  io,
+  madeRecord,
+  stableBuild,
+  TEMPLATE,
+} from "./template.ts";
+import { behaviorType } from "./cli.ts";
 export type { Context } from "./store.ts";
 
 const runId = z.string().regex(/^([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})?$/);
@@ -324,13 +333,84 @@ const clusterDestroyPlan = z.object({
 /** Why a destroy of that plan would be refused. A plan from before has none. */
 const planRefusals = z.object({ refusals: z.array(z.string()) });
 
+/** `target-<cluster>`: whether there is a cluster behavior to destroy. */
+export const targetRecord = z.strictObject({
+  cluster: behaviorName,
+  made: z.boolean(),
+  checkedAt: z.string(),
+});
+
+/** Whether this swamp has the cluster's behavior. Throws when it can't say. */
+const isMade = async (context: Context, cluster: string) =>
+  await behaviorType(io.runner, context.repoDir ?? ".", cluster) ===
+    CLUSTER_TYPE;
+
+export async function findTarget(
+  input: { cluster: string },
+  context: Context,
+) {
+  const { cluster } = input;
+  const made = await isMade(context, cluster);
+  if (!made && !await authoritative(context, cluster)) {
+    throw new SpecError(`there is no cluster ${cluster}`);
+  }
+  return [
+    await context.writeResource(
+      "target",
+      "target-" + cluster,
+      targetRecord.parse({ cluster, made, checkedAt: now() }),
+    ),
+  ];
+}
+
+/**
+ * The destroy plan of a cluster that has desired state and no behavior: its
+ * create was refused. Nothing is there to remove, unless it was made since it
+ * was last destroyed: then its machines may be, and only its behavior can
+ * remove them.
+ */
+async function unmadePlan(context: Context, cluster: string) {
+  const all = await revisions(context, cluster);
+  const gone = all.findLast((r) => r.state === "absent");
+  const template = madeRecord.safeParse(
+    (await newest(context, TEMPLATE, "cluster")).get("cluster-" + cluster)
+      ?.attributes,
+  );
+  const made = template.success &&
+    template.data.revision > (gone?.revision ?? 0);
+  const ran = [...(await newest(context, self(context), "run")).values()]
+    .map((r) => runRecord.safeParse(r.attributes))
+    .some((r) =>
+      r.success && r.data.cluster === cluster && r.data.kind !== "destroy" &&
+      r.data.phase !== null && r.data.revision > (gone?.revision ?? 0)
+    );
+  const refusals = made || ran
+    ? [
+      `cluster ${cluster} was made, and its behavior is gone: run ` +
+      `aster-cluster-create with its spec to have it back, then destroy it`,
+    ]
+    : [];
+  const plan = {
+    status: "nothing" as const,
+    cluster,
+    made: false,
+    revision: all.at(-1)?.revision ?? 0,
+    machines: [],
+    kept: [],
+    refusals,
+  };
+  return { ...plan, fingerprint: await digestOf(plan) };
+}
+
 /** Record the cluster's newest destroy plan: the one a destroy may act on. */
 export async function recordDestroyPlan(
   input: { cluster: string; run: string },
   context: Context,
 ) {
   const { cluster } = input;
-  const found = await newestOf(context, cluster, "destroyPlan", "destroy-plan");
+  const found = await isMade(context, cluster)
+    ? await newestOf(context, cluster, "destroyPlan", "destroy-plan")
+    : { attributes: await unmadePlan(context, cluster) };
   const parsed = clusterDestroyPlan.safeParse(found?.attributes);
   if (!found || !parsed.success) {
     throw new SpecError(`cluster ${cluster} has no destroy plan record`);
@@ -390,6 +470,13 @@ export async function retire(
         `out: ${data.refusals[0]}`,
     );
   }
+  // Only desired state was there to remove, and it still is.
+  const unmade = reviewed.plan.made === false;
+  if (unmade && await isMade(context, cluster)) {
+    throw new SpecError(
+      `cluster ${cluster} was made since its destroy plan: review the plan again`,
+    );
+  }
   const digest = await digestOf({ state: "absent" });
   const current = await authoritative(context, cluster);
   const at = now();
@@ -428,16 +515,25 @@ export async function retire(
       ),
     );
   }
+  const run = running({ cluster, revision, digest }, {
+    kind: "destroy",
+    run: input.run,
+    at,
+    fingerprint: input.fingerprint,
+  });
   handles.push(
     await context.writeResource(
       "run",
       names.run(cluster, input.run),
-      running({ cluster, revision, digest }, {
-        kind: "destroy",
-        run: input.run,
-        at,
-        fingerprint: input.fingerprint,
-      }),
+      unmade
+        ? runRecord.parse({
+          ...run,
+          status: "verified",
+          outcome: "nothing",
+          reason: "the cluster was never made",
+          finishedAt: at,
+        })
+        : run,
     ),
   );
   return handles;
@@ -473,6 +569,12 @@ export async function recordDestroy(
   );
   if (!started || started.kind !== "destroy") {
     throw new SpecError(`cluster ${cluster} has no destroy run ${run}`);
+  }
+  // Over already: `retire` had nothing to hand to the cluster.
+  if (started.status === "verified") {
+    return [
+      await context.writeResource("run", names.run(cluster, run), started),
+    ];
   }
   const found = await newestOf(context, cluster, "destroy", "destroy-" + run);
   const parsed = clusterDestroy.safeParse(found?.attributes);
@@ -606,7 +708,7 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.24.1",
+  version: "2026.12.29.1",
   // No global arguments to carry: an aster-revisions made by an earlier
   // version stays usable.
   upgrades: [{
@@ -628,6 +730,10 @@ export const model = {
   }, {
     toVersion: "2026.12.24.1",
     description: "No global arguments (public addresses)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.29.1",
+    description: "No global arguments (clusters that were never made)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
@@ -655,6 +761,10 @@ export const model = {
       "What a refresh saw of a cluster, its drift report and its backups: " +
         "never desired state",
       observationRecord,
+    ),
+    target: kept(
+      "Whether a cluster to destroy has a behavior, or only desired state",
+      targetRecord,
     ),
     destroyPlan: kept(
       "The newest reviewed destroy plan of a cluster",
@@ -798,6 +908,15 @@ export const model = {
         },
         context,
       ) => recordReview({ ...args, refusal: refusal(args) }, context)),
+    },
+    findTarget: {
+      description:
+        "Before a destroy plan: whether the cluster has a behavior to ask, or " +
+        "only desired state (its create was refused)",
+      arguments: clusterArg,
+      execute: handled((args: { cluster: string }, context) =>
+        findTarget(args, context)
+      ),
     },
     recordDestroyPlan: {
       description:

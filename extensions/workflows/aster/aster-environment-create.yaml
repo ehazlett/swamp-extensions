@@ -1,7 +1,8 @@
 id: d1f92f16-5f60-459a-b94c-70956544c09e
 name: "@ehazlett/aster/aster-environment-create"
 description: >-
-  Create an environment's clusters from their specs and plan it: propose every
+  Create an environment's clusters from their specs and plan it: check that the
+  names are free, propose every
   spec in one call (all are checked before any is recorded), make each
   @ehazlett/swamp/cluster behavior with the cluster template, then the steps
   of aster-environment-plan over the whole environment. A cluster the template
@@ -20,8 +21,7 @@ inputs:
     clusters:
       type: array
       description: >-
-        One {cluster, spec} per cluster: the name of its behavior (and of its
-        member at the Hub), and its spec as propose takes it (aster README,
+        One {cluster, spec} per cluster: the name of its behavior, and its spec as propose takes it (aster README,
         "The spec"); spec.environment may be left out.
       minItems: 1
       maxItems: 16
@@ -38,7 +38,18 @@ inputs:
 jobs:
   - name: create
     steps:
+      # First: a name another behavior has would leave a spec with no cluster.
+      - name: names
+        task:
+          type: behavior
+          behavior: aster-cluster-template
+          methodName: checkNames
+          inputs:
+            clusters: ${{ inputs.clusters.map(c, c.cluster) }}
       - name: propose
+        dependsOn:
+          - step: names
+            condition: { type: succeeded }
         task:
           type: behavior
           behaviorType: "@ehazlett/aster/revisions"

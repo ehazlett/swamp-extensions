@@ -12,6 +12,7 @@ import {
   digest,
   hash,
   id,
+  memberName,
   type PublicAccess,
   publicAccess,
   release,
@@ -336,7 +337,7 @@ export const destroyPlanRecord = z.strictObject({
   /** Workers past what one destroy takes: another one removes them. */
   waiting: z.array(name),
   member: z.strictObject({
-    name,
+    name: memberName,
     memberId: id.nullable(),
     /** `remove`: the Hub lists it and it is not removed. */
     action: z.enum(["remove", "none"]),

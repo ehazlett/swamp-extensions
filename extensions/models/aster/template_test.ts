@@ -10,6 +10,7 @@ import { release } from "../swamp/serve/state.ts";
 import { names, SpecError } from "./revision.ts";
 import {
   type Context as RevisionsContext,
+  findTarget,
   propose,
   recordDestroy,
   recordDestroyPlan,
@@ -18,6 +19,7 @@ import {
 import {
   certify,
   check,
+  checkNames,
   type Context,
   create,
   createEnvironment,
@@ -133,7 +135,13 @@ function runner(store: Store) {
           code: 0,
           stdout: new TextEncoder().encode(JSON.stringify(b)),
         }
-        : { code: 1, stdout: new Uint8Array() },
+        : {
+          code: 1,
+          stdout: new Uint8Array(),
+          stderr: new TextEncoder().encode(
+            JSON.stringify({ error: "Behavior not found: " + name }),
+          ),
+        },
     );
   };
 }
@@ -203,7 +211,9 @@ Deno.test("create: a cluster from its authoritative revision, its TLS files, and
     // The cluster's own state: the template's settings, the revision's
     // desired spec, the provider's operator entry.
     const c = await current(made.stateDir, (await load(made.stateDir)).scope);
-    assert.equal(c.member, "ci");
+    // Never the cluster's own name: the Hub keeps a behavior by it.
+    assert.equal(c.member, "ci_member");
+    assert.equal(made.member, "ci_member");
     assert.equal(c.hubName, "test-hub");
     assert.deepEqual(c.sources.cert, { vault: "aster", key: "ci-cert" });
     assert.deepEqual(c.sources.club, { vault: "aster", key: "member-club" });
@@ -230,6 +240,48 @@ Deno.test("create: a cluster from its authoritative revision, its TLS files, and
       await Deno.readTextFile(made.stateDir + "/controller.json"),
       journal,
     );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("create: a cluster made with its own name as member keeps it", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    await propose({ cluster: "ci", spec }, store.revisions());
+    const { stateDir } = await create({ cluster: "ci" }, store.template(t));
+    // As versions before made it.
+    const file = stateDir + "/config.json";
+    const config = JSON.parse(await Deno.readTextFile(file));
+    await Deno.writeTextFile(file, JSON.stringify({ ...config, member: "ci" }));
+    const again = await create({ cluster: "ci" }, store.template(t));
+    assert.equal(again.status, "exists");
+    assert.equal(again.member, "ci");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("checkNames: a name another behavior has is refused, a cluster's is not", async () => {
+  const { store, dir } = await bench();
+  try {
+    const context = { repoDir: "/nowhere" };
+    const names = (...clusters: string[]) => checkNames({ clusters }, context);
+    store.behaviors.set("ci", {
+      type: "@ehazlett/swamp/cluster",
+      globalArguments: {},
+    });
+    assert.deepEqual((await names("ci", "new")).clusters, ["ci", "new"]);
+    store.behaviors.set("old", {
+      type: "swamp/serve-member",
+      globalArguments: {},
+    });
+    await assert.rejects(
+      () => names("new", "old"),
+      /name old is taken by the Hub's record of a member.*behavior delete old/,
+    );
+    store.behaviors.set("lab", { type: "@example/lab", globalArguments: {} });
+    await assert.rejects(() => names("lab"), /taken by a behavior of type @ex/);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -447,6 +499,10 @@ Deno.test("check: the providers' catalogs and the vaults the template names", as
 
 const FINGERPRINT = "a".repeat(64);
 function clusterPlan(store: Store, status: "planned" | "nothing", fp: string) {
+  store.behaviors.set("ci", {
+    type: "@ehazlett/swamp/cluster",
+    globalArguments: {},
+  });
   store.put("ci", "destroyPlan", "destroy-plan", {
     status,
     fingerprint: fp,
@@ -595,6 +651,105 @@ Deno.test("destroy: a present cluster with nothing left to remove goes absent", 
     const a = store.latest("aster-revisions", names.authoritative("ci"))!;
     assert.equal(a.state, "absent");
     assert.equal(a.revision, 2);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("destroy: a cluster whose create was refused goes off the map", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    const c = store.revisions();
+    const absent = () =>
+      store.latest("aster-revisions", names.authoritative("ci"))!.state;
+    const plan = async () => {
+      await recordDestroyPlan({ cluster: "ci", run: "" }, c);
+      return store.latest("aster-revisions", names.destroyPlan("ci")) as {
+        status: string;
+        fingerprint: string;
+        plan: { made: boolean; refusals: string[] };
+      };
+    };
+    await assert.rejects(
+      () => findTarget({ cluster: "ci" }, c),
+      /no cluster ci/,
+    );
+    await propose({ cluster: "ci", spec }, c);
+    // Another behavior has the name: the cluster was never made.
+    store.behaviors.set("ci", {
+      type: "swamp/serve-member",
+      globalArguments: {},
+    });
+    await assert.rejects(
+      () => create({ cluster: "ci" }, store.template(t)),
+      /name ci is taken/,
+    );
+    await findTarget({ cluster: "ci" }, c);
+    assert.equal(store.latest("aster-revisions", "target-ci")!.made, false);
+    const p = await plan();
+    assert.equal(p.status, "nothing");
+    assert.deepEqual(p.plan.refusals, []);
+
+    // Made in between: that plan no longer holds.
+    const run = "4d3c2b1a-0000-4000-8000-00000000d006";
+    const { fingerprint } = p;
+    const other = store.behaviors.get("ci")!;
+    store.behaviors.set("ci", {
+      type: "@ehazlett/swamp/cluster",
+      globalArguments: {},
+    });
+    await findTarget({ cluster: "ci" }, c);
+    assert.equal(store.latest("aster-revisions", "target-ci")!.made, true);
+    await assert.rejects(
+      () => retire({ cluster: "ci", fingerprint, run }, c),
+      /made since its destroy plan/,
+    );
+    assert.equal(absent(), "present");
+    store.behaviors.set("ci", other);
+
+    // A swamp that can't be asked says nothing about the cluster.
+    const { runner: asked } = io;
+    io.runner = () =>
+      Promise.resolve({
+        code: 1,
+        stdout: new Uint8Array(),
+        stderr: new TextEncoder().encode('{"error":"datastore is locked"}'),
+      });
+    await assert.rejects(() => findTarget({ cluster: "ci" }, c));
+    await assert.rejects(() => retire({ cluster: "ci", fingerprint, run }, c));
+    io.runner = asked;
+    assert.equal(absent(), "present");
+
+    await retire({ cluster: "ci", fingerprint, run }, c);
+    assert.equal(absent(), "absent");
+    await recordDestroy({ cluster: "ci", run }, c);
+    const ended = store.latest("aster-revisions", names.run("ci", run))!;
+    assert.equal(ended.status, "verified");
+    assert.equal(ended.outcome, "nothing");
+
+    // Made after that, and its behavior deleted: machines may be left.
+    await propose({ cluster: "ci", spec }, c);
+    store.put("aster-cluster-template", "cluster", "cluster-ci", {
+      cluster: "ci",
+      stateDir: "/nowhere/ci",
+      member: "ci_member",
+      revision: 3,
+      provider: "lab-vms",
+      status: "created",
+      tls: { vault: "aster", action: "created" },
+      createdAt: new Date().toISOString(),
+    });
+    const { plan: lost } = await plan();
+    assert.equal(lost.refusals.length, 1);
+    await assert.rejects(
+      async () =>
+        retire(
+          { cluster: "ci", fingerprint: (await plan()).fingerprint, run },
+          c,
+        ),
+      /was made, and its behavior is gone/,
+    );
+    assert.equal(absent(), "present");
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

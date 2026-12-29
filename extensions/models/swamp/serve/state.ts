@@ -58,6 +58,11 @@ export const binding = z.strictObject({
 export type Binding = z.infer<typeof binding>;
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
+/**
+ * A member's name at the Hub. It may have a `_`, which no cluster name has: the
+ * Hub keeps a behavior by the member's name, for good.
+ */
+export const memberName = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/);
 /** A loopback Hub origin: the simulation and the cluster's tests. */
 const origin = z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
   .refine((v) => new URL(v).origin === v);
@@ -169,7 +174,7 @@ export const settings = z.strictObject({
   layout,
   hub: z.union([origin, liveOrigin]),
   hubName: name,
-  member: name,
+  member: memberName,
   /**
    * The smoke workflow the member was set up with. Part of its identity:
    * a later smoke goes in `smoke.workflowHash`.

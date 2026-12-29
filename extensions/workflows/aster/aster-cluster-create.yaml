@@ -1,7 +1,8 @@
 id: 49a94dc4-6c8b-4a26-9f1b-3434a171f865
 name: "@ehazlett/aster/aster-cluster-create"
 description: >-
-  Create a cluster from a spec and plan it: propose the spec in
+  Create a cluster from a spec and plan it: check that its name is free (the
+  template's checkNames), propose the spec in
   aster-revisions (every check of the spec and the provider's catalog), make
   the @ehazlett/swamp/cluster behavior from the authoritative revision with
   the cluster template (aster-cluster-template: the Hub's settings and the
@@ -18,8 +19,8 @@ inputs:
     cluster:
       type: string
       description: >-
-        The cluster's name: its @ehazlett/swamp/cluster behavior and its
-        member name at the Hub (lowercase, at most 41 characters).
+        The cluster's name, its @ehazlett/swamp/cluster behavior's (lowercase,
+        at most 41 characters). Its member at the Hub is <cluster>_member.
       pattern: "^[a-z][a-z0-9-]{0,40}$"
     spec:
       type: object
@@ -27,7 +28,18 @@ inputs:
 jobs:
   - name: main
     steps:
+      # First: a name another behavior has would leave a spec with no cluster.
+      - name: names
+        task:
+          type: behavior
+          behavior: aster-cluster-template
+          methodName: checkNames
+          inputs:
+            clusters: ${{ [inputs.cluster] }}
       - name: propose
+        dependsOn:
+          - step: names
+            condition: { type: succeeded }
         task:
           type: behavior
           behaviorType: "@ehazlett/aster/revisions"

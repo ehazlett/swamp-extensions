@@ -5,7 +5,8 @@ description: >-
   destroyPlan (the machines it owns, its Hub member and tokens, the final
   backup and the backups there are, what is kept, and why it would be
   refused), recorded in aster-revisions as the plan a destroy may act on.
-  What the person chooses to keep is part of the plan and its fingerprint.
+  What the person chooses to keep is part of the plan and its fingerprint. A
+  cluster that was never made has only its desired state to remove.
   Changes nothing else: desired state stays as it is. Every step runs on
   the orchestrator: none takes a placement.
 inputs:
@@ -32,7 +33,20 @@ inputs:
 jobs:
   - name: main
     steps:
+      - name: target
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: findTarget
+          inputs:
+            cluster: ${{ inputs.cluster }}
+      # A cluster whose create was refused has desired state and no behavior.
       - name: plan
+        dependsOn:
+          - step: target
+            condition: { type: succeeded }
+        guard: ${{ !steps.target.outputs.made }}
         task:
           type: behavior
           behavior: ${{ inputs.cluster }}
@@ -43,7 +57,9 @@ jobs:
       - name: record
         dependsOn:
           - step: plan
-            condition: { type: succeeded }
+            condition:
+              type: or
+              conditions: [{ type: succeeded }, { type: skipped }]
         task:
           type: behavior
           behaviorType: "@ehazlett/aster/revisions"

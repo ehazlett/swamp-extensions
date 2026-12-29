@@ -345,12 +345,12 @@ const workersOf = (plan: DestroyPreview | null) =>
 /** What a check does, in the workflows' order, by the steps that do it. */
 const CHECKS = {
   spec: [
-    ["Write down what you asked for", /^(propose|create|stage|revise)$/],
+    ["Write down what you asked for", /^(names|propose|create|stage|revise)$/],
     ["Work out each machine with the provider", /^plan$/],
     ["Write the plan", /^(record|verdict)$/],
   ],
   destroy: [
-    ["Look up its machines, tokens and backups", /^plan$/],
+    ["Look up its machines, tokens and backups", /^(target|plan)$/],
     ["Write the plan", /^record$/],
   ],
 } as const;

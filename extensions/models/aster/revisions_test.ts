@@ -893,6 +893,7 @@ Deno.test("model: methods, records and the shapes refusal messages take", () => 
   assert.deepEqual(Object.keys(model.methods).toSorted(), [
     "begin",
     "certify",
+    "findTarget",
     "observe",
     "propose",
     "proposeEnvironment",
@@ -922,6 +923,7 @@ Deno.test("model: methods, records and the shapes refusal messages take", () => 
     "run",
     "staged",
     "summary",
+    "target",
   ]);
   // A refusal is a SpecError: one line, the field it is about.
   assert.throws(() => parseSpec({}), SpecError);
