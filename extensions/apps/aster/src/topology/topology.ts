@@ -125,6 +125,14 @@ function cutOff(m: ClusterModel, ends: Ends): boolean {
   return last?.status === "running" && ends.has(last.runId);
 }
 
+/**
+ * Whether a cluster is gone, for the map and the table. One being destroyed is
+ * absent already, and still there; so may one be whose destroy stopped part way.
+ */
+export const isRemoved = (m: ClusterModel, ends: Ends): boolean =>
+  desiredOf(m).state === "absent" && !activeRunOf(m, ends) &&
+  !openOperation(m, ends) && !cutOff(m, ends);
+
 /** Per worker: what was last seen of it, by whichever read is the newest. */
 function seenWorkers(m: ClusterModel) {
   const source = observedOf(m).source;
@@ -328,12 +336,7 @@ export function topologyOf(
   let total = 0;
   for (const m of models.values()) {
     const run = activeRunOf(m, ends);
-    // One being destroyed is absent already, and still there; so may one be
-    // whose destroy stopped part way.
-    if (
-      desiredOf(m).state === "absent" && !run && !openOperation(m, ends) &&
-      !cutOff(m, ends)
-    ) {
+    if (isRemoved(m, ends)) {
       removed++;
       continue;
     }

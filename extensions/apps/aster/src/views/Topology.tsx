@@ -10,7 +10,7 @@ import {
 import { type Address, ADDRESS_SAYS } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
-import { clusterPath, newPath, runPath, TABLE_PATH } from "../routes.ts";
+import { clusterPath, newPath, REMOVED_PATH, runPath } from "../routes.ts";
 import {
   type Box,
   cellsOf,
@@ -496,7 +496,7 @@ export function Topology(
           {model.removed > 0
             ? (
               <Button asChild variant="outline">
-                <Link to={TABLE_PATH} className="">Show the table</Link>
+                <Link to={REMOVED_PATH} className="">Show the table</Link>
               </Button>
             )
             : null}
@@ -529,9 +529,16 @@ export function Topology(
       </div>
       <p className="text-sm text-muted-foreground">
         {model.removed > 0
-          ? `${model.removed} removed ${
-            model.removed === 1 ? "cluster is" : "clusters are"
-          } only in the table. `
+          ? (
+            <>
+              <Link to={REMOVED_PATH}>
+                {`${model.removed} removed`}
+              </Link>
+              {` ${
+                model.removed === 1 ? "cluster is" : "clusters are"
+              } only in the table. `}
+            </>
+          )
           : ""}
         {limited
           ? "Only the newest records were read: some clusters may be missing."

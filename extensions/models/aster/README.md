@@ -621,7 +621,8 @@ environment, and each pool with its workers.
   a list of the clusters in place of the map.
 
 **Table** (`/table`): one row per cluster, from every `@ehazlett/swamp/cluster`
-behavior with records and every cluster `aster-revisions` names.
+behavior with records and every cluster `aster-revisions` names. Removed
+clusters are left out until **Show removed** is on (`/table/removed`).
 
 | Column   | From                                                                                                                                                                                                                                                                          |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -710,7 +711,8 @@ access is checked again. A refusal from any behavior is shown as it came.
    the run's page. A cluster with nothing left to remove (its first apply made
    no machine, or `@ehazlett/swamp/cluster-destroy` was run on its own) is still
    listed: **Remove cluster** runs the same workflow, which then only makes
-   desired state `absent` and takes it off the map. The table keeps it.
+   desired state `absent` and takes it off the map. The table lists it under
+   **Show removed**.
 
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.

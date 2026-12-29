@@ -2,8 +2,8 @@
 export type Route =
   /** The first screen: the map. */
   | { view: "topology" }
-  /** Every cluster in a table, removed ones too. */
-  | { view: "list" }
+  /** The clusters in a table; with `removed`, those that were removed too. */
+  | { view: "list"; removed: boolean }
   | { view: "cluster"; name: string }
   /** Destroying one, in steps. */
   | { view: "destroy"; name: string }
@@ -30,7 +30,12 @@ export function parseRoute(path: string): Route {
   if (first === "operations" && second === undefined) {
     return { view: "operations" };
   }
-  if (first === "table" && second === undefined) return { view: "list" };
+  if (first === "table" && second === undefined) {
+    return { view: "list", removed: false };
+  }
+  if (first === "table" && second === "removed" && third === undefined) {
+    return { view: "list", removed: true };
+  }
   if (first === "new" && second === undefined) {
     return { view: "new", cluster: null };
   }
@@ -62,6 +67,7 @@ export function parseRoute(path: string): Route {
 }
 
 export const TABLE_PATH = "/table";
+export const REMOVED_PATH = "/table/removed";
 export const clusterPath = (name: string) =>
   `/clusters/${encodeURIComponent(name)}`;
 export const destroyPath = (name: string) => `${clusterPath(name)}/destroy`;

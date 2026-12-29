@@ -52,6 +52,7 @@ import { Wizard } from "./views/Wizard.tsx";
 import { Destroy } from "./views/Destroy.tsx";
 import { Link } from "./ui.tsx";
 import { Topology } from "./views/Topology.tsx";
+import { isRemoved } from "./topology/topology.ts";
 import { ClusterList } from "./views/ClusterList.tsx";
 import { ClusterDetails } from "./views/ClusterDetails.tsx";
 import {
@@ -105,15 +106,16 @@ export function App() {
   );
   // A cancelled run writes no outcome: its history says that it ended.
   const opened = route.view === "cluster" ? models.get(route.name) : undefined;
-  const onMap = route.view === "topology";
+  // The map and the table tell a removed cluster from one being destroyed.
+  const ofAll = route.view === "topology" || route.view === "list";
   const cut = useRunEnds(
     useMemo(
       () =>
-        onMap
+        ofAll
           ? [...models.values()].flatMap((m) => activeRunOf(m)?.runId ?? [])
           : (opened?.runs ?? []).filter((r) => r.status === "running")
             .slice(0, 5).map((r) => r.runId),
-      [opened, onMap, models],
+      [opened, ofAll, models],
     ),
     version,
   );
@@ -312,11 +314,13 @@ export function App() {
       />
     );
   } else {
+    const all = [...models.values()]
+      .sort((a, b) => a.name.localeCompare(b.name));
     body = (
       <ClusterList
-        rows={[...models.values()]
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map(clusterRow)}
+        rows={all.filter((m) => !isRemoved(m, cut)).map(clusterRow)}
+        removed={all.filter((m) => isRemoved(m, cut)).map(clusterRow)}
+        showRemoved={route.removed}
         limited={limited}
       />
     );

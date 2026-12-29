@@ -39,7 +39,10 @@ function linesOf(p: DestroyPreview) {
   const goes: [string, string][] = [];
   const stays: [string, string][] = [];
   if (p.status === "nothing") {
-    goes.push(["Its place on the map", "The table keeps it, as absent"]);
+    goes.push([
+      "Its place on the map",
+      "The table lists it under Show removed",
+    ]);
   }
   const names = (action: string) =>
     p.machines.filter((m) => m.action === action).map((m) => m.name);

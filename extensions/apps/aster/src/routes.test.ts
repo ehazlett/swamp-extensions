@@ -7,6 +7,7 @@ import {
   ENVIRONMENTS_PATH,
   newPath,
   parseRoute,
+  REMOVED_PATH,
   runPath,
   TABLE_PATH,
 } from "./routes.ts";
@@ -14,7 +15,9 @@ import {
 test("paths round-trip to views", () => {
   expect(parseRoute("/")).toEqual({ view: "topology" });
   expect(parseRoute("")).toEqual({ view: "topology" });
-  expect(parseRoute(TABLE_PATH)).toEqual({ view: "list" });
+  expect(parseRoute(TABLE_PATH)).toEqual({ view: "list", removed: false });
+  expect(parseRoute(REMOVED_PATH)).toEqual({ view: "list", removed: true });
+  expect(parseRoute("/table/other")).toEqual({ view: "topology" });
   expect(parseRoute("/operations")).toEqual({ view: "operations" });
   expect(parseRoute(clusterPath("ci"))).toEqual({
     view: "cluster",

@@ -17,6 +17,7 @@ import {
   type ClusterNode,
   EXPAND_ALL,
   firstOf,
+  isRemoved,
   layoutOf,
   machinesUp,
   POOL_CELLS,
@@ -236,6 +237,21 @@ describe("the map", () => {
     expect(t.removed).toBe(1);
     expect(t.clusters.find((c) => c.name === "going")?.health.label)
       .toBe("Being destroyed");
+  });
+
+  test("a destroy cut off part way is not removed", () => {
+    const cut = absent("cut");
+    cut.revisions.push(
+      runRecord("cut", "run9", "running", AT, 1, { kind: "destroy" }),
+    );
+    const model = clusterModels([], cut.revisions).get("cut")!;
+    expect(isRemoved(model, new Map())).toBe(false);
+    expect(isRemoved(
+      model,
+      new Map([["run9", { status: "cancelled", endedAt: AT }]]) as never,
+    )).toBe(false);
+    const old = clusterModels([], absent("old").revisions).get("old")!;
+    expect(isRemoved(old, new Map())).toBe(true);
   });
 
   test("nothing to draw: no first cluster, and the Hub alone", () => {
