@@ -621,3 +621,20 @@ Deno.test("pictures: failed or cancelled, it removes its own files only", async 
     assertEquals(await exists(`${one}/database.sqlite3`), false);
   });
 });
+
+Deno.test("pictures: a read-only bundle is read, and its copy removed", async () => {
+  await withMac(async (mac) => {
+    const one = `${mac.dir}/one.xcresult`;
+    await source(one, ["Home"]);
+    const dirs = [`${one}/attachments`, one];
+    for (const d of dirs) await Deno.chmod(d, 0o555);
+    try {
+      const c = context();
+      await call("pictures", { bundles: [one] }, c);
+      assertEquals(Object.keys(c.files), ["picture-home"]);
+      await noExportsLeft(mac, 1);
+    } finally {
+      for (const d of dirs) await Deno.chmod(d, 0o755);
+    }
+  });
+});

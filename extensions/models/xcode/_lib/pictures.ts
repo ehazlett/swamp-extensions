@@ -7,7 +7,7 @@
 import { refuse } from "./args.ts";
 import { exists, subdirs } from "./files.ts";
 import { pictureName } from "./results.ts";
-import { bin, type Redact, run, type Tools } from "./tools.ts";
+import { bin, forCleanup, type Redact, run, type Tools } from "./tools.ts";
 
 /** Most pictures one method call keeps. */
 export const PICTURES_MAX = 200;
@@ -165,14 +165,19 @@ export async function keepSource(
   if (t.signal?.aborted) refuse("cancelled");
   if (!s.bundle) return await keepPictures(s.path, kept, t.redact, save);
   const tmp = await Deno.makeTempDir({ prefix: "swamp-xcode-pictures-" });
+  // A read-only bundle's copy is read-only too: it could not be read or removed.
+  const writable = (t: Tools) => run("chmod", bin.chmod, ["-R", "u+w", tmp], t);
   try {
     // xcresulttool adds a database to a bundle it reads: give it a copy. On
     // APFS that is a clone, which takes no time and no space.
     const copy = `${tmp}/copy.xcresult`;
     await run("cp", bin.cp, ["-Rc", await Deno.realPath(s.path), copy], t);
+    await writable(t);
     await exportAttachments(copy, `${tmp}/attachments`, t);
     await keepPictures(`${tmp}/attachments`, kept, t.redact, save);
   } finally {
+    // Again, for a copy that was cut short. Removing it says what is wrong.
+    await writable(forCleanup(t)).catch(() => {});
     await Deno.remove(tmp, { recursive: true });
   }
 }

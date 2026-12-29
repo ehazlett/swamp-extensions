@@ -159,7 +159,7 @@ export async function withMac(f: (mac: FakeMac) => Promise<void>) {
   esac ;;
 "xcresulttool export attachments")
   # As the real one does, it writes into the bundle it reads.
-  B=$5; [ -d "$B" ] && echo db > "$B/database.sqlite3"
+  B=$5; if [ -d "$B" ]; then echo db > "$B/database.sqlite3" || exit 64; fi
   . "$D/on-export"
   while [ "$1" != --output-path ]; do shift; done
   for A in "$B/attachments" "$D/attachments"; do
