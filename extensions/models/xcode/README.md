@@ -18,10 +18,10 @@ The `build-test` workflow takes one pushed commit and, on the Mac you name:
 The results, the log and the tests' screenshots stay in swamp's data for 30
 days. Several people or agents can start runs at the same time: they queue.
 
-| Type or workflow             | Purpose                                                    |
-| ---------------------------- | ---------------------------------------------------------- |
-| `@ehazlett/xcode/build-test` | Everything above, for one commit                           |
-| `@ehazlett/xcode`            | The behavior it runs: `check`, `run`, `clean` and `status` |
+| Type or workflow             | Purpose                                                                |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| `@ehazlett/xcode/build-test` | Everything above, for one commit                                       |
+| `@ehazlett/xcode`            | The behavior it runs: `check`, `run`, `pictures`, `clean` and `status` |
 
 ## Before you start
 
@@ -98,6 +98,55 @@ For a macOS app, add `--input platform=macos` to the first example.
 - `targeted` with no tests is refused, and so is a name that matches no test.
 - E2e tests are skipped when a unit test or the build failed.
 
+## Saving the pictures of tests you run yourself
+
+`build-test` keeps its tests' screenshots. When your tests need scripts of your
+own, `pictures` saves the screenshots from the result bundles those leave on the
+Mac. Put it in a workflow step after them, on the same worker:
+
+```yaml
+jobs:
+  - name: pictures
+    target: sample-mac
+    steps:
+      - name: pictures
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/xcode"
+          behaviorName: sample-pictures-${{ run.id }}
+          methodName: pictures
+          inputs:
+            bundles:
+              - /Users/sample/out/ui.xcresult
+              - /Users/sample/out/each
+            since: "2026-01-31T09:00:00Z"
+```
+
+| Argument         | Default            | Meaning                                                              |
+| ---------------- | ------------------ | -------------------------------------------------------------------- |
+| `bundles`        | required           | Absolute paths, each one of the three below                          |
+| `since`          |                    | Skip what was finished before this, such as an earlier run's bundles |
+| `developerDir`   | the selected Xcode | `/Applications/<name>.app/Contents/Developer`                        |
+| `timeoutMinutes` | `60`               | How long any one tool may run                                        |
+
+A path in `bundles` is a result bundle (`.xcresult`), a directory that
+`xcresulttool export attachments` wrote (with its `manifest.json`), or a
+directory with either directly in it. A path with none of these is refused, and
+then nothing is saved. A bundle without pictures is fine: its count is 0.
+
+Pictures are saved as `run` saves them: full-size PNGs named
+`picture-<attachment's name>`, with `-2`, `-3` and so on where names repeat, for
+30 days, at most 200 a call. Attachments in other formats are ignored. The
+`pictures` data says which bundle each came from, what was skipped, and how many
+were left out (`picturesLeftOut`):
+
+```sh
+swamp data query 'workflowRunId == "<run-id>" && name == "pictures"' --select content
+```
+
+It changes nothing of yours and takes no session. **Screenshots are kept as they
+are**, so they may show secrets: don't show one on screen in a test.
+
 ## Seeing what is running or queued
 
 ```sh
@@ -166,12 +215,13 @@ show a secret on screen.
 
 ### Methods
 
-| Method   | What it does                                                                            |
-| -------- | --------------------------------------------------------------------------------------- |
-| `check`  | Checks the inputs, sweeps, refuses when the disk is too full, makes the run's directory |
-| `run`    | Waits for a session, tests, builds, tests, and removes everything it made               |
-| `clean`  | Removes what runs that are over left, or one `runId`'s; with `caches`, the packages too |
-| `status` | Records free disk, the project's largest directories and the sessions                   |
+| Method     | What it does                                                                            |
+| ---------- | --------------------------------------------------------------------------------------- |
+| `check`    | Checks the inputs, sweeps, refuses when the disk is too full, makes the run's directory |
+| `run`      | Waits for a session, tests, builds, tests, and removes everything it made               |
+| `pictures` | Saves the screenshots of result bundles already on the Mac                              |
+| `clean`    | Removes what runs that are over left, or one `runId`'s; with `caches`, the packages too |
+| `status`   | Records free disk, the project's largest directories and the sessions                   |
 
 ### Disk and cleaning
 

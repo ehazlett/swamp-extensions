@@ -14,6 +14,7 @@ export type Logger = {
 
 /** The programs run, by full path: a worker's PATH is not the user's. */
 export const bin = {
+  cp: "/bin/cp",
   df: "/bin/df",
   du: "/usr/bin/du",
   git: "/usr/bin/git",

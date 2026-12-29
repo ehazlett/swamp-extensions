@@ -16,6 +16,7 @@ import {
   LockDir,
   parseArgs,
   parseSecretEnv,
+  PicturesArgsSchema,
   Project,
   refuse,
   Root,
@@ -40,9 +41,15 @@ import {
   sweep,
 } from "./_lib/files.ts";
 import {
+  exportAttachments,
+  findSources,
+  keepPictures,
+  keepSource,
+  type Kept,
+} from "./_lib/pictures.ts";
+import {
   count,
   type Counts,
-  pictureName,
   swiftTestCounter,
   testMatches,
   type TestRow,
@@ -60,8 +67,6 @@ import {
   type Tools,
 } from "./_lib/tools.ts";
 
-/** Most pictures one run keeps. */
-const PICTURES_MAX = 200;
 /** Most of the log kept as data; the start of a longer one is dropped. */
 const LOG_MAX = 20_000_000;
 
@@ -159,6 +164,22 @@ const ResultSchema = z.object({
   /** Whether the log lost its start, being too long. */
   logCut: z.boolean(),
   notRemoved: z.array(z.string()),
+});
+const PicturesSchema = z.object({
+  pictures: z.array(z.object({
+    name: z.string(),
+    /** The bundle or directory it came from. */
+    from: z.string(),
+  })),
+  /** Pictures over the most one call keeps. */
+  picturesLeftOut: z.number(),
+  sources: z.array(z.object({
+    path: z.string(),
+    made: z.string(),
+    /** Older than `since`, so not read. */
+    skipped: z.boolean(),
+    pictures: z.number(),
+  })),
 });
 type Result = z.infer<typeof ResultSchema>;
 
@@ -494,49 +515,19 @@ class Session {
   }
 
   private async keepPictures(bundle: string, dir: string): Promise<void> {
-    await Deno.mkdir(dir, { recursive: true });
-    await run(
-      "xcresulttool export",
-      bin.xcrun,
-      [
-        "xcresulttool",
-        "export",
-        "attachments",
-        "--path",
-        bundle,
-        "--output-path",
-        dir,
-      ],
-      this.t,
-      { capture: true },
-    );
-    const manifest = `${dir}/manifest.json`;
-    if (!(await exists(manifest))) return;
-    const listed = JSON.parse(await Deno.readTextFile(manifest)) as {
-      attachments?: {
-        exportedFileName?: string;
-        suggestedHumanReadableName?: string;
-      }[];
-    }[];
-    for (const at of listed.flatMap((l) => l.attachments ?? [])) {
-      const file = at.exportedFileName ?? "";
-      if (!/\.png$/i.test(file) || file.includes("/")) continue;
-      if (this.result.pictures.length >= PICTURES_MAX) {
-        this.result.picturesLeftOut++;
-        continue;
-      }
-      const base = "picture-" + (pictureName(
-        this.t.redact(at.suggestedHumanReadableName ?? ""),
-      ) || "unnamed");
-      let name = base;
-      for (let n = 2; this.result.pictures.includes(name); n++) {
-        name = `${base}-${n}`;
-      }
-      const bytes = await Deno.readFile(`${dir}/${file}`);
-      this.handles.push(
-        await this.ctx.createFileWriter("picture", name).writeAll(bytes),
-      );
-      this.result.pictures.push(name);
+    await exportAttachments(bundle, dir, this.t);
+    const kept = {
+      names: this.result.pictures,
+      leftOut: this.result.picturesLeftOut,
+    };
+    try {
+      await keepPictures(dir, kept, this.t.redact, async (name, bytes) => {
+        this.handles.push(
+          await this.ctx.createFileWriter("picture", name).writeAll(bytes),
+        );
+      });
+    } finally {
+      this.result.picturesLeftOut = kept.leftOut;
     }
   }
 
@@ -684,18 +675,73 @@ async function runAll(
   return { dataHandles: s.handles };
 }
 
+/** Save the pictures of result bundles that are already on the Mac. */
+async function savePictures(
+  a: z.infer<typeof PicturesArgsSchema>,
+  ctx: Context,
+): Promise<{ dataHandles: Handle[] }> {
+  const t = await toolsFor(ctx, a);
+  const since = a.since ? Date.parse(a.since) : -Infinity;
+  const handles: Handle[] = [];
+  const kept: Kept = { names: [], leftOut: 0 };
+  const pictures: { name: string; from: string }[] = [];
+  const sources: z.infer<typeof PicturesSchema>["sources"] = [];
+  for (const s of await findSources(a.bundles, t)) {
+    const before = pictures.length;
+    const skipped = s.made.getTime() < since;
+    if (!skipped) {
+      await keepSource(s, kept, t, async (name, bytes) => {
+        handles.push(
+          await ctx.createFileWriter("picture", name).writeAll(bytes),
+        );
+        pictures.push({ name, from: s.path });
+      });
+    }
+    const n = pictures.length - before;
+    sources.push({
+      path: s.path,
+      made: s.made.toISOString(),
+      skipped,
+      pictures: n,
+    });
+    ctx.logger.info("{path}: {what}", {
+      path: s.path,
+      what: skipped ? `skipped, older than ${a.since}` : `${n} pictures saved`,
+    });
+  }
+  if (pictures.length === 0) ctx.logger.info("there were no pictures to save");
+  if (kept.leftOut > 0) {
+    ctx.logger.warning("{n} pictures were left out, over the most kept", {
+      n: kept.leftOut,
+    });
+  }
+  handles.push(
+    await ctx.writeResource("pictures", "pictures", {
+      pictures,
+      picturesLeftOut: kept.leftOut,
+      sources,
+    }),
+  );
+  return { dataHandles: handles };
+}
+
 const month = { lifetime: "30d" as const, garbageCollection: 10 };
 
 /** The `@ehazlett/xcode` behavior. */
 export const model = {
   type: "@ehazlett/xcode",
-  version: "2026.12.26.1",
+  version: "2026.12.29.1",
   description:
     "Builds and tests one commit of a Swift package or an Xcode project, for the iOS simulator or macOS: unit tests always, end-to-end tests by name or all, one session at a time on the machine, and nothing left behind",
   globalArguments: z.object({}),
   upgrades: [{
     toVersion: "2026.12.26.1",
     description: "No global arguments",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.29.1",
+    description:
+      "Adds the pictures method; arguments and data otherwise unchanged",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
@@ -709,6 +755,12 @@ export const model = {
       description:
         "What a run did: each part, every test, the failures, and anything it could not remove",
       schema: ResultSchema,
+      ...month,
+    },
+    pictures: {
+      description:
+        "What pictures saved: each picture with where it came from, and what was skipped or left out",
+      schema: PicturesSchema,
       ...month,
     },
   },
@@ -764,6 +816,15 @@ export const model = {
         }
         return await runAll(a, secrets, ctx);
       },
+    },
+    pictures: {
+      description:
+        "Save the screenshots in result bundles already on the Mac, or in directories of exported attachments, changing nothing of them; needs no session",
+      arguments: PicturesArgsSchema,
+      execute: async (
+        args: z.infer<typeof PicturesArgsSchema>,
+        ctx: Context,
+      ) => await savePictures(parseArgs(PicturesArgsSchema, args), ctx),
     },
     clean: {
       description:

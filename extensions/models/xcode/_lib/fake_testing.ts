@@ -72,6 +72,7 @@ export type FakeMac = {
   /** Shell run in place of a tool: xcodebuild gets its action as $action. */
   onXcodebuild(script: string): Promise<void>;
   onSwift(script: string): Promise<void>;
+  onExport(script: string): Promise<void>;
   /** Clone the repository to where a run looks for it. */
   checkout(project: string, runId: string): Promise<string>;
   git(dir: string, ...args: string[]): Promise<string>;
@@ -120,10 +121,14 @@ export async function withMac(f: (mac: FakeMac) => Promise<void>) {
     await Deno.writeTextFile(file("runtimes.json"), JSON.stringify(runtimes));
     await Deno.writeTextFile(file("tests.json"), JSON.stringify(passing));
     await Deno.writeTextFile(file("on-xcodebuild"), "");
+    await Deno.writeTextFile(file("on-export"), "");
     await Deno.writeTextFile(
       file("on-swift"),
       'echo "	 Executed 2 tests, with 0 failures (0 unexpected)"',
     );
+    if (Deno.build.os !== "darwin") {
+      bin.cp = await script("cp", 'shift; exec /bin/cp -R "$@"');
+    }
     bin.xcodeSelect = await script(
       "xcode-select",
       "echo /Applications/Xcode.app/Contents/Developer",
@@ -153,8 +158,13 @@ export async function withMac(f: (mac: FakeMac) => Promise<void>) {
   summary) [ -f "$D/summary.json" ] && cat "$D/summary.json" || echo '{}' ;;
   esac ;;
 "xcresulttool export attachments")
+  # As the real one does, it writes into the bundle it reads.
+  B=$5; [ -d "$B" ] && echo db > "$B/database.sqlite3"
+  . "$D/on-export"
   while [ "$1" != --output-path ]; do shift; done
-  [ -d "$D/attachments" ] && cp "$D"/attachments/* "$2/" || true ;;
+  for A in "$B/attachments" "$D/attachments"; do
+    [ -d "$A" ] && { cp "$A"/* "$2/"; break; }
+  done; true ;;
 *) echo "unexpected: $*" >&2; exit 64 ;;
 esac`,
     );
@@ -179,6 +189,7 @@ esac`,
         Deno.writeTextFile(file("tests.json"), JSON.stringify(tree)),
       onXcodebuild: (s) => Deno.writeTextFile(file("on-xcodebuild"), s),
       onSwift: (s) => Deno.writeTextFile(file("on-swift"), s),
+      onExport: (s) => Deno.writeTextFile(file("on-export"), s),
       checkout: async (project, runId) => {
         const to = `${root}/${project}/runs/${runId}`;
         await Deno.mkdir(to, { recursive: true });

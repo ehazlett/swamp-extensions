@@ -1,5 +1,11 @@
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
-import { checkRunArgs, parseSecretEnv, Refused } from "./_lib/args.ts";
+import {
+  checkRunArgs,
+  parseArgs,
+  parseSecretEnv,
+  PicturesArgsSchema,
+  Refused,
+} from "./_lib/args.ts";
 import { RUN_A } from "./_lib/fake_testing.ts";
 
 const app = {
@@ -89,4 +95,25 @@ Deno.test("args: the secret variables never show in a refusal", () => {
     const e = assertThrows(() => parseSecretEnv(bad), Refused);
     assert(!e.message.includes("hunter2"), e.message);
   }
+});
+
+Deno.test("args: pictures takes absolute paths and a time with its zone", () => {
+  const bad = (over: Record<string, unknown>, want: string) => {
+    const e = assertThrows(
+      () =>
+        parseArgs(PicturesArgsSchema, { bundles: ["/a.xcresult"], ...over }),
+      Refused,
+    );
+    assert(e.message.includes(want), e.message);
+  };
+  bad({ bundles: [] }, "bundles");
+  bad({ bundles: ["a.xcresult"] }, "absolute path");
+  bad({ bundles: ["/a/../b.xcresult"] }, "absolute path");
+  bad({ since: "yesterday" }, "with its zone");
+  bad({ since: "2026-01-31T09:00:00" }, "with its zone");
+  bad({ since: "2026-13-31T09:00:00Z" }, "with its zone");
+  parseArgs(PicturesArgsSchema, {
+    bundles: ["/a.xcresult"],
+    since: "2026-01-31T09:00:00.123+01:00",
+  });
 });

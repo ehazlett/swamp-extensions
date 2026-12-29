@@ -60,7 +60,8 @@ export async function exists(path: string): Promise<boolean> {
   }
 }
 
-async function subdirs(dir: string): Promise<string[]> {
+/** The directories in a directory, sorted; none if it isn't there. */
+export async function subdirs(dir: string): Promise<string[]> {
   const names: string[] = [];
   try {
     for await (const e of Deno.readDir(dir)) {

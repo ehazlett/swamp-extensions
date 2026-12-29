@@ -174,6 +174,32 @@ export const RunArgsSchema = z.object({
 });
 export type RunArgs = z.infer<typeof RunArgsSchema>;
 
+/** What `pictures` takes. */
+export const PicturesArgsSchema = z.object({
+  bundles: z.array(
+    rule(
+      "bundles",
+      isAbsPath,
+      'must be an absolute path of A-Z a-z 0-9 . _ / -, with no ".."',
+    ),
+  ).min(1).max(64).describe(
+    "Result bundles (.xcresult), directories xcresulttool exported attachments to, or directories holding either",
+  ),
+  since: optional(
+    "since",
+    (v) =>
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(v) &&
+      !Number.isNaN(Date.parse(v)),
+    "must be a date and time with its zone, such as 2026-01-31T09:00:00Z",
+  ).describe(
+    "Skip what was finished before this, such as an earlier run's (empty = skip nothing)",
+  ),
+  developerDir: DeveloperDir,
+  timeoutMinutes: Minutes(480).default(60).describe(
+    "How long any one tool may run before it is stopped",
+  ),
+});
+
 const part = (test: string) => test.split("/")[0];
 
 /** Parse the arguments, refusing with every rule they break. */

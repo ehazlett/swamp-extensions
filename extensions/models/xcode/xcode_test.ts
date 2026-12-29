@@ -28,7 +28,7 @@ function context(signal?: AbortSignal) {
       signal,
       logger: { info: say, warning: say },
       writeResource: (
-        spec: "status" | "result",
+        spec: "status" | "result" | "pictures",
         name: string,
         d: Record<string, unknown>,
       ) => {
@@ -452,5 +452,172 @@ Deno.test("run: a build without tests is for this Mac's processor only", async (
     );
     assertEquals(built.length, 1);
     assert(built[0].includes(` ARCHS=${arch} `), built[0]);
+  });
+});
+
+/** Make a bundle, or a directory of exports, with pictures of these names. */
+async function source(path: string, names: string[], made?: Date) {
+  const bundle = path.endsWith(".xcresult");
+  const dir = bundle ? `${path}/attachments` : path;
+  await Deno.mkdir(dir, { recursive: true });
+  for (const [i, name] of names.entries()) {
+    await Deno.writeTextFile(`${dir}/${i}.png`, `${name} of ${path}`);
+  }
+  await Deno.writeTextFile(
+    `${dir}/manifest.json`,
+    JSON.stringify([{
+      attachments: names.map((n, i) => ({
+        exportedFileName: `${i}.png`,
+        suggestedHumanReadableName: `${n}_0_0A1B2C3D-11.png`,
+      })),
+    }]),
+  );
+  const last = bundle ? `${path}/Info.plist` : `${path}/manifest.json`;
+  if (bundle) await Deno.writeTextFile(last, "");
+  if (made) await Deno.utime(last, made, made);
+}
+
+/** Check that each directory something was exported to is gone. */
+async function noExportsLeft(mac: FakeMac, exports: number) {
+  const dirs = (await mac.calls()).flatMap((l) =>
+    / --output-path (.+)\/attachments$/.exec(l)?.[1] ?? []
+  );
+  assertEquals(dirs.length, exports);
+  for (const d of dirs) assertEquals(await exists(d), false, d);
+}
+
+Deno.test("pictures: saves those of bundles and exports, names never clashing", async () => {
+  await withMac(async (mac) => {
+    const one = `${mac.dir}/one.xcresult`, each = `${mac.dir}/each`;
+    await source(one, ["Home", "Home", "Menu"]);
+    await source(`${each}/testHome-iPhone 17`, ["Home"]);
+    await source(`${each}/two.xcresult`, ["Menu"]);
+    await Deno.mkdir(`${each}/unfinished.xcresult`);
+    const c = context();
+    // A path given twice is read once.
+    await call("pictures", { bundles: [one, `${one}/`, each] }, c);
+    await noExportsLeft(mac, 2);
+    const from = c.data.pictures.pictures.map((
+      p: { name: string; from: string },
+    ) => [p.name, p.from]);
+    assertEquals(from, [
+      ["picture-home", one],
+      ["picture-home-2", one],
+      ["picture-menu", one],
+      ["picture-home-3", `${each}/testHome-iPhone 17`],
+      ["picture-menu-2", `${each}/two.xcresult`],
+    ]);
+    assertEquals(
+      Object.keys(c.files).sort(),
+      from.map(([n]: string[]) => n).sort(),
+    );
+    assertEquals(
+      c.files["picture-home-3"],
+      `Home of ${each}/testHome-iPhone 17`,
+    );
+    assert(c.lines.some((l) => l.includes("unfinished.xcresult is not")));
+    // Read only: xcresulttool wrote its database into a copy.
+    assertEquals(await exists(`${one}/database.sqlite3`), false);
+    assertEquals(await exists(`${mac.lockDir}`), false);
+  });
+});
+
+Deno.test("pictures: since skips what an earlier run finished", async () => {
+  await withMac(async (mac) => {
+    const old = `${mac.dir}/old.xcresult`, now = `${mac.dir}/now.xcresult`;
+    const oldExport = `${mac.dir}/old`;
+    await source(old, ["Old"], new Date("2026-01-01T08:59:59Z"));
+    await source(oldExport, ["Old"], new Date("2026-01-01T08:59:59Z"));
+    await source(now, ["Now"], new Date("2026-01-01T09:00:00Z"));
+    const c = context();
+    await call("pictures", {
+      bundles: [old, oldExport, now],
+      since: "2026-01-01T10:00:00+01:00",
+    }, c);
+    assertEquals(Object.keys(c.files), ["picture-now"]);
+    assertEquals(
+      c.data.pictures.sources.map((
+        s: { skipped: boolean; pictures: number },
+      ) => [s.skipped, s.pictures]),
+      [[true, 0], [true, 0], [false, 1]],
+    );
+  });
+});
+
+Deno.test("pictures: a missing or unfinished bundle is refused, and nothing saved", async () => {
+  await withMac(async (mac) => {
+    const good = `${mac.dir}/good.xcresult`;
+    await source(good, ["Home"]);
+    await Deno.mkdir(`${mac.dir}/part.xcresult`);
+    await Deno.mkdir(`${mac.dir}/empty`);
+    for (
+      const [name, want] of [
+        ["gone.xcresult", "there is nothing at"],
+        ["part.xcresult", "not a complete result bundle"],
+        ["empty", "holds none"],
+      ]
+    ) {
+      const c = context();
+      await assertRejects(
+        () => call("pictures", { bundles: [good, `${mac.dir}/${name}`] }, c),
+        Error,
+        want,
+      );
+      assertEquals([c.files, c.data], [{}, {}]);
+    }
+  });
+});
+
+Deno.test("pictures: a bundle without any succeeds and says so", async () => {
+  await withMac(async (mac) => {
+    await source(`${mac.dir}/none.xcresult`, []);
+    const c = context();
+    await call("pictures", { bundles: [`${mac.dir}/none.xcresult`] }, c);
+    assertEquals(c.data.pictures.pictures, []);
+    assertEquals(c.data.pictures.sources[0].pictures, 0);
+    assert(c.lines.includes("there were no pictures to save"));
+  });
+});
+
+Deno.test("pictures: keeps 200 across all bundles, and counts the rest", async () => {
+  await withMac(async (mac) => {
+    const names = Array.from({ length: 102 }, () => "a");
+    await source(`${mac.dir}/one.xcresult`, names);
+    await source(`${mac.dir}/two`, names);
+    const c = context();
+    await call("pictures", {
+      bundles: [`${mac.dir}/one.xcresult`, `${mac.dir}/two`],
+    }, c);
+    const { pictures, picturesLeftOut } = c.data.pictures;
+    assertEquals([pictures.length, picturesLeftOut], [200, 4]);
+    assertEquals(Object.keys(c.files).length, 200);
+  });
+});
+
+Deno.test("pictures: failed or cancelled, it removes its own files only", async () => {
+  await withMac(async (mac) => {
+    const one = `${mac.dir}/one.xcresult`;
+    await source(one, ["Home"]);
+    await mac.onExport("echo broken >&2; exit 1");
+    await assertRejects(
+      () => call("pictures", { bundles: [one] }),
+      Error,
+      "broken",
+    );
+    await mac.onExport('touch "$D/exporting"; exec sleep 60');
+    const stop = new AbortController();
+    const done = assertRejects(
+      () => call("pictures", { bundles: [one] }, context(stop.signal)),
+      Error,
+      "was cancelled",
+    );
+    while (!(await exists(`${mac.dir}/exporting`))) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    stop.abort();
+    await done;
+    await noExportsLeft(mac, 2);
+    assertEquals(await exists(`${one}/attachments/0.png`), true);
+    assertEquals(await exists(`${one}/database.sqlite3`), false);
   });
 });

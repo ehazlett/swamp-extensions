@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/xcode"
-version: "2026.12.26.1"
+version: "2026.12.29.1"
 license: AGPL-3.0-only
 description: >-
   Builds and tests macOS and iOS projects on a Mac that is a swamp worker, such
@@ -9,6 +9,7 @@ description: >-
   the run's own. Runs take turns on the machine, across projects and users; too
   little disk stops one before it starts; and each removes everything it made,
   also when it fails or is cancelled. The build-test workflow does it all.
+  The pictures method saves the screenshots of tests a project runs itself.
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
