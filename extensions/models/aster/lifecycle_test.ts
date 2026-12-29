@@ -434,7 +434,23 @@ Deno.test("recordReview: the plan of that fingerprint, never an older one", asyn
   const none = await review("scale", "b".repeat(64));
   assert.equal(none.status, "failed");
   assert.equal(none.fingerprint, null);
-  assert.equal((await review("scale", "")).status, "failed");
+  assert.match(
+    String((await review("scale", "")).reason),
+    /read the run's plan step/,
+  );
+  store.put(CLUSTER, "failure", "scalePlan-failure", {
+    method: "scalePlan",
+    run: "r",
+    reason: "VM name collision",
+    failedAt: "2026-12-28T00:00:00.000Z",
+  });
+  const said = await review("scale", "");
+  assert.equal(said.status, "failed");
+  assert.equal(said.reason, "VM name collision");
+  assert.match(
+    String((await review("rotate", "")).reason),
+    /read the run's plan step/,
+  );
   const no = await review("scale", "", "upgrade in progress");
   assert.equal(no.status, "refused");
   assert.equal(no.reason, "upgrade in progress");

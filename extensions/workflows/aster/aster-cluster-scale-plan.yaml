@@ -49,7 +49,8 @@ jobs:
           type: behavior
           behavior: ${{ inputs.cluster }}
           methodName: scalePlan
-          inputs: {}
+          inputs:
+            run: ${{ run.id }}
       - name: record
         dependsOn:
           - step: plan

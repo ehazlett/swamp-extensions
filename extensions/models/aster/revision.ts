@@ -367,7 +367,7 @@ export const planRecord = z.strictObject({
   environmentRunId: runId.nullable().default(null),
   /**
    * `planned`: the cluster planned this revision. `refused`: the cluster's
-   * `revise` refused it (reason). `failed`: its plan failed (read the run).
+   * `revise` refused it (reason). `failed`: its plan failed (reason).
    */
   status: z.enum(["planned", "refused", "failed"]),
   reason: reasonText,

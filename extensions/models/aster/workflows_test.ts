@@ -324,6 +324,29 @@ Deno.test("aster-cluster-<operation>: Aster's first steps, the cluster's as they
   }
 });
 
+Deno.test("a plan step says which run it is of: its failure is kept for that run", async () => {
+  const seen: string[] = [];
+  for await (const f of Deno.readDir(dir)) {
+    if (!f.name.endsWith(".yaml")) continue;
+    for (const job of (await load(new URL(f.name, dir))).jobs) {
+      for (const s of job.steps) {
+        const task = s.task as {
+          methodName?: string;
+          inputs?: { run?: string };
+        };
+        if (
+          !["plan", "scalePlan", "rotatePlan"].includes(task.methodName ?? "")
+        ) {
+          continue;
+        }
+        assert.equal(task.inputs?.run, "${{ run.id }}", f.name);
+        seen.push(f.name);
+      }
+    }
+  }
+  assert.equal(seen.length, 5, seen.join(", "));
+});
+
 Deno.test("the plans: hand over the revision, ask the cluster, record", async () => {
   const methods = async (name: string) =>
     (await load(new URL(name + ".yaml", dir))).jobs[0].steps

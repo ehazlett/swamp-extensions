@@ -24,6 +24,7 @@ import {
   newestOf,
   now,
   one,
+  planFailure,
   revisionOf,
   self,
 } from "./store.ts";
@@ -354,7 +355,10 @@ export async function recordRun(
 /** Where the cluster writes each plan, and whether there is anything to do. */
 const reviews: Record<
   ReviewKind,
-  { spec: string; nothing(plan: Record<string, unknown>): boolean }
+  {
+    spec: "scalePlan" | "plan" | "rotatePlan";
+    nothing(plan: Record<string, unknown>): boolean;
+  }
 > = {
   scale: { spec: "scalePlan", nothing: (p) => p.status === "nothing" },
   upgrade: { spec: "plan", nothing: (p) => !p.upgrade },
@@ -380,6 +384,7 @@ export async function recordReview(
 ) {
   const { cluster, kind, fingerprint } = input;
   const r = await presentRevision(context, cluster, `a ${kind} is planned`);
+  // The method and its record have one name.
   const { spec, nothing } = reviews[kind];
   let status: z.infer<typeof reviewRecord>["status"] = "planned";
   let reason = "";
@@ -389,7 +394,7 @@ export async function recordReview(
     reason = input.refusal;
   } else if (!fingerprint) {
     status = "failed";
-    reason = "the cluster made no plan: read the run's plan step";
+    reason = await planFailure(context, cluster, spec, input.run);
   } else {
     // By the step's own fingerprint: never an earlier plan.
     plan = (await context.readModelData(cluster, spec))

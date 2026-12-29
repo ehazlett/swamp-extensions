@@ -91,6 +91,15 @@ const initialization = z.strictObject({
   simulated: z.boolean(),
   initializedAt: z.string(),
 });
+/** Why a plan method failed, for the run that asked. */
+const failure = z.strictObject({
+  method: z.enum(["plan", "scalePlan", "rotatePlan"]),
+  /** The workflow run whose step it was. */
+  run: z.string(),
+  /** The method's own error. */
+  reason: z.string().max(160),
+  failedAt: z.string(),
+});
 const globals = z.strictObject({ stateDir: z.string().startsWith("/") });
 // runModel and the vault service exist only where a method runs on the
 // orchestrator. Keep every step of the apply workflow without a placement.
@@ -100,6 +109,8 @@ type Context = Calls & {
 };
 // Swamp includes global arguments in method validation. Read stateDir only from ctx.globalArgs.
 const run = z.object({ run: id });
+/** A plan's: the workflow run it is a step of, kept with why it failed. */
+const planning = z.object({ run: z.string().max(128).default("") });
 const claimed = run.extend({ generation: id.or(z.literal("")) });
 // The apply workflow's slots: one replica, or one pool, each.
 const slotted = claimed.extend({ slot: z.int().min(0).max(7) });
@@ -119,6 +130,26 @@ const looking = run.extend({ slot: z.int().min(0).max(8) });
 const reporting = run.extend({
   expiresWithinDays: z.int().min(0).max(3650).optional(),
 });
+/**
+ * Fail a plan with its reason, on record first: a workflow's later step can
+ * read the record, not the failed step's error.
+ */
+async function planFailed(
+  ctx: Context,
+  method: z.infer<typeof failure>["method"],
+  run: string,
+  error: unknown,
+): Promise<never> {
+  const why = reason(error);
+  // The method fails with its reason whether or not the record is written.
+  await ctx.writeResource("failure", method + "-failure", {
+    method,
+    run,
+    reason: why,
+    failedAt: new Date().toISOString(),
+  }).catch(() => undefined);
+  throw new Error(why);
+}
 function method(op: Operation, args: z.ZodType<Args>) {
   return {
     description: "Apply phase " + op,
@@ -291,6 +322,7 @@ const upgrades = [
   "2026.12.24.1",
   "2026.12.24.2",
   "2026.12.24.3",
+  "2026.12.28.1",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -298,7 +330,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.24.3",
+  version: "2026.12.28.1",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -309,6 +341,13 @@ export const model = {
     plan: {
       description: "Read-only VM proposal",
       schema: proposal,
+      lifetime: "infinite",
+      garbageCollection: 25,
+    },
+    failure: {
+      description:
+        "Why the last plan, scalePlan or rotatePlan failed, and for which run",
+      schema: failure,
       lifetime: "infinite",
       garbageCollection: 25,
     },
@@ -427,8 +466,9 @@ export const model = {
   methods: {
     plan: {
       description: "Inspect one logical serve through its provider. Reads only",
-      arguments: z.object({}),
-      async execute(_: unknown, ctx: Context) {
+      arguments: planning,
+      async execute(input: unknown, ctx: Context) {
+        const { run } = planning.parse(input ?? {});
         try {
           const result = await plan(
             globals.parse(ctx.globalArgs).stateDir,
@@ -438,7 +478,7 @@ export const model = {
             dataHandles: [await ctx.writeResource("plan", "proposal", result)],
           };
         } catch (error) {
-          throw new Error(reason(error));
+          return await planFailed(ctx, "plan", run, error);
         }
       },
     },
@@ -515,8 +555,9 @@ export const model = {
       description:
         "Create the cluster's state directory from settings, a desired " +
         "spec and an operator configuration, with the payloads this " +
-        "package carries. The same call again changes nothing; anything " +
-        "else at the state directory is refused (a record)",
+        "package carries. A cluster that is there is left as it is, also " +
+        "with a changed spec (revise stages it); another cluster at the " +
+        "state directory is refused (a record)",
       arguments: z.object({
         settings: z.record(z.string(), z.unknown()),
         desired: z.record(z.string(), z.unknown()),
@@ -556,8 +597,9 @@ export const model = {
       description:
         "Plan a change of the workers' number, size or labels: every " +
         "worker to keep, add, replace and remove. Reads only",
-      arguments: z.object({}),
-      async execute(_: unknown, ctx: Context) {
+      arguments: planning,
+      async execute(input: unknown, ctx: Context) {
+        const { run } = planning.parse(input ?? {});
         try {
           const plan = await scalePlan(
             globals.parse(ctx.globalArgs).stateDir,
@@ -569,7 +611,7 @@ export const model = {
             ],
           };
         } catch (error) {
-          throw new Error(reason(error));
+          return await planFailed(ctx, "scalePlan", run, error);
         }
       },
     },
@@ -846,9 +888,9 @@ export const model = {
       description:
         "Plan a rotation of the cluster's credentials, all or the chosen " +
         "kinds: what is replaced, what restarts and for how long. Reads only",
-      arguments: z.object({ kinds }),
+      arguments: planning.extend({ kinds }),
       async execute(input: unknown, ctx: Context) {
-        const args = z.object({ kinds }).parse(input);
+        const args = planning.extend({ kinds }).parse(input);
         try {
           const plan = await rotatePlan(
             globals.parse(ctx.globalArgs).stateDir,
@@ -861,7 +903,7 @@ export const model = {
             ],
           };
         } catch (error) {
-          throw new Error(reason(error));
+          return await planFailed(ctx, "rotatePlan", args.run, error);
         }
       },
     },

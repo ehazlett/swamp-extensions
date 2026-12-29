@@ -352,7 +352,8 @@ export async function reconfigure(
         if (before) {
           requireApply(
             plan.digest === before.plan.digest,
-            "the serve's identity changed",
+            "the serve's identity changed: its environment, name, provider " +
+              "and size are fixed; put them back, or make a new cluster",
           );
         } else {
           requireApply(
@@ -576,15 +577,81 @@ export function carriedPayloads(placed: boolean): Payloads {
   };
 }
 
+/** What makes a desired spec this cluster's: environment/name on provider. */
+function clusterOf(desired: unknown) {
+  if (!isFields(desired)) return null;
+  const only = Array.isArray(desired.clusters) ? desired.clusters[0] : null;
+  return isFields(only)
+    ? `${desired.name}/${only.name} on ${desired.provider}`
+    : null;
+}
+/** An operator configuration without its stable build, an upgrade's to move. */
+function withoutBuild(operator: unknown) {
+  if (!isFields(operator)) return JSON.stringify(operator);
+  const profiles = isFields(operator.profiles) ? { ...operator.profiles } : {};
+  delete profiles.stable;
+  return JSON.stringify({ ...operator, profiles });
+}
+/** The payloads are the cluster's own: a newer package's change nothing. */
+const payloadHashes = ["workflowHash", "behaviorHash", "placedWorkflowHash"];
+/**
+ * Refuse unless the cluster at `root` is the one these documents describe:
+ * its name and provider, its settings and its operator configuration. Another
+ * desired spec of it (its pools, its sizes) is fine: `revise` takes that, or
+ * says why not. Each refusal says what to do.
+ */
+async function sameCluster(
+  root: string,
+  next: { config: Fields; desired: unknown; operator: unknown },
+) {
+  const kept = await Promise.all(
+    ["config", "desired", "operator"].map((f) => read(`${root}/${f}.json`)),
+  ).then(async (files) => {
+    await load(root);
+    return files;
+  }).catch(() => null);
+  const [was, desired, operator] = kept ?? [];
+  const here = clusterOf(desired);
+  if (!isFields(was) || !here) {
+    throw new Refusal(
+      "no complete cluster is at this state directory (a setup that " +
+        "stopped?): look at it, move it away and run this again",
+    );
+  }
+  if (here !== clusterOf(next.desired)) {
+    throw new Refusal(
+      `a different cluster (${here}) is at this state directory: ` +
+        "give the new one another name",
+    );
+  }
+  const changed = [
+    ...new Set([...Object.keys(was), ...Object.keys(next.config)]),
+  ]
+    .filter((key) =>
+      !payloadHashes.includes(key) &&
+      JSON.stringify(was[key]) !== JSON.stringify(next.config[key])
+    );
+  requireApply(
+    changed.length === 0,
+    `this cluster was made with other settings (${changed.join(", ")}): ` +
+      "put them back, or plan it as it is",
+  );
+  requireApply(
+    withoutBuild(operator) === withoutBuild(next.operator),
+    "this cluster was made with another provider entry: " +
+      "put it back, or plan the cluster as it is",
+  );
+}
+
 /**
  * Create a cluster's state directory from settings, a desired spec and an
  * operator configuration, with the payloads this package carries. A cluster
  * with worker pools, or with the workers setting, gets the placed smoke.
  * The parent directory is made (0700) when missing.
  *
- * The same call on a state directory it made changes nothing (`exists`).
- * Anything else already there is refused: a cluster's identity is fixed once
- * made (`reconfigure` and `revise` change what may change).
+ * On a state directory that holds this cluster it changes nothing (`exists`),
+ * with the same desired spec or a changed one: `revise` stages that. Anything
+ * else already there is refused ({@link sameCluster}).
  */
 export async function initializeFrom(
   root: string,
@@ -624,29 +691,18 @@ export async function initializeFrom(
     );
   }
   // As revise spells it: the provider by its operator entry, a pool's size
-  // class beside its sizes dropped. A repeat compares the spelled form.
+  // class beside its sizes dropped.
   const desired = spelled(input.desired, input.operator);
   const existing = await Deno.lstat(root).then(() => true, (e) => {
     if (e instanceof Deno.errors.NotFound) return false;
     throw e;
   });
   if (existing) {
-    // The same cluster: its three documents are what this call would write.
-    const same = async (key: string, value: unknown) => {
-      try {
-        return JSON.stringify(await read(root + "/" + key + ".json")) ===
-          JSON.stringify(value);
-      } catch {
-        return false;
-      }
-    };
-    requireApply(
-      await same("config", parsed.data) &&
-        await same("desired", desired) &&
-        await same("operator", input.operator) &&
-        await load(root).then(() => true, () => false),
-      "a different cluster, or an unfinished one, is at this state directory",
-    );
+    await sameCluster(root, {
+      config: parsed.data,
+      desired,
+      operator: input.operator,
+    });
     return "exists";
   }
   const parent = root.slice(0, root.lastIndexOf("/")) || "/";

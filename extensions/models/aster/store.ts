@@ -53,6 +53,26 @@ export async function one<T>(
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * Why a cluster's plan method failed in this run, as the cluster recorded it.
+ * Never another run's reason: without one of this run, where to look.
+ */
+export async function planFailure(
+  context: Context,
+  cluster: string,
+  method: "plan" | "scalePlan" | "rotatePlan",
+  run: string,
+) {
+  const own = run
+    ? (await context.readModelData(cluster, "failure"))
+      .map((r) => r.attributes)
+      .findLast((a) => a.run === run && a.method === method)
+    : undefined;
+  return typeof own?.reason === "string" && own.reason
+    ? own.reason.slice(0, 200)
+    : "the cluster made no plan: read the run's plan step";
+}
+
 export const self = (context: Context) => context.definition.name;
 
 export async function revisions(context: Context, cluster: string) {

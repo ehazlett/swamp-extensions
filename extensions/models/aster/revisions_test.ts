@@ -639,7 +639,35 @@ Deno.test("recordPlan: by revision, held to the revision", async () => {
     reviseReason: "",
     fingerprint: "",
   }, ctx);
-  assert.equal(store.latest("aster-revisions", "plan-ci-1")!.status, "failed");
+  p = store.latest("aster-revisions", "plan-ci-1")!;
+  assert.equal(p.status, "failed");
+  assert.match(String(p.reason), /read the run's plan step/);
+  // The cluster said why: that run's reason, and never another run's.
+  const failure = (run: string, reason: string, method = "plan") =>
+    store.put(CLUSTER, "failure", method + "-failure", {
+      method,
+      run,
+      reason,
+      failedAt: "2026-12-28T00:00:00.000Z",
+    });
+  failure("r3a", "machine below the requested size: build-0");
+  failure("r3b", "controller busy");
+  failure("r3a", "no scale to plan", "scalePlan");
+  const why = async (run: string) => {
+    await recordPlan({
+      cluster: CLUSTER,
+      revision: 1,
+      run,
+      reviseStatus: "staged",
+      reviseReason: "",
+      fingerprint: "",
+    }, ctx);
+    const own = store.latest("aster-revisions", "plan-ci-1")!;
+    assert.equal(own.status, "failed");
+    return String(own.reason);
+  };
+  assert.equal(await why("r3a"), "machine below the requested size: build-0");
+  assert.match(await why("r3c"), /read the run's plan step/);
   // A plan that is not this revision's (another size).
   const other = "b".repeat(64);
   store.put(
@@ -664,8 +692,8 @@ Deno.test("recordPlan: by revision, held to the revision", async () => {
   p = store.latest("aster-revisions", "plan-ci-1")!;
   assert.equal(p.status, "failed");
   assert.match(String(p.reason), /not this revision's/);
-  // Four versions of one record: every plan of revision 1.
-  assert.equal(store.of("aster-revisions", "plan").length, 4);
+  // A version of one record for every plan of revision 1.
+  assert.equal(store.of("aster-revisions", "plan").length, 6);
   // The distributed revision: its workers by name.
   await propose({ cluster: CLUSTER, spec: distributed }, ctx);
   const dfp = "c".repeat(64);

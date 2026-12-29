@@ -450,9 +450,9 @@ async function row(d: Driver, topology: Topology, line: RowLine) {
       status: string;
       reason: string;
     };
-    // The cluster's own plan step says to run cluster-scale.
+    // The cluster's own reason: a label is a scale's to change.
     equal(second.status, "failed");
-    assert.match(second.reason, /read the run's plan step/);
+    assert.match(second.reason, /cluster-scale/);
     // Revision 1's plan is as it was.
     equal(
       (await latest(d, REVISIONS, `plan-${d.cluster}-1`) as { runId: string })

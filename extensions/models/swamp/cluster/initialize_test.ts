@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { digest, release } from "../serve/state.ts";
 import { model } from "./cluster.ts";
 import { behaviorText, placedWorkflowText, workflowText } from "./payloads.ts";
-import { carriedPayloads, current, initializeFrom } from "./setup.ts";
+import { carriedPayloads, current, initializeFrom, revise } from "./setup.ts";
 import { load } from "./state.ts";
 
 const here = (p: string) => new URL(p, import.meta.url);
@@ -93,7 +93,7 @@ Deno.test("initialize creates a cluster once; the same call changes nothing", as
           ...input,
           settings: settings({ member: "other" }),
         }),
-      /a different cluster/,
+      /other settings \(member\)/,
     );
     await assert.rejects(
       () =>
@@ -101,8 +101,120 @@ Deno.test("initialize creates a cluster once; the same call changes nothing", as
           ...input,
           desired: { ...desired(), name: "elsewhere" },
         }),
-      /a different cluster/,
+      /a different cluster \(sandbox\/dev on lab-vms\).*another name/,
     );
+    assert.equal(await Deno.readTextFile(root + "/controller.json"), journal);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("initialize: a changed spec of the same cluster is there already, for revise", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const root = dir + "/dev";
+    const pool = (replicas: number) => [{
+      name: "build",
+      replicas,
+      cpus: 2,
+      memoryMb: 4096,
+      diskGb: 40,
+      labels: {},
+    }];
+    const input = {
+      settings: settings({ workers: { behavior: "workers" } }),
+      desired: desired(pool(1)),
+      operator,
+    };
+    assert.equal(await initializeFrom(root, input), "created");
+    const files = () =>
+      Promise.all(
+        ["desired", "operator", "config", "controller"].map((f) =>
+          Deno.readTextFile(root + "/" + f + ".json")
+        ),
+      );
+    const kept = await files();
+    const changed = { ...input, desired: desired(pool(2)) };
+    // Initialize stages nothing: revise does, with its own refusals.
+    assert.equal(await initializeFrom(root, changed), "exists");
+    assert.deepEqual(await files(), kept);
+    await revise(root, changed.desired);
+    assert.equal(await initializeFrom(root, changed), "exists");
+    assert.equal(
+      (await current(root, (await load(root)).scope)).plan.workerPools[0]
+        .replicas,
+      2,
+    );
+    // The build is an upgrade's to move: another stable one is no other cluster.
+    assert.equal(
+      await initializeFrom(root, {
+        ...changed,
+        operator: { ...operator, profiles: { stable: "20990101.000000.0" } },
+      }),
+      "exists",
+    );
+    // Another provider entry would be left out without a word: refused.
+    await assert.rejects(
+      () =>
+        initializeFrom(root, {
+          ...changed,
+          operator: {
+            ...operator,
+            providers: { "lab-vms": { ...entry, network: "elsewhere" } },
+          },
+        }),
+      /another provider entry/,
+    );
+    // A setup that stopped before its journal.
+    await Deno.remove(root + "/controller.json");
+    await assert.rejects(
+      () => initializeFrom(root, changed),
+      /no complete cluster.*move it away/,
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("plan, scalePlan and rotatePlan record why they failed, for the run", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const written: { spec: string; name: string; data: unknown }[] = [];
+    const ctx = {
+      // No cluster there: every plan fails.
+      globalArgs: { stateDir: dir + "/none" },
+      readModelData: () => Promise.resolve([]),
+      writeResource(spec: string, name: string, data: unknown) {
+        model.resources[spec as "failure"].schema.parse(data);
+        written.push({ spec, name, data });
+        return Promise.resolve({ name });
+      },
+    };
+    for (const m of ["plan", "scalePlan", "rotatePlan"] as const) {
+      written.length = 0;
+      let said = "";
+      await assert.rejects(
+        () => model.methods[m].execute({ run: "run-1" }, ctx),
+        (e) => {
+          said = (e as Error).message;
+          return true;
+        },
+      );
+      assert.equal(written.length, 1);
+      const { spec, name, data } = written[0];
+      const { failedAt: _, ...record } = data as Record<string, unknown>;
+      assert.deepEqual([spec, name], ["failure", m + "-failure"]);
+      assert.deepEqual(record, { method: m, run: "run-1", reason: said });
+      // A record that cannot be written hides no reason.
+      await assert.rejects(
+        () =>
+          model.methods[m].execute({}, {
+            ...ctx,
+            writeResource: () => Promise.reject(new Error("disk full")),
+          }),
+        (e) => (e as Error).message === said,
+      );
+    }
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -218,7 +330,7 @@ Deno.test("the initialize method records a refusal, never throws one", async () 
         ["initialization", "refused"],
       ],
     );
-    assert.match(String(written[2].data.reason), /a different cluster/);
+    assert.match(String(written[2].data.reason), /other settings \(member\)/);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

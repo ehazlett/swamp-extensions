@@ -363,6 +363,12 @@ cluster's own steps.
   `revisedAt`. A refusal is a record, not a failed method, so a workflow can say
   why.
 
+A `plan`, `scalePlan` or `rotatePlan` that fails writes a `failure` record
+(`plan-failure`, `scalePlan-failure`, `rotatePlan-failure`) before it does:
+`method`, `run`, `reason`, `failedAt`. `run` is the method's optional input: the
+workflow run it is a step of. A later step reads the reason there, held to its
+own run.
+
 ## Created from outside: `initialize`
 
 `swamp behavior run <cluster> initialize --input 'settings:json={...}'
@@ -379,9 +385,17 @@ a Hub creates clusters without a broad behavior-create grant.
   sources.
 - `desired` is spelled as `revise` spells it (the provider behavior's name, a
   pool's size class beside its sizes).
-- A state directory that holds the same cluster (the same three documents and a
-  journal) is `exists` and changes nothing. Anything else there is refused:
-  `a different cluster, or an unfinished one, is at this state directory`.
+- A state directory that holds this cluster is `exists` and changes nothing,
+  also when `desired` changed: `revise` stages the change, or says why it cannot
+  be. The operator's `profiles.stable` may differ too: an upgrade moves the
+  build.
+- Anything else there is refused, with what to do:
+  - `a different cluster (<environment>/<name> on <provider>) is at this state directory`:
+    give the new one another name;
+  - `this cluster was made with other settings (<which>)`, or
+    `with another provider entry`: put them back, or plan the cluster as it is;
+  - `no complete cluster is at this state directory`: a setup that stopped, or
+    something else. Look at it, move it away and run `initialize` again.
 - It records `initialization`: `status` (`created`, `exists`, `refused`),
   `reason`, `stateDir`, `simulated`, `initializedAt`. A refusal is a record, not
   a failed method.

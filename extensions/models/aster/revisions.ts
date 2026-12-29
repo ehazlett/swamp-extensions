@@ -44,6 +44,7 @@ import {
   newestOf,
   now,
   one,
+  planFailure,
   revisionOf,
   revisions,
   self,
@@ -178,7 +179,7 @@ export async function recordPlan(
   if (reason) status = "refused";
   else if (!input.fingerprint) {
     status = "failed";
-    reason = "the cluster's plan failed: read the run's plan step";
+    reason = await planFailure(context, cluster, "plan", input.run);
   } else {
     const found = [...(await newest(context, cluster, "plan")).values()]
       .map((p) => p.attributes)

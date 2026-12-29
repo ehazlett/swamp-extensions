@@ -336,6 +336,39 @@ Deno.test("createEnvironment: one refused cluster stops no other", async () => {
   }
 });
 
+Deno.test("createEnvironment: a changed spec of a cluster that exists goes on to its plan", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    const input = { environment: "development", clusters: ["ci"] };
+    const made = () =>
+      store.latest("aster-cluster-template", "environment-development") as {
+        clusters: { status: string; reason: string }[];
+        refused: unknown[];
+      };
+    store.put("aster-size-large", "sizeClass", "sizeClass", {
+      name: "large",
+      cpus: 4,
+      memoryMb: 8192,
+      diskGb: 64,
+    });
+    await propose({ cluster: "ci", spec }, store.revisions());
+    await createEnvironment(input, store.template(t));
+    assert.equal(made().clusters[0].status, "created");
+    await propose(
+      { cluster: "ci", spec: { ...spec, serve: { sizeClass: "large" } } },
+      store.revisions(),
+    );
+    await createEnvironment(input, store.template(t));
+    // Whether the cluster can take it is its revise's to say.
+    assert.deepEqual(made().clusters.map((c) => [c.status, c.reason]), [
+      ["exists", ""],
+    ]);
+    assert.deepEqual(made().refused, []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("certify: the member certificate names the serve machine's address", async () => {
   const { store, dir, t } = await bench();
   try {

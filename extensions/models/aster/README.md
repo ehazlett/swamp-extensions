@@ -352,7 +352,11 @@ repeat of a finished destroy plans `nothing` and changes nothing.
 The cluster's `revise` refuses what `reconfigure` refuses: a revision that would
 change the serve's size, provider or identity (a serve is not resized in place),
 pools on a cluster without the `workers` setting, and anything while an apply
-holds the claim. The plan record keeps the reason.
+holds the claim. The plan record keeps the reason. When the cluster's plan step
+itself fails, the record is `failed` with the cluster's own reason, such as
+`machine below the requested size: build-0`; an environment's plan has the same
+reason in the cluster's row. Only when the cluster recorded none for that run
+does it say to read the run's plan step.
 
 ## A public address
 
@@ -432,6 +436,9 @@ behavior `lab-vms` and the size class `small`; use your own.
   others go on. A fingerprint no plan of the environment has starts nothing.
 - Two applies of one environment at once are safe: a cluster takes one apply at
   a time, and the other run records it as `refused` or `blocked`.
+- A changed spec of a cluster that exists is planned like any other revision:
+  the template leaves the cluster as it is, and its `revise` takes the change or
+  refuses it with the reason. This holds for `aster-cluster-create` too.
 - A cluster the template refuses to create (such as one its operator made) is
   `refused` in the plan with the reason. Propose a new spec for an operator-made
   cluster with `propose`.
