@@ -9,7 +9,7 @@ import {
   Input,
   Label,
 } from "@swamp-club/ui";
-import type { ClusterModel } from "../clusters/clusters.ts";
+import { type ClusterModel, desiredOf } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
 import { backupsOf } from "../lifecycle/lifecycle.ts";
 import { clusterPath, runPath } from "../routes.ts";
@@ -38,6 +38,9 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 function linesOf(p: DestroyPreview) {
   const goes: [string, string][] = [];
   const stays: [string, string][] = [];
+  if (p.status === "nothing") {
+    goes.push(["Its place on the map", "The table keeps it, as absent"]);
+  }
   const names = (action: string) =>
     p.machines.filter((m) => m.action === action).map((m) => m.name);
   const machines = names("delete");
@@ -70,7 +73,7 @@ function linesOf(p: DestroyPreview) {
     stays.push(["No last backup", p.finalBackup.reason]);
   }
   for (const m of p.machines) {
-    if (m.action !== "delete") stays.push([m.name, m.action]);
+    if (m.action === "left") stays.push([m.name, m.action]);
   }
   if (p.notRevoked.length) {
     stays.push(["Stays valid", p.notRevoked.join(", ")]);
@@ -94,7 +97,8 @@ type Stage =
  * Destroying a cluster, in steps beside the map: what happens to its backups,
  * then a plan (aster-cluster-destroy-plan) of what goes and what stays, and
  * its name typed. Destroy (aster-cluster-destroy) takes that plan only, and
- * refuses one that is not the newest or no longer matches the cluster.
+ * refuses one that is not the newest or no longer matches the cluster. One
+ * whose machines are gone already is destroyed too: that takes it off the map.
  */
 export function Destroy(
   { model, models, read, ends }: {
@@ -137,8 +141,10 @@ export function Destroy(
   const plan = reviewing && newest?.runId === stage.runId ? newest : null;
   const refused = (plan?.refusals.length ?? 0) > 0;
   const nothing = plan?.status === "nothing";
+  /** Destroyed already, and off the map. */
+  const over = nothing && desiredOf(model).state === "absent";
   /** The plan, when it is one to act on. */
-  const going = plan && !refused && !nothing ? plan : null;
+  const going = plan && !refused && !over ? plan : null;
   const { goes, stays } = going ? linesOf(going) : { goes: [], stays: [] };
 
   const destroy = async () => {
@@ -160,7 +166,9 @@ export function Destroy(
 
   const all = topologyOf(models, read, ends);
   const now = all.clusters.find((c) => c.name === cluster) ?? null;
-  const map = going ? withNode(all, goingNode(model, going, now, "plan")) : all;
+  const map = going && !nothing
+    ? withNode(all, goingNode(model, going, now, "plan"))
+    : all;
   const checking = stage.kind === "checking";
 
   return (
@@ -172,10 +180,12 @@ export function Destroy(
           ? `Destroy ${cluster}`
           : stage.kind === "refused"
           ? "The check did not finish"
-          : nothing
-          ? "Nothing is left to remove"
           : refused
           ? "This cluster can't be destroyed now"
+          : over
+          ? "Nothing is left to remove"
+          : nothing
+          ? "Only its place on the map is left"
           : plan
           ? "This is what goes"
           : "Working out what goes"}
@@ -184,6 +194,8 @@ export function Destroy(
           ? "First, decide what happens to its backups."
           : checking
           ? "This takes some seconds and removes nothing."
+          : going && nothing
+          ? "It has no machines to delete. Type the name and choose Remove cluster to take it off the map."
           : going
           ? "Nothing is removed until you type the name and choose Destroy."
           : "Nothing was removed."}
@@ -324,7 +336,7 @@ export function Destroy(
         ? (
           <div className="flex flex-col gap-2">
             <Label htmlFor="confirm-destroy">
-              Type {cluster} to destroy it
+              Type {cluster} to {nothing ? "remove" : "destroy"} it
             </Label>
             <Input
               id="confirm-destroy"
@@ -383,10 +395,14 @@ export function Destroy(
               disabled={stage.kind === "starting" || !confirmed(going, typed)}
               onClick={destroy}
             >
-              {stage.kind === "starting" ? "Starting" : "Destroy cluster"}
+              {stage.kind === "starting"
+                ? "Starting"
+                : nothing
+                ? "Remove cluster"
+                : "Destroy cluster"}
             </Button>
           )
-          : checking || nothing
+          : checking || over
           ? null
           : <Button onClick={check}>Check again</Button>}
       </StepFoot>

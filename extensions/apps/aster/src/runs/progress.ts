@@ -251,6 +251,9 @@ export function destroyProgressOf(
   const over = FINISHED.has(view.status);
   const stop = stopOf(m, view);
   const workers = workersOf(plan);
+  // Nothing was left to remove: the steps that remove are skipped, not cut off.
+  const nothing = plan?.status === "nothing" ||
+    m?.runs.find((r) => r.runId === view.runId)?.outcome === "nothing";
   const walked = walk(DESTROY, view, stop);
   const stages = walked.map((g, i): Stage => {
     const at = g.did.find((s) => s.status === "running") ??
@@ -300,7 +303,10 @@ export function destroyProgressOf(
         : g.endedAt,
     };
   }).filter((s) =>
-    s.key === "backup"
+    nothing && s.startedAt === null &&
+      ["backup", "worker", "finish"].includes(s.key)
+      ? false
+      : s.key === "backup"
       ? plan?.finalBackup?.action === "take" || s.startedAt !== null
       : s.key === "worker"
       ? workers.length > 0 || s.startedAt !== null

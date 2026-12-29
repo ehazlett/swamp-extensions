@@ -94,6 +94,33 @@ describe("a destroy, told as what it removes", () => {
     expect([removed("general-0"), removed("serve")]).toEqual([true, true]);
   });
 
+  test("nothing was left to remove: done, without the steps that remove", () => {
+    const { model, plan } = setup("verified", { outcome: "nothing" });
+    const v = view("succeeded", [
+      step("retire"),
+      step("destroy"),
+      step("backup", "skipped"),
+      step("worker-0", "skipped"),
+      step("finish", "skipped"),
+      step("record"),
+      step("verdict"),
+    ]);
+    // By the plan while it is the newest, and by the run's record after that.
+    const byPlan = clusterModels([], [
+      destroyPlan("alpha", "nothing"),
+    ]).get("alpha")!;
+    for (
+      const p of [
+        destroyProgressOf(v, byPlan, destroyPreviewOf(byPlan)),
+        destroyProgressOf(v, model, plan),
+        destroyProgressOf(v, model, null),
+      ]
+    ) {
+      expect(said(p)).toEqual(["review done", "record done"]);
+      expect(p.done).toBe(true);
+    }
+  });
+
   test("a last backup is a stage, and one that failed stops the rest", () => {
     const { model, plan } = setup("blocked", {
       phase: "backup",

@@ -533,11 +533,12 @@ describe("destroy: plan, confirm by name, destroy that plan", () => {
     expect(confirmed(preview, "alph")).toBe(false);
     expect(confirmed(preview, "Alpha")).toBe(false);
     expect(confirmed(preview, " alpha ")).toBe(true);
-    // nothing to remove: nothing to confirm
+    // nothing left to remove: it is still confirmed, to go off the map
     const nothing = destroyPreviewOf(
       clusterModels([], [destroyPlan("alpha", "nothing")]).get("alpha"),
     )!;
-    expect(confirmed(nothing, "alpha")).toBe(false);
+    expect(confirmed(nothing, "")).toBe(false);
+    expect(confirmed(nothing, "alpha")).toBe(true);
 
     const started: unknown[] = [];
     const DESTROY_RUN = "4d3c2b1a-0000-4000-8000-00000000a003";

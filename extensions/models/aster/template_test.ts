@@ -537,3 +537,32 @@ Deno.test("destroy: retire acts only on the reviewed plan, and desired goes abse
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("destroy: a present cluster with nothing left to remove goes absent", async () => {
+  const { store, dir } = await bench();
+  try {
+    await propose({ cluster: "ci", spec }, store.revisions());
+    const run = "4d3c2b1a-0000-4000-8000-00000000d005";
+    clusterPlan(store, "nothing", FINGERPRINT);
+    await recordDestroyPlan({ cluster: "ci", run: "" }, store.revisions());
+    await retire(
+      { cluster: "ci", fingerprint: FINGERPRINT, run },
+      store.revisions(),
+    );
+    store.put("ci", "destroy", "destroy-" + run, {
+      status: "nothing",
+      phase: "destroy",
+      reason: "nothing to remove",
+      simulated: true,
+    });
+    await recordDestroy({ cluster: "ci", run }, store.revisions());
+    const ended = store.latest("aster-revisions", names.run("ci", run))!;
+    assert.equal(ended.status, "verified");
+    assert.equal(ended.outcome, "nothing");
+    const a = store.latest("aster-revisions", names.authoritative("ci"))!;
+    assert.equal(a.state, "absent");
+    assert.equal(a.revision, 2);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

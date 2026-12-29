@@ -707,7 +707,10 @@ access is checked again. A refusal from any behavior is shown as it came.
    nothing. Then it shows what goes for good and what stays, or why the cluster
    refuses. **Destroy cluster** opens only once the cluster's name is typed. It
    starts `aster-cluster-destroy` with that plan's fingerprint and hands over to
-   the run's page.
+   the run's page. A cluster with nothing left to remove (its first apply made
+   no machine, or `@ehazlett/swamp/cluster-destroy` was run on its own) is still
+   listed: **Remove cluster** runs the same workflow, which then only makes
+   desired state `absent` and takes it off the map. The table keeps it.
 
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.

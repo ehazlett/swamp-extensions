@@ -628,9 +628,13 @@ export function destroyPreviewOf(
   };
 }
 
-/** The confirm opens only for the cluster's own name, typed. */
+/**
+ * The confirm opens only for the cluster's own name, typed. A plan with
+ * nothing to remove can be confirmed too: its destroy only makes desired state
+ * absent, which takes a cluster without machines off the map.
+ */
 export const confirmed = (preview: DestroyPreview, typed: string) =>
-  preview.status === "planned" && preview.refusals.length === 0 &&
+  preview.refusals.length === 0 &&
   typed.trim() === preview.cluster &&
   preview.fingerprint !== "";
 
