@@ -246,6 +246,8 @@ export class Fixture {
   budget = 0;
   rig!: ProviderRig;
   vmName = "";
+  /** What the steps told whoever follows the run, before their names go in. */
+  readonly said: string[] = [];
   /** The serve's machine, when it is not the bench's sshd. */
   serveMachine?: Sshd;
   /** Worker machines by machine name, and machine ids by address. */
@@ -309,8 +311,10 @@ export class Fixture {
    */
   readonly context: Context = {
     logger: {
-      info: (message, props) =>
-        this.bench.context!.logger?.info(message, props),
+      info: (message, props) => {
+        this.said.push(message);
+        this.bench.context!.logger?.info(message, props);
+      },
     },
     runModel: async (options) => {
       const relay = this.bench.context!;

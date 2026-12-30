@@ -308,6 +308,9 @@ export function destroyProgressOf(
         Math.max(workers.length, slot + 1)
       }`
       : "";
+    const now = status === "active"
+      ? saidBy(view, DESTROY.find((x) => x.key === g.key)!.steps)
+      : "";
     return {
       key: g.key,
       label,
@@ -315,8 +318,9 @@ export function destroyProgressOf(
       detail: status === "stopped"
         ? [step, stop?.reason].filter(Boolean).join(": ")
         : status === "active"
-        ? step || about
+        ? step || (now ? "" : about)
         : "",
+      ...now ? { now } : {},
       startedAt: g.startedAt,
       endedAt: status === "done" && g.endedAt === null
         ? walked[i + 1]?.startedAt ?? null

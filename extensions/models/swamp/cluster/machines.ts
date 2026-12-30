@@ -12,7 +12,7 @@ import type {
   SshTarget,
 } from "../../provider/contract/contract.ts";
 import { digest } from "../serve/state.ts";
-import { type Context, diagnostic, type Provider } from "./provider.ts";
+import { type Context, diagnostic, type Provider, say } from "./provider.ts";
 import type { Controller } from "./setup.ts";
 import { operationWaits, Refusal, requireApply } from "./state.ts";
 import { measureMachine } from "./workers.ts";
@@ -176,6 +176,7 @@ export async function deleteOne(
   const op = m.operation;
   if (op?.kind !== "delete") return "pending";
   await d.keep(op);
+  say(context, "Waiting for the provider to delete {name}", { name: m.name });
   for (const wait of operationWaits(c.live).slice(0, 4)) {
     await sleep(wait);
     const o = await p.inspectOperation(op).catch(() => null);

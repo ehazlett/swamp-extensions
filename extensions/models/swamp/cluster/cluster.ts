@@ -327,6 +327,7 @@ const upgrades = [
   "2026.12.29.2",
   "2026.12.30.1",
   "2026.12.30.2",
+  "2026.12.30.3",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -334,7 +335,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.30.2",
+  version: "2026.12.30.3",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then

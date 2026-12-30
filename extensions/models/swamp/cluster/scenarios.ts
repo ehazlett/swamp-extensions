@@ -624,8 +624,17 @@ export const scenarios: Record<string, Scenario> = {
         equal(f.count("provider:deleteMachine"), 0);
 
         await ownPaths(f, ["general-0", "build-0", "build-1", "deploy-0"]);
+        f.said.length = 0;
         const done = await destroyed(f, reviewed.fingerprint);
         equal(done.status, "destroyed", done.phase + ": " + done.reason);
+        for (
+          const line of [
+            "Letting {name} finish its steps, then revoking its tokens",
+            "Deleting the machine of {name}",
+            "Taking the serve out of the Hub",
+            "Deleting the serve's machine",
+          ]
+        ) assert(f.said.includes(line), "the destroy did not say: " + line);
         equal(done.member.result, "removed");
         for (const m of done.machines) {
           equal(m.result, "removed", m.vmName + ": " + m.reason);

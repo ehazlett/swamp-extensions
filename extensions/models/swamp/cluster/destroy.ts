@@ -61,7 +61,7 @@ import {
   lookAt,
   mayDelete,
 } from "./machines.ts";
-import { type Context, provider } from "./provider.ts";
+import { type Context, provider, say } from "./provider.ts";
 import { dropAddress } from "./public.ts";
 import { type Controller, current, joinKey } from "./setup.ts";
 import {
@@ -486,6 +486,7 @@ export async function destroy(
         finishedAt: new Date().toISOString(),
       });
     if (s.owner) return refused("controller busy");
+    say(context, "Checking that nothing changed since the plan");
     let plan: DestroyPlan | undefined;
     try {
       const found = await look(c, s, context);
@@ -569,6 +570,7 @@ async function backedUp(
 ) {
   const last = d.finalBackup;
   if (last.result === "planned") {
+    say(context, "Taking a last backup: the serve stops for the copy");
     try {
       const { backup } = await takeClusterBackup(c, s, context, {
         keepAll: true,
@@ -632,6 +634,7 @@ async function settled(
 ) {
   if (!k.making) return true;
   const p = provider(context, c.target.behavior);
+  say(context, "Waiting for a machine that is still being made");
   const ended = await finishCreate(c, p, k.identity, k.making, bind);
   if (ended === "bound") return true;
   if (ended === "pending") {
@@ -666,7 +669,9 @@ export async function destroyWorker(
       w.result === "left" && w.tokens !== "planned"
     ) return recordOf(c, d);
     const p = provider(context, c.target.behavior);
+    const name = w.worker!;
     try {
+      say(context, "Checking that {name} may be deleted", { name });
       let k = workerOf(c, s, w.worker!);
       let there = false;
       if (w.result !== "left" && w.result !== "gone") {
@@ -690,6 +695,13 @@ export async function destroyWorker(
       if (w.tokens === "planned") {
         const settings = leaverSettings(c, s, w.worker!);
         requireApply(settings, "worker " + w.worker + " is not ready");
+        say(
+          context,
+          there
+            ? "Letting {name} finish its steps, then revoking its tokens"
+            : "Revoking the tokens of {name}, which does not answer",
+          { name },
+        );
         try {
           // A worker out of reach is not drained: its tokens end all the same.
           await runWorker(c, context, there ? "remove" : "revoke", settings);
@@ -713,6 +725,7 @@ export async function destroyWorker(
       if (w.result === "left") w.reason = "not this cluster's machine";
       else {
         const gone = w.result === "gone";
+        say(context, "Deleting the machine of {name}", { name });
         // One that is gone too, once bound: its provider forgets it.
         const result = gone && !k.providerId
           ? "removed"
@@ -805,6 +818,7 @@ export async function destroyFinish(
         await mayDelete(c, context, p, doomed(c, s, k, s));
       }
       failing = d.member;
+      say(context, "Taking the serve out of the Hub");
       const member = await h.member();
       requireApply(!h.own(member), HUB_MEMBER);
       if (d.joinReservations > 0) await h.revokeJoin();
@@ -820,12 +834,15 @@ export async function destroyFinish(
       failing = serve;
       // Before the serve's machine: while that stands, a destroy that stops
       // here has something to go on with.
+      if (s.public) say(context, "Giving its public address back");
       await dropAddress(c, s, context);
+      if (s.networkPaths) say(context, "Closing the workers' network paths");
       await declarePaths(c, s, context, { none: true });
       if (d.networkPaths === "planned") d.networkPaths = "removed";
       if (
         serve.result === "planned" || serve.result === "gone" && k.providerId
       ) {
+        say(context, "Deleting the serve's machine");
         const result = await deleteOne(c, context, p, doomed(c, s, k, s));
         if (serve.result === "planned" || result === "pending") {
           serve.result = result;
@@ -855,6 +872,9 @@ export async function destroyFinish(
     }
     await save(root, s);
     // Last: until everything else is gone they are what is left of its data.
+    if (d.backups.some((b) => b.result === "planned")) {
+      say(context, "Deleting its backups");
+    }
     for (const b of d.backups) {
       if (b.result !== "planned") continue;
       try {

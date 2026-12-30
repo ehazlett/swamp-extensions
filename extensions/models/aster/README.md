@@ -704,11 +704,9 @@ its history says it ended. A destroyed cluster offers **Create it again**.
 A plan from before the last change, or of another revision, is not offered:
 check again.
 
-While a cluster is created or changed, the stage under way also says what is
-being done right now, such as
-`Waiting for ci-dev-serve to start and answer over
-SSH` or
-`Provisioning an address in the provider`. The run's log keeps the lines.
+While a cluster is created, changed or destroyed, the stage under way also says
+what is being done right now, such as `Provisioning an address in the provider`
+or `Taking the serve out of the Hub`. The run's log keeps the lines.
 
 Creating, changing and destroying a cluster, and each line of Maintenance, open
 in a dialog over the page one is on, and so does the progress of what they

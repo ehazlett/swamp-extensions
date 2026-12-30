@@ -867,12 +867,11 @@ them, and a destroy deletes them.
 
 ### What a step says while it runs
 
-The phases of an apply and of a public address log one line before each part
-that takes a while: `Installing swamp on the serve's machine`,
-`Waiting for the
-serve to check in with the Hub`. swamp streams them to whoever
-follows the run. They name machines, workers, pools and the public hostname, and
-never a secret. Nothing reads them back: the records alone say how a phase went.
+The phases of an apply, a public address and a destroy log one line before each
+part that takes a while, such as `Installing swamp on the serve's machine` or
+`Taking the serve out of the Hub`. swamp streams them to whoever follows the
+run. They name machines, workers, pools and the public hostname, and never a
+secret. Nothing reads them back: the records alone say how a phase went.
 
 ### Phases with pools
 

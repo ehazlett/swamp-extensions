@@ -81,6 +81,32 @@ describe("a destroy, told as what it removes", () => {
     expect(removedBy(v, plan, p)("general-0")).toBe(false);
   });
 
+  test("live: the stage under way says what is being done now", () => {
+    const { model, plan } = setup("running");
+    const at = (name: string, output: string[]) =>
+      destroyProgressOf(
+        view("running", [
+          step("retire"),
+          step("destroy"),
+          ...name === "finish" ? [step("worker-0")] : [],
+          { ...step(name, "running"), output },
+        ]),
+        model,
+        plan,
+      ).stages.find((s) => s.status === "active");
+    expect(at("worker-0", ["Checking", "Deleting its machine"]))
+      .toMatchObject({
+        detail: "general-0, 1 of 1",
+        now: "Deleting its machine",
+      });
+    expect(at("finish", ["Taking the serve out of the Hub"])).toMatchObject({
+      key: "finish",
+      detail: "",
+      now: "Taking the serve out of the Hub",
+    });
+    expect(at("finish", [])?.now).toBeUndefined();
+  });
+
   test("finished: every stage done, every machine gone", () => {
     const { model, plan } = setup("verified");
     const v = view("succeeded", [
