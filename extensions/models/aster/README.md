@@ -621,7 +621,7 @@ new tab.
 **Map** (`/`): the Hub, each cluster that is or is to be, grouped by
 environment, and each pool with its workers.
 
-- A cluster's card says how it is doing in one phrase (`As desired`,
+- A cluster's card says how it is doing in one phrase (`Running`,
   `1 worker missing`, `Upgrading`) and how many of its machines run. The panel
   beside the map shows the one selected: first the one that needs someone, else
   one with an operation under way.
@@ -650,86 +650,85 @@ clusters are left out until **Show removed** is on (`/table/removed`).
 | Provider | the provider the cluster selected                                                                                                                                                                                                                                             |
 | Updated  | the newest record of the cluster                                                                                                                                                                                                                                              |
 
-**Cluster details** (`/clusters/<name>`):
+**Cluster details** (`/clusters/<name>`): how the cluster is doing, when it was
+last checked, and **Refresh** (runs `aster-cluster-refresh`: inspect, drift
+report and backups), **Change** and **Destroy**. While an operation runs, a bar
+says so and **Show progress** follows it. One that stopped part way is on top:
+why, **Go on with** it (the same request), and for an upgrade **Go back**, which
+says what is lost and has to be accepted. A run that was cancelled counts once
+its history says it ended. A destroyed cluster offers **Create it again**.
 
-- Desired against observed for the serve and each pool. Desired is the
-  authoritative revision (`absent`: none), else the cluster's plan. Observed is
-  the newest of Aster's refresh (`observation-<cluster>`) and the cluster's own
-  `inspect` record (a machine counts when `running`, a worker also when not
-  unhealthy), else the newest apply record's checks. The view names its sources.
-- Federation member status from the Hub (`federation.member.list`), matched on
-  the member id the cluster recorded: `online`, `stale`, `offline`, `removed`,
-  `missing` (the Hub lists no such member), `not enrolled`, or `unavailable`
-  with the reason (a swamp that is not a Hub, or a viewer without `read` on
-  `access:swamp/federation`). Last check-in and its age.
-- Placement: each pool's placed smoke (where it ran, its status and reason) and
-  each replica's check, from the newest apply record.
-- An operation that stopped part way, on top: why, **Go on with** it (the same
-  request), and for an upgrade **Go back**, which says what is lost and has to
-  be accepted. A run that was cancelled counts once its history says it ended.
-- Drift: the last refresh's findings, each with what to do about it, and
-  **Repair** while the report is current and there is something a repair can do.
-- Workers: **Plan scale** and what it would do with every worker, the pools left
-  without one meanwhile, then **Scale**.
-- Swamp build: what the cluster runs, **Plan upgrade** to a build (empty: the
-  template's), then **Upgrade**.
-- Backups: the last refresh's list, **Back up now**, and **Restore**, which
-  shows the backup and says what is lost before it can be started.
-- Credentials: when each ends (`ok`, `soon`, `expired`), **Plan rotation** of
-  the kinds chosen, what it replaces, skips and restarts, its notes, then
-  **Rotate**.
-- Runs: Aster's operations and plans of the cluster, each linking to its
-  operation.
-- New desired spec: the wizard for this cluster.
-- Refresh: runs `aster-cluster-refresh` (inspect, drift report and backups); the
-  view updates when the observation is written.
-- Destroy this cluster: opens its own page, below.
+- **Overview**: every machine with its state and size, the cluster's health and
+  its latest runs. A machine's state is from the newest of Aster's refresh
+  (`observation-<cluster>`), the cluster's own `inspect` record and its newest
+  apply. The Hub check-in is the member the cluster recorded
+  (`federation.member.list`, which needs `read` on `access:swamp/federation`):
+  `online`, `stale`, `offline`, `removed`, missing or not joined yet. Revision,
+  member and where each pool's test job ran are under **Technical details**.
+- **Maintenance**: a line for each part that is looked after, with how it is
+  now, in the warning color when it needs someone. A line opens its dialog:
+  - Workers: **Change workers**, or **Check against its spec**, and what it
+    would do with every worker before it is started.
+  - Swamp build: what the cluster runs, and a check of an upgrade to a build
+    (empty: the template's) before **Upgrade**.
+  - Backups: the last refresh's list, **Back up now**, and **Restore one**,
+    which says what is lost before it can be started.
+  - Credentials: when each ends (`ok`, `soon`, `expired`), and a check of a
+    rotation: what it replaces, skips and restarts, then **Rotate**.
+  - Public address: open or copy it, change who gets in, or remove it.
+  - Repair: the last refresh's findings, each with what to do about it, and a
+    repair while the report is current and there is something it can do.
+- **Runs**: Aster's operations and plans of the cluster, each opening its
+  progress.
 
-A plan from before the last change, or of another revision, is not offered: plan
-again. The cards from Drift to Credentials show once the cluster was applied.
+A plan from before the last change, or of another revision, is not offered:
+check again.
 
-**New cluster** (`/new`, `/new/<cluster>`), in steps beside the map, which shows
-the cluster as it is put together:
+Creating, changing and destroying a cluster, and each line of Maintenance, open
+in a dialog over the page one is on, and so does the progress of what they
+start. Closing a dialog stops nothing that runs. A click beside it does not
+close it.
 
-1. **Name**: the cluster, its environment (one there is, or a new one) and its
-   provider. The name of a destroyed cluster can be used again once its destroy
-   has finished.
-2. **Machines**: the size of the serve, and pools with a name, a number of
-   workers, a size and labels. Without a pool the cluster is standalone. A size
-   is one of the classes or your own CPU, memory and disk. A class over the
-   limits in the provider's catalog cannot be chosen and says why. The catalog
-   is as old as the provider behavior's last `capabilities` run: a size of your
-   own is only marked, and the behaviors decide.
-3. **Access**: a public address, off by default: the Swamp Club usernames that
-   get every right, and collectives that may look. It is off with a reason when
-   the provider offers no addresses. A cluster that exists has no such step: it
-   gets an address on its own page.
-4. **Review**: the plan is made at once, with its progress, and makes no
+**New cluster** (`/new`), in two steps:
+
+1. The cluster's name, its environment (one there is, or a new one), its
+   provider, the size of the serve, the number and size of its workers, and
+   whether it gets a public address. The name of a destroyed cluster can be used
+   again once its destroy has finished. **More worker pools and labels** gives
+   pools with names, sizes and labels. Without a worker the cluster is
+   standalone. A size is one of the classes or your own CPU, memory and disk. A
+   class over the limits in the provider's catalog cannot be chosen and says
+   why. The catalog is as old as the provider behavior's last `capabilities`
+   run: a size of your own is only marked, and the behaviors decide. A public
+   address takes the Swamp Club usernames that get every right, and collectives
+   that may look.
+2. **Review**: the plan is made at once, with its progress, and makes no
    machine. **Create cluster** starts `aster-cluster-apply` with the reviewed
-   revision and fingerprint (a newer plan refuses it) and hands over to the
-   run's page.
+   revision and fingerprint (a newer plan refuses it) and goes on to its
+   progress.
 
-For a new cluster the review runs `aster-cluster-create`. For one that exists
-the form starts from its newest spec, and the map shows what stays, what is new
-and what goes. It runs `propose`, then `aster-cluster-scale-plan` if the cluster
-was applied: the review is what happens to each worker, and **Scale** starts it.
-When no worker changes, and for a cluster not applied yet, it runs
-`aster-cluster-plan` and shows what the plan does with each machine, and
-**Apply** starts it. Going back changes nothing; a change to anything but the
-access is checked again. A refusal from any behavior is shown as it came.
+For a new cluster the review runs `aster-cluster-create`. **Change**
+(`/new/<cluster>`) starts from the cluster's newest spec; the size of its serve
+is fixed, and its public address is under Maintenance. It runs `propose`, then
+`aster-cluster-scale-plan` if the cluster was applied: the review is what
+happens to each worker, and **Scale** starts it. When no worker changes, and for
+a cluster not applied yet, it runs `aster-cluster-plan` and shows what the plan
+does with each machine, and **Apply** starts it. Going back changes nothing; a
+change to anything but the access is checked again. A refusal from any behavior
+is shown as it came.
 
-**Destroying a cluster** (`/clusters/<cluster>/destroy`), beside the map too:
+**Destroying a cluster** (`/clusters/<cluster>/destroy`), in two steps:
 
-1. **Backups**: whether to take one last backup and keep the earlier ones.
+1. Whether to take one last backup and keep the earlier ones.
 2. **Review**: runs `aster-cluster-destroy-plan`, with its progress, and removes
    nothing. Then it shows what goes for good and what stays, or why the cluster
    refuses. **Destroy cluster** opens only once the cluster's name is typed. It
-   starts `aster-cluster-destroy` with that plan's fingerprint and hands over to
-   the run's page. A cluster with nothing left to remove (its first apply made
-   no machine, its create was refused, or `@ehazlett/swamp/cluster-destroy` was
-   run on its own) is still listed: **Remove cluster** runs the same workflow,
-   which then only makes desired state `absent` and takes it off the map. The
-   table lists it under **Show removed**.
+   starts `aster-cluster-destroy` with that plan's fingerprint and goes on to
+   its progress. A cluster with nothing left to remove (its first apply made no
+   machine, its create was refused, or `@ehazlett/swamp/cluster-destroy` was run
+   on its own) is still listed: **Remove cluster** runs the same workflow, which
+   then only makes desired state `absent` and takes it off the map. The table
+   lists it under **Show removed**.
 
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.
@@ -778,8 +777,7 @@ worker, the serve, and each machine on the map as it goes. A deletion that still
 runs at the provider ends it as not all gone, with a way to check what is left.
 
 **A public address** is on the map above its cluster, dashed until it is open,
-and then a link. The cluster's page has a card for it: open or copy it, change
-who gets in, or remove it.
+and then a link. The rest is under **Maintenance** on the cluster's page.
 
 **Operations** (`/operations`, `/runs/<runId>`): every run Aster recorded, of a
 cluster or an environment, and one run followed live. A run's view reads the

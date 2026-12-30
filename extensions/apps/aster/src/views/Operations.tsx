@@ -26,7 +26,9 @@ import {
 import type { ClusterModel, RunEntry } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
 import { APPLY_WORKFLOW, DESTROY_WORKFLOW } from "../runs/progress.ts";
-import { ApplyProgress, DestroyProgress } from "./Progress.tsx";
+import { operationWord } from "../lifecycle/lifecycle.ts";
+import { ApplyProgress, DestroyProgress, RunFoot } from "./Progress.tsx";
+import { StepHead } from "./Steps.tsx";
 import type { OperationRow } from "../environments/environments.ts";
 import type { OperationView } from "../runs/operation.ts";
 import { type FollowedRun, useFollowedRun } from "../runs/useRun.ts";
@@ -214,6 +216,76 @@ export function RunCard(
   );
 }
 
+/** What is under way, and what it was. */
+const TITLES: Record<string, (c: string) => string> = {
+  apply: (c) => `Applying ${c}`,
+  destroy: (c) => `Destroying ${c}`,
+  scale: (c) => `Changing the workers of ${c}`,
+  repair: (c) => `Repairing ${c}`,
+  backup: (c) => `Backing up ${c}`,
+  restore: (c) => `Restoring ${c}`,
+  upgrade: (c) => `Upgrading ${c}`,
+  rotate: (c) => `Rotating the credentials of ${c}`,
+  public: (c) => `Setting up the address of ${c}`,
+  private: (c) => `Removing the address of ${c}`,
+};
+
+/** One run in a dialog, over the page it was started from. */
+export function RunDialog(
+  { runId, cluster, recorded, models, read }: {
+    runId: string;
+    cluster: string | null;
+    recorded: RunEntry | null;
+    models: Map<string, ClusterModel>;
+    read: MemberRead;
+  },
+) {
+  const { view } = useFollowedRun(runId);
+  const kind = kindOf(recorded, view);
+  if (cluster && view && (kind === "apply" || kind === "destroy")) {
+    const Told = kind === "destroy" ? DestroyProgress : ApplyProgress;
+    return <Told cluster={cluster} view={view} models={models} read={read} />;
+  }
+  const over = view !== null && !view.live;
+  // The operation's own verdict, when it is in; a run can end well without it.
+  const settled = recorded && recorded.status !== "running" ? recorded : null;
+  const good = settled
+    ? settled.status === "verified"
+    : view?.status === "succeeded";
+  const name = cluster ?? "the cluster";
+  const model = cluster ? models.get(cluster) : undefined;
+  return (
+    <>
+      <StepHead
+        title={!over
+          ? kind && TITLES[kind] ? TITLES[kind](name) : `Working on ${name}`
+          : `The ${kind ? operationWord(kind) : "run"} of ${name} ${
+            good ? "is done" : `is ${settled?.status ?? view.status}`
+          }`}
+      >
+        {!over
+          ? "You can close this. It goes on without it."
+          : good
+          ? "Its page shows how it is now."
+          : settled?.reason || view.error || "Its log says more."}
+      </StepHead>
+      {model && recorded && isAddressRun(recorded)
+        ? <Approval address={addressOf(model)} />
+        : null}
+      {view ? <Steps view={view} /> : <Skeleton className="h-24 w-full" />}
+      <RunFoot runId={runId} />
+    </>
+  );
+}
+
+const kindOf = (recorded: RunEntry | null, view: OperationView | null) =>
+  recorded?.kind ??
+    (view?.workflow === APPLY_WORKFLOW
+      ? "apply"
+      : view?.workflow === DESTROY_WORKFLOW
+      ? "destroy"
+      : null);
+
 /** One run, by the ID the path carries (from a run record). */
 export function RunView(
   { runId, cluster, recorded, environmentRun, models, read }: {
@@ -231,12 +303,7 @@ export function RunView(
   const { view } = followed;
   // An apply is told as what it makes and a destroy as what it removes; the
   // steps are there to open.
-  const kind = recorded?.kind ??
-    (view?.workflow === APPLY_WORKFLOW
-      ? "apply"
-      : view?.workflow === DESTROY_WORKFLOW
-      ? "destroy"
-      : null);
+  const kind = kindOf(recorded, view);
   const told = cluster !== null && view !== null &&
     (kind === "apply" || kind === "destroy");
   const Told = kind === "destroy" ? DestroyProgress : ApplyProgress;

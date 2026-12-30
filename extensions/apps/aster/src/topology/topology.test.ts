@@ -76,7 +76,7 @@ describe("a cluster's machines and health", () => {
     expect(n.environment).toBe("development");
     expect(n.health).toEqual({
       tone: "success",
-      label: "As desired",
+      label: "Running",
       attention: false,
     });
     expect(machinesUp(n)).toEqual({ up: 3, wanted: 3 });
@@ -181,7 +181,7 @@ describe("a cluster's machines and health", () => {
     );
     expect(only([old])).toMatchObject({
       activeRunId: null,
-      health: { label: "As desired" },
+      health: { label: "Running" },
     });
     const cut = cluster("ci");
     cut.revisions.push(runRecord("ci", "cut", "running", AT));

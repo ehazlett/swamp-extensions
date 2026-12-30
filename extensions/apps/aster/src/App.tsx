@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   useDataChanges,
   useRequest,
@@ -41,9 +41,9 @@ import {
   clusterPath,
   environmentPath,
   ENVIRONMENTS_PATH,
-  newPath,
   OPERATIONS_PATH,
   parseRoute,
+  type Route,
   TABLE_PATH,
 } from "./routes.ts";
 import { useRunEnds } from "./runs/useRun.ts";
@@ -60,22 +60,49 @@ import {
   EnvironmentList,
   EnvironmentRunView,
 } from "./views/Environments.tsx";
-import { OperationsList, RunView } from "./views/Operations.tsx";
+import { OperationsList, RunDialog, RunView } from "./views/Operations.tsx";
+import { DialogsProvider, Modal, type Shown } from "./views/Dialogs.tsx";
+import { AreaDialog } from "./views/Maintenance.tsx";
+import { StepHead } from "./views/Steps.tsx";
 
 export function App() {
-  const { app, connected, path } = useSwamp();
-  const route = parseRoute(path);
+  const { app, connected, path, navigate } = useSwamp();
+  const asked = parseRoute(path);
+  const [dialog, setDialog] = useState<Shown | null>(null);
+  // A path that is a dialog's opens it over the page it is about.
+  const linked: Shown | null = asked.view === "new"
+    ? { kind: "new", cluster: asked.cluster }
+    : asked.view === "destroy"
+    ? { kind: "destroy", cluster: asked.name }
+    : null;
+  const route: Route = asked.view === "new"
+    ? { view: "topology" }
+    : asked.view === "destroy"
+    ? { view: "cluster", name: asked.name }
+    : asked;
+  const shown = dialog ?? linked;
+  const beneath = asked.view === "destroy" ? clusterPath(asked.name) : "/";
+  const isLinked = linked !== null;
+  const dialogs = useMemo(() => ({
+    open: setDialog,
+    close: () => {
+      setDialog(null);
+      if (isLinked) navigate(beneath, { replace: true });
+    },
+  }), [isLinked, beneath, navigate]);
+  // Another page: what was open belonged to the last one.
+  useEffect(() => setDialog(null), [path]);
   const clusters = useRequest("data.query", clusterQuery);
   const revisions = useRequest("data.query", revisionsQuery);
   // The map and the details show members; a swamp that is not a Hub refuses.
   const ofMembers = route.view === "cluster" || route.view === "topology" ||
-    route.view === "run" || route.view === "new" || route.view === "destroy";
+    route.view === "run" || shown !== null;
   const members = useRequest("federation.member.list", undefined, {
     enabled: ofMembers,
   });
   // Only the wizard offers providers and size classes.
   const choices = useRequest("data.query", optionsQuery, {
-    enabled: route.view === "new",
+    enabled: shown?.kind === "new",
   });
   const { version } = useDataChanges({ types: [CLUSTER_TYPE, REVISIONS_TYPE] });
   const { refetch: refetchClusters } = clusters;
@@ -147,18 +174,7 @@ export function App() {
       label: route.runId,
     });
   }
-  if (route.view === "cluster") crumbs.push({ label: route.name });
-  if (route.view === "destroy") {
-    crumbs.push({ label: route.name, to: clusterPath(route.name) }, {
-      label: "Destroy",
-    });
-  }
   if (route.view === "operations") crumbs.push({ label: "Operations" });
-  if (route.view === "new") {
-    crumbs.push({
-      label: route.cluster ? `New spec for ${route.cluster}` : "New cluster",
-    });
-  }
   if (route.view === "run") {
     crumbs.push({ label: "Operations", to: OPERATIONS_PATH }, {
       label: route.runId,
@@ -215,23 +231,14 @@ export function App() {
     );
   } else if (loading) {
     body = <Skeleton className="h-24 w-full" />;
-  } else if (route.view === "cluster" || route.view === "destroy") {
+  } else if (route.view === "cluster") {
     const model = models.get(route.name);
-    body = model && route.view === "destroy"
-      ? (
-        <Destroy
-          key={model.name}
-          model={model}
-          models={models}
-          read={memberRead}
-          ends={ends}
-        />
-      )
-      : model
+    body = model
       ? (
         <ClusterDetails
           model={model}
           member={memberStatus(memberIdOf(model), memberRead)}
+          read={memberRead}
           ends={cut}
         />
       )
@@ -271,26 +278,6 @@ export function App() {
           </AlertDescription>
         </Alert>
       );
-  } else if (route.view === "new") {
-    body = choices.error
-      ? (
-        <Alert variant="destructive">
-          <AlertTitle>Could not read the providers and size classes</AlertTitle>
-          <AlertDescription>{choices.error}</AlertDescription>
-        </Alert>
-      )
-      : choices.loading && !choices.data
-      ? <Skeleton className="h-24 w-full" />
-      : (
-        <Wizard
-          key={route.cluster ?? ""}
-          models={models}
-          options={optionsOf(choices.data?.data.results ?? [])}
-          initial={route.cluster ?? undefined}
-          read={memberRead}
-          ends={ends}
-        />
-      );
   } else if (route.view === "operations") {
     body = (
       <OperationsList
@@ -326,6 +313,60 @@ export function App() {
     );
   }
 
+  let over = null;
+  if (shown?.kind === "run") {
+    const cluster = shown.cluster ?? clusterOfRun(models, shown.runId);
+    over = (
+      <RunDialog
+        key={shown.runId}
+        runId={shown.runId}
+        cluster={cluster}
+        recorded={(cluster
+          ? models.get(cluster)?.runs.find((r) => r.runId === shown.runId)
+          : null) ?? null}
+        models={models}
+        read={memberRead}
+      />
+    );
+  } else if (shown && (loading || error)) {
+    over = (
+      <>
+        <StepHead title="Aster">
+          {error ?? "Reading the clusters."}
+        </StepHead>
+        {error ? null : <Skeleton className="h-24 w-full" />}
+      </>
+    );
+  } else if (shown?.kind === "new") {
+    over = choices.error || !choices.data
+      ? (
+        <>
+          <StepHead title="New cluster">
+            {choices.error ?? "Reading the providers and size classes."}
+          </StepHead>
+          {choices.error ? null : <Skeleton className="h-24 w-full" />}
+        </>
+      )
+      : (
+        <Wizard
+          key={shown.cluster ?? ""}
+          models={models}
+          options={optionsOf(choices.data.data.results)}
+          initial={shown.cluster ?? undefined}
+          read={memberRead}
+          ends={ends}
+        />
+      );
+  } else if (shown) {
+    const model = models.get(shown.cluster);
+    // A path may name a cluster that is not there: its page says so.
+    if (model) {
+      over = shown.kind === "destroy"
+        ? <Destroy key={model.name} model={model} />
+        : <AreaDialog area={shown.area} model={model} ends={cut} />;
+    }
+  }
+
   const tabs = [
     { label: "Map", to: "/", current: route.view === "topology" },
     { label: "Table", to: TABLE_PATH, current: route.view === "list" },
@@ -342,49 +383,63 @@ export function App() {
   ];
 
   return (
-    <main className="flex flex-col gap-4 p-4">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-lg font-bold">{app.title}</h1>
-        <nav className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-          {tabs.map((t) => (
-            <Link
-              key={t.to}
-              to={t.to}
-              current={t.current}
-              className={`font-medium no-underline hover:text-foreground ${
-                t.current ? "text-foreground" : "text-muted-foreground"
-              }`}
-            >
-              {t.label}
-            </Link>
-          ))}
-          <Badge variant={connected ? "secondary" : "outline"}>
-            {connected ? "Connected" : "Reconnecting"}
-          </Badge>
-          <Button asChild size="sm">
-            <Link to={newPath()} className="">New cluster</Link>
+    <DialogsProvider value={dialogs}>
+      <main className="flex flex-col gap-4 p-4">
+        <header className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <h1 className="text-lg font-bold">{app.title}</h1>
+          <nav className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            {tabs.map((t) => (
+              <Link
+                key={t.to}
+                to={t.to}
+                current={t.current}
+                className={`font-medium no-underline hover:text-foreground ${
+                  t.current ? "text-foreground" : "text-muted-foreground"
+                }`}
+              >
+                {t.label}
+              </Link>
+            ))}
+            {connected ? null : <Badge variant="outline">Reconnecting</Badge>}
+          </nav>
+          <Button
+            className="ml-auto"
+            onClick={() => setDialog({ kind: "new", cluster: null })}
+          >
+            New cluster
           </Button>
-        </nav>
-      </header>
-      {crumbs.length > 1
-        ? (
-          <Breadcrumb>
-            <BreadcrumbList>
-              {crumbs.map((c, i) => (
-                <span key={i} className="contents">
-                  {i > 0 ? <BreadcrumbSeparator /> : null}
-                  <BreadcrumbItem>
-                    {c.to
-                      ? <Link to={c.to}>{c.label}</Link>
-                      : <BreadcrumbPage>{c.label}</BreadcrumbPage>}
-                  </BreadcrumbItem>
-                </span>
-              ))}
-            </BreadcrumbList>
-          </Breadcrumb>
-        )
-        : null}
-      {body}
-    </main>
+        </header>
+        {crumbs.length > 1
+          ? (
+            <Breadcrumb>
+              <BreadcrumbList>
+                {crumbs.map((c, i) => (
+                  <span key={i} className="contents">
+                    {i > 0 ? <BreadcrumbSeparator /> : null}
+                    <BreadcrumbItem>
+                      {c.to
+                        ? <Link to={c.to}>{c.label}</Link>
+                        : <BreadcrumbPage>{c.label}</BreadcrumbPage>}
+                    </BreadcrumbItem>
+                  </span>
+                ))}
+              </BreadcrumbList>
+            </Breadcrumb>
+          )
+          : null}
+        {body}
+        {over
+          ? (
+            <Modal
+              wide={shown?.kind === "area" && shown.area !== "address" ||
+                shown?.kind === "new" && shown.cluster !== null}
+              onClose={dialogs.close}
+            >
+              {over}
+            </Modal>
+          )
+          : null}
+      </main>
+    </DialogsProvider>
   );
 }

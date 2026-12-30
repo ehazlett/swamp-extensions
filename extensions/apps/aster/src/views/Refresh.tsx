@@ -7,7 +7,9 @@ import { runWorkflow, WORKFLOWS } from "../wizard/wizard.ts";
  * Refresh: the cluster's inspect and Aster's observation, nothing else. The
  * view refreshes itself when the observation is written.
  */
-export function Refresh({ cluster }: { cluster: string }) {
+export function Refresh(
+  { cluster, label = "Refresh" }: { cluster: string; label?: string },
+) {
   const { client, app } = useSwamp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,11 +24,10 @@ export function Refresh({ cluster }: { cluster: string }) {
     <span className="inline-flex items-center gap-2">
       <Button
         variant="outline"
-        size="sm"
         onClick={refresh}
         disabled={busy || app.local}
       >
-        {busy ? "Refreshing" : "Refresh"}
+        {busy ? (label === "Refresh" ? "Refreshing" : "Checking") : label}
       </Button>
       {error
         ? (

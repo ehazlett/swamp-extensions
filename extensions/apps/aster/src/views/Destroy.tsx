@@ -10,14 +10,10 @@ import {
   Label,
 } from "@swamp-club/ui";
 import { type ClusterModel, desiredOf } from "../clusters/clusters.ts";
-import type { MemberRead } from "../clusters/members.ts";
 import { backupsOf } from "../lifecycle/lifecycle.ts";
-import { clusterPath, runPath } from "../routes.ts";
 import { fromRunState } from "../runs/operation.ts";
 import { checkStages } from "../runs/progress.ts";
-import { type Ends, topologyOf, withNode } from "../topology/topology.ts";
-import { Link, when } from "../ui.tsx";
-import { goingNode } from "../wizard/going.ts";
+import { shortWhen } from "../clusters/summary.ts";
 import {
   confirmed,
   type DestroyChoices,
@@ -30,7 +26,8 @@ import {
   WORKFLOWS,
 } from "../wizard/wizard.ts";
 import { StageList } from "./Progress.tsx";
-import { Beside, Choice, Lines, StepFoot, StepHead } from "./Steps.tsx";
+import { useDialogs } from "./Dialogs.tsx";
+import { Lines, Radios, StepFoot, StepHead } from "./Steps.tsx";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -67,7 +64,7 @@ function linesOf(p: DestroyPreview) {
   for (const b of p.backups) {
     (b.action === "delete" ? goes : stays).push([
       "Earlier backup",
-      b.createdAt ? when(b.createdAt) : b.id,
+      b.createdAt ? shortWhen(b.createdAt) : b.id,
     ]);
   }
   if (p.finalBackup?.action === "take") {
@@ -84,6 +81,9 @@ function linesOf(p: DestroyPreview) {
   if (p.waiting.length) {
     stays.push(["Left for another destroy", p.waiting.join(", ")]);
   }
+  if (p.status !== "nothing") {
+    stays.push(["Its name", "Free to use again once it is gone"]);
+  }
   if (p.kept.length) stays.push(["Also kept", p.kept.join(", ")]);
   return { goes, stays };
 }
@@ -97,21 +97,17 @@ type Stage =
   | { kind: "starting"; runId: string };
 
 /**
- * Destroying a cluster, in steps beside the map: what happens to its backups,
+ * Destroying a cluster, in steps in a dialog: what happens to its backups,
  * then a plan (aster-cluster-destroy-plan) of what goes and what stays, and
  * its name typed. Destroy (aster-cluster-destroy) takes that plan only, and
  * refuses one that is not the newest or no longer matches the cluster. One
  * whose machines are gone already is destroyed too: that takes it off the map.
  */
 export function Destroy(
-  { model, models, read, ends }: {
-    model: ClusterModel;
-    models: Map<string, ClusterModel>;
-    read: MemberRead;
-    ends: Ends;
-  },
+  { model }: { model: ClusterModel },
 ) {
-  const { client, app, navigate } = useSwamp();
+  const { client, app } = useSwamp();
+  const { open, close } = useDialogs();
   const cluster = model.name;
   const [stage, setStage] = useState<Stage>({ kind: "choose" });
   const [error, setError] = useState<string | null>(null);
@@ -160,27 +156,23 @@ export function Destroy(
       WORKFLOWS.destroy,
       destroyInputs(plan),
     );
-    if ("runId" in started) navigate(runPath(started.runId));
-    else {
+    if ("runId" in started) {
+      open({ kind: "run", runId: started.runId, cluster });
+    } else {
       setError(started.error);
       setStage(back);
     }
   };
 
-  const all = topologyOf(models, read, ends);
-  const now = all.clusters.find((c) => c.name === cluster) ?? null;
-  const map = going && !nothing
-    ? withNode(all, goingNode(model, going, now, "plan"))
-    : all;
   const checking = stage.kind === "checking";
 
   return (
-    <Beside map={map} selected={cluster} label={`Destroy ${cluster}`}>
+    <>
       <StepHead
         step={stage.kind === "choose" ? 0 : 1}
         steps={["Backups", "Review"]}
         title={stage.kind === "choose"
-          ? `Destroy ${cluster}`
+          ? `Destroy ${cluster}?`
           : stage.kind === "refused"
           ? "The check did not finish"
           : refused
@@ -190,37 +182,37 @@ export function Destroy(
           : nothing
           ? "Only its place on the map is left"
           : plan
-          ? "This is what goes"
+          ? `Destroy ${cluster}?`
           : "Working out what goes"}
       >
         {stage.kind === "choose"
-          ? "First, decide what happens to its backups."
+          ? "First, what happens to its data."
           : checking
           ? "This takes some seconds and removes nothing."
           : going && nothing
           ? "It has no machines to delete. Type the name and choose Remove cluster to take it off the map."
           : going
-          ? "Nothing is removed until you type the name and choose Destroy."
+          ? "This can't be undone. Nothing is removed until you choose Destroy cluster."
           : "Nothing was removed."}
       </StepHead>
 
       {stage.kind === "choose"
         ? (
           <>
-            <Choice
-              id="last-backup"
-              label="Take one last backup?"
+            <Radios
+              legend="Take one last backup"
+              name="last-backup"
               value={choices.finalBackup === false ? "no" : "yes"}
               options={[
                 {
                   value: "yes",
                   label: "Yes",
-                  note: "Stops if the backup fails",
+                  note: "Stops if the backup fails.",
                 },
                 {
                   value: "no",
                   label: "No",
-                  note: "What is on it now is lost",
+                  note: "What is on it now is lost.",
                 },
               ]}
               onChange={(v) =>
@@ -231,22 +223,18 @@ export function Destroy(
                   finalBackup: v === "no" ? false : null,
                 }))}
             />
-            <Choice
-              id="earlier-backups"
-              label="Its earlier backups"
+            <Radios
+              legend={earlier === null
+                ? "Its earlier backups"
+                : `Its ${plural(earlier, "earlier backup")}`}
+              name="earlier-backups"
               value={choices.backups}
               options={[
-                {
-                  value: "keep",
-                  label: "Keep them",
-                  note: earlier === null
-                    ? undefined
-                    : `${earlier} at the last refresh`,
-                },
+                { value: "keep", label: "Keep them" },
                 {
                   value: "delete",
                   label: "Delete them",
-                  note: "They can't be brought back",
+                  note: "They can't be brought back.",
                 },
               ]}
               onChange={(v) =>
@@ -371,11 +359,7 @@ export function Destroy(
 
       <StepFoot>
         {stage.kind === "choose"
-          ? (
-            <Button asChild variant="outline">
-              <Link to={clusterPath(cluster)} className="">Cancel</Link>
-            </Button>
-          )
+          ? <Button variant="outline" onClick={close}>Cancel</Button>
           : (
             <Button
               variant="outline"
@@ -388,7 +372,7 @@ export function Destroy(
         {stage.kind === "choose"
           ? (
             <Button disabled={app.local} onClick={check}>
-              Next: Review
+              Review
             </Button>
           )
           : going
@@ -409,6 +393,6 @@ export function Destroy(
           ? null
           : <Button onClick={check}>Check again</Button>}
       </StepFoot>
-    </Beside>
+    </>
   );
 }

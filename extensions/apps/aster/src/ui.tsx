@@ -5,7 +5,12 @@ import { statusTone } from "./clusters/clusters.ts";
 
 /** A status word with its `--swamp-*` status token, so themes recolor it. */
 export function Status(
-  { status, detail }: { status: string; detail?: string | null },
+  { status, says, detail }: {
+    status: string;
+    /** Its word, when the record's own is not what a person would say. */
+    says?: string;
+    detail?: string | null;
+  },
 ) {
   return (
     <span className="inline-flex items-center gap-2">
@@ -14,7 +19,7 @@ export function Status(
         className="size-2 shrink-0 rounded-full"
         style={{ background: `var(--swamp-${statusTone(status)})` }}
       />
-      {status}
+      {says ?? status}
       {detail
         ? <span className="text-muted-foreground">({detail})</span>
         : null}

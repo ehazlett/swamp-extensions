@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useSwamp } from "@swamp-club/app-sdk/react";
 import { Button } from "@swamp-club/ui";
 import { addressOf, isAddressRun } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
-import { clusterPath, destroyPath } from "../routes.ts";
+import { clusterPath, runPath } from "../routes.ts";
 import type { OperationView } from "../runs/operation.ts";
 import {
   destroyProgressOf,
@@ -19,7 +20,8 @@ import { Link } from "../ui.tsx";
 import { goingNode } from "../wizard/going.ts";
 import { destroyPreviewOf } from "../wizard/wizard.ts";
 import { AddressLinks, Approval } from "./Address.tsx";
-import { Beside, StepHead } from "./Steps.tsx";
+import { useDialogs, useInside } from "./Dialogs.tsx";
+import { Beside, StepFoot, StepHead } from "./Steps.tsx";
 import { Dot, TopologyMap } from "./Topology.tsx";
 
 const TONES: Record<StageStatus, Tone> = {
@@ -136,11 +138,12 @@ export function DestroyProgress(
     ? plan.backups.filter((b) => b.action !== "delete").length +
       (plan.finalBackup?.action === "take" ? 1 : 0)
     : 0;
-  return (
-    <Beside map={map} selected={cluster} label={`Destroy ${cluster}`}>
+  const inside = useInside();
+  const { open, close } = useDialogs();
+  const { navigate } = useSwamp();
+  const body = (
+    <>
       <StepHead
-        step={null}
-        steps={[]}
         title={live
           ? `Destroying ${cluster}`
           : done
@@ -150,7 +153,9 @@ export function DestroyProgress(
           : `${cluster} is not all gone`}
       >
         {live
-          ? "You can leave this page: the work goes on, and the run stays under Operations."
+          ? inside
+            ? "You can close this. It goes on without it."
+            : "You can leave this page: the work goes on, and the run stays under Operations."
           : done
           ? "You can use its name again."
           : refused
@@ -173,20 +178,70 @@ export function DestroyProgress(
           </p>
         )
         : null}
-      {live ? null : (
-        <div>
-          <Button asChild variant={done ? "outline" : "default"}>
-            <Link to={done ? "/" : destroyPath(cluster)} className="">
-              {done
-                ? "Back to the map"
-                : refused
-                ? "Check again"
-                : "Check what is left"}
-            </Link>
-          </Button>
-        </div>
+      {live ? <RunFoot runId={view.runId} /> : (
+        <StepFoot>
+          {done
+            ? (
+              <Button
+                variant="outline"
+                onClick={() => open({ kind: "new", cluster })}
+              >
+                Create it again
+              </Button>
+            )
+            : inside
+            ? <LogLink runId={view.runId} />
+            : <span />}
+          {done
+            ? (
+              <Button
+                onClick={() => {
+                  close();
+                  navigate("/");
+                }}
+              >
+                {inside ? "Done" : "Back to the map"}
+              </Button>
+            )
+            : (
+              <Button onClick={() => open({ kind: "destroy", cluster })}>
+                {refused ? "Check again" : "Check what is left"}
+              </Button>
+            )}
+        </StepFoot>
       )}
-    </Beside>
+    </>
+  );
+  return inside
+    ? body
+    : (
+      <Beside map={map} selected={cluster} label={`Destroy ${cluster}`}>
+        {body}
+      </Beside>
+    );
+}
+
+function LogLink({ runId }: { runId: string }) {
+  return (
+    <Button asChild variant="outline">
+      <Link to={runPath(runId)} className="">Open run log</Link>
+    </Button>
+  );
+}
+
+/** Under an operation that is followed in a dialog. */
+export function RunFoot({ runId, children }: {
+  runId: string;
+  /** The way on, instead of Close. */
+  children?: ReactNode;
+}) {
+  const { close } = useDialogs();
+  if (!useInside()) return null;
+  return (
+    <StepFoot>
+      <LogLink runId={runId} />
+      {children ?? <Button variant="outline" onClick={close}>Close</Button>}
+    </StepFoot>
   );
 }
 
@@ -227,6 +282,31 @@ export function ApplyProgress(
     : done
     ? `${cluster} is ${first ? "ready" : "as desired"}`
     : `${cluster} stopped part way`;
+  if (useInside()) {
+    return (
+      <>
+        <StepHead title={title}>
+          {live
+            ? "You can close this. It goes on without it."
+            : done
+            ? `It took ${took ?? "a moment"}.`
+            : "Go on from the cluster's page."}
+        </StepHead>
+        <Approval address={address} />
+        <StageList stages={progress.stages} live={live} skewMs={view.skewMs} />
+        {done && address?.state === "open" && address.hostname
+          ? <AddressLinks hostname={address.hostname} />
+          : null}
+        <RunFoot runId={view.runId}>
+          {live ? undefined : (
+            <Button asChild>
+              <Link to={clusterPath(cluster)} className="">Open cluster</Link>
+            </Button>
+          )}
+        </RunFoot>
+      </>
+    );
+  }
   return (
     <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">

@@ -1,187 +1,272 @@
+import { type ReactNode, useMemo, useState } from "react";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "@swamp-club/ui";
 import {
   type ClusterModel,
   clusterRow,
-  desiredOf,
+  isDestroyed,
   memberIdOf,
-  observedOf,
-  outcomeOf,
   placementsOf,
-  poolCounts,
   replicasOf,
   scales,
 } from "../clusters/clusters.ts";
-import { formatAge, type MemberStatus } from "../clusters/members.ts";
+import {
+  formatAge,
+  type MemberRead,
+  type MemberStatus,
+} from "../clusters/members.ts";
+import {
+  addressSummary,
+  backupsSummary,
+  buildSummary,
+  lastBackup,
+  matches,
+  type RunLine,
+  runLines,
+  shortWhen,
+} from "../clusters/summary.ts";
 import { environmentOf } from "../environments/environments.ts";
-import { destroyPath, environmentPath, newPath, runPath } from "../routes.ts";
+import { environmentPath } from "../routes.ts";
 import { openOperation } from "../lifecycle/lifecycle.ts";
 import type { RunEnd } from "../runs/operation.ts";
-import { PublicAddress } from "./Address.tsx";
-import {
-  Backups,
-  Credentials,
-  Drift,
-  OpenOperation,
-  Scale,
-  Upgrade,
-} from "./Lifecycle.tsx";
+import { lasted } from "../runs/progress.ts";
+import { machinesUp, shortSize, topologyOf } from "../topology/topology.ts";
+import { Approval } from "./Address.tsx";
+import { useDialogs } from "./Dialogs.tsx";
+import { OpenOperation } from "./Lifecycle.tsx";
+import { Maintenance } from "./Maintenance.tsx";
 import { Refresh } from "./Refresh.tsx";
-import { Count, DesiredBadge, Link, Status, when } from "../ui.tsx";
+import { Lines } from "./Steps.tsx";
+import { Dot, SAYS, TONES } from "./Topology.tsx";
+import { Link, Status, when } from "../ui.tsx";
 
-const SOURCES = {
-  revision: "the authoritative revision",
-  plan: "the cluster's plan (no revision yet)",
-  observation: "Aster's refresh",
-  inspect: "the cluster's inspect",
-  apply: "the newest apply record's checks",
-} as const;
-
-function Counts({ model }: { model: ClusterModel }) {
-  const desired = desiredOf(model);
-  const observed = observedOf(model);
-  const pools = poolCounts(desired, observed);
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Desired and observed</CardTitle>
-        <CardDescription>
-          Desired from{" "}
-          {desired.source ? SOURCES[desired.source] : "nothing yet"}
-          ; observed from {observed.source
-            ? `${SOURCES[observed.source]}, ${when(observed.at)}`
-            : "nothing yet (run aster-cluster-refresh)"}
-          .
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Part</TableHead>
-              <TableHead>Observed/desired</TableHead>
-              <TableHead>Seen</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow>
-              <TableCell className="font-medium">serve</TableCell>
-              <TableCell>
-                <Count observed={observed.serve} desired={desired.serve} />
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {observed.serveState ?? "–"}
-              </TableCell>
-            </TableRow>
-            {pools.map((p) => (
-              <TableRow key={p.name}>
-                <TableCell className="font-medium">pool {p.name}</TableCell>
-                <TableCell>
-                  <Count observed={p.observed} desired={p.desired} />
-                </TableCell>
-                <TableCell className="text-muted-foreground tabular-nums">
-                  {p.desired === null
-                    ? `${p.seen} replicas, not desired`
-                    : `${p.seen} replicas`}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
-  );
-}
-
-function Member(
-  { member, memberId }: {
-    member: MemberStatus | null;
-    memberId: string | null;
+function Panel(
+  { title, aside, children }: {
+    title: string;
+    aside?: ReactNode;
+    children: ReactNode;
   },
 ) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Federation member</CardTitle>
-        <CardDescription>
-          The Hub's record of this cluster's serve, matched on the member id the
-          cluster recorded{memberId ? ` (${memberId})` : ""}.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-2 text-sm">
-        {member === null
-          ? <span className="text-muted-foreground">Reading members…</span>
-          : (
-            <>
-              <Status status={member.state} />
-              {member.state === "missing"
-                ? (
-                  <span>
-                    The Hub lists no member with this id: it was removed, or the
-                    cluster joined another Hub.
-                  </span>
-                )
-                : null}
-              {member.state === "not enrolled"
-                ? <span>No apply has enrolled the serve yet.</span>
-                : null}
-              {member.error
-                ? (
-                  <Alert>
-                    <AlertTitle>Member status unavailable</AlertTitle>
-                    <AlertDescription>{member.error}</AlertDescription>
-                  </Alert>
-                )
-                : null}
-              {member.name
-                ? (
-                  <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-                    <dt className="text-muted-foreground">Name</dt>
-                    <dd>{member.name}</dd>
-                    <dt className="text-muted-foreground">Last check-in</dt>
-                    <dd>
-                      {when(member.lastSeenAt)}{" "}
-                      <span className="text-muted-foreground">
-                        ({formatAge(member.ageMs)} ago)
-                      </span>
-                    </dd>
-                    <dt className="text-muted-foreground">Swamp</dt>
-                    <dd className="font-mono text-xs">
-                      {member.swampVersion ?? "–"}
-                    </dd>
-                    <dt className="text-muted-foreground">Workers</dt>
-                    <dd className="tabular-nums">{member.workers ?? "–"}</dd>
-                    <dt className="text-muted-foreground">Ready</dt>
-                    <dd>
-                      {member.ready === null
-                        ? "–"
-                        : member.ready
-                        ? "yes"
-                        : "no"}
-                    </dd>
-                  </dl>
-                )
-                : null}
-            </>
-          )}
-      </CardContent>
-    </Card>
+    <section className="min-w-0 rounded-xl border bg-card px-5 py-4">
+      <div className="mb-1 flex min-h-8 items-center justify-between gap-3">
+        <h3 className="font-semibold">{title}</h3>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+const Said = (
+  { ok, children }: { ok: boolean; children: ReactNode },
+) => (
+  <span className="inline-flex items-center gap-2">
+    <Dot tone={ok ? "success" : "warning"} />
+    {children}
+  </span>
+);
+
+function Machines(
+  { model, read, ends }: { model: ClusterModel; read: MemberRead; ends: Ends },
+) {
+  const node = useMemo(
+    () => topologyOf(new Map([[model.name, model]]), read, ends).clusters[0],
+    [model, read, ends],
+  );
+  if (!node) {
+    return (
+      <Panel title="Machines">
+        <p className="py-2 text-sm text-muted-foreground">None are wanted.</p>
+      </Panel>
+    );
+  }
+  const { up, wanted } = machinesUp(node);
+  const all = [
+    { machine: node.serve, role: "Runs the cluster" },
+    ...node.pools.flatMap((p) =>
+      p.machines.map((machine) => ({ machine, role: `Worker, pool ${p.name}` }))
+    ),
+  ];
+  return (
+    <Panel
+      title="Machines"
+      aside={
+        <span className="text-sm text-muted-foreground tabular-nums">
+          {up} of {wanted} running
+        </span>
+      }
+    >
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-0">Machine</TableHead>
+            <TableHead>Role</TableHead>
+            <TableHead>State</TableHead>
+            <TableHead>Size</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {all.map(({ machine: m, role }) => (
+            <TableRow key={m.name}>
+              <TableCell className="pl-0 font-medium">{m.name}</TableCell>
+              <TableCell>{role}</TableCell>
+              <TableCell>
+                <span className="inline-flex items-center gap-2">
+                  <Dot tone={TONES[m.state]} hollow={m.state === "missing"} />
+                  {SAYS[m.state]}
+                </span>
+                {m.reason
+                  ? (
+                    <span className="block max-w-60 text-xs whitespace-normal text-muted-foreground">
+                      {m.reason}
+                    </span>
+                  )
+                  : null}
+              </TableCell>
+              <TableCell className="tabular-nums">
+                {shortSize(m.size) || "–"}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Panel>
+  );
+}
+
+type Ends = ReadonlyMap<string, RunEnd>;
+
+function checkIn(member: MemberStatus | null): ReactNode {
+  if (member === null) return "Reading";
+  if (member.state === "online") {
+    return <Said ok>{formatAge(member.ageMs)} ago</Said>;
+  }
+  if (member.state === "not enrolled") return "Not joined yet";
+  if (member.state === "missing") {
+    return <Said ok={false}>The Hub has no such member</Said>;
+  }
+  if (member.state === "unavailable") {
+    return <span title={member.error ?? undefined}>Could not be read</span>;
+  }
+  return (
+    <Status
+      status={member.state}
+      detail={member.lastSeenAt ? `${formatAge(member.ageMs)} ago` : null}
+    />
+  );
+}
+
+function HealthPanel(
+  { model, member, ends }: {
+    model: ClusterModel;
+    member: MemberStatus | null;
+    ends: Ends;
+  },
+) {
+  const plan = matches(model);
+  const last = lastBackup(model);
+  return (
+    <Panel title="Health">
+      <Lines
+        rows={[
+          ["Hub check-in", checkIn(member)],
+          [
+            "Matches the plan",
+            plan.ok || plan.attention
+              ? <Said key="plan" ok={plan.ok}>{plan.text}</Said>
+              : plan.text,
+          ],
+          ["Last backup", last ? shortWhen(last) : backupsSummary(model).text],
+          ["Public address", addressSummary(model, ends).text],
+          ["Swamp build", buildSummary(model).text],
+        ]}
+      />
+    </Panel>
+  );
+}
+
+/** What the records call done and ready, said so; anything else as it is. */
+const SAID: Record<string, string> = {
+  verified: "Done",
+  planned: "Ready",
+  running: "Running",
+};
+
+function RunTable(
+  { runs, cluster, full = false }: {
+    runs: RunLine[];
+    cluster: string;
+    full?: boolean;
+  },
+) {
+  const { open } = useDialogs();
+  if (runs.length === 0) {
+    return <p className="py-2 text-sm text-muted-foreground">None yet.</p>;
+  }
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="pl-0">What</TableHead>
+          <TableHead>Result</TableHead>
+          {full ? <TableHead>Revision</TableHead> : null}
+          <TableHead>Started</TableHead>
+          <TableHead>Took</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {runs.map((r) => (
+          <TableRow key={`${r.what}-${r.runId}-${r.startedAt}`}>
+            <TableCell className="pl-0">
+              <button
+                type="button"
+                className="cursor-pointer font-medium text-primary hover:opacity-80"
+                onClick={() => open({ kind: "run", runId: r.runId, cluster })}
+              >
+                {r.what}
+              </button>
+            </TableCell>
+            <TableCell title={r.reason || undefined}>
+              <span className="inline-flex items-center gap-2">
+                <Status
+                  status={r.status}
+                  says={SAID[r.status]}
+                  detail={r.detail}
+                />
+              </span>
+            </TableCell>
+            {full
+              ? (
+                <TableCell className="tabular-nums">
+                  {r.revision ?? "–"}
+                </TableCell>
+              )
+              : null}
+            <TableCell className="tabular-nums" title={when(r.startedAt)}>
+              {shortWhen(r.startedAt)}
+            </TableCell>
+            <TableCell className="tabular-nums">
+              {r.ms === null ? "–" : lasted(r.ms)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
@@ -190,244 +275,282 @@ function Placements({ model }: { model: ClusterModel }) {
   const replicas = replicasOf(model);
   if (placements.length === 0 && replicas.length === 0) return null;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Placement</CardTitle>
-        <CardDescription>
-          From the newest apply record. A placed smoke runs on the member, so
-          its run id is shown, not linked.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {placements.length > 0
-          ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Pool</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Ran on</TableHead>
-                  <TableHead>Smoke run</TableHead>
+    <div className="flex flex-col gap-4">
+      {placements.length > 0
+        ? (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Pool</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Ran on</TableHead>
+                <TableHead>Smoke run</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {placements.map((p) => (
+                <TableRow key={p.pool}>
+                  <TableCell className="font-medium">{p.pool}</TableCell>
+                  <TableCell title={p.reason || undefined}>
+                    <Status status={p.status} detail={p.reason || null} />
+                  </TableCell>
+                  <TableCell className="font-mono">
+                    {p.worker ?? "–"}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {p.runId ?? "–"}
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {placements.map((p) => (
-                  <TableRow key={p.pool}>
-                    <TableCell className="font-medium">{p.pool}</TableCell>
-                    <TableCell title={p.reason || undefined}>
-                      <Status status={p.status} detail={p.reason || null} />
-                    </TableCell>
-                    <TableCell className="font-mono">
-                      {p.worker ?? "–"}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {p.runId ?? "–"}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )
-          : null}
-        {replicas.length > 0
-          ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Replica</TableHead>
-                  <TableHead>Pool</TableHead>
-                  <TableHead>Machine</TableHead>
-                  <TableHead>Status</TableHead>
+              ))}
+            </TableBody>
+          </Table>
+        )
+        : null}
+      {replicas.length > 0
+        ? (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Replica</TableHead>
+                <TableHead>Pool</TableHead>
+                <TableHead>Machine</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {replicas.map((w) => (
+                <TableRow key={w.name}>
+                  <TableCell className="font-medium">{w.name}</TableCell>
+                  <TableCell>{w.pool}</TableCell>
+                  <TableCell className="font-mono">{w.vmName}</TableCell>
+                  <TableCell title={w.reason || undefined}>
+                    <Status status={w.status} detail={w.reason || null} />
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {replicas.map((w) => (
-                  <TableRow key={w.name}>
-                    <TableCell className="font-medium">{w.name}</TableCell>
-                    <TableCell>{w.pool}</TableCell>
-                    <TableCell className="font-mono">{w.vmName}</TableCell>
-                    <TableCell title={w.reason || undefined}>
-                      <Status status={w.status} detail={w.reason || null} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )
-          : null}
-      </CardContent>
-    </Card>
+              ))}
+            </TableBody>
+          </Table>
+        )
+        : null}
+    </div>
   );
 }
 
-function Runs({ model }: { model: ClusterModel }) {
-  const plans = model.plans.filter((p) => p.runId);
-  if (model.runs.length === 0 && plans.length === 0) return null;
+/** What only someone looking into it needs. */
+function Technical(
+  { model, member }: { model: ClusterModel; member: MemberStatus | null },
+) {
+  const row = clusterRow(model);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Runs</CardTitle>
-        <CardDescription>
-          Aster's operations and plans of this cluster, newest first.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Run</TableHead>
-              <TableHead>Kind</TableHead>
-              <TableHead>Revision</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Started</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {model.runs.map((r) => (
-              <TableRow key={`run-${r.runId}`}>
-                <TableCell className="font-mono text-xs">
-                  <Link to={runPath(r.runId)}>{r.runId}</Link>
-                </TableCell>
-                <TableCell>
-                  {r.kind}
-                  {r.request?.back === true ? " (back)" : ""}
-                </TableCell>
-                <TableCell className="tabular-nums">
-                  {r.revision ?? "–"}
-                </TableCell>
-                <TableCell title={r.reason || undefined}>
-                  <Status status={r.status} detail={outcomeOf(r)} />
-                </TableCell>
-                <TableCell className="text-muted-foreground tabular-nums">
-                  {when(r.startedAt)}
-                </TableCell>
-              </TableRow>
-            ))}
-            {plans.map((p) => (
-              <TableRow key={`plan-${p.runId}-${p.plannedAt}`}>
-                <TableCell className="font-mono text-xs">
-                  <Link to={runPath(p.runId!)}>{p.runId}</Link>
-                </TableCell>
-                <TableCell>plan</TableCell>
-                <TableCell className="tabular-nums">
-                  {p.revision ?? "–"}
-                </TableCell>
-                <TableCell title={p.reason || undefined}>
-                  <Status status={p.status} />
-                </TableCell>
-                <TableCell className="text-muted-foreground tabular-nums">
-                  {when(p.plannedAt)}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+    <details className="text-sm">
+      <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">
+        Technical details
+      </summary>
+      <div className="mt-3 flex flex-col gap-4 rounded-xl border bg-card px-5 py-4">
+        <Lines
+          rows={[
+            ["Revision", row.revision ?? "–"],
+            [
+              "Status",
+              <Status key="s" status={row.status} detail={row.phase} />,
+            ],
+            ["Kind", row.topology ?? "–"],
+            ["Serve's machine", row.machine ?? "–"],
+            ["Member", member?.name ?? "–"],
+            ["Member ID", memberIdOf(model) ?? "–"],
+            ["Last check-in", when(member?.lastSeenAt)],
+            ["Swamp on the member", member?.swampVersion ?? "–"],
+          ]}
+        />
+        <Placements model={model} />
+      </div>
+    </details>
   );
 }
 
+const TAB =
+  "h-11 flex-none rounded-none px-1 focus-visible:bg-accent focus-visible:ring-0 focus-visible:outline-0 data-[state=active]:text-foreground after:bg-primary group-data-[orientation=horizontal]/tabs:after:bottom-0";
+
+/** A cluster: how it is, looking after it, and what was done to it. */
 export function ClusterDetails(
-  { model, member, ends }: {
+  { model, member, read, ends }: {
     model: ClusterModel;
     member: MemberStatus | null;
+    read: MemberRead;
     /** How the runs whose record still says `running` ended, if they did. */
-    ends: ReadonlyMap<string, RunEnd>;
+    ends: Ends;
   },
 ) {
+  const { open: show } = useDialogs();
+  const [tab, setTab] = useState("overview");
   const row = clusterRow(model);
   const environment = environmentOf(model);
   const open = openOperation(model, ends);
+  const node = useMemo(
+    () =>
+      topologyOf(new Map([[model.name, model]]), read, ends).clusters[0] ??
+        null,
+    [model, read, ends],
+  );
+  const gone = isDestroyed(model);
   // Before its first apply, and once it is gone, there is nothing to operate.
   const operable = row.desiredState !== "absent" && scales(model);
+  const runs = runLines(model);
+  const seen = node?.observedAt
+    ? Date.now() - Date.parse(node.observedAt)
+    : null;
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 className="text-base font-bold">{model.name}</h2>
-        <DesiredBadge state={row.desiredState} />
-        {row.revision !== null
-          ? <Badge variant="secondary">revision {row.revision}</Badge>
-          : null}
-        {row.topology ? <Badge variant="outline">{row.topology}</Badge> : null}
-        {environment
-          ? (
-            <span className="text-sm">
-              in <Link to={environmentPath(environment)}>{environment}</Link>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="text-2xl font-bold break-words">{model.name}</h2>
+            <span className="inline-flex items-center gap-2 text-sm">
+              <Dot tone={gone ? "cancelled" : node?.health.tone ?? "warning"} />
+              {gone
+                ? "Destroyed"
+                : node?.health.label ?? "Not all of it is gone"}
             </span>
-          )
-          : null}
-        {row.simulated ? <Badge variant="outline">simulated</Badge> : null}
-        <Status
-          status={row.status}
-          detail={row.status !== "verified" ? row.phase : null}
-        />
-        {row.activeRunId
-          ? (
-            <Link to={runPath(row.activeRunId)}>
-              follow the running operation
-            </Link>
-          )
-          : null}
-        <Link to={newPath(model.name)}>new desired spec</Link>
-        <Refresh cluster={model.name} />
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {environment
+              ? <Link to={environmentPath(environment)}>{environment}</Link>
+              : "No environment"}
+            {row.provider ? `, on ${row.provider}` : ""}
+            {row.simulated ? ", simulated" : ""}
+            {seen === null
+              ? ""
+              : `. Checked ${formatAge(Math.max(0, seen))} ago.`}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {gone
+            ? (
+              <Button
+                onClick={() => show({ kind: "new", cluster: model.name })}
+              >
+                Create it again
+              </Button>
+            )
+            : (
+              <>
+                <Refresh cluster={model.name} />
+                {row.desiredState === "absent" ? null : (
+                  <Button
+                    variant="outline"
+                    onClick={() => show({ kind: "new", cluster: model.name })}
+                  >
+                    Change
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  style={{
+                    color: "var(--swamp-danger)",
+                    borderColor:
+                      "color-mix(in srgb, var(--swamp-danger) 45%, transparent)",
+                  }}
+                  onClick={() => show({ kind: "destroy", cluster: model.name })}
+                >
+                  Destroy
+                </Button>
+              </>
+            )}
+        </div>
       </div>
+      {row.activeRunId
+        ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border py-2 pr-3 pl-5 text-sm"
+            style={{
+              borderColor: "var(--swamp-running)",
+              background:
+                "color-mix(in srgb, var(--swamp-running) 10%, var(--swamp-surface))",
+            }}
+          >
+            <span className="inline-flex items-center gap-2.5">
+              <Dot tone="running" pulse />
+              {node?.health.label ?? "Being destroyed"}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                show({
+                  kind: "run",
+                  runId: row.activeRunId!,
+                  cluster: model.name,
+                })}
+            >
+              Show progress
+            </Button>
+          </div>
+        )
+        : null}
+      <Approval address={node?.address ?? null} />
       {open ? <OpenOperation key={open.run.runId} open={open} /> : null}
-      {row.reason && row.reason !== open?.run.reason
+      {row.reason && row.status !== "verified" &&
+          row.reason !== open?.run.reason
         ? (
           <Alert>
-            <AlertTitle>Last reason</AlertTitle>
+            <AlertTitle>What it said last</AlertTitle>
             <AlertDescription>{row.reason}</AlertDescription>
           </Alert>
         )
         : null}
-      {row.desiredState === "absent"
-        ? (
-          <Alert>
-            <AlertTitle>Desired absent</AlertTitle>
-            <AlertDescription>
-              The authoritative revision says this cluster should be gone.
-            </AlertDescription>
-          </Alert>
-        )
-        : null}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Counts model={model} />
-        <Member member={member} memberId={memberIdOf(model)} />
-      </div>
-      {operable
-        ? (
-          <>
-            <Drift model={model} />
-            <Scale model={model} />
-            <PublicAddress model={model} ends={ends} />
-            <Upgrade model={model} />
-            <Backups model={model} />
-            <Credentials model={model} />
-          </>
-        )
-        : null}
-      <Placements model={model} />
-      <Runs model={model} />
-      {row.desiredState === "absent" && row.status === "verified"
-        ? null
-        : (
-          <Card>
-            <CardHeader>
-              <CardTitle>Destroy</CardTitle>
-              <CardDescription>
-                You choose what happens to its backups and see what goes before
-                anything is removed.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Button asChild variant="outline">
-                <Link to={destroyPath(model.name)} className="">
-                  Destroy this cluster
-                </Link>
-              </Button>
-            </CardContent>
-          </Card>
-        )}
+      <Tabs value={tab} onValueChange={setTab} className="gap-4">
+        <TabsList
+          variant="line"
+          className="w-full justify-start gap-6 border-b p-0 group-data-[orientation=horizontal]/tabs:h-11"
+        >
+          <TabsTrigger value="overview" className={TAB}>Overview</TabsTrigger>
+          <TabsTrigger value="maintenance" className={TAB}>
+            Maintenance
+          </TabsTrigger>
+          <TabsTrigger value="runs" className={TAB}>Runs</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="flex flex-col gap-4">
+          <div className="grid items-stretch gap-4 lg:grid-cols-2">
+            <Machines model={model} read={read} ends={ends} />
+            <HealthPanel model={model} member={member} ends={ends} />
+          </div>
+          <Panel
+            title="Recent runs"
+            aside={runs.length > 3
+              ? (
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="px-0"
+                  onClick={() => setTab("runs")}
+                >
+                  All runs
+                </Button>
+              )
+              : null}
+          >
+            <RunTable runs={runs.slice(0, 3)} cluster={model.name} />
+          </Panel>
+          <Technical model={model} member={member} />
+        </TabsContent>
+        <TabsContent value="maintenance">
+          {operable
+            ? <Maintenance model={model} ends={ends} />
+            : (
+              <p className="py-2 text-sm text-muted-foreground">
+                {row.desiredState === "absent"
+                  ? "There is nothing to look after: it was destroyed."
+                  : "There is nothing to look after until its machines are made."}
+              </p>
+            )}
+        </TabsContent>
+        <TabsContent value="runs">
+          <Panel title="Runs">
+            <RunTable runs={runs} cluster={model.name} full />
+          </Panel>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

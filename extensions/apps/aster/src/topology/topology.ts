@@ -308,7 +308,7 @@ function healthOf(
       attention: false,
     };
   }
-  return { tone: "success", label: "As desired", attention: false };
+  return { tone: "success", label: "Running", attention: false };
 }
 
 /** By environment, those in none last, and then by name. */

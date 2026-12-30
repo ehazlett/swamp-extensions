@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
+  DialogDescription,
+  DialogTitle,
   Label,
   Select,
   SelectContent,
@@ -13,6 +15,7 @@ import {
   WIDE,
   widthOf,
 } from "../topology/topology.ts";
+import { useInside } from "./Dialogs.tsx";
 import { TopologyMap } from "./Topology.tsx";
 
 /** The widest map that fits without scrolling, or the narrow one. */
@@ -57,16 +60,17 @@ export function Beside(
   );
 }
 
-/** Where one is: a bar for each step, then the step's title. */
+/** The title of what is being done, and which step it is at. */
 export function StepHead(
-  { step, steps, title, children }: {
-    /** From 0. Null: no longer in the steps. */
-    step: number | null;
-    steps: readonly string[];
+  { step = null, steps = [], title, children }: {
+    /** From 0. Null: not in steps. */
+    step?: number | null;
+    steps?: readonly string[];
     title: string;
     children: ReactNode;
   },
 ) {
+  const inside = useInside();
   const heading = useRef<HTMLHeadingElement>(null);
   const before = useRef(step);
   // A new step is read out from its title, and the keyboard goes on from there.
@@ -74,48 +78,79 @@ export function StepHead(
     if (before.current !== step) heading.current?.focus();
     before.current = step;
   }, [step]);
+  const h = (
+    <h2
+      ref={heading}
+      tabIndex={-1}
+      className="text-xl leading-tight font-semibold break-words outline-none"
+    >
+      {title}
+    </h2>
+  );
+  const p = <p className="mt-1 text-sm text-muted-foreground">{children}</p>;
   return (
-    <header>
+    <header className={inside ? "pr-10" : undefined}>
       {step === null ? null : (
-        <>
-          <div aria-hidden className="mb-4 flex gap-1.5">
-            {steps.map((s, i) => (
-              <span
-                key={s}
-                className="h-1 flex-1 rounded-full"
-                style={{
-                  background: i < step
-                    ? "var(--swamp-success)"
-                    : i === step
-                    ? "var(--swamp-info)"
-                    : "var(--swamp-border)",
-                }}
-              />
-            ))}
-          </div>
-          <p className="mb-1 text-sm text-muted-foreground">
-            Step {step + 1} of {steps.length}
-          </p>
-        </>
+        <p className="mb-1 text-sm text-muted-foreground">
+          Step {step + 1} of {steps.length}
+        </p>
       )}
-      <h2
-        ref={heading}
-        tabIndex={-1}
-        className="text-xl font-semibold break-words outline-none"
-      >
-        {title}
-      </h2>
-      <p className="mt-1 text-sm text-muted-foreground">{children}</p>
+      {inside ? <DialogTitle asChild>{h}</DialogTitle> : h}
+      {inside ? <DialogDescription asChild>{p}</DialogDescription> : p}
     </header>
   );
 }
 
-/** Back on the left, the way on at the right. */
+/** Back on the left, the way on at the right; in a dialog always in sight. */
 export function StepFoot({ children }: { children: ReactNode }) {
   return (
-    <footer className="flex items-center justify-between gap-3">
+    <footer
+      className={`flex flex-wrap items-center justify-between gap-3 ${
+        useInside()
+          ? "sticky -bottom-6 z-10 -mx-6 -mb-6 border-t bg-card px-6 py-4"
+          : ""
+      }`}
+    >
       {children}
     </footer>
+  );
+}
+
+/** One of a few, all in sight, with what each means. */
+export function Radios(
+  { legend, name, value, options, onChange }: {
+    legend: string;
+    name: string;
+    value: string;
+    options: readonly { value: string; label: string; note?: string }[];
+    onChange: (value: string) => void;
+  },
+) {
+  return (
+    <fieldset className="text-sm">
+      <legend className="font-semibold">{legend}</legend>
+      {options.map((o) => (
+        <label
+          key={o.value}
+          className="flex min-h-11 cursor-pointer items-center gap-3"
+        >
+          <input
+            type="radio"
+            name={name}
+            value={o.value}
+            checked={o.value === value}
+            onChange={() => onChange(o.value)}
+            className="size-4.5 shrink-0 accent-primary"
+          />
+          <span>
+            {o.label}
+            {o.note
+              ? <span className="text-muted-foreground">. {o.note}</span>
+              : null}
+          </span>
+        </label>
+      ))}
+    </fieldset>
   );
 }
 
@@ -155,7 +190,9 @@ export function Choice(
             {now
               ? (
                 <span className="flex min-w-0 items-baseline gap-2">
-                  <span className="truncate">{now.label}</span>
+                  <span className="max-w-full shrink-0 truncate">
+                    {now.label}
+                  </span>
                   {now.note
                     ? (
                       <span className="truncate text-xs text-muted-foreground">
@@ -209,7 +246,7 @@ export function Lines(
       {rows.map(([k, v], i) => (
         <div
           key={`${i}-${k}`}
-          className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 border-b py-2.5"
+          className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 border-b py-2.5 last:border-b-0"
         >
           <dt className="text-muted-foreground">{k}</dt>
           <dd className="min-w-0 break-words tabular-nums">{v}</dd>

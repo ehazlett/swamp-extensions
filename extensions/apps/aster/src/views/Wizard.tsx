@@ -9,7 +9,6 @@ import {
   Button,
   Input,
   Label,
-  Switch,
   Textarea,
 } from "@swamp-club/ui";
 import {
@@ -18,18 +17,16 @@ import {
   namesOf,
   noAccess,
 } from "../clusters/address.ts";
-import { type ClusterModel, formatSize } from "../clusters/clusters.ts";
+import {
+  type ClusterModel,
+  formatSize,
+  isDestroyed,
+} from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
 import { ready, reviewOf } from "../lifecycle/lifecycle.ts";
-import { runPath } from "../routes.ts";
 import { fromRunState } from "../runs/operation.ts";
 import { checkStages } from "../runs/progress.ts";
-import {
-  type Ends,
-  shortSize,
-  topologyOf,
-  withNode,
-} from "../topology/topology.ts";
+import { type Ends, shortSize, topologyOf } from "../topology/topology.ts";
 import {
   draftNode,
   nameProblem,
@@ -59,7 +56,8 @@ import {
 import { AccessFields } from "./Address.tsx";
 import { ScaleReview } from "./Lifecycle.tsx";
 import { StageList } from "./Progress.tsx";
-import { Beside, Choice, Lines, StepFoot, StepHead } from "./Steps.tsx";
+import { useDialogs } from "./Dialogs.tsx";
+import { Choice, Lines, StepFoot, StepHead } from "./Steps.tsx";
 
 function Field(
   { label, id, hint, children }: {
@@ -324,16 +322,16 @@ const startIn = (known: ReadonlyMap<string, number>, form: WizardForm) =>
     ? form
     : { ...form, environment: [...known.keys()][0] };
 
+const TWO =
+  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] items-start gap-4";
+
+/** How many workers to choose from: some, and as many as there are. */
+const countsWith = (now: number) =>
+  [...new Set([0, 1, 2, 3, 4, 5, 6, 8, 10, now])].sort((a, b) => a - b)
+    .map((n) => ({ value: `${n}`, label: n === 0 ? "None" : `${n}` }));
+
 const gib = (mb: number) =>
   mb % 1024 === 0 ? `${mb / 1024} GiB` : `${(mb / 1024).toFixed(1)} GiB`;
-
-type Step = "name" | "machines" | "access" | "review";
-const STEP_NAMES: Record<Step, string> = {
-  name: "Name",
-  machines: "Machines",
-  access: "Access",
-  review: "Review",
-};
 
 type Stage =
   | { kind: "form" }
@@ -345,12 +343,11 @@ type Stage =
   | { kind: "applying" };
 
 /**
- * New cluster, or a new desired spec for one, in steps beside the map, which
- * shows it as it is put together. The last step checks it by itself: it runs
- * aster-cluster-create (or propose and aster-cluster-plan), which makes no
- * machine. Create then hands over to the run's page, with the same map. An
- * applied cluster gets a scale's plan and a Scale button instead. A check
- * stays good until the form changes.
+ * New cluster, or a new desired spec for one, in a dialog: what it is to be,
+ * then its review. The review checks it by itself: it runs aster-cluster-create
+ * (or propose and aster-cluster-plan), which makes no machine. Create then
+ * shows the run in the same dialog. An applied cluster gets a scale's plan and
+ * a Scale button instead. A check stays good until the form changes.
  */
 export function Wizard(
   { models, options, initial, read, ends }: {
@@ -361,7 +358,8 @@ export function Wizard(
     ends: Ends;
   },
 ) {
-  const { client, app, navigate } = useSwamp();
+  const { client, app } = useSwamp();
+  const { open: show, close } = useDialogs();
   const all = useMemo(() => topologyOf(models, read, ends), [
     models,
     read,
@@ -380,7 +378,7 @@ export function Wizard(
     formOf(initial ? models.get(initial) : undefined) ??
       startIn(environments, startForm(options, initial))
   );
-  const [step, setStep] = useState<Step>("name");
+  const [reviewing, setReviewing] = useState(false);
   const [stage, setStage] = useState<Stage>({ kind: "form" });
   const [applyError, setApplyError] = useState<string | null>(null);
   /** Its address on the internet. No part of the plan: a check stays good. */
@@ -388,11 +386,10 @@ export function Wizard(
   const cluster = form.cluster.trim();
   const taken = nameTaken(models, form.cluster);
   const changing = taken === "exists";
+  /** The name of a destroyed one, used again: it may be another now. */
+  const was = initial ? models.get(initial) : undefined;
+  const again = !!was && isDestroyed(was);
   const from = options.providers.find((p) => p.name === form.provider);
-  // One that is there gets its address on its own page.
-  const steps: Step[] = changing
-    ? ["name", "machines", "review"]
-    : ["name", "machines", "access", "review"];
   const open = access.on && !changing && from?.publicAddress === true;
   const accessWrong = open ? accessProblem(access) : "";
   const busy = stage.kind === "planning" || stage.kind === "applying";
@@ -451,8 +448,9 @@ export function Wizard(
       WORKFLOWS.apply,
       applyInputs(preview, open ? access : undefined),
     );
-    if ("runId" in started) navigate(runPath(started.runId));
-    else {
+    if ("runId" in started) {
+      show({ kind: "run", runId: started.runId, cluster });
+    } else {
       setApplyError(started.error);
       setStage(back);
     }
@@ -475,36 +473,33 @@ export function Wizard(
       ),
     [all, form, options, stage.kind, checked, scalePlan, changing, open],
   );
-  const map = useMemo(() => withNode(all, node), [all, node]);
   const totals = totalsOf(node);
   const pools = form.topology === "distributed" ? form.pools : [];
 
-  const at = Math.max(0, steps.indexOf(step));
-  const goTo = (next: Step) => {
-    setStep(next);
-    if (
-      next === "review" && (stage.kind === "form" || stage.kind === "refused")
-    ) void plan();
+  const review = () => {
+    setReviewing(true);
+    if (stage.kind === "form" || stage.kind === "refused") void plan();
   };
-  // Why this step does not let one go on. Null: nothing to say yet.
-  const missing = step === "name"
-    ? !cluster || !form.environment.trim() || !form.provider ||
-      nameProblem(form.environment) !== "" ||
-      (!changing && nameProblem(cluster) !== "") || taken === "destroying"
-    : step === "machines"
-    ? resolvedSize(form.serve, form, options) === null ||
-      pools.some((p) =>
-        !p.name.trim() || replicasOf(p) < 1 ||
-        resolvedSize(p.size, form, options) === null
-      )
-    : step === "access"
-    ? accessWrong !== ""
-    : false;
+  // One that is there is changed from its own page, where its form starts from
+  // what it is.
+  const elsewhere = changing && !initial;
+  const missing = !cluster || !form.environment.trim() || !form.provider ||
+    nameProblem(form.environment) !== "" ||
+    (!changing && nameProblem(cluster) !== "") || taken === "destroying" ||
+    elsewhere || resolvedSize(form.serve, form, options) === null ||
+    pools.some((p) =>
+      !p.name.trim() || replicasOf(p) < 1 ||
+      resolvedSize(p.size, form, options) === null
+    ) || accessWrong !== "";
+  // One pool is a number and a size. Its name, its labels and more pools are
+  // there when asked for.
+  const [every, setEvery] = useState(pools.length > 1);
+  const only = every || pools.length > 1 ? null : pools[0] ?? null;
+  const simple = !every && pools.length <= 1;
   const sizeWords = (choice: SizeChoice) =>
     choice.mode === "class"
       ? choice.sizeClass
       : shortSize(resolvedSize(choice, form, options));
-  const called = cluster || "your cluster";
   const actions = preview?.serve
     ? [
       { name: "serve", action: preview.serve.action, size: preview.serve },
@@ -522,173 +517,195 @@ export function Wizard(
       ? stage.error
       : null);
 
-  return (
-    <Beside
-      map={map}
-      selected={node.name}
-      label={changing ? `Change ${cluster}` : "New cluster"}
+  // A scale has its own button, with its plan; this goes beside either.
+  const back = (
+    <Button
+      variant="outline"
+      disabled={busy}
+      onClick={() => setReviewing(false)}
     >
+      Back
+    </Button>
+  );
+
+  return (
+    <>
       <StepHead
-        step={at}
-        steps={steps.map((s) => STEP_NAMES[s])}
-        title={{
-          name: changing ? `Change ${cluster}` : "Name your cluster",
-          machines: "Choose its machines",
-          access: "Who can open it?",
-          review: `Review ${called}`,
-        }[step]}
+        step={reviewing ? 1 : 0}
+        steps={["Cluster", "Review"]}
+        title={!reviewing
+          ? changing && initial ? `Change ${cluster}` : "New cluster"
+          : changing
+          ? `Change ${cluster}?`
+          : `Create ${cluster}?`}
       >
-        {{
-          name: "Where it lives, and who makes its machines.",
-          machines:
-            "The serve runs the cluster. Pools add workers for its jobs.",
-          access: "You can change this at any time.",
-          review: changing
-            ? "Nothing changes until you say so here."
-            : "Nothing is made until you choose Create cluster.",
-        }[step]}
+        {!reviewing
+          ? changing && initial
+            ? "Nothing changes until you review it."
+            : "Nothing is made until you review it."
+          : changing
+          ? "Nothing changes until you say so here."
+          : "Nothing is made until you choose Create cluster."}
       </StepHead>
 
-      {step === "name"
+      {!reviewing
         ? (
           <>
-            <Field
-              label="Cluster name"
-              id="cluster"
-              hint={taken === "destroying"
-                ? "The cluster of this name is not fully destroyed yet. Finish that first, or choose another name."
-                : changing && !initial
-                ? "This cluster exists: you are changing it."
-                : cluster && !changing
-                ? nameProblem(cluster)
-                : undefined}
-            >
-              <Input
-                id="cluster"
-                autoFocus={!initial}
-                autoCapitalize="none"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={!!initial}
-                value={form.cluster}
-                onChange={(e) => set({ cluster: e.target.value })}
-              />
-            </Field>
-            <Environment
-              value={form.environment}
-              known={environments}
-              onChange={(environment) => set({ environment })}
-            />
-            <Choice
-              id="provider"
-              label="Provider"
-              value={form.provider}
-              options={options.providers.map((p) => ({
-                value: p.name,
-                label: p.name,
-                note: p.limits
-                  ? `Up to ${formatSize(p.limits)} a machine`
-                  : undefined,
-              }))}
-              onChange={(provider) => {
-                // Its size classes may be others.
-                const has = (c: SizeChoice) =>
-                  c.mode === "explicit" ||
-                  classesFor(options, provider)
-                    .some((x) => x.name === c.sizeClass);
-                const first: SizeChoice = {
-                  mode: "class",
-                  sizeClass: classesFor(options, provider)[0]?.name ?? "",
-                };
-                const fit = (c: SizeChoice) => has(c) ? c : first;
-                set({
-                  provider,
-                  serve: fit(form.serve),
-                  pools: form.pools.map((p) => ({ ...p, size: fit(p.size) })),
-                });
-              }}
-            />
-            {options.providers.length === 0
-              ? (
-                <Alert>
-                  <AlertTitle>No provider yet</AlertTitle>
-                  <AlertDescription>
-                    Run aster-setup: no provider behavior has written its
-                    capabilities.
-                  </AlertDescription>
-                </Alert>
-              )
-              : null}
-          </>
-        )
-        : null}
-
-      {step === "machines"
-        ? (
-          <>
-            <SizePicker
-              id="serve-size"
-              label="Serve size"
-              choice={form.serve}
-              form={form}
-              options={options}
-              onChange={(serve) => set({ serve })}
-            />
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-medium">Worker pools</h3>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => set(withPool(form, options))}
-              >
-                Add pool
-              </Button>
-            </div>
-            {pools.length === 0
-              ? (
-                <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-                  No workers. The serve runs every job itself.
-                </p>
-              )
-              : null}
-            {pools.map((p, i) => (
-              <PoolFields
-                key={i}
-                pool={p}
-                index={i}
-                form={form}
-                options={options}
-                onChange={(next) =>
-                  set({ pools: form.pools.map((x, j) => j === i ? next : x) })}
-                onRemove={() => set(withoutPool(form, i))}
-              />
-            ))}
-          </>
-        )
-        : null}
-
-      {step === "access"
-        ? (
-          <>
-            <div className="flex items-start justify-between gap-4 rounded-lg border p-4">
-              <div className="min-w-0">
-                <Label htmlFor="public">Public address</Label>
-                <p
-                  id="public-about"
-                  className="mt-1 text-sm text-muted-foreground"
+            {changing && initial ? null : (
+              <>
+                <Field
+                  label="Name"
+                  id="cluster"
+                  hint={taken === "destroying"
+                    ? "The cluster of this name is not fully destroyed yet. Finish that first, or choose another name."
+                    : elsewhere
+                    ? "There is a cluster of this name. Change it from its own page, or choose another name."
+                    : cluster
+                    ? nameProblem(cluster)
+                    : undefined}
                 >
-                  {from && !from.publicAddress
-                    ? `${from.name} offers none now. Its README says what that takes.`
-                    : "Open its dashboard from anywhere. The people you name sign in with Swamp Club."}
-                </p>
-              </div>
-              <Switch
-                id="public"
-                aria-describedby="public-about"
-                checked={open}
-                disabled={!from?.publicAddress}
-                onCheckedChange={(on: boolean) => setAccess({ ...access, on })}
-              />
+                  <Input
+                    id="cluster"
+                    autoFocus={!initial}
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    spellCheck={false}
+                    // Of one that was planned the name stays.
+                    disabled={!!initial && !again}
+                    value={form.cluster}
+                    onChange={(e) => set({ cluster: e.target.value })}
+                  />
+                </Field>
+                <div className={TWO}>
+                  <Environment
+                    value={form.environment}
+                    known={environments}
+                    onChange={(environment) => set({ environment })}
+                  />
+                  <Choice
+                    id="provider"
+                    label="Provider"
+                    value={form.provider}
+                    options={options.providers.map((p) => ({
+                      value: p.name,
+                      label: p.name,
+                      note: p.limits
+                        ? `Up to ${formatSize(p.limits)} a machine`
+                        : undefined,
+                    }))}
+                    onChange={(provider) => {
+                      // Its size classes may be others.
+                      const has = (c: SizeChoice) =>
+                        c.mode === "explicit" ||
+                        classesFor(options, provider)
+                          .some((x) => x.name === c.sizeClass);
+                      const first: SizeChoice = {
+                        mode: "class",
+                        sizeClass: classesFor(options, provider)[0]?.name ?? "",
+                      };
+                      const fit = (c: SizeChoice) => has(c) ? c : first;
+                      set({
+                        provider,
+                        serve: fit(form.serve),
+                        pools: form.pools.map((p) => ({
+                          ...p,
+                          size: fit(p.size),
+                        })),
+                      });
+                    }}
+                  />
+                </div>
+                {options.providers.length === 0
+                  ? (
+                    <Alert>
+                      <AlertTitle>No provider yet</AlertTitle>
+                      <AlertDescription>
+                        Run aster-setup: no provider behavior has written its
+                        capabilities.
+                      </AlertDescription>
+                    </Alert>
+                  )
+                  : null}
+              </>
+            )}
+            <div className={TWO}>
+              {changing && initial
+                ? (
+                  <Field label="Serve size" id="serve-size">
+                    <Input
+                      id="serve-size"
+                      disabled
+                      value={sizeWords(form.serve)}
+                    />
+                    <p className="text-sm text-muted-foreground">
+                      Fixed once the cluster is made.
+                    </p>
+                  </Field>
+                )
+                : (
+                  <div className="flex min-w-0 flex-col gap-4">
+                    <SizePicker
+                      id="serve-size"
+                      label="Serve size"
+                      choice={form.serve}
+                      form={form}
+                      options={options}
+                      onChange={(serve) => set({ serve })}
+                    />
+                  </div>
+                )}
+              {simple
+                ? (
+                  <Choice
+                    id="workers"
+                    label="Workers"
+                    value={only?.replicas.trim() ?? "0"}
+                    options={countsWith(only ? replicasOf(only) : 0)}
+                    onChange={(n) =>
+                      set(
+                        n === "0" ? withoutPool(form, 0) : {
+                          topology: "distributed",
+                          pools: [{
+                            ...(only ?? withPool(form, options).pools[0]),
+                            replicas: n,
+                          }],
+                        },
+                      )}
+                  />
+                )
+                : null}
+              {simple && only
+                ? (
+                  <div className="flex min-w-0 flex-col gap-4">
+                    <SizePicker
+                      id="worker-size"
+                      label="Worker size"
+                      choice={only.size}
+                      form={form}
+                      options={options}
+                      onChange={(size) => set({ pools: [{ ...only, size }] })}
+                    />
+                  </div>
+                )
+                : null}
+              {changing && initial ? null : (
+                <Choice
+                  id="public"
+                  label="Public address"
+                  value={open ? "yes" : "no"}
+                  options={[
+                    { value: "no", label: "None" },
+                    {
+                      value: "yes",
+                      label: "Open to people I name",
+                      off: from && !from.publicAddress
+                        ? `${from.name} offers none now`
+                        : undefined,
+                    },
+                  ]}
+                  onChange={(v) => setAccess({ ...access, on: v === "yes" })}
+                />
+              )}
             </div>
             {open
               ? (
@@ -700,17 +717,62 @@ export function Wizard(
                     onChange={setAccess}
                   />
                   <p className="text-sm text-muted-foreground">
-                    Once the cluster is ready, its page asks you to approve the
-                    sign-in at Swamp Club. You have about ten minutes.
+                    Once the cluster is ready, you approve its sign-in at Swamp
+                    Club. You have about ten minutes.
                   </p>
                 </>
               )
               : null}
+            {simple
+              ? (
+                <Button
+                  variant="link"
+                  className="self-start px-0"
+                  onClick={() => setEvery(true)}
+                >
+                  More worker pools and labels
+                </Button>
+              )
+              : (
+                <>
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="text-sm font-medium">Worker pools</h3>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => set(withPool(form, options))}
+                    >
+                      Add pool
+                    </Button>
+                  </div>
+                  {pools.length === 0
+                    ? (
+                      <p className="text-sm text-muted-foreground">
+                        No workers. The serve runs every job itself.
+                      </p>
+                    )
+                    : null}
+                  {pools.map((p, i) => (
+                    <PoolFields
+                      key={i}
+                      pool={p}
+                      index={i}
+                      form={form}
+                      options={options}
+                      onChange={(next) =>
+                        set({
+                          pools: form.pools.map((x, j) => j === i ? next : x),
+                        })}
+                      onRemove={() => set(withoutPool(form, i))}
+                    />
+                  ))}
+                </>
+              )}
           </>
         )
         : null}
 
-      {step === "review"
+      {reviewing
         ? (
           <>
             {stage.kind === "planning"
@@ -766,8 +828,8 @@ export function Wizard(
               : null}
             {scaling && ready(scalePlan)
               ? (
-                <div className="flex min-w-0 flex-col gap-3 overflow-x-auto">
-                  <ScaleReview model={scaling} />
+                <div className="flex min-w-0 flex-col gap-3">
+                  <ScaleReview model={scaling} back={back} />
                 </div>
               )
               : (
@@ -835,44 +897,34 @@ export function Wizard(
         )
         : null}
 
-      <StepFoot>
-        {at > 0
-          ? (
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => setStep(steps[at - 1])}
-            >
-              Back
-            </Button>
-          )
-          : <span />}
-        {step !== "review"
-          ? (
-            <Button
-              disabled={missing || (steps[at + 1] === "review" && app.local)}
-              onClick={() => goTo(steps[at + 1])}
-            >
-              Next: {STEP_NAMES[steps[at + 1]]}
-            </Button>
-          )
-          // A scale has its own button, with its plan.
-          : stage.kind === "scale" && ready(scalePlan)
-          ? null
-          : stage.kind === "refused" || (problem && !applyError)
-          ? <Button onClick={plan}>Check again</Button>
-          : (
-            <Button disabled={busy || !checked} onClick={apply}>
-              {stage.kind === "planning"
-                ? "Checking"
-                : stage.kind === "applying"
-                ? "Starting"
-                : changing
-                ? "Apply"
-                : "Create cluster"}
-            </Button>
-          )}
-      </StepFoot>
-    </Beside>
+      {stage.kind === "scale" && ready(scalePlan) && reviewing
+        ? null
+        : (
+          <StepFoot>
+            {reviewing
+              ? back
+              : <Button variant="outline" onClick={close}>Cancel</Button>}
+            {!reviewing
+              ? (
+                <Button disabled={missing || app.local} onClick={review}>
+                  Review
+                </Button>
+              )
+              : stage.kind === "refused" || (problem && !applyError)
+              ? <Button onClick={plan}>Check again</Button>
+              : (
+                <Button disabled={busy || !checked} onClick={apply}>
+                  {stage.kind === "planning"
+                    ? "Checking"
+                    : stage.kind === "applying"
+                    ? "Starting"
+                    : changing
+                    ? "Apply"
+                    : "Create cluster"}
+                </Button>
+              )}
+          </StepFoot>
+        )}
+    </>
   );
 }

@@ -10,7 +10,7 @@ import {
 import { type Address, ADDRESS_SAYS } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
 import type { MemberRead } from "../clusters/members.ts";
-import { clusterPath, newPath, REMOVED_PATH, runPath } from "../routes.ts";
+import { clusterPath, REMOVED_PATH, runPath } from "../routes.ts";
 import {
   type Box,
   cellsOf,
@@ -31,9 +31,10 @@ import {
 } from "../topology/topology.ts";
 import { Link, when } from "../ui.tsx";
 import { ADDRESS_TONES, AddressLinks, Approval, Outside } from "./Address.tsx";
+import { useDialogs } from "./Dialogs.tsx";
 import { Refresh } from "./Refresh.tsx";
 
-const TONES: Record<MachineState, Tone> = {
+export const TONES: Record<MachineState, Tone> = {
   up: "success",
   down: "danger",
   missing: "warning",
@@ -47,7 +48,7 @@ const TONES: Record<MachineState, Tone> = {
   going: "danger",
   gone: "cancelled",
 };
-const SAYS: Record<MachineState, string> = {
+export const SAYS: Record<MachineState, string> = {
   up: "Running",
   down: "Down",
   missing: "Missing",
@@ -475,6 +476,7 @@ export function Topology(
     read,
     ends,
   ]);
+  const { open } = useDialogs();
   const [chosen, setChosen] = useState<string | null>(null);
   const node = model.clusters.find((c) => c.name === chosen) ?? firstOf(model);
   if (!node) {
@@ -490,8 +492,8 @@ export function Topology(
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button asChild>
-            <Link to={newPath()} className="">New cluster</Link>
+          <Button onClick={() => open({ kind: "new", cluster: null })}>
+            New cluster
           </Button>
           {model.removed > 0
             ? (

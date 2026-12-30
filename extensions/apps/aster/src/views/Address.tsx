@@ -5,11 +5,6 @@ import {
   AlertDescription,
   AlertTitle,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Input,
   Label,
 } from "@swamp-club/ui";
@@ -29,6 +24,7 @@ import type { Ends } from "../topology/topology.ts";
 import { Link } from "../ui.tsx";
 import { WORKFLOWS } from "../wizard/wizard.ts";
 import { useStart } from "./Lifecycle.tsx";
+import { Lines, StepFoot, StepHead } from "./Steps.tsx";
 
 export const ADDRESS_TONES: Record<Address["state"], Tone> = {
   planned: "info",
@@ -204,136 +200,127 @@ export function PublicAddress(
   const problem = form ? accessProblem(form) : "";
   const cluster = model.name;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Public address</CardTitle>
-        <CardDescription>
-          {address
-            ? ADDRESS_SAYS[address.state] + "."
-            : "The cluster's dashboard on the internet, with Swamp Club sign-in. It has none now."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <Approval address={address} />
-        {address?.state === "open" && address.hostname
-          ? <AddressLinks hostname={address.hostname} />
-          : null}
+    <>
+      <StepHead title="Public address">
         {address
-          ? (
-            <p className="text-sm">
-              <span className="text-muted-foreground">Gets in:</span>{" "}
-              {people(address)}
+          ? ADDRESS_SAYS[address.state] + "."
+          : "The cluster's dashboard on the internet, with Swamp Club sign-in."}
+      </StepHead>
+      <Approval address={address} />
+      {address?.state === "open" && address.hostname
+        ? <AddressLinks hostname={address.hostname} />
+        : null}
+      {address ? <Lines rows={[["Gets in", people(address)]]} /> : (
+        <Lines
+          rows={[["Address", "None"], ["Who gets in", "Only the Hub"]]}
+        />
+      )}
+      {failed
+        ? (
+          <Alert>
+            <AlertTitle>The last try did not work</AlertTitle>
+            <AlertDescription>
+              {failed.reason || "Its run says no more."}{" "}
+              <Link to={runPath(failed.runId)}>Open its run</Link>
+            </AlertDescription>
+          </Alert>
+        )
+        : null}
+      {error
+        ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>Not started</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )
+        : null}
+      {form
+        ? (
+          <>
+            <AccessFields
+              id="access"
+              form={form}
+              disabled={off}
+              onChange={setForm}
+            />
+            <p className="text-sm text-muted-foreground">
+              The serve restarts, and answers nobody until its sign-in is
+              approved, if it asks for that.
             </p>
-          )
-          : null}
-        {failed
-          ? (
-            <Alert>
-              <AlertTitle>The last try did not work</AlertTitle>
-              <AlertDescription>
-                {failed.reason || "Its run says no more."}{" "}
-                <Link to={runPath(failed.runId)}>Open its run</Link>
-              </AlertDescription>
-            </Alert>
-          )
-          : null}
-        {form
-          ? (
-            <>
-              <AccessFields
-                id="access"
-                form={form}
-                disabled={off}
-                onChange={setForm}
-              />
-              <p className="text-sm text-muted-foreground">
-                The serve restarts, and answers nobody until its sign-in is
-                approved, if it asks for that.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={off || problem !== ""}
-                  onClick={() =>
-                    start({
-                      workflow: WORKFLOWS.public,
-                      inputs: { cluster, ...accessInputs(form) },
-                    })}
-                >
-                  {address ? "Change who gets in" : "Get an address"}
-                </Button>
-                <Button variant="outline" onClick={() => setForm(null)}>
-                  Cancel
-                </Button>
-              </div>
-            </>
-          )
-          : closing
-          ? (
-            <>
-              <p className="text-sm">
-                The address stops working for everyone, and a new one gets
-                another name. The cluster stays.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="destructive"
-                  disabled={off}
-                  onClick={() =>
-                    start({
-                      workflow: WORKFLOWS.private,
-                      inputs: { cluster },
-                    })}
-                >
-                  Remove the address
-                </Button>
-                <Button variant="outline" onClick={() => setClosing(false)}>
-                  Cancel
-                </Button>
-              </div>
-            </>
-          )
-          : moving
-          ? null
-          : (
-            <div className="flex flex-wrap gap-2">
+            <StepFoot>
+              <Button variant="outline" onClick={() => setForm(null)}>
+                Back
+              </Button>
               <Button
-                variant="outline"
-                disabled={off}
+                disabled={off || problem !== ""}
                 onClick={() =>
-                  setForm(
-                    address
-                      ? {
-                        on: true,
-                        admins: address.admins.join(", "),
-                        collectives: address.collectives.join(", "),
-                      }
-                      : { ...noAccess(), on: true },
-                  )}
+                  start({
+                    workflow: WORKFLOWS.public,
+                    inputs: { cluster, ...accessInputs(form) },
+                  })}
               >
                 {address ? "Change who gets in" : "Get an address"}
               </Button>
-              {address
-                ? (
-                  <Button
-                    variant="outline"
-                    disabled={off}
-                    onClick={() => setClosing(true)}
-                  >
-                    Remove
-                  </Button>
-                )
-                : null}
-            </div>
-          )}
-        {error
-          ? (
-            <Alert variant="destructive" role="alert">
-              <AlertTitle>Not started</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )
-          : null}
-      </CardContent>
-    </Card>
+            </StepFoot>
+          </>
+        )
+        : closing
+        ? (
+          <>
+            <p className="text-sm">
+              The address stops working for everyone, and a new one gets another
+              name. The cluster stays.
+            </p>
+            <StepFoot>
+              <Button variant="outline" onClick={() => setClosing(false)}>
+                Back
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={off}
+                onClick={() =>
+                  start({
+                    workflow: WORKFLOWS.private,
+                    inputs: { cluster },
+                  })}
+              >
+                Remove the address
+              </Button>
+            </StepFoot>
+          </>
+        )
+        : moving
+        ? null
+        : (
+          <StepFoot>
+            {address
+              ? (
+                <Button
+                  variant="outline"
+                  disabled={off}
+                  onClick={() => setClosing(true)}
+                >
+                  Remove
+                </Button>
+              )
+              : <span />}
+            <Button
+              disabled={off}
+              onClick={() =>
+                setForm(
+                  address
+                    ? {
+                      on: true,
+                      admins: address.admins.join(", "),
+                      collectives: address.collectives.join(", "),
+                    }
+                    : { ...noAccess(), on: true },
+                )}
+            >
+              {address ? "Change who gets in" : "Get an address"}
+            </Button>
+          </StepFoot>
+        )}
+    </>
   );
 }

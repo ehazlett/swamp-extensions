@@ -6,11 +6,6 @@ import {
   AlertTitle,
   Badge,
   Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Input,
   Label,
   Table,
@@ -20,7 +15,13 @@ import {
   TableHeader,
   TableRow,
 } from "@swamp-club/ui";
-import type { ClusterModel } from "../clusters/clusters.ts";
+import {
+  type ClusterModel,
+  desiredOf,
+  observedOf,
+  poolCounts,
+} from "../clusters/clusters.ts";
+import { buildDate, matches, shortWhen } from "../clusters/summary.ts";
 import {
   ACTIONS,
   backupsOf,
@@ -41,24 +42,31 @@ import {
   type Start,
   upgradeView,
 } from "../lifecycle/lifecycle.ts";
-import { newPath, runPath } from "../routes.ts";
-import { Link, Status, when } from "../ui.tsx";
+import { runPath } from "../routes.ts";
+import { Link, Status } from "../ui.tsx";
+import { useDialogs } from "./Dialogs.tsx";
+import { Refresh } from "./Refresh.tsx";
+import { Lines, Radios, StepFoot, StepHead } from "./Steps.tsx";
 import { runWorkflow, startRun, WORKFLOWS } from "../wizard/wizard.ts";
 
-/** Starts a run and goes to it; a refused start is an error to show. */
+/** Starts a run and shows it here; a refused start is an error to show. */
 export function useStart() {
-  const { client, app, navigate } = useSwamp();
+  const { client, app } = useSwamp();
+  const { open } = useDialogs();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const start = async (s: Start) => {
     setBusy(true);
     setError(null);
     const started = await startRun(client, s.workflow, s.inputs);
-    if ("runId" in started) navigate(runPath(started.runId));
-    else {
-      setError(started.error);
-      setBusy(false);
-    }
+    setBusy(false);
+    if ("runId" in started) {
+      open({
+        kind: "run",
+        runId: started.runId,
+        cluster: typeof s.inputs.cluster === "string" ? s.inputs.cluster : null,
+      });
+    } else setError(started.error);
   };
   return { start, busy, error, off: busy || app.local };
 }
@@ -135,7 +143,7 @@ function Reviewed(
   if (!review.current) {
     return (
       <p className="text-sm text-muted-foreground">
-        The plan of {when(review.plannedAt)}{" "}
+        The plan of {shortWhen(review.plannedAt)}{" "}
         is from before the last change: plan again.
       </p>
     );
@@ -154,14 +162,14 @@ function Reviewed(
       <p className="text-sm">
         {review.reason || nothing}{" "}
         <span className="text-muted-foreground">
-          (planned {when(review.plannedAt)})
+          (planned {shortWhen(review.plannedAt)})
         </span>
       </p>
     );
   }
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-sm">Plan of {when(review.plannedAt)}:</p>
+      <p className="text-sm">Plan of {shortWhen(review.plannedAt)}:</p>
       {children}
     </div>
   );
@@ -228,7 +236,13 @@ export function OpenOperation(
 }
 
 /** What a scale would do with every worker, and its button. */
-export function ScaleReview({ model }: { model: ClusterModel }) {
+export function ScaleReview(
+  { model, back }: {
+    model: ClusterModel;
+    /** Beside its button. */
+    back?: ReactNode;
+  },
+) {
   const { start, off, error } = useStart();
   const review = reviewOf(model, "scale");
   const view = scaleView(review?.plan ?? {});
@@ -282,7 +296,8 @@ export function ScaleReview({ model }: { model: ClusterModel }) {
         A worker that is replaced or removed finishes its running steps first.
       </p>
       {error ? <Problem title="Not started">{error}</Problem> : null}
-      <div>
+      <StepFoot>
+        {back ?? <span />}
         <Button
           onClick={() =>
             ready(review) && start({
@@ -293,26 +308,45 @@ export function ScaleReview({ model }: { model: ClusterModel }) {
         >
           Scale
         </Button>
-      </div>
+      </StepFoot>
     </>
   );
 }
 
-export function Scale({ model }: { model: ClusterModel }) {
+/** Its workers: how many there are, changing that, or making it so. */
+export function Workers({ model }: { model: ClusterModel }) {
   const { plan, busy, failed, off } = useReview();
+  const { open } = useDialogs();
+  const pools = poolCounts(desiredOf(model), observedOf(model));
+  const review = reviewOf(model, "scale");
+  const change = (
+    <Button
+      variant={ready(review) ? "outline" : "default"}
+      onClick={() => open({ kind: "new", cluster: model.name })}
+    >
+      Change workers
+    </Button>
+  );
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Workers</CardTitle>
-        <CardDescription>
-          Scale to the desired revision. To change it, give the cluster a{" "}
-          <Link to={newPath(model.name)}>new desired spec</Link>.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
+    <>
+      <StepHead title="Workers">Add, remove or resize workers.</StepHead>
+      {pools.length === 0
+        ? <p className="text-sm">None. The serve runs every job itself.</p>
+        : (
+          <Lines
+            rows={pools.map((p) => [
+              `Pool ${p.name}`,
+              p.desired === null
+                ? `${p.seen} there, none wanted`
+                : `${p.observed ?? "–"} of ${p.desired} running`,
+            ])}
+          />
+        )}
+      <div className="flex flex-col gap-3">
         <div>
           <Button
             variant="outline"
+            size="sm"
             disabled={off}
             onClick={() =>
               plan({
@@ -320,18 +354,24 @@ export function Scale({ model }: { model: ClusterModel }) {
                 inputs: { cluster: model.name },
               })}
           >
-            {busy ? "Planning" : "Plan scale"}
+            {busy ? "Checking" : "Check against its spec"}
           </Button>
         </div>
         <Reviewed
-          review={reviewOf(model, "scale")}
+          review={review}
           failed={failed}
           nothing="Every worker is as desired."
         >
-          <ScaleReview model={model} />
+          <ScaleReview model={model} back={change} />
         </Reviewed>
-      </CardContent>
-    </Card>
+      </div>
+      {ready(review) && !failed ? null : (
+        <StepFoot>
+          <span />
+          {change}
+        </StepFoot>
+      )}
+    </>
   );
 }
 
@@ -341,63 +381,69 @@ export function Upgrade({ model }: { model: ClusterModel }) {
   const [build, setBuild] = useState("");
   const review = reviewOf(model, "upgrade");
   const to = upgradeView(review?.plan ?? {});
+  const can = ready(review) && !failed;
+  const check = (variant: "default" | "outline") => (
+    <Button
+      variant={variant}
+      disabled={off}
+      onClick={() =>
+        plan({
+          workflow: WORKFLOWS.upgradePlan,
+          inputs: { cluster: model.name, build: build.trim() },
+        })}
+    >
+      {busy ? "Checking" : can ? "Check again" : "Check for upgrade"}
+    </Button>
+  );
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Swamp build</CardTitle>
-        <CardDescription>
-          Runs{" "}
-          <span className="font-mono text-xs">
-            {buildOf(model) ?? "an unknown build"}
-          </span>
-          , as its newest run recorded.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="flex min-w-64 flex-1 flex-col gap-1">
-            <Label htmlFor="build">Upgrade to</Label>
-            <Input
-              id="build"
-              value={build}
-              placeholder="the cluster template's build"
-              autoComplete="off"
-              onChange={(e) => setBuild(e.target.value)}
-            />
-          </div>
-          <Button
-            variant="outline"
-            disabled={off}
-            onClick={() =>
-              plan({
-                workflow: WORKFLOWS.upgradePlan,
-                inputs: { cluster: model.name, build: build.trim() },
-              })}
-          >
-            {busy ? "Planning" : "Plan upgrade"}
-          </Button>
-        </div>
-        <Reviewed
-          review={review}
-          failed={failed}
-          nothing="The cluster runs that build."
-        >
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-muted-foreground">From</dt>
-            <dd className="font-mono text-xs">{to?.from ?? "–"}</dd>
-            <dt className="text-muted-foreground">To</dt>
-            <dd className="font-mono text-xs">{to?.to ?? "–"}</dd>
-          </dl>
-          <p className="text-sm">
-            The member is backed up, then its serve and each worker in turn get
-            the new build. When the serve fails on it, the cluster goes back by
-            itself to the state from just before; what the member did in between
-            is lost then.
-          </p>
-          {error ? <Problem title="Not started">{error}</Problem> : null}
-          <div>
+    <>
+      <StepHead title="Swamp build">
+        The version of swamp this cluster runs.
+      </StepHead>
+      <Lines
+        rows={[[
+          "Running now",
+          <span key="build" className="font-mono text-xs break-all">
+            {buildOf(model) ?? "not known"}
+          </span>,
+        ]]}
+      />
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="build">Upgrade to</Label>
+        <Input
+          id="build"
+          value={build}
+          placeholder="The Hub's build"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => setBuild(e.target.value)}
+        />
+      </div>
+      <Reviewed
+        review={review}
+        failed={failed}
+        nothing="The cluster runs that build."
+      >
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+          <dt className="text-muted-foreground">From</dt>
+          <dd className="font-mono text-xs">{to?.from ?? "–"}</dd>
+          <dt className="text-muted-foreground">To</dt>
+          <dd className="font-mono text-xs">{to?.to ?? "–"}</dd>
+        </dl>
+        <p className="text-sm">
+          The member is backed up, then its serve and each worker in turn get
+          the new build. When the serve fails on it, the cluster goes back by
+          itself to the state from just before; what the member did in between
+          is lost then.
+        </p>
+        {error ? <Problem title="Not started">{error}</Problem> : null}
+      </Reviewed>
+      <StepFoot>
+        {can ? check("outline") : <span />}
+        {can
+          ? (
             <Button
-              disabled={starting || !ready(review)}
+              disabled={starting}
               onClick={() =>
                 ready(review) && start({
                   workflow: WORKFLOWS.upgrade,
@@ -409,37 +455,36 @@ export function Upgrade({ model }: { model: ClusterModel }) {
             >
               Upgrade
             </Button>
-          </div>
-        </Reviewed>
-      </CardContent>
-    </Card>
+          )
+          : check("default")}
+      </StepFoot>
+    </>
   );
 }
 
-export function Drift({ model }: { model: ClusterModel }) {
+export function Repair({ model }: { model: ClusterModel }) {
   const { start, off, error } = useStart();
   const drift = driftOf(model);
+  const plan = matches(model);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-3">
-          Drift
-          {drift ? <Status status={drift.status} /> : null}
-        </CardTitle>
-        <CardDescription>
-          {drift
-            ? `The report of the refresh of ${when(drift.at)}.`
-            : "No report yet: refresh the cluster."}
-        </CardDescription>
-      </CardHeader>
+    <>
+      <StepHead title="Repair">
+        Compares the cluster with its plan, and puts back what a repair can.
+      </StepHead>
+      <Lines
+        rows={[
+          [
+            "Matches the plan",
+            plan.ok ? "Yes" : plan.text,
+          ],
+          ["Checked", drift ? shortWhen(drift.at) : "Never"],
+        ]}
+      />
       {drift
         ? (
-          <CardContent className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3">
             {drift.status === "refused"
               ? <p className="text-sm">No report: {drift.reason}</p>
-              : null}
-            {drift.status === "clean"
-              ? <p className="text-sm">Nothing differs from the plan.</p>
               : null}
             {drift.findings.length > 0
               ? (
@@ -482,138 +527,85 @@ export function Drift({ model }: { model: ClusterModel }) {
               ? <p className="text-sm">Repair: {drift.repairReason}</p>
               : null}
             {error ? <Problem title="Not started">{error}</Problem> : null}
-            {drift.status === "drift" && repairable(drift)
-              ? (
-                <div>
-                  <Button
-                    disabled={off}
-                    onClick={() =>
-                      start({
-                        workflow: WORKFLOWS.repair,
-                        inputs: {
-                          cluster: model.name,
-                          fingerprint: drift.fingerprint!,
-                        },
-                      })}
-                  >
-                    Repair what a repair can
-                  </Button>
-                </div>
-              )
-              : null}
-          </CardContent>
+          </div>
         )
         : null}
-    </Card>
+      <StepFoot>
+        <Refresh cluster={model.name} label="Check now" />
+        {drift?.status === "drift" && repairable(drift)
+          ? (
+            <Button
+              disabled={off}
+              onClick={() =>
+                start({
+                  workflow: WORKFLOWS.repair,
+                  inputs: {
+                    cluster: model.name,
+                    fingerprint: drift.fingerprint!,
+                  },
+                })}
+            >
+              Repair what a repair can
+            </Button>
+          )
+          : null}
+      </StepFoot>
+    </>
   );
 }
 
 export function Backups({ model }: { model: ClusterModel }) {
   const { start, off, error } = useStart();
+  const [restoring, setRestoring] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [newMachine, setNewMachine] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const list = backupsOf(model);
-  const backup = list?.backups.find((b) => b.id === chosen);
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Backups</CardTitle>
-        <CardDescription>
-          {list
-            ? `On the Hub's disk at the refresh of ${when(list.at)}.`
-            : "Not read yet: refresh the cluster."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            variant="outline"
-            disabled={off}
-            onClick={() =>
-              start({
-                workflow: WORKFLOWS.backup,
-                inputs: { cluster: model.name },
-              })}
-          >
-            Back up now
-          </Button>
-          <span className="text-sm text-muted-foreground">
-            The member's serve is down while its state is copied.
-          </span>
-        </div>
-        {list && backupsStale(model, list.at)
-          ? <p className="text-sm">A newer backup was taken: refresh.</p>
-          : null}
-        {list && list.unreadable > 0
-          ? (
-            <p className="text-sm">
-              {list.unreadable} file(s) in the backup directory cannot be read.
-            </p>
-          )
-          : null}
-        {list && list.backups.length === 0
-          ? <p className="text-sm">There is none.</p>
-          : null}
-        {list && list.backups.length > 0
-          ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Taken</TableHead>
-                  <TableHead>Build</TableHead>
-                  <TableHead>Size</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {list.backups.map((b) => (
-                  <TableRow key={b.id}>
-                    <TableCell title={b.id}>{when(b.createdAt)}</TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {b.version ?? "–"}
-                    </TableCell>
-                    <TableCell className="tabular-nums">
-                      {formatBytes(b.size)}
-                    </TableCell>
-                    <TableCell>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        aria-label={`Review a restore of ${b.id}`}
-                        onClick={() => {
-                          setChosen(b.id);
-                          setAccepted(false);
-                          setNewMachine(false);
-                        }}
-                      >
-                        Restore
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )
-          : null}
+  const all = list?.backups ?? [];
+  const backup = all.find((b) => b.id === chosen);
+  const problem = error ? <Problem title="Not started">{error}</Problem> : null;
+  if (restoring) {
+    return (
+      <>
+        <StepHead title={`Restore ${model.name}?`}>
+          Its state goes back to what a backup holds.
+        </StepHead>
+        <Radios
+          legend="Backup"
+          name="backup"
+          value={chosen ?? ""}
+          options={all.map((b) => ({
+            value: b.id,
+            label: shortWhen(b.createdAt),
+            note: formatBytes(b.size),
+          }))}
+          onChange={(id) => {
+            setChosen(id);
+            setAccepted(false);
+          }}
+        />
         {backup
           ? (
-            <div className="flex flex-col gap-3 rounded-md border p-3">
-              <p className="text-sm font-medium">
-                Restore the backup of {when(backup.createdAt)}
-              </p>
-              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                <dt className="text-muted-foreground">Backup</dt>
-                <dd className="font-mono text-xs">{backup.id}</dd>
-                <dt className="text-muted-foreground">Build then</dt>
-                <dd className="font-mono text-xs">{backup.version ?? "–"}</dd>
-                <dt className="text-muted-foreground">Workers then</dt>
-                <dd>{backup.workers.join(", ") || "none"}</dd>
-              </dl>
+            <>
+              <Lines
+                rows={[
+                  [
+                    "Build then",
+                    <span key="v" className="font-mono text-xs break-all">
+                      {backup.version ?? "–"}
+                    </span>,
+                  ],
+                  ["Workers then", backup.workers.join(", ") || "None"],
+                ]}
+              />
               <Accept
                 id="new-machine"
                 checked={newMachine}
-                onChange={setNewMachine}
+                onChange={(on) => {
+                  setNewMachine(on);
+                  // What is lost is another thing now.
+                  setAccepted(false);
+                }}
               >
                 The serve's machine is gone: restore onto a new one.
               </Accept>
@@ -626,32 +618,106 @@ export function Backups({ model }: { model: ClusterModel }) {
                   ? "On a new machine there is no replaced state to put back when it fails."
                   : "When it fails, the state it replaced is put back."}
               </Accept>
-              <div className="flex gap-2">
-                <Button
-                  variant="destructive"
-                  disabled={off || !accepted}
-                  onClick={() =>
-                    start({
-                      workflow: WORKFLOWS.restore,
-                      inputs: {
-                        cluster: model.name,
-                        backup: backup.id,
-                        newMachine,
-                      },
-                    })}
-                >
-                  Restore this backup
-                </Button>
-                <Button variant="outline" onClick={() => setChosen(null)}>
-                  Cancel
-                </Button>
-              </div>
-            </div>
+            </>
           )
           : null}
-        {error ? <Problem title="Not started">{error}</Problem> : null}
-      </CardContent>
-    </Card>
+        {problem}
+        <StepFoot>
+          <Button variant="outline" onClick={() => setRestoring(false)}>
+            Back
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={off || !accepted || !backup}
+            onClick={() =>
+              backup && start({
+                workflow: WORKFLOWS.restore,
+                inputs: { cluster: model.name, backup: backup.id, newMachine },
+              })}
+          >
+            Restore this backup
+          </Button>
+        </StepFoot>
+      </>
+    );
+  }
+  return (
+    <>
+      <StepHead title="Backups">
+        {list
+          ? `On the Hub's disk, as of ${
+            shortWhen(list.at)
+          }. The serve is down while a new one is made.`
+          : "Not read yet: refresh the cluster."}
+      </StepHead>
+      {list && backupsStale(model, list.at)
+        ? <p className="text-sm">A newer backup was taken: refresh.</p>
+        : null}
+      {list && list.unreadable > 0
+        ? (
+          <p className="text-sm">
+            {list.unreadable} file(s) in the backup directory cannot be read.
+          </p>
+        )
+        : null}
+      {list && all.length === 0
+        ? <p className="text-sm">There is none.</p>
+        : null}
+      {all.length > 0
+        ? (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Taken</TableHead>
+                <TableHead>Build</TableHead>
+                <TableHead>Size</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {all.map((b) => (
+                <TableRow key={b.id}>
+                  <TableCell title={b.id}>{shortWhen(b.createdAt)}</TableCell>
+                  <TableCell title={b.version ?? undefined}>
+                    {buildDate(b.version)}
+                  </TableCell>
+                  <TableCell className="tabular-nums">
+                    {formatBytes(b.size)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )
+        : null}
+      {problem}
+      <StepFoot>
+        {all.length > 0
+          ? (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setChosen(null);
+                setAccepted(false);
+                setNewMachine(false);
+                setRestoring(true);
+              }}
+            >
+              Restore one
+            </Button>
+          )
+          : <span />}
+        <Button
+          disabled={off}
+          onClick={() =>
+            start({
+              workflow: WORKFLOWS.backup,
+              inputs: { cluster: model.name },
+            })}
+        >
+          Back up now
+        </Button>
+      </StepFoot>
+    </>
   );
 }
 
@@ -667,154 +733,155 @@ export function Credentials({ model }: { model: ClusterModel }) {
   const drift = driftOf(model);
   const review = reviewOf(model, "rotate");
   const view = rotationView(review?.plan ?? {});
+  const can = ready(review) && !failed;
+  const check = (variant: "default" | "outline") => (
+    <Button
+      variant={variant}
+      // none chosen would mean all of them
+      disabled={off || kinds.length === 0}
+      onClick={() =>
+        plan({
+          workflow: WORKFLOWS.rotatePlan,
+          inputs: { cluster: model.name, kinds },
+        })}
+    >
+      {busy ? "Checking" : can ? "Check again" : "Check a rotation"}
+    </Button>
+  );
   const seconds = (n: number | null, each = true) =>
     n === null ? "" : `, about ${n} s${each ? " each" : ""}`;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Credentials</CardTitle>
-        <CardDescription>
-          {drift
-            ? `When they end, at the refresh of ${when(drift.at)}.`
-            : "When they end is not read yet: refresh the cluster."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        {drift && drift.credentials.length > 0
-          ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Of</TableHead>
-                  <TableHead>Credential</TableHead>
-                  <TableHead>Ends</TableHead>
-                  <TableHead>State</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {drift.credentials.map((c) => (
-                  <TableRow key={`${c.of}-${c.kind}`}>
-                    <TableCell className="font-medium">{c.of}</TableCell>
-                    <TableCell>{c.kind}</TableCell>
-                    <TableCell className="tabular-nums">
-                      {when(c.expiresAt)}
-                    </TableCell>
-                    <TableCell>
-                      <Status status={c.state} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )
-          : null}
-        <fieldset className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          <legend className="mb-1 font-medium">Rotate</legend>
-          {ROTATION_KINDS.map((k) => (
-            <label key={k.kind} className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={kinds.includes(k.kind)}
-                onChange={(e) =>
-                  setKinds(
-                    ROTATION_KINDS.map((x) =>
-                      x.kind
-                    ).filter((x) =>
-                      x === k.kind ? e.target.checked : kinds.includes(x)
-                    ),
-                  )}
-              />
-              {k.label}
-            </label>
-          ))}
-        </fieldset>
-        <div>
-          <Button
-            variant="outline"
-            // none chosen would mean all of them
-            disabled={off || kinds.length === 0}
-            onClick={() =>
-              plan({
-                workflow: WORKFLOWS.rotatePlan,
-                inputs: { cluster: model.name, kinds },
-              })}
-          >
-            {busy ? "Planning" : "Plan rotation"}
-          </Button>
-        </div>
-        <Reviewed
-          review={review}
-          failed={failed}
-          nothing="There is nothing to rotate."
-        >
+    <>
+      <StepHead title="Credentials">
+        {drift
+          ? `When each one ends, as of ${shortWhen(drift.at)}.`
+          : "When they end is not read yet: refresh the cluster."}
+      </StepHead>
+      {drift && drift.credentials.length > 0
+        ? (
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Credential</TableHead>
                 <TableHead>Of</TableHead>
-                <TableHead>Plan</TableHead>
-                <TableHead>Why</TableHead>
+                <TableHead>Credential</TableHead>
+                <TableHead>Ends</TableHead>
+                <TableHead>State</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {view.parts.map((p) => (
-                <TableRow key={`${p.kind}-${p.of}`}>
-                  <TableCell>{label(p.kind)}</TableCell>
-                  <TableCell>{p.of}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline">
-                      {p.result === "planned" ? "rotate" : p.result}
-                    </Badge>
+              {drift.credentials.map((c) => (
+                <TableRow key={`${c.of}-${c.kind}`}>
+                  <TableCell className="font-medium">{c.of}</TableCell>
+                  <TableCell>{c.kind}</TableCell>
+                  <TableCell className="tabular-nums">
+                    {shortWhen(c.expiresAt)}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {p.reason || "–"}
+                  <TableCell>
+                    <Status status={c.state} />
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-          <ul className="list-disc pl-5 text-sm">
-            {view.serveRestarts > 0
-              ? (
-                <li>
-                  The serve restarts {view.serveRestarts === 1
-                    ? "once"
-                    : `${view.serveRestarts} times`}
-                  {seconds(view.seconds.serve, view.serveRestarts > 1)}.
-                </li>
-              )
-              : null}
-            {view.workerRestarts.length > 0
-              ? (
-                <li>
-                  Workers restart one at a time{seconds(view.seconds.worker)}:
-                  {" "}
-                  {view.workerRestarts.map((w) => `${w.name} (${w.restarts})`)
-                    .join(", ")}.
-                </li>
-              )
-              : null}
-            {view.newCa
-              ? (
-                <li>
-                  The CA is another one: workers trust both meanwhile.
-                </li>
-              )
-              : null}
-            {view.certificateEnd.next
-              ? (
-                <li>
-                  The certificate ends {when(view.certificateEnd.now)}{" "}
-                  now, the new one {when(view.certificateEnd.next)}.
-                </li>
-              )
-              : null}
-            {view.notes.map((n) => <li key={n}>{n}</li>)}
-          </ul>
-          {error ? <Problem title="Not started">{error}</Problem> : null}
-          <div>
+        )
+        : null}
+      <fieldset className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        <legend className="mb-1 font-medium">Rotate</legend>
+        {ROTATION_KINDS.map((k) => (
+          <label key={k.kind} className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={kinds.includes(k.kind)}
+              onChange={(e) =>
+                setKinds(
+                  ROTATION_KINDS.map((x) =>
+                    x.kind
+                  ).filter((x) =>
+                    x === k.kind ? e.target.checked : kinds.includes(x)
+                  ),
+                )}
+            />
+            {k.label}
+          </label>
+        ))}
+      </fieldset>
+      <Reviewed
+        review={review}
+        failed={failed}
+        nothing="There is nothing to rotate."
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Credential</TableHead>
+              <TableHead>Of</TableHead>
+              <TableHead>Plan</TableHead>
+              <TableHead>Why</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {view.parts.map((p) => (
+              <TableRow key={`${p.kind}-${p.of}`}>
+                <TableCell>{label(p.kind)}</TableCell>
+                <TableCell>{p.of}</TableCell>
+                <TableCell>
+                  <Badge variant="outline">
+                    {p.result === "planned" ? "rotate" : p.result}
+                  </Badge>
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {p.reason || "–"}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        <ul className="list-disc pl-5 text-sm">
+          {view.serveRestarts > 0
+            ? (
+              <li>
+                The serve restarts {view.serveRestarts === 1
+                  ? "once"
+                  : `${view.serveRestarts} times`}
+                {seconds(view.seconds.serve, view.serveRestarts > 1)}.
+              </li>
+            )
+            : null}
+          {view.workerRestarts.length > 0
+            ? (
+              <li>
+                Workers restart one at a time{seconds(view.seconds.worker)}:
+                {" "}
+                {view.workerRestarts.map((w) => `${w.name} (${w.restarts})`)
+                  .join(", ")}.
+              </li>
+            )
+            : null}
+          {view.newCa
+            ? (
+              <li>
+                The CA is another one: workers trust both meanwhile.
+              </li>
+            )
+            : null}
+          {view.certificateEnd.next
+            ? (
+              <li>
+                The certificate ends {shortWhen(view.certificateEnd.now)}{" "}
+                now, the new one {shortWhen(view.certificateEnd.next)}.
+              </li>
+            )
+            : null}
+          {view.notes.map((n) => <li key={n}>{n}</li>)}
+        </ul>
+        {error ? <Problem title="Not started">{error}</Problem> : null}
+      </Reviewed>
+      <StepFoot>
+        {can ? check("outline") : <span />}
+        {can
+          ? (
             <Button
-              disabled={starting || !ready(review)}
+              disabled={starting}
               onClick={() =>
                 ready(review) && start({
                   workflow: WORKFLOWS.rotate,
@@ -828,9 +895,9 @@ export function Credentials({ model }: { model: ClusterModel }) {
             >
               Rotate {view.kinds.map(label).join(", ")}
             </Button>
-          </div>
-        </Reviewed>
-      </CardContent>
-    </Card>
+          )
+          : check("default")}
+      </StepFoot>
+    </>
   );
 }
