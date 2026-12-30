@@ -684,7 +684,8 @@ swamp workflow run @ehazlett/swamp/cluster-private --input cluster=demo
 
 It needs a provider with the feature `public-address` (see its README for what
 that takes). Nothing about Swamp Club is set up beforehand: the first time, the
-serve asks for one approval, and any person with an account may give it.
+serve asks for one approval, and any person with an account may give it. The
+shared Swamp Club key needs no scope for it.
 
 1. `publicOpen` asks the provider for the address. The serve is not touched.
 2. `publicServe` restarts the serve behind it. The record `public` then says

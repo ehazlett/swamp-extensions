@@ -43,6 +43,15 @@ function flags({ listen, remoteOnly, public: open }: Execution) {
     (remoteOnly ? " --remote-only" : "");
 }
 /**
+ * The key as a login of the account's, for a unit: systemd takes \\\\ for a
+ * backslash, $$ for a dollar and %% for a percent sign.
+ */
+const login = (root: string) =>
+  String
+    .raw`ExecStartPre=/bin/sh -c 'k=$$(cat ${root}/club) || exit 1; case $$k in *[!A-Za-z0-9._~+/=-]*|"") exit 1 ;; esac; printf "{\\"serverUrl\\":\\"https://swamp-club.com\\",\\"apiKey\\":\\"%%s\\",\\"apiKeyId\\":\\"\\",\\"username\\":\\"\\"}" "$$k" > ${root}/config/auth.json'
+ExecStopPost=/bin/rm -f ${root}/config/auth.json
+`;
+/**
  * The member's systemd unit. Token auth and TLS, local execution on
  * loopback; with `listen`, on every address for the workers, and with
  * `remoteOnly`, steps only on workers. `user:serve-admin` is the serve's
@@ -51,9 +60,17 @@ function flags({ listen, remoteOnly, public: open }: Execution) {
  * local commands, before start. With neither setting the unit is the one
  * 2026.12.19.1 wrote, byte for byte. With `public`, people sign in with Swamp
  * Club, and the serve logs to the journal: its first start asks there for the
- * approval it needs.
+ * approval it needs. It asks only when no key is set: with one it registers
+ * itself, which takes a scope the shared key does not have. swamp runs nothing
+ * without a sign-in though, so the key is then the account's own login, written
+ * at each start and gone when the serve stops. `keyed`: the public unit before
+ * 2026.12.30.1, which set the key.
  */
-export const service = ({ root, owner }: Layout, e: Execution = {}) =>
+export const service = (
+  { root, owner }: Layout,
+  e: Execution = {},
+  keyed = !e.public,
+) =>
   `[Unit]
 Description=Swamp serve
 After=network-online.target
@@ -68,9 +85,16 @@ Environment=SWAMP_HOME=${root}/home
 Environment=SWAMP_CONFIG_DIR=${root}/config
 Environment=TMPDIR=${root}/tmp
 Environment=SWAMP_NO_TELEMETRY=1
-Environment=SWAMP_API_KEY_FILE=${root}/club
-EnvironmentFile=${root}/signin
-ExecStart=${root}/swamp serve --repo-dir ${root}/repo ${
+${
+    keyed
+      ? `Environment=SWAMP_API_KEY_FILE=${root}/club\n`
+      : ""
+  }EnvironmentFile=${root}/signin
+${
+    keyed
+      ? ""
+      : login(root)
+  }ExecStart=${root}/swamp serve --repo-dir ${root}/repo ${
     flags(e)
   } --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
 NoNewPrivileges=yes
@@ -172,11 +196,11 @@ export async function units(cfg: Settings, installed: string | null) {
   for (const listen of [undefined, cfg.listen, installed ?? undefined]) {
     for (const remoteOnly of [false, true]) {
       for (const open of [undefined, cfg.public, ...cfg.publicBefore ?? []]) {
-        found.push(
-          await digest(
-            bytes(service(cfg.layout, { listen, remoteOnly, public: open })),
-          ),
-        );
+        const e = { listen, remoteOnly, public: open };
+        found.push(await digest(bytes(service(cfg.layout, e))));
+        if (open) {
+          found.push(await digest(bytes(service(cfg.layout, e, true))));
+        }
       }
     }
   }

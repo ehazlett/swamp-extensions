@@ -278,6 +278,14 @@ const waiting = (at: SignIn): Partial<PublicRecord> =>
     ? { status: "waiting", signIn: { url: at.url, code: at.code } }
     : { status: "progress" };
 
+/** Why a serve did not stay up, for a person. */
+const STOPPED: Record<Extract<SignIn, { state: "stopped" }>["why"], string> = {
+  "key-scope": "its Swamp Club key may not register a sign-in client",
+  people: "Swamp Club could not look up the people to let in",
+  "not-signed-in": "Swamp Club refused its key",
+  unknown: "its machine has the log (journalctl -u swamp-serve)",
+};
+
 /** The serve behind the address. `waiting`: a person has to approve it. */
 export function publicServe(
   root: string,
@@ -291,7 +299,9 @@ export function publicServe(
     const [input, r] = await member(c, s, context);
     let at = await out.publish(input, r);
     if (at.state === "starting") at = await out.publish(input, r);
-    requireApply(at.state !== "stopped", "the serve stopped at its start");
+    if (at.state === "stopped") {
+      requireApply(false, "the serve stopped at its start: " + STOPPED[at.why]);
+    }
     return waiting(at);
   });
 }

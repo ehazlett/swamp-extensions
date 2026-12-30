@@ -225,6 +225,17 @@ Deno.test("public: nobody approves, and the cluster is what it was", () =>
     assert.equal(after, before);
   }));
 
+Deno.test("public: a serve that does not start says why, and the address goes", () =>
+  rig(async (r) => {
+    r.says.publish = [{ state: "stopped", why: "key-scope" }];
+    assert.deepEqual((await r.run()).slice(1), [
+      "serve:stopped",
+      "finish:closed",
+      "the serve stopped at its start: its Swamp Club key may not register a sign-in client",
+    ]);
+    assert.equal(r.calls.at(-1), "deletePublicAddress");
+  }));
+
 Deno.test("public: a load balancer that takes its time keeps its address", () =>
   rig(async (r) => {
     const up = r.says.address.at(-1)!;

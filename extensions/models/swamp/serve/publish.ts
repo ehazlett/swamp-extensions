@@ -135,7 +135,12 @@ export const signIn = z.discriminatedUnion("state", [
   /** Neither ready nor asking yet. */
   z.strictObject({ state: z.literal("starting") }),
   /** The serve ended: its code did, or it refused its settings. */
-  z.strictObject({ state: z.literal("stopped") }),
+  z.strictObject({
+    state: z.literal("stopped"),
+    why: z.enum(["key-scope", "people", "not-signed-in", "unknown"]).default(
+      "unknown",
+    ),
+  }),
 ]);
 export type SignIn = z.infer<typeof signIn>;
 

@@ -632,7 +632,8 @@ proxied)
 sign-in)
   # sign-in code|ready: until the serve answers, up to 45 s. With "code", also
   # until it asks for an approval: the address and code its log has for a
-  # person. No other line of the log is ever shown.
+  # person. No other line of the log is ever shown: one that stopped says why
+  # in a word of ours, when the log has a reason we know.
   case "$*" in code|ready) ;; *) fail arguments ;; esac
   i=0 state=starting url= code=
   while [ "$i" -lt 45 ]; do
@@ -640,7 +641,18 @@ sign-in)
       printf '{"state":"ready"}\n'; exit 0
     fi
     systemctl is-active --quiet "$UNIT" ||
-      { printf '{"state":"stopped"}\n'; exit 0; }
+      {
+        run=$(systemctl show -p InvocationID --value "$UNIT")
+        case $run in *[!0-9a-f]*|'') fail journal ;; esac
+        log=$(journalctl "_SYSTEMD_INVOCATION_ID=$run" -o cat --no-pager)
+        case $log in
+        *'"oauth:manage" scope'*) why=key-scope ;;
+        *'Failed to resolve '*) why=people ;;
+        *'swamp-club.com account'*) why=not-signed-in ;;
+        *) why=unknown ;;
+        esac
+        printf '{"state":"stopped","why":"%s"}\n' "$why"; exit 0
+      }
     if [ -z "$code" ]; then
       run=$(systemctl show -p InvocationID --value "$UNIT")
       case $run in *[!0-9a-f]*|'') fail journal ;; esac

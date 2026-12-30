@@ -328,6 +328,8 @@ Deno.test("a member goes public: it asks for one approval, and then only runs", 
         " --allowed-users alice,bob --allowed-collectives example-team" +
         " --trust-proxy --dashboard ",
     ));
+    // With a key set the serve would register itself and ask nobody.
+    assert(!unit.includes("SWAMP_API_KEY_FILE"));
     assertEquals(await names(r.dir + "/units"), [
       "swamp-serve-proxy.cfg",
       "swamp-serve-proxy.service",
@@ -350,6 +352,7 @@ Deno.test("a code nobody approved ends, and the member goes back to what it was"
     await r.flag("expire");
     assertEquals(await awaitSignIn(r.input, r.as({ public: access })), {
       state: "stopped",
+      why: "unknown",
     });
     await r.flag("waiting", false);
     const closed = r.as({ publicBefore: [access] });
@@ -368,6 +371,78 @@ Deno.test("a code nobody approved ends, and the member goes back to what it was"
       "ready",
     );
     assert(!(await r.calls()).some((c) => c.startsWith("grant")));
+  }));
+
+Deno.test("a serve that stopped says why in a word, and never its log", () =>
+  rig(async (r) => {
+    const open = r.as({ public: access });
+    await publishMember(r.input, open);
+    await r.flag("running", false);
+    for (
+      const [line, why] of [
+        ['Error: X is missing the "oauth:manage" scope required', "key-scope"],
+        ["Error: Failed to resolve admin 'alice': not found", "people"],
+        ["Error: swamp needs a swamp-club.com account", "not-signed-in"],
+        ["Error: secret-looking-value", "unknown"],
+      ] as const
+    ) {
+      await Deno.writeTextFile(r.dir + "/rig/log", "a line\n" + line + "\n");
+      assertEquals(await awaitSignIn(r.input, open), {
+        state: "stopped",
+        why,
+      });
+    }
+  }));
+
+Deno.test("a public member has its key as a login while it runs, whatever the key", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(dir + "/config");
+    const lines = service(
+      { root: dir, owner: me, helper: "/h" },
+      { public: access },
+    ).split("\n");
+    const pre = lines.find((l) => l.startsWith("ExecStartPre="))!;
+    // As systemd reads it: one single-quoted argument, then its escapes.
+    const script = /^ExecStartPre=\/bin\/sh -c '([^']*)'$/.exec(pre)![1]
+      .replaceAll("\\\\", "\\").replaceAll("$$", "$").replaceAll("%%", "%");
+    const run = async (key: string) => {
+      await Deno.writeTextFile(dir + "/club", key);
+      return (await new Deno.Command("/bin/sh", { args: ["-c", script] })
+        .output()).success;
+    };
+    assert(await run("swamp_Ab9-_.~\n"));
+    assertEquals(
+      JSON.parse(await Deno.readTextFile(dir + "/config/auth.json")),
+      {
+        serverUrl: "https://swamp-club.com",
+        apiKey: "swamp_Ab9-_.~",
+        apiKeyId: "",
+        username: "",
+      },
+    );
+    for (const bad of ["", 'a"b', "a b", "$(id)", "a\nb"]) {
+      assert(!await run(bad), "refused: " + bad);
+    }
+    assert(
+      lines.includes("ExecStopPost=/bin/rm -f " + dir + "/config/auth.json"),
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("a member made public before 2026.12.30.1 is known, and gets the unit of now", () =>
+  rig(async (r) => {
+    await r.flag("waiting", false);
+    const open = r.as({ public: access });
+    await publishMember(r.input, open);
+    const now = await r.unit();
+    const then = service(r.base.layout, execution(open.config), true);
+    assert(then.includes("SWAMP_API_KEY_FILE") && !then.includes("auth.json"));
+    await Deno.writeTextFile(r.dir + "/units/swamp-serve.service", then);
+    assertEquals(await publishMember(r.input, open), { state: "ready" });
+    assertEquals(await r.unit(), now);
   }));
 
 Deno.test("a public member without its proxy gets it back", () =>
