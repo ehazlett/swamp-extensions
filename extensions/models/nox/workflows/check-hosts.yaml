@@ -18,6 +18,9 @@ tags:
   domain: vm
 trigger:
   schedule: "* * * * *"
+# A run that a restart of serve interrupts stays interrupted. The next minute's run checks everything
+# again, but while serve continues an old run it skips the scheduled ones.
+autoContinue: false
 writes: true
 jobs:
   - name: hosts

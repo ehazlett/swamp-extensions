@@ -152,6 +152,7 @@ export const PACKAGES: Record<string, Package> = {
       "nox/enrollment.ts",
       "nox/behaviors_test.ts",
       "nox/workflow_names_test.ts",
+      "nox/check_hosts_workflow_test.ts",
       "nox/relink_workflow_test.ts",
       "nox/stayed_host_workflow_test.ts",
       "nox/package_boundaries_test.ts",
