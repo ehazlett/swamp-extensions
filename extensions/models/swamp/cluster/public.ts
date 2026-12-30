@@ -22,7 +22,7 @@ import {
 import type { Runtime } from "../serve/runtime.ts";
 import { id } from "../serve/state.ts";
 import { attempt, reason, runtime } from "./controller.ts";
-import { type Context, provider } from "./provider.ts";
+import { type Context, provider, say } from "./provider.ts";
 import { type Controller, current, simulatedAt } from "./setup.ts";
 import {
   accessOf,
@@ -37,11 +37,43 @@ import {
 } from "./state.ts";
 import { serveIdentity } from "./validation.ts";
 
+const whoami = z.object({
+  collectiveToken: z.boolean().optional(),
+  scopes: z.array(z.string()).optional(),
+});
+const HOW = "make one with club-key.sh (Aster's README)";
+/**
+ * Refuse a key the serve would stop on, while nothing is touched yet. A serve
+ * needs `serve:*` to run and `oauth:manage` to register its sign-in client.
+ */
+async function keyFits(c: Controller, context: Context, out: Outside) {
+  say(context, "Checking the shared Swamp Club key");
+  const { vault, key } = c.sources.club;
+  const value = await context.vaultService?.get(vault, key).catch(() => "");
+  if (!value) return;
+  const scopes = await out.scopes(value.trim());
+  // No answer: the serve finds out, and says why it stopped.
+  if (scopes === undefined) return;
+  requireApply(scopes, "Swamp Club refuses the shared key: " + HOW);
+  const lacks = ["serve:*", "oauth:manage"].filter((x) =>
+    !scopes.includes(x) && !(x === "serve:*" && scopes.includes("*"))
+  );
+  requireApply(
+    !lacks.length,
+    "the shared Swamp Club key lacks " + lacks.join(" and ") + ": " + HOW,
+  );
+}
+
 /** What reaches outside this package, for tests. */
 export interface Outside {
   publish: typeof publishMember;
   await: typeof awaitSignIn;
   unpublish: typeof unpublishMember;
+  /**
+   * What the shared Swamp Club key may do: its scopes, null when Swamp Club
+   * refuses it, undefined when it gives no answer to go by.
+   */
+  scopes(key: string): Promise<string[] | null | undefined>;
   /** The status a GET of the address answers with, or null for no answer. */
   status(url: string): Promise<number | null>;
   sleep(ms: number): Promise<void>;
@@ -50,6 +82,26 @@ const outside: Outside = {
   publish: publishMember,
   await: awaitSignIn,
   unpublish: unpublishMember,
+  async scopes(key) {
+    try {
+      const r = await fetch("https://swamp-club.com/api/whoami", {
+        headers: { "x-api-key": key },
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (r.status === 401) {
+        await r.body?.cancel();
+        return null;
+      }
+      const said = whoami.safeParse(await r.json());
+      if (!r.ok || !said.success) return undefined;
+      const { collectiveToken, scopes = [] } = said.data;
+      // A person's own key runs a serve without that scope.
+      return collectiveToken ? scopes : ["serve:*", ...scopes];
+    } catch {
+      return undefined;
+    }
+  },
   async status(url) {
     try {
       const r = await fetch(url, {
@@ -234,6 +286,8 @@ export function publicOpen(
       (await p.capabilities()).features.includes("public-address"),
       "the provider " + c.target.behavior + " gives no public addresses",
     );
+    // A serve that was public has its client already.
+    if (!s.public?.last) await keyFits(c, context, out);
     // Journaled before the provider makes anything, so a destroy finds it.
     const now = accessOf(s.public);
     s.public = {
@@ -249,6 +303,7 @@ export function publicOpen(
       ...s.public?.hostname ? { hostname: s.public.hostname } : {},
     };
     await save(c.root, s);
+    say(context, "Provisioning an address in the provider");
     const a = await settled(
       () =>
         p.ensurePublicAddress({
@@ -280,7 +335,7 @@ const waiting = (at: SignIn): Partial<PublicRecord> =>
 
 /** Why a serve did not stay up, for a person. */
 const STOPPED: Record<Extract<SignIn, { state: "stopped" }>["why"], string> = {
-  "key-scope": "its Swamp Club key may not register a sign-in client",
+  "key-scope": "its Swamp Club key lacks a scope, " + HOW,
   people: "Swamp Club could not look up the people to let in",
   "not-signed-in": "Swamp Club refused its key",
   unknown: "its machine has the log (journalctl -u swamp-serve)",
@@ -296,6 +351,9 @@ export function publicServe(
   return step(root, "serve", run, context, out, async ({ c, s }) => {
     requireApply(under(s, run).source, "the address is not up");
     await change(c, s, { phase: "sign-in" });
+    say(context, "Putting the serve behind {hostname}", {
+      hostname: s.public!.hostname!,
+    });
     const [input, r] = await member(c, s, context);
     let at = await out.publish(input, r);
     if (at.state === "starting") at = await out.publish(input, r);
@@ -315,6 +373,7 @@ export function publicApprove(
 ) {
   return step(root, "sign-in", run, context, out, async ({ c, s }) => {
     requireApply(under(s, run).phase === "sign-in", "the serve is not public");
+    say(context, "Waiting for your approval at Swamp Club");
     const [input, r] = await member(c, s, context);
     for (let i = 0; i < APPROVAL_TRIES; i++) {
       const at = await out.await(input, r);
@@ -336,6 +395,7 @@ async function away(
   context: Context,
   out: Outside,
 ) {
+  say(context, "Taking the address away again");
   await change(c, s, { phase: "closing" });
   await out.unpublish(...await member(c, s, context));
   await dropAddress(c, s, context, out);
@@ -359,6 +419,9 @@ export function publicFinish(
     if (p.phase === "sign-in" && !p.reason) {
       const at = await out.await(...await member(c, s, context));
       if (at.state === "ready") {
+        say(context, "Waiting for {hostname} to answer", {
+          hostname: p.hostname!,
+        });
         const of = "https://" + p.hostname;
         let ready: number | null = null, api: number | null = null;
         const until = Date.now() + PATIENCE_MS;

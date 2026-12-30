@@ -646,7 +646,7 @@ sign-in)
         case $run in *[!0-9a-f]*|'') fail journal ;; esac
         log=$(journalctl "_SYSTEMD_INVOCATION_ID=$run" -o cat --no-pager)
         case $log in
-        *'"oauth:manage" scope'*) why=key-scope ;;
+        *'"oauth:manage" scope'*|*'collective token lacks the '*) why=key-scope ;;
         *'Failed to resolve '*) why=people ;;
         *'swamp-club.com account'*) why=not-signed-in ;;
         *) why=unknown ;;

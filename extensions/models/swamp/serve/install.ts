@@ -60,16 +60,14 @@ ExecStopPost=/bin/rm -f ${root}/config/auth.json
  * local commands, before start. With neither setting the unit is the one
  * 2026.12.19.1 wrote, byte for byte. With `public`, people sign in with Swamp
  * Club, and the serve logs to the journal: its first start asks there for the
- * approval it needs. It asks only when no key is set: with one it registers
- * itself, which takes a scope the shared key does not have. swamp runs nothing
- * without a sign-in though, so the key is then the account's own login, written
- * at each start and gone when the serve stops. `keyed`: the public unit before
- * 2026.12.30.1, which set the key.
+ * approval it needs. `asLogin`: the public unit of 2026.12.30.1 alone, which
+ * gave swamp the key as a login: swamp reads the scopes of a collective's key
+ * only when the key is set, so that serve refused to start.
  */
 export const service = (
   { root, owner }: Layout,
   e: Execution = {},
-  keyed = !e.public,
+  asLogin = false,
 ) =>
   `[Unit]
 Description=Swamp serve
@@ -86,14 +84,14 @@ Environment=SWAMP_CONFIG_DIR=${root}/config
 Environment=TMPDIR=${root}/tmp
 Environment=SWAMP_NO_TELEMETRY=1
 ${
-    keyed
-      ? `Environment=SWAMP_API_KEY_FILE=${root}/club\n`
-      : ""
+    asLogin
+      ? ""
+      : `Environment=SWAMP_API_KEY_FILE=${root}/club\n`
   }EnvironmentFile=${root}/signin
 ${
-    keyed
-      ? ""
-      : login(root)
+    asLogin
+      ? login(root)
+      : ""
   }ExecStart=${root}/swamp serve --repo-dir ${root}/repo ${
     flags(e)
   } --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
@@ -396,12 +394,8 @@ async function access(c: Channel, j: Journal) {
     }
     await j.advance({ phase: "client" });
   }
-  const before = await read();
-  check(
-    grants.every((g) => before.grants.includes(g)) &&
-      before.grants.length === grants.length,
-  );
-  if (before.client === "absent") {
+  // The grants are held to the list once, after the last change.
+  if (current.client === "absent") {
     check(j.state.phase === "client");
     await c.apply(
       "mint",
@@ -415,6 +409,10 @@ async function access(c: Channel, j: Journal) {
     );
   }
   const found = await read();
+  check(
+    grants.every((g) => found.grants.includes(g)) &&
+      found.grants.length === grants.length,
+  );
   check(
     found.valid && found.principal === principal && found.scope === c.scope &&
       found.client !== "absent",
@@ -442,6 +440,7 @@ export async function install(
   j: Journal,
   g: Guest,
   sources: Sources,
+  say: (what: string) => void = () => {},
 ) {
   if (j.state.phase === "empty") {
     check(clean(g) && g.scope === null);
@@ -466,9 +465,14 @@ export async function install(
       check(clean(g));
       await c.apply("prepare", c.config.layout.owner, "0700");
     }
-    if (!g.binary) await binary(c, c.config, sources);
+    if (!g.binary) {
+      say("Installing swamp on the serve's machine");
+      await binary(c, c.config, sources);
+    }
+    say("Copying the serve's credentials to it");
     await deliverFiles(c, sources, files);
     if (!g.repo) {
+      say("Making the serve's repository");
       await c.apply("repo", "swamp", "repo", "init", c.path("repo"));
     }
     for (
@@ -491,6 +495,7 @@ export async function install(
   const actual = await observe(c);
   installed(actual);
   for (const name of files) await c.inspectFile(name);
+  say("Setting who may use the serve");
   await access(c, j);
 }
 

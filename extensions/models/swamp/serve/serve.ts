@@ -263,12 +263,13 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
         if (j.state.phase === "client") check(!g.token);
       }
       out.phase = "install";
-      await install(c, j, g, r.sources);
+      await install(c, j, g, r.sources, r.say);
       g = await observe(c);
       installed(g);
       check(g.client === "installed");
       // The listener, remote-only and the smoke, as the settings ask now:
       // in place, with a restart of a running serve.
+      r.say?.("Checking the serve's settings");
       g = await reconfigure(c, g, r.sources);
       out.version = pinOf(config).version;
       out.phase = "enrollment";
@@ -283,6 +284,7 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
         (j.state.phase === "client" ||
           (j.state.phase === "issuing" && !g.token))
       ) {
+        r.say?.("Making a token for the serve to join the Hub");
         await federation.issueLive(j, r.sources.join!);
         g = await observe(c);
       }
@@ -296,8 +298,10 @@ export async function bootstrap(input: unknown, r: Runtime): Promise<Outcome> {
         await federation.renewLive(j, g, r.sources.join!);
         g = await observe(c);
       }
+      r.say?.("Starting the serve and joining it to the Hub");
       await federation.configure(j, g);
       out.phase = "serve";
+      r.say?.("Waiting for the serve to check in with the Hub");
       // Live: the first check-in takes a moment after the serve starts.
       const local = await settle(config.simulated, c, () => federation.local());
       if (out.memberId) check(out.memberId === local.memberId);

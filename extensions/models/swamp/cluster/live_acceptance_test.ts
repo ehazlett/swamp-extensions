@@ -21,7 +21,7 @@ import {
   runLive,
 } from "./check_live.ts";
 import { liveAcceptance } from "./live_acceptance.ts";
-import { enabled, filter, mine } from "../test_plan.ts";
+import { enabled, filter, memberHost, mine } from "../test_plan.ts";
 
 /** The one row that applies nothing, so has no join token. */
 const planRow = "plan on an empty environment";
@@ -35,6 +35,8 @@ const live = mine(
         ? only.includes(name) || only.includes(name.replace(/^live: /, ""))
         : enabled("ACCEPTANCE_LIVE")
     ),
+  // They run the pinned release as a member does.
+  memberHost,
 );
 let liveStarted: ReturnType<typeof runLive> | undefined;
 const liveRun = () => liveStarted ??= runLive(live);

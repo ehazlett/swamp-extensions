@@ -47,8 +47,8 @@ import {
   type BackupRecord,
   backupRecord,
   locked,
+  operationWaits,
   owns,
-  readinessWaits,
   requireApply,
   type RestoreRecord,
   restoreRecord,
@@ -435,7 +435,7 @@ export async function restoreStart(
         // A delete the operator started: some providers finish one only as
         // its operation is read.
         if (machine.operation?.kind === "delete") {
-          for (const wait of readinessWaits(c.live).slice(0, 5)) {
+          for (const wait of operationWaits(c.live).slice(0, 5)) {
             await new Promise((r) => setTimeout(r, wait));
             const step = await p.inspectOperation(machine.operation);
             requireApply(step.status !== "failed", "machine deletion failed");

@@ -12,7 +12,14 @@ import {
 } from "../testing/fixtures.ts";
 import { layoutOf, topologyOf } from "../topology/topology.ts";
 import { WORKFLOWS } from "../wizard/wizard.ts";
-import { accessProblem, addressOf, failedTry, namesOf } from "./address.ts";
+import {
+  accessProblem,
+  addressOf,
+  failedTry,
+  KEY_COMMAND,
+  namesOf,
+  needsKey,
+} from "./address.ts";
 import { clusterModels, clusterRow } from "./clusters.ts";
 
 const AT = "2026-12-18T02:00:00.000Z";
@@ -150,4 +157,14 @@ describe("who gets in, as typed", () => {
     expect(says(Array.from({ length: 17 }, (_, i) => `u${i}`).join()))
       .toMatch(/At most 16/);
   });
+});
+
+test("a refusal over the Hub's key comes with how to make one", () => {
+  const why =
+    "the shared Swamp Club key lacks oauth:manage: make one with club-key.sh (Aster's README)";
+  expect(needsKey(why)).toBe(true);
+  for (const other of ["the address does not answer (no reply)", "", null]) {
+    expect(needsKey(other)).toBe(false);
+  }
+  expect(KEY_COMMAND).toContain("club-key.sh");
 });

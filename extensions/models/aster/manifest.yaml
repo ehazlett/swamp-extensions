@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/aster"
-version: "2026.12.29.3"
+version: "2026.12.30.2"
 license: AGPL-3.0-only
 description: >-
   Turns a swamp serve into a cluster-manager Hub. Ships the Aster app (the
@@ -68,6 +68,7 @@ dependencies:
   - "@ehazlett/swamp/federation"
 additionalFiles:
   - README.md
+  - club-key.sh
   - examples/environment.yaml
   - LICENSE.md
   - COPYING.txt

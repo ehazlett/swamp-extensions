@@ -2,6 +2,7 @@
 // cannot be given a foreign owner or a root login in the sandbox, so `id`,
 // `stat` and `runuser` are shims on PATH for those cases. Everything else of
 // deliver.ts is tested over SSH: see deliver_scenarios.ts.
+import { linux } from "../test_plan.ts";
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
 import { remoteCommand, remoteScript } from "./deliver.ts";
 import { bytes, digest } from "./state.ts";
@@ -76,7 +77,9 @@ async function script(
 const names = async (dir: string) =>
   (await Array.fromAsync(Deno.readDir(dir))).map((e) => e.name).sort();
 
-Deno.test("the script writes, reports the digest and renames on commit", async () => {
+Deno.test("the script writes, reports the digest and renames on commit", {
+  ignore: !linux,
+}, async () => {
   const r = await rig();
   try {
     const run = await script(r, "token", "5\nhellocommit\n");
@@ -110,7 +113,9 @@ Deno.test("without commit the script leaves the old file and no temporary one", 
   }
 });
 
-Deno.test("the script refuses a directory or a file with a foreign owner", async () => {
+Deno.test("the script refuses a directory or a file with a foreign owner", {
+  ignore: !linux,
+}, async () => {
   const r = await rig();
   try {
     const dir = await script(r, "token", "5\nhellocommit\n", {
@@ -131,7 +136,9 @@ Deno.test("the script refuses a directory or a file with a foreign owner", async
   }
 });
 
-Deno.test("as root for another owner the script runs itself as the owner", async () => {
+Deno.test("as root for another owner the script runs itself as the owner", {
+  ignore: !linux,
+}, async () => {
   const r = await rig();
   try {
     const run = await script(r, "token", "5\nhellocommit\n", {

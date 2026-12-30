@@ -37,6 +37,8 @@ interface Rig {
   out: Outside;
   /** What the provider and the member were asked, in order. */
   calls: string[];
+  /** What the steps told whoever follows the run. */
+  said: string[];
   /** What they answer next. The last one stays. */
   says: {
     address: Record<string, unknown>[];
@@ -45,6 +47,7 @@ interface Rig {
     ready: number | null;
     api: number | null;
     features: string[];
+    scopes: string[] | null | undefined;
   };
   run: (who?: typeof people) => Promise<string[]>;
 }
@@ -60,6 +63,7 @@ async function rig(use: (r: Rig) => Promise<void>) {
       });
     }
     const calls: string[] = [];
+    const said: string[] = [];
     const up = {
       state: "running",
       hostname: "bright-river.apps.example.com",
@@ -72,10 +76,13 @@ async function rig(use: (r: Rig) => Promise<void>) {
       ready: 200,
       api: 401,
       features: ["public-address"],
+      scopes: ["serve:*", "oauth:manage"],
     };
     const next = <T>(list: T[]) => list.length > 1 ? list.shift()! : list[0];
     let last: Record<string, unknown> = {};
     const context: Context = {
+      logger: { info: (what) => void said.push(what) },
+      vaultService: { get: () => Promise.resolve("the-key\n") },
       runModel: ({ definition, method, arguments: args }) => {
         assert.equal(definition, "lab-vms");
         calls.push(method);
@@ -113,6 +120,10 @@ async function rig(use: (r: Rig) => Promise<void>) {
       ) => (told("publish", r), Promise.resolve(next(says.publish))),
       await: () => (calls.push("await"), Promise.resolve(next(says.wait))),
       unpublish: (_, r) => (told("unpublish", r), Promise.resolve()),
+      scopes: (key) => {
+        assert.equal(key, "the-key");
+        return Promise.resolve(says.scopes);
+      },
       status: (url) => {
         assert(url.startsWith("https://bright-river.apps.example.com/"));
         return Promise.resolve(url.endsWith("/ready") ? says.ready : says.api);
@@ -141,7 +152,7 @@ async function rig(use: (r: Rig) => Promise<void>) {
       if (end.reason) seen.push(end.reason);
       return seen;
     };
-    await use({ root, context, out, calls, says, run });
+    await use({ root, context, out, calls, said, says, run });
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -178,6 +189,13 @@ Deno.test("public: the address, one approval, and it is open and stays so", () =
       "await",
       "await",
       "await",
+    ]);
+    assert.deepEqual(r.said, [
+      "Checking the shared Swamp Club key",
+      "Provisioning an address in the provider",
+      "Putting the serve behind {hostname}",
+      "Waiting for your approval at Swamp Club",
+      "Waiting for {hostname} to answer",
     ]);
     // Every other operation keeps the serve behind it.
     const after = await given(r);
@@ -225,13 +243,42 @@ Deno.test("public: nobody approves, and the cluster is what it was", () =>
     assert.equal(after, before);
   }));
 
+Deno.test("public: a key the serve would stop on is refused before anything is touched", () =>
+  rig(async (r) => {
+    const how = ": make one with club-key.sh (Aster's README)";
+    for (
+      const [scopes, why] of [
+        [["serve:*"], "the shared Swamp Club key lacks oauth:manage"],
+        [["*"], "the shared Swamp Club key lacks oauth:manage"],
+        [[], "the shared Swamp Club key lacks serve:* and oauth:manage"],
+        [null, "Swamp Club refuses the shared key"],
+      ] as const
+    ) {
+      r.says.scopes = scopes && [...scopes];
+      const o = await publicOpen(
+        r.root,
+        { run: crypto.randomUUID(), ...people },
+        r.context,
+        r.out,
+      );
+      assert.deepEqual([o.status, o.reason], ["refused", why + how]);
+    }
+    assert(r.calls.every((c) => c === "capabilities"));
+    // No answer from Swamp Club stops nothing.
+    r.says.scopes = undefined;
+    assert.equal((await r.run()).at(-1), "finish:open");
+    // It has its client now: another key does not matter to it.
+    r.says.scopes = ["serve:*"];
+    assert.equal((await r.run()).at(-1), "finish:open");
+  }));
+
 Deno.test("public: a serve that does not start says why, and the address goes", () =>
   rig(async (r) => {
     r.says.publish = [{ state: "stopped", why: "key-scope" }];
     assert.deepEqual((await r.run()).slice(1), [
       "serve:stopped",
       "finish:closed",
-      "the serve stopped at its start: its Swamp Club key may not register a sign-in client",
+      "the serve stopped at its start: its Swamp Club key lacks a scope, make one with club-key.sh (Aster's README)",
     ]);
     assert.equal(r.calls.at(-1), "deletePublicAddress");
   }));

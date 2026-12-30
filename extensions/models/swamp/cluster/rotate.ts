@@ -53,8 +53,8 @@ import {
   empty,
   locked,
   type Observation,
+  operationWaits,
   owns,
-  readinessWaits,
   Refusal,
   requireApply,
   type Rotating,
@@ -539,7 +539,7 @@ export function rotateKey(root: string, input: Slot, context: Context) {
     const rotation = uuid(await checksum(["rotate-key", u.id, m.name]));
     try {
       let { operation } = await p.rotateKey(m.identity, rotation);
-      for (const wait of readinessWaits(c.live)) {
+      for (const wait of operationWaits(c.live)) {
         if (operation?.kind !== "rotate-key") break;
         await sleep(wait);
         const now = await p.inspectOperation(operation);

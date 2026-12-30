@@ -77,6 +77,9 @@ function StageRow({ stage, now }: { stage: Stage; now: number }) {
             </span>
           )
           : null}
+        {stage.now
+          ? <span className="block text-sm break-words">{stage.now}…</span>
+          : null}
       </span>
       <span className="text-sm whitespace-nowrap tabular-nums text-muted-foreground">
         {time}

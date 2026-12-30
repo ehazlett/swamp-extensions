@@ -108,6 +108,8 @@ export class Relay {
       else this.#pump();
     });
   }
+  /** What the steps said they were doing. */
+  readonly said: string[] = [];
   /** End the current relay run, so the next call starts a new process. */
   async recycle() {
     if (!this.#child) return;
@@ -123,6 +125,13 @@ export class Relay {
   }
   /** The scenarios' side: a swamp context whose calls happen inside swamp. */
   readonly context: Required<Context> = {
+    logger: {
+      info: (message, props = {}) => {
+        this.said.push(
+          message.replace(/\{(\w+)\}/g, (_, name) => String(props[name])),
+        );
+      },
+    },
     runModel: async (options) => {
       const reply = await this.#call({ op: "runModel", options });
       if (!reply.ok) throw new Error("relay: " + reply.message);

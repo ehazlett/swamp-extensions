@@ -103,6 +103,8 @@ async function check(names: string[]) {
     // private directories and the sshd's key files are the only exceptions.
     const scan = async () => {
       assert(!leaked(printed.join("\n")), "a secret is in swamp's output");
+      assert(relay.said.length > 0, "the steps say nothing of what they do");
+      assert(!leaked(relay.said.join("\n")), "a secret is in a step's log");
       let files = 0;
       let inRepo = 0;
       for await (const path of walk(base)) {

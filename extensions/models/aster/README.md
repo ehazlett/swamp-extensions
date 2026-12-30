@@ -372,9 +372,9 @@ What it takes, once per Hub:
   cannot give addresses does not list it, and the switch stays off. Run
   `aster-setup` again after it: the wizard reads the record. Setup mentions it
   when no provider offers addresses, and counts nothing as missing;
-- nothing at Swamp Club: no key, client or collective goes into Aster's
-  settings. Each cluster asks for an approval the first time, and any person
-  with an account may give it.
+- the shared Swamp Club key (`memberToken`) with the scopes `serve:*` and
+  `oauth:manage`: see [The Swamp Club key](#the-swamp-club-key). Without them
+  the address is refused before the cluster is touched.
 
 ```sh
 swamp workflow run @ehazlett/aster/aster-cluster-public --input cluster=ci \
@@ -382,14 +382,34 @@ swamp workflow run @ehazlett/aster/aster-cluster-public --input cluster=ci \
 swamp workflow run @ehazlett/aster/aster-cluster-private --input cluster=ci
 ```
 
-While it waits for the approval, the cluster's record `public` has the link and
-the code, and the app shows both. `admins` have every right on the cluster's
-serve, `collectives` may sign in and read. The cluster package's README ("A
-public address") says what each step does, and what is put back when one fails.
+Should the cluster's serve ask for a person's approval, its record `public` has
+the link and the code, and the app shows both. `admins` have every right on the
+cluster's serve, `collectives` may sign in and read. The cluster package's
+README ("A public address") says what each step does, and what is put back when
+one fails.
 
 For a new cluster `aster-cluster-apply` takes the same two inputs and opens the
 address once the cluster is verified. An address that does not open is a failed
 `public` run; the cluster stays, and its apply stays verified.
+
+## The Swamp Club key
+
+Every cluster's serve runs with one key of a Swamp Club collective, from the
+Hub's vault. `club-key.sh` makes one with the scopes the clusters need and puts
+it there. Run it on a computer where `swamp auth login` signed you in, as an
+owner or admin of the collective, and where you may write to the Hub's vault:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/ehazlett/swamp-extensions/main/extensions/models/aster/club-key.sh
+sh club-key.sh --server wss://hub.example.com --collective example-team
+```
+
+It asks before it replaces the key in the vault (`aster/member-club` and
+`aster/member-signin`, or `--vault`, `--club` and `--signin`), never shows it,
+and makes none when it could not store it. New clusters use the new key. One
+that is there gets it when it is given a public address, or by a rotation of
+`swamp-club`. The old key works until you revoke it: do that once every cluster
+has the new one (`swamp auth token list` and `revoke`).
 
 ## Environments
 
@@ -683,6 +703,12 @@ its history says it ended. A destroyed cluster offers **Create it again**.
 
 A plan from before the last change, or of another revision, is not offered:
 check again.
+
+While a cluster is created or changed, the stage under way also says what is
+being done right now, such as
+`Waiting for ci-dev-serve to start and answer over
+SSH` or
+`Provisioning an address in the provider`. The run's log keeps the lines.
 
 Creating, changing and destroying a cluster, and each line of Maintenance, open
 in a dialog over the page one is on, and so does the progress of what they

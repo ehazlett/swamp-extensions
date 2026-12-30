@@ -14,6 +14,7 @@ import { helperPayload } from "./member_helper.ts";
 import { previousHelperDigests } from "./member_helper_previous.ts";
 import {
   client,
+  deliverFiles,
   execution,
   installed,
   observe,
@@ -189,6 +190,7 @@ export function publishMember(input: unknown, r: Runtime): Promise<SignIn> {
       );
       if (proxied) return await ask(c, "code");
     }
+    r.say?.("Letting the people you named use the serve");
     if (g.running) await c.apply("stop", "systemctl", "stop", unit);
     const { grants } = listing.parse(await c.exec("access", client));
     for (const [subject, allow, on] of publicGrants(access)) {
@@ -202,7 +204,10 @@ export function publishMember(input: unknown, r: Runtime): Promise<SignIn> {
       );
       if (!there) await c.apply("public-grant", subject, allow, on);
     }
+    // The key as the Hub has it now: a new one may be what this waited for.
+    await deliverFiles(c, r.sources, ["club", "signin"]);
     for (const [name, data] of Object.entries(parts)) await c.put(name, data);
+    r.say?.("Starting the serve with Swamp Club sign-in");
     await c.apply("publish", ...sums);
     check((await observe(c)).service === pin);
     return await ask(c, "code");

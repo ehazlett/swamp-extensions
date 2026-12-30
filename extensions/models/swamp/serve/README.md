@@ -547,18 +547,20 @@ without it a unit with other people in it is not recognized.
   `--auth-mode oauth --trust-proxy
   --dashboard`. Tokens made before go on
   working.
-- A serve without an OAuth client asks for one approval at its first start, and
-  answers nothing until then. `publishMember` returns `waiting` with the address
-  and code for a person to open; `awaitSignIn` waits up to 45 seconds a call and
-  says `ready`, `waiting`, `starting` or `stopped`. The client is then kept in
-  the member's state. A restart asks for nothing; other `admins` or
-  `collectives` may ask again.
-- A serve with `SWAMP_API_KEY_FILE` set would register its client with that key,
-  which takes a key with the scope `oauth:manage`, and would stop without it. So
-  a public member's unit does not set it: the key is the account's own login
-  instead (`config/auth.json`), written at each start and deleted when the serve
-  stops. A member made public before 2026.12.30.1 gets this unit the next time
-  it is published.
+- `publishMember` also puts the Hub's key and sign-in token of now (`club`,
+  `signin`) on the member. The key has to have the scopes `serve:*` and
+  `oauth:manage`: at its first start the serve registers its sign-in client with
+  it, and asks nobody. It is then kept in the member's state, and a restart
+  needs nothing more.
+- `publishMember` and `awaitSignIn`, which waits up to 45 seconds a call, say
+  `ready`, `waiting`, `starting` or `stopped`. `waiting` has an address and a
+  code for a person to open: swamp asks that of a serve that registers without a
+  key's help.
+- 2026.12.30.1 gave a public member its key as a login (`config/auth.json`), and
+  its serve refused to start with a collective's key. Such a member gets the
+  right unit the next time it is published or taken back.
+- With `say` in the runtime, `bootstrap` and `publishMember` tell it what they
+  are doing, a line for a person before each part that takes a while.
 - A serve that `stopped` says why in a word: `key-scope`, `people` (Swamp Club
   could not look them up), `not-signed-in` or `unknown`. Its log stays on the
   member.
@@ -731,8 +733,7 @@ How it runs:
 - **swamp runs as the account with the daemon's settings only**: `env -i`,
   `HOME`, `SWAMP_HOME`, `SWAMP_CONFIG_DIR` and `TMPDIR` under the private
   directory, `SWAMP_API_KEY_FILE` (`club`) and `SWAMP_SIGNIN_TOKEN` read from
-  `signin` by the account's own shell. The unit sets the same, but for the key
-  while the member is public (see [A public member](#a-public-member)).
+  `signin` by the account's own shell. The unit sets the same.
 - **The member serve**: loopback `127.0.0.1:9443`, `--auth-mode token`,
   `--admins user:serve-admin`, TLS with the delivered `cert` and `key`,
   `--ca-cert ca`, `--no-schedule`, local execution. With `listen`, every address

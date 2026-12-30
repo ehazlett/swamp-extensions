@@ -2,7 +2,14 @@
 import assert from "node:assert/strict";
 import type { Context } from "./provider.ts";
 import type { Controller } from "./setup.ts";
-import { runWorker, type workerSettings } from "./workers.ts";
+import { current } from "./setup.ts";
+import { load, save, type WorkerCheck } from "./state.ts";
+import {
+  replicas,
+  runWorker,
+  startWorkers,
+  type workerSettings,
+} from "./workers.ts";
 
 const record = (host: string) => ({
   worker: "general-0",
@@ -61,4 +68,98 @@ Deno.test("a record of another machine's worker of the same name is refused", as
     runWorker(controller, context, "health", settings),
     /worker broke the contract: health/,
   );
+});
+
+Deno.test("an apply's new machines are asked for at once, each in the journal first", async () => {
+  const old = JSON.parse(
+    await Deno.readTextFile(
+      new URL("testdata/state_before_upgrades.json", import.meta.url),
+    ),
+  );
+  const dir = await Deno.makeTempDir();
+  const root = dir + "/controller";
+  try {
+    await Deno.mkdir(root + "/serve", { recursive: true });
+    for (const d of [root, root + "/serve"]) await Deno.chmod(d, 0o700);
+    for (const [name, text] of Object.entries(old.files)) {
+      await Deno.writeTextFile(root + "/" + name, text as string, {
+        mode: 0o600,
+      });
+    }
+    const s = await load(root);
+    const c = await current(root, s.scope);
+    // As before its first apply.
+    delete s.workers;
+    await save(root, s);
+    const calls: string[] = [];
+    let last: Record<string, unknown> = {};
+    let refuse = "";
+    const context: Context = {
+      runModel: async ({ method, arguments: args }) => {
+        if (method === "setNetworkPaths") {
+          const { cluster, paths } = args as {
+            cluster: unknown;
+            paths: unknown[];
+          };
+          calls.push("paths " + paths.length);
+          last = { cluster, status: "set", paths };
+        } else {
+          const { machine, size, image } = args as {
+            machine: { ordinal: number };
+            size: unknown;
+            image: string;
+          };
+          const w = replicas(c).find((r) =>
+            JSON.stringify(r.identity) === JSON.stringify(machine)
+          )!;
+          assert.equal(method, "ensureMachine");
+          assert.equal(image, "debian-13");
+          // A destroy finds it, whatever comes of the call.
+          assert.deepEqual((await load(root)).workers![w.name].size, size);
+          calls.push("make " + w.name);
+          if (w.name === refuse) {
+            return { ok: false, error: { message: "no room" } };
+          }
+          last = {
+            identity: machine,
+            name: w.vmName,
+            state: "pending",
+            addresses: [],
+            operation: { id: "op-" + w.name, kind: "ensure", machine },
+          };
+        }
+        return { ok: true, resources: [{ name: "it" }] };
+      },
+      readModelData: () => Promise.resolve([{ name: "it", attributes: last }]),
+    };
+    const rows = (action: string) =>
+      replicas(c).map((w) => ({ ...w, action })) as unknown as WorkerCheck[];
+    const names = replicas(c).map((w) => w.name);
+    assert.equal(names.length, 2);
+    const start = (action: string) =>
+      startWorkers(c, s, rows(action), { image: "debian-13" }, context);
+
+    // One that is there, or on its way, is its own step's.
+    for (const action of ["reuse", "resume"]) {
+      assert.equal(await start(action), false);
+    }
+    assert.deepEqual(calls, []);
+
+    // One refused stops the rest, and not the apply: its step asks again.
+    refuse = names[0];
+    assert.equal(await start("create"), true);
+    assert.deepEqual(calls.splice(0), ["paths 2", "make " + names[0]]);
+
+    refuse = "";
+    assert.equal(await start("create"), true);
+    assert.deepEqual(calls, ["paths 2", ...names.map((n) => "make " + n)]);
+    const { workers } = await load(root);
+    assert.deepEqual(
+      names.map((n) => workers![n].operation?.id),
+      names.map((n) => "op-" + n),
+    );
+    assert(names.every((n) => !workers![n].binding));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

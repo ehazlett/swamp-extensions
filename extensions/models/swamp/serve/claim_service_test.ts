@@ -12,6 +12,7 @@ import {
 } from "jsr:@std/assert@1.0.19";
 import { claimService } from "./claim_service.ts";
 import { hubSettings, normalClaimCode, serveYaml } from "./hub.ts";
+import { linux } from "../test_plan.ts";
 
 const CODE = "ABCD-EFGH-JKMN-PQRS";
 const SWAMP = Deno.env.get("SWAMP_BIN") ?? "swamp";
@@ -348,6 +349,7 @@ async function scan(r: Rig) {
 Deno.test({
   name: "claim: one claim, the serve's sign-in passed on, then done",
   ...opts,
+  ignore: !linux,
   async fn() {
     const r = await rig();
     try {
@@ -452,6 +454,7 @@ Deno.test({
 Deno.test({
   name: "claim: two racing, the first approval wins and the other is told",
   ...opts,
+  ignore: !linux,
   async fn() {
     const r = await rig();
     try {
@@ -536,6 +539,7 @@ Deno.test({
   name:
     "claim: a step after the lock fails, is retried, and survives a restart",
   ...opts,
+  ignore: !linux,
   async fn() {
     // A template without the claimer's places fails the setup after the lock.
     const r = await rig({ template: "version: 2\n", retrySeconds: 0.5 });

@@ -16,6 +16,8 @@ import {
   ADDRESS_SAYS,
   addressOf,
   failedTry,
+  KEY_COMMAND,
+  needsKey,
   noAccess,
 } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
@@ -91,6 +93,23 @@ export function AddressLinks({ hostname }: { hostname: string }) {
         </Button>
         <Copy text={url} what="the address" />
       </div>
+    </div>
+  );
+}
+
+/** How to make the key a public address needs, on the reader's computer. */
+function KeyHelp() {
+  return (
+    <div className="mt-3 flex flex-col items-start gap-2">
+      <p>
+        club-key.sh, in the Aster package, makes the key and stores it on the
+        Hub. Its README has the download. Run it where you are signed in to
+        Swamp Club, as an owner or admin of your collective, then try again.
+      </p>
+      <code className="block w-full rounded-md border p-2 font-mono text-xs break-all whitespace-pre-wrap">
+        {KEY_COMMAND}
+      </code>
+      <Copy text={KEY_COMMAND} what="the command" />
     </div>
   );
 }
@@ -222,6 +241,7 @@ export function PublicAddress(
             <AlertDescription>
               {failed.reason || "Its run says no more."}{" "}
               <Link to={runPath(failed.runId)}>Open its run</Link>
+              {needsKey(failed.reason) ? <KeyHelp /> : null}
             </AlertDescription>
           </Alert>
         )
@@ -244,8 +264,7 @@ export function PublicAddress(
               onChange={setForm}
             />
             <p className="text-sm text-muted-foreground">
-              The serve restarts, and answers nobody until its sign-in is
-              approved, if it asks for that.
+              The serve restarts, and answers nobody until its sign-in is ready.
             </p>
             <StepFoot>
               <Button variant="outline" onClick={() => setForm(null)}>

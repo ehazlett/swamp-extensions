@@ -294,6 +294,40 @@ test("a page opened halfway keeps the steps from before", () => {
   });
 });
 
+test("the stage under way says what is being done now", () => {
+  const said = (steps: Record<string, string[]>, at: string | null) => {
+    const h = history(at);
+    const run = {
+      ...IDLE_RUN,
+      status: "running" as const,
+      steps: Object.fromEntries(
+        Object.entries(steps).map(([stepId, output]) => ["main/" + stepId, {
+          key: "main/" + stepId,
+          jobId: "main",
+          stepId,
+          status: "running" as const,
+          startedAt: Date.parse(T(9)),
+          output,
+        }]),
+      ),
+    };
+    return progressOf(fromRunState("run1", run, h), undefined).stages
+      .find((s) => s.status === "active");
+  };
+  expect(said({ ensure: ["Asking for it", "Waiting for it"] }, "ensure"))
+    .toMatchObject({ key: "machine", now: "Waiting for it" });
+  // The address is a run of its own, and its steps say it.
+  expect(
+    said({ public: [], address: ["Provisioning an address"] }, null),
+  ).toMatchObject({ key: "address", now: "Provisioning an address" });
+  // A step that says nothing shows what its stage is about, as before.
+  expect(said({ bootstrap: [] }, "bootstrap")).toMatchObject({
+    key: "serve",
+    detail: "Installs swamp and joins the Hub",
+  });
+  expect(said({ bootstrap: [] }, "bootstrap")?.now).toBeUndefined();
+});
+
 test("how long, in words", () => {
   expect([-5, 41_816, 169_464].map(lasted)).toEqual([
     "0 s",

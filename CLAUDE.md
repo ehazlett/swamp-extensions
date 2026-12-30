@@ -102,6 +102,8 @@ repository; add one there when you find it missing.
     `WORKER_SANDBOX`, `ACCEPTANCE_LIVE`, `HUB_SERVE`.
 - `extensions/models/swamp/test_plan.ts` holds these rules and the cost table
   (`SWAMP_TEST_TIMES=<file>` records what each scenario takes).
+  Tests that need Linux (`linux`, `memberHost` there) are skipped elsewhere, so a
+  green run on a Mac leaves them out: run them on Linux before merge.
   The sandboxed suites need
   bubblewrap (with the AppArmor userns profile on Ubuntu 24.04), sshd, the
   pinned swamp and `@swamp/ssh`, and a cached swamp sign-in.

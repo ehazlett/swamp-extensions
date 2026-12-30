@@ -29,6 +29,8 @@ export interface Stage {
   label: string;
   status: StageStatus;
   detail: string;
+  /** What its running step said last: what is being done right now. */
+  now?: string;
   startedAt: string | null;
   endedAt: string | null;
 }
@@ -66,6 +68,17 @@ const STAGES = [
   // Only of an apply that was given people to let in.
   group("address", /^public$/, "public"),
 ];
+
+/** The address is a run of its own: its steps come beside the one it is of. */
+const ADDRESS = /^(address|serve|approve|finish)$/;
+
+/** The last line of the step that runs, of those a stage is made of. */
+function saidBy(view: OperationView, steps: RegExp): string {
+  const at = view.steps.filter((s) =>
+    s.status === "running" && steps.test(s.step) && s.output.length > 0
+  ).pop();
+  return at?.output.at(-1)?.trim().slice(0, 160) ?? "";
+}
 
 const slotOf = (step: string) => {
   const m = /^(?:worker|place)-(\d+)$/.exec(step);
@@ -204,6 +217,12 @@ export function progressOf(
         ? "Puts its sign-in in place"
         : "Gets it from the provider",
     }[g.key];
+    // Its approval has a card of its own.
+    const waits = g.key === "address" && address?.state === "waiting";
+    const now = status === "active" && !waits
+      ? saidBy(view, STAGES.find((x) => x.key === g.key)!.steps) ||
+        (g.key === "address" ? saidBy(view, ADDRESS) : "")
+      : "";
     return {
       key: g.key,
       label,
@@ -214,7 +233,8 @@ export function progressOf(
         ? [step, stop.reason].filter(Boolean).join(": ")
         : status === "unreached"
         ? ""
-        : step || about,
+        : step || (now ? "" : about),
+      ...now ? { now } : {},
       startedAt: g.startedAt,
       endedAt: g.endedAt,
     };

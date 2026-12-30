@@ -717,8 +717,8 @@ export function Wizard(
                     onChange={setAccess}
                   />
                   <p className="text-sm text-muted-foreground">
-                    Once the cluster is ready, you approve its sign-in at Swamp
-                    Club. You have about ten minutes.
+                    They sign in with Swamp Club. The address opens once the
+                    cluster is ready.
                   </p>
                 </>
               )

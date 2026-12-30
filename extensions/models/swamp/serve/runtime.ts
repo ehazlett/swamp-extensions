@@ -52,6 +52,8 @@ export interface Runtime {
   tools?: Partial<Tools>;
   now?: () => number;
   deadlineMs?: number;
+  /** Told what is done now, in words for a person. Never a secret. */
+  say?: (what: string) => void;
 }
 
 const bound = z.strictObject({ ...binding.shape, target: sshTarget });

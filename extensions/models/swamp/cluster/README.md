@@ -323,10 +323,11 @@ through its serve), before the first live apply:
    the commands use the account's own sign-in to that serve (its loopback
    `swamp auth server-login` to `http://127.0.0.1:9091`). The live run confirms
    that one before its first apply.
-7. **The shared member token**: the person runs
-   `swamp auth token create --collective <collective> --scopes <scopes> --name aster-members --json`
-   once and puts `key` into `aster/member-club` and `signinToken` into
-   `aster/member-signin` (through glyph, never in a file or a shell history).
+7. **The shared member token**: an owner or admin of the collective runs
+   `sh club-key.sh --server <the Hub> --collective <collective>` once
+   (`@ehazlett/aster`), which makes it with the scopes `serve:*` and
+   `oauth:manage` and puts it into `aster/member-club` and
+   `aster/member-signin`, never in a file or a shell history.
 8. **The cluster**: `initialize` with `live: true`,
    `hub:
    https://hub.example.com`, `hubName: aster`, the member name,
@@ -683,14 +684,18 @@ swamp workflow run @ehazlett/swamp/cluster-private --input cluster=demo
 ```
 
 It needs a provider with the feature `public-address` (see its README for what
-that takes). Nothing about Swamp Club is set up beforehand: the first time, the
-serve asks for one approval, and any person with an account may give it. The
-shared Swamp Club key needs no scope for it.
+that takes), and a shared Swamp Club key with the scopes `serve:*` and
+`oauth:manage`: the serve registers its sign-in with it. Aster's `club-key.sh`
+makes one and puts it into the Hub's vault. A key that lacks one of them is
+refused before anything is touched, and a new key reaches the cluster with the
+next `cluster-public`. Every cluster's serve has this key, so whoever is root on
+one can register sign-in clients for the collective.
 
 1. `publicOpen` asks the provider for the address. The serve is not touched.
-2. `publicServe` restarts the serve behind it. The record `public` then says
-   `waiting`, with the link and the code in `signIn`.
-3. `publicApprove` waits about ten minutes for the approval.
+2. `publicServe` restarts the serve behind it. When the serve asks for a
+   person's approval, the record `public` says `waiting`, with the link and the
+   code in `signIn`.
+3. `publicApprove` waits until the serve is ready, about ten minutes at most.
 4. `publicFinish` asks the address itself: `/ready` has to answer, and the API
    has to refuse a request without a sign-in. A new load balancer may take a
    while: it is given 15 minutes.
@@ -702,8 +707,7 @@ Hub are without it for that time.
 
 `admins` (1 to 16 Swamp Club usernames) have every right on the serve.
 `collectives` (up to 16) may sign in and read workflows, behaviors and data. Run
-the workflow again with other people to change who gets in; the address stays,
-and the serve may ask for an approval again.
+the workflow again with other people to change who gets in; the address stays.
 
 The address is in the cluster's journal, not in its desired spec: the plan and
 the member's identity stay as they are, and every other operation keeps the
@@ -840,6 +844,14 @@ the first worker's machine is made, `ensure` gives the provider the whole list
 of those paths (`setNetworkPaths`): one per replica of the plan, and one per
 worker that left the plan and is still there.
 
+### Machines made side by side
+
+An apply asks for the machines of its new workers in `ensure`, right after the
+serve's, and waits only for the serve's: they boot while the serve is installed.
+Each worker's own step then finds its machine and goes on. So an apply that
+stops at the serve may leave workers' machines too: the next apply goes on with
+them, and a destroy deletes them.
+
 - A provider that manages the network sets exactly these, as the cluster's own
   set, and touches no other rule. A worker that left the plan keeps its path
   until a scale has drained it and deleted its machine. A repeat apply changes
@@ -852,6 +864,15 @@ worker that left the plan and is still there.
   <address>:9443 (timeout)`, or `(refused)`.
 - `destroyFinish` takes the paths away before it deletes the serve's machine. A
   cluster that never had workers never asks for any.
+
+### What a step says while it runs
+
+The phases of an apply and of a public address log one line before each part
+that takes a while: `Installing swamp on the serve's machine`,
+`Waiting for the
+serve to check in with the Hub`. swamp streams them to whoever
+follows the run. They name machines, workers, pools and the public hostname, and
+never a secret. Nothing reads them back: the records alone say how a phase went.
 
 ### Phases with pools
 
@@ -1111,7 +1132,7 @@ simulated and synthetic fields remain true even with real CLI execution.
 | `validate`  | `capabilities`. Nothing is written                                                                                                                                                                                     |
 | `claim`     | `capabilities` again, then the claim                                                                                                                                                                                   |
 | `propose`   | `capabilities` and `inspectMachine`: `absent` is a create, a pending create a resume, anything else reuse. A worker's machine below its pool's size is refused, and a refusal over a worker's machine names the worker |
-| `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness, then `setNetworkPaths` for a cluster with pools                                                                     |
+| `ensure`    | The same reads, `ensureMachine`, `inspectOperation` while it has an operation, then SSH readiness. For a cluster with pools `setNetworkPaths`, and `ensureMachine` for each new worker, before that wait               |
 | `bootstrap` | `inspectMachine` before the first command and again when that answer is 30 seconds old                                                                                                                                 |
 | `worker`    | For its replica: the reads of `ensure`, `ensureMachine`, `inspectOperation`, SSH readiness                                                                                                                             |
 | `change`    | Of a scale. As `worker`, or to take one out: `inspectMachine`, `deleteMachine`, `inspectOperation` while it has an operation, `setNetworkPaths`                                                                        |
@@ -1136,11 +1157,12 @@ simulated and synthetic fields remain true even with real CLI execution.
 - **SSH readiness.** The machine is ready when the provider says it runs and
   hands over its SSH target, the resources it observed cover the request, the
   target's fleet reaches it with a pinned host key, and a command runs there.
-  `ensure` (and `worker`, for a worker's machine) checks up to 8 times in live
-  mode, about 110 s in all with waits backing off from 5 to 20 s, since a fresh
-  VM takes about a minute to boot. The simulation checks 4 times, 0.5 s apart.
-  Otherwise it leaves the apply pending with `SSH readiness pending`. The target
-  is saved then, and serve gets that target and no other.
+  `ensure` (and `worker`, for a worker's machine) checks up to 14 times in live
+  mode, about 110 s in all with waits of 3 s at first and up to 20 s later,
+  since a fresh VM takes about a minute to boot. The simulation checks 4 times,
+  0.5 s apart. Otherwise it leaves the apply pending with
+  `SSH readiness pending`. The target is saved then, and serve gets that target
+  and no other.
 - **A machine that carries someone else's serve.** When the machine already
   holds a serve installation of another scope, `bootstrap` stops at its first
   read with

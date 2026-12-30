@@ -76,6 +76,13 @@ export function failedTry(m: ClusterModel): RunEntry | null {
     : null;
 }
 
+/** Whether a refusal is about the Hub's shared Swamp Club key. */
+export const needsKey = (reason: string | null | undefined) =>
+  !!reason?.includes("club-key.sh");
+
+/** What makes a right one and stores it. An app does not know its Hub's address. */
+export const KEY_COMMAND = "sh club-key.sh --server wss://YOUR-HUB";
+
 /** Who gets in, as typed. */
 export interface AccessForm {
   on: boolean;

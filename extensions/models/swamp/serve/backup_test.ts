@@ -12,6 +12,7 @@ import {
   revertRestore,
   takeBackup,
 } from "./backup.ts";
+import { linux, memberHost } from "../test_plan.ts";
 import { memberHelper } from "./member_helper.ts";
 import type { Runtime } from "./runtime.ts";
 import {
@@ -423,61 +424,70 @@ const put = (r: Rig, run: string, options: Record<string, unknown> = {}) =>
     ...options,
   });
 
-Deno.test("a backup stops the serve for the copy, starts it again, and holds no plain secret", async () => {
-  await rig(async (r) => {
-    const b = await back(r);
-    assertEquals([b.running, b.down], [true, false]);
-    assertEquals(await r.calls(), [
-      "stop swamp-serve.service",
-      "enable --now swamp-serve.service",
-    ]);
-    assertEquals(await leftovers(r), []);
-    const file = await Deno.readFile(r.dir + "/b1");
-    assert(!new TextDecoder("latin1").decode(file).includes(MARK));
-    const m = await readManifest(r.dir + "/b1");
-    assertEquals(m, b.manifest);
-    assertEquals(m.build.version, release.version);
-    assertEquals(m.about, { cluster: "demo" });
-    // A serve that did not run is not started for it.
-    await r.flag("running", false);
-    const quiet = await back(r, "b2");
-    assertEquals([quiet.running, quiet.down], [false, false]);
-    assertEquals((await r.calls()).length, 2);
-  });
-});
+Deno.test(
+  "a backup stops the serve for the copy, starts it again, and holds no plain secret",
+  { ignore: !memberHost },
+  async () => {
+    await rig(async (r) => {
+      const b = await back(r);
+      assertEquals([b.running, b.down], [true, false]);
+      assertEquals(await r.calls(), [
+        "stop swamp-serve.service",
+        "enable --now swamp-serve.service",
+      ]);
+      assertEquals(await leftovers(r), []);
+      const file = await Deno.readFile(r.dir + "/b1");
+      assert(!new TextDecoder("latin1").decode(file).includes(MARK));
+      const m = await readManifest(r.dir + "/b1");
+      assertEquals(m, b.manifest);
+      assertEquals(m.build.version, release.version);
+      assertEquals(m.about, { cluster: "demo" });
+      // A serve that did not run is not started for it.
+      await r.flag("running", false);
+      const quiet = await back(r, "b2");
+      assertEquals([quiet.running, quiet.down], [false, false]);
+      assertEquals((await r.calls()).length, 2);
+    });
+  },
+);
 
-Deno.test("a full member disk, a failed copy, a cut connection: the serve runs again, no file is left", async () => {
-  await rig(async (r) => {
-    await r.flag("full");
-    await fails("space", () => back(r));
-    assertEquals(await r.calls(), [], "stopped before the room was checked");
-    await r.flag("full", false);
-    await r.flag("tar-fails");
-    await fails("copy", () => back(r));
-    await r.flag("tar-fails", false);
-    assert(await exists(r.dir + "/rig/running"));
-    // The connection ends in the middle of the bytes.
-    await r.ssh('/bin/sh -c "$c" | head -c 100; exit 255');
-    await fails("interrupted", () => back(r));
-    assert(await exists(r.dir + "/rig/running"));
-    assertEquals(await leftovers(r), []);
-    for (const f of ["b1", "b1.part"]) assert(!await exists(r.dir + "/" + f));
-    // It does not come back: the backup is good, and says so.
-    await r.ssh('exec /bin/sh -c "$c"');
-    await r.flag("not-ready");
-    const b = await back(r);
-    assertEquals(b.down, true);
-    await r.flag("not-ready", false);
-    // The next one starts what a failed start left stopped.
-    assertEquals((await back(r, "b2")).down, false);
-    assertEquals(await leftovers(r), []);
-  });
-});
+Deno.test(
+  "a full member disk, a failed copy, a cut connection: the serve runs again, no file is left",
+  { ignore: !memberHost },
+  async () => {
+    await rig(async (r) => {
+      await r.flag("full");
+      await fails("space", () => back(r));
+      assertEquals(await r.calls(), [], "stopped before the room was checked");
+      await r.flag("full", false);
+      await r.flag("tar-fails");
+      await fails("copy", () => back(r));
+      await r.flag("tar-fails", false);
+      assert(await exists(r.dir + "/rig/running"));
+      // The connection ends in the middle of the bytes.
+      await r.ssh('/bin/sh -c "$c" | head -c 100; exit 255');
+      await fails("interrupted", () => back(r));
+      assert(await exists(r.dir + "/rig/running"));
+      assertEquals(await leftovers(r), []);
+      for (const f of ["b1", "b1.part"]) assert(!await exists(r.dir + "/" + f));
+      // It does not come back: the backup is good, and says so.
+      await r.ssh('exec /bin/sh -c "$c"');
+      await r.flag("not-ready");
+      const b = await back(r);
+      assertEquals(b.down, true);
+      await r.flag("not-ready", false);
+      // The next one starts what a failed start left stopped.
+      assertEquals((await back(r, "b2")).down, false);
+      assertEquals(await leftovers(r), []);
+    });
+  },
+);
 
 for (const sudo of [false, true]) {
   Deno.test(
     "a restore replaces the state, keeps the old one until accepted, and can put it back" +
       (sudo ? ", through sudo" : ""),
+    { ignore: !memberHost },
     async () => {
       await rig(async (r) => {
         await back(r);
@@ -534,7 +544,9 @@ for (const sudo of [false, true]) {
   );
 }
 
-Deno.test("a restore that cannot start leaves the member as it is", async () => {
+Deno.test("a restore that cannot start leaves the member as it is", {
+  ignore: !memberHost,
+}, async () => {
   await rig(async (r) => {
     await back(r);
     await Deno.writeTextFile(data(r), "after");
@@ -596,58 +608,76 @@ async function verifyInto(r: Rig, good: Uint8Array) {
   return await verifySeal(r.dir + "/b1", SECRET);
 }
 
-Deno.test("a helper killed in a swap is put right by revert, wherever it stopped", async () => {
-  await rig(async (r) => {
-    await back(r);
-    await Deno.writeTextFile(data(r), "after");
-    await Deno.writeTextFile(r.root + "/admin", "added later", { mode: 0o600 });
-    const names = ["repo", "home", "config", "club", "signin", "key", "access"];
-    for (const stop of names) {
-      const run = crypto.randomUUID();
-      // `mv` kills the helper when it reaches this name.
-      await Deno.writeTextFile(
-        r.dir + "/bin/mv",
-        '#!/bin/sh\ncase "$*" in *"/.incoming/state/' + stop +
-          ' "*) kill -9 $PPID; exit 1 ;; esac\nexec /usr/bin/mv "$@"\n',
-        { mode: 0o755 },
-      );
-      await assertRejects(() => put(r, run));
-      await Deno.remove(r.dir + "/bin/mv");
-      assertEquals(await revertRestore(r.input, r.runtime, run), {
-        reverted: true,
-        running: true,
+Deno.test(
+  "a helper killed in a swap is put right by revert, wherever it stopped",
+  { ignore: !memberHost },
+  async () => {
+    await rig(async (r) => {
+      await back(r);
+      await Deno.writeTextFile(data(r), "after");
+      await Deno.writeTextFile(r.root + "/admin", "added later", {
+        mode: 0o600,
       });
-      assertEquals(await Deno.readTextFile(data(r)), "after", stop);
-      for (const [f, v] of [["admin", "added later"], ["key", "key-old"]]) {
-        assertEquals(await Deno.readTextFile(r.root + "/" + f), v, stop);
+      const names = [
+        "repo",
+        "home",
+        "config",
+        "club",
+        "signin",
+        "key",
+        "access",
+      ];
+      for (const stop of names) {
+        const run = crypto.randomUUID();
+        // `mv` kills the helper when it reaches this name.
+        await Deno.writeTextFile(
+          r.dir + "/bin/mv",
+          '#!/bin/sh\ncase "$*" in *"/.incoming/state/' + stop +
+            ' "*) kill -9 $PPID; exit 1 ;; esac\nexec /usr/bin/mv "$@"\n',
+          { mode: 0o755 },
+        );
+        await assertRejects(() => put(r, run));
+        await Deno.remove(r.dir + "/bin/mv");
+        assertEquals(await revertRestore(r.input, r.runtime, run), {
+          reverted: true,
+          running: true,
+        });
+        assertEquals(await Deno.readTextFile(data(r)), "after", stop);
+        for (const [f, v] of [["admin", "added later"], ["key", "key-old"]]) {
+          assertEquals(await Deno.readTextFile(r.root + "/" + f), v, stop);
+        }
+        assertEquals(await leftovers(r), [], stop);
       }
-      assertEquals(await leftovers(r), [], stop);
-    }
-  });
-});
+    });
+  },
+);
 
 // All of it gone, as on a new machine, takes the release's archive too: the
 // cluster's live rows have it.
-Deno.test("a restore brings back what a repair cannot: the repo and the unit file", async () => {
-  for (const lost of ["repo", "unit"]) {
-    await rig(async (r) => {
-      await back(r);
-      const unit = r.dir + "/units/swamp-serve.service";
-      if (lost === "unit") await Deno.remove(unit);
-      else {
-        await r.flag("running", false);
-        await Deno.remove(r.root + "/repo", { recursive: true });
-      }
-      const run = crypto.randomUUID();
-      await put(r, run);
-      assertEquals(await Deno.readTextFile(data(r)), "before", lost);
-      assert(await exists(unit), lost);
-      assert(!await exists(r.dir + "/rig/running"), lost);
-      await acceptRestore(r.input, r.runtime, run);
-      assertEquals(await leftovers(r), [], lost);
-    });
-  }
-});
+Deno.test(
+  "a restore brings back what a repair cannot: the repo and the unit file",
+  { ignore: !memberHost },
+  async () => {
+    for (const lost of ["repo", "unit"]) {
+      await rig(async (r) => {
+        await back(r);
+        const unit = r.dir + "/units/swamp-serve.service";
+        if (lost === "unit") await Deno.remove(unit);
+        else {
+          await r.flag("running", false);
+          await Deno.remove(r.root + "/repo", { recursive: true });
+        }
+        const run = crypto.randomUUID();
+        await put(r, run);
+        assertEquals(await Deno.readTextFile(data(r)), "before", lost);
+        assert(await exists(unit), lost);
+        assert(!await exists(r.dir + "/rig/running"), lost);
+        await acceptRestore(r.input, r.runtime, run);
+        assertEquals(await leftovers(r), [], lost);
+      });
+    }
+  },
+);
 
 // ---- another build --------------------------------------------------------
 
@@ -659,7 +689,9 @@ const helper = async (r: Rig, ...op: string[]) => {
   assert(out.success, text(out.stdout));
   return JSON.parse(text(out.stdout));
 };
-Deno.test("binaries change places with the serve stopped, and back", async () => {
+Deno.test("binaries change places with the serve stopped, and back", {
+  ignore: !linux,
+}, async () => {
   await rig(async (r) => {
     const old = await Deno.readFile(r.root + "/swamp");
     const next = bytes("#!/bin/sh\necho newer\n");

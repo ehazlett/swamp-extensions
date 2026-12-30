@@ -115,9 +115,12 @@ Deno.test("test plan: every sandboxed scenario has a recorded cost, and no other
 Deno.test("test plan: every check is in exactly one part of a run over hosts", () => {
   const run = () => [
     ...Object.entries(suites).flatMap(([suite, names]) =>
-      mine(suite as keyof typeof suites, names).map((n) => suite + "/" + n)
+      mine(suite as keyof typeof suites, names, true).map((n) =>
+        suite + "/" + n
+      )
     ),
-    ...(Object.keys(wholeCost) as (keyof typeof wholeCost)[]).filter(has),
+    ...(Object.keys(wholeCost) as (keyof typeof wholeCost)[])
+      .filter((check) => has(check, true)),
   ];
   const all = withEnv({ SWAMP_TEST_PART: undefined }, run);
   for (const count of [1, 2, 3, 5]) {
@@ -137,7 +140,7 @@ Deno.test("test plan: every check is in exactly one part of a run over hosts", (
   }
   // A check nobody dealt would be in no part: refused instead.
   withEnv({ SWAMP_TEST_PART: "1/3" }, () => {
-    assert.throws(() => mine("serve", ["new"]), /no cost for serve\/new/);
+    assert.throws(() => mine("serve", ["new"], true), /no cost for serve\/new/);
   });
   for (const bad of ["0/3", "4/3", "2", "a/b"]) {
     withEnv(

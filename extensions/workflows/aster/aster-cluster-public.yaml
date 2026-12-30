@@ -6,11 +6,10 @@ description: >-
   Give an applied cluster an address on the internet, or change who gets in
   there: the steps of @ehazlett/swamp/cluster-public as they are, and the run
   and its outcome recorded in aster-revisions. People sign in with Swamp Club.
-  The first time a person has to approve the cluster's serve there within
-  about ten minutes: the cluster's record public has the link and the code,
-  and Aster shows them. When it does not work out, the cluster gets back what
-  it had. aster-cluster-apply runs it too, when it is given admins. Every step
-  runs on the orchestrator: none takes a placement.
+  The Hub's shared Swamp Club key needs the scopes serve:* and oauth:manage
+  for it: Aster's club-key.sh makes one. When it does not work out, the
+  cluster gets back what it had. aster-cluster-apply runs it too, when it is
+  given admins. Every step runs on the orchestrator: none takes a placement.
 inputs:
   type: object
   additionalProperties: false

@@ -9,7 +9,7 @@
 // ASTER_SCENARIOS (comma-separated row names, such as "nox: standalone" or
 // "live: distributed") runs only those.
 import assert from "node:assert/strict";
-import { filter } from "../swamp/test_plan.ts";
+import { filter, linux, memberHost } from "../swamp/test_plan.ts";
 import {
   type RowLine,
   rowNames,
@@ -25,7 +25,9 @@ const sandboxed = () => started ??= runRows(names);
 for (const name of rowNames) {
   Deno.test({
     name: "revisions: " + name + " [" + rowTitle(name) + "]",
-    ignore: !names.includes(name),
+    // A live row runs the pinned release as a member does.
+    ignore: !(name.startsWith("live: ") ? memberHost : linux) ||
+      !names.includes(name),
     async fn() {
       const run = await sandboxed();
       const line = run.lines.find((l): l is RowLine =>

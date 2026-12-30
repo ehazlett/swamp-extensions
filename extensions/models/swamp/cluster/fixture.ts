@@ -120,6 +120,7 @@ export const shipped: Record<string, string[]> = {
     "hub.ts",
     "workers.ts",
     "destroy.ts",
+    "destroyed.ts",
     "machines.ts",
     "backup.ts",
     "upgrade.ts",
@@ -307,6 +308,10 @@ export class Fixture {
    * with every call recorded and the test's faults applied around it.
    */
   readonly context: Context = {
+    logger: {
+      info: (message, props) =>
+        this.bench.context!.logger?.info(message, props),
+    },
     runModel: async (options) => {
       const relay = this.bench.context!;
       const { definition, method } = options;

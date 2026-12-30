@@ -31,10 +31,12 @@ import {
   diagnostic,
   type Provider,
   provider,
+  say,
 } from "./provider.ts";
 import type { Controller } from "./setup.ts";
 import {
   checksum,
+  operationWaits,
   readinessWaits,
   Refusal,
   requireApply,
@@ -177,7 +179,7 @@ export async function finishCreate(
   bind: (m: Machine) => Promise<void>,
 ): Promise<"bound" | "pending" | "failed"> {
   let failed = false;
-  for (const wait of readinessWaits(c.live).slice(0, 4)) {
+  for (const wait of operationWaits(c.live).slice(0, 4)) {
     await sleep(wait);
     const step = await p.inspectOperation(operation);
     failed = step.status === "failed";
@@ -279,20 +281,13 @@ export function workerRequest(
   };
 }
 
-/**
- * Make or find one replica's machine and wait until it can be reached over
- * SSH, as `ensure` does for the serve. The operation handle is in the
- * journal before its first poll; the binding and the target once known.
- * Returns the target, or null when the machine is still on its way.
- */
-async function reach(
+/** The journal's entry of one worker, made when there is none. */
+function entryOf(
   c: Controller,
   s: State,
-  w: WorkerCheck,
+  w: { name: string; pool: string; ordinal: number },
   request: ReturnType<typeof workerRequest>,
-  context: Context,
-): Promise<SshTarget | null> {
-  const p = provider(context, c.target.behavior);
+) {
   const workers = s.workers ??= {};
   const saved = workers[w.name] ??= {
     pool: w.pool,
@@ -312,6 +307,66 @@ async function reach(
     saved.labels = replica(c, w).pool.labels;
     setBuild(saved, runs(s));
   }
+  return saved;
+}
+
+/**
+ * Ask for the machines of an apply's new workers, and wait for none: they boot
+ * while the serve is set up, and each worker's own step finds its machine and
+ * goes on. The journal has each before the provider is asked, and its operation
+ * after, so a destroy finds them. What goes wrong here is left to that step,
+ * which asks again and says it. True when the paths are declared.
+ */
+export async function startWorkers(
+  c: Controller,
+  s: State,
+  workers: readonly WorkerCheck[],
+  serveRequest: { image: string; network?: string },
+  context: Context,
+): Promise<boolean> {
+  const fresh = workers.filter((w) => w.action === "create");
+  if (!fresh.length) return false;
+  say(context, "Opening the network between the workers and the serve");
+  await declarePaths(c, s, context);
+  const p = provider(context, c.target.behavior);
+  for (const w of fresh) {
+    say(context, "Asking the provider for the worker machine {name}", {
+      name: w.vmName,
+    });
+    const request = workerRequest(
+      c,
+      serveRequest,
+      workerIdentity(c.plan, w.pool, w.ordinal),
+    );
+    const saved = entryOf(c, s, w, request);
+    await save(c.root, s);
+    try {
+      const { operation } = await p.ensureMachine(request);
+      if (operation?.kind !== "ensure") continue;
+      saved.operation = operation;
+      await save(c.root, s);
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+/**
+ * Make or find one replica's machine and wait until it can be reached over
+ * SSH, as `ensure` does for the serve. The operation handle is in the
+ * journal before its first poll; the binding and the target once known.
+ * Returns the target, or null when the machine is still on its way.
+ */
+async function reach(
+  c: Controller,
+  s: State,
+  w: WorkerCheck,
+  request: ReturnType<typeof workerRequest>,
+  context: Context,
+): Promise<SshTarget | null> {
+  const p = provider(context, c.target.behavior);
+  const saved = entryOf(c, s, w, request);
   // What the journal holds, checked before anything is asked to change.
   await observeWorker(
     c,
@@ -319,6 +374,7 @@ async function reach(
     await p.inspectMachine(request.machine),
     w.vmName,
   );
+  const name = w.vmName;
   let machine = await p.ensureMachine(request);
   if (machine.operation && machine.operation.kind !== "ensure") {
     w.reason = "machine " + machine.operation.kind + " pending";
@@ -331,6 +387,7 @@ async function reach(
     );
     saved.operation = machine.operation;
     await save(c.root, s);
+    say(context, "Waiting for the provider to make {name}", { name });
     let done = false;
     for (let poll = 0; poll < OPERATION_POLLS && !done; poll++) {
       if (poll) await sleep(250);
@@ -348,6 +405,7 @@ async function reach(
     machine = await p.inspectMachine(request.machine);
   }
   const remote = sshRemote(context);
+  say(context, "Waiting for {name} to start and answer over SSH", { name });
   for (const [attempt, wait] of readinessWaits(c.live).entries()) {
     if (attempt) {
       await sleep(wait);
@@ -550,9 +608,12 @@ export async function applyWorker(
   const target = await reach(c, s, w, request, context);
   if (!target) return false;
   const settings = workerSettings(c, s, w, target);
+  const { name } = w;
+  say(context, "Installing swamp on {name}", { name });
   const installed = await runWorker(c, context, "install", settings);
   w.binary = text(installed.summary.binary);
   w.unit = text(installed.summary.unit);
+  say(context, "Giving {name} its tokens", { name });
   const token = await runWorker(c, context, "deliverToken", settings);
   w.token = text(token.summary.token);
   w.serverToken = text(token.summary.serverToken);
@@ -564,8 +625,10 @@ export async function applyWorker(
     saved.labels ??= settings.labels;
     await save(c.root, s);
   }
+  say(context, "Connecting {name} to the serve", { name });
   const connected = await runWorker(c, context, "connect", settings);
   w.start = text(connected.summary.start);
+  say(context, "Checking that {name} is healthy", { name });
   const health = await runWorker(c, context, "health", settings);
   requireApply(
     health.summary.healthy === true,

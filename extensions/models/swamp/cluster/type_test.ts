@@ -28,13 +28,35 @@ Deno.test("cluster: every earlier version has an upgrade that keeps stateDir", (
 });
 
 Deno.test("cluster: live SSH readiness waits for a fresh VM to boot", async () => {
-  const { readinessWaits } = await import("./state.ts");
+  const { operationWaits, readinessWaits } = await import("./state.ts");
   const total = (w: number[]) => w.reduce((a, b) => a + b, 0);
   const live = readinessWaits(true);
   assertEquals(live[0], 0);
-  // About a minute to boot a Nox VM; within 2 minutes, at most 8 checks.
+  // About a minute to boot a Nox VM; within 2 minutes, at most 14 checks: a
+  // method may make 100 calls. One that is up is seen soon.
   assert(total(live) >= 90000 && total(live) <= 120000, String(total(live)));
-  assert(live.length <= 8);
+  assert(live.length <= 14);
+  assert(live.slice(0, 7).every((w) => w <= 3000));
+  // The first four are what a delete or a create is waited for.
+  assertEquals(total(operationWaits(true).slice(0, 4)), 30000);
   // The simulation keeps its quick checks.
   assertEquals(readinessWaits(false), [0, 500, 500, 500]);
+});
+
+Deno.test("the files the sandboxes install import no other file of ours", async () => {
+  // A file missing there makes swamp drop the type, and only on Linux.
+  const { shipped } = await import("./fixture.ts");
+  const root = new URL("../../", import.meta.url);
+  const all = new Set(
+    Object.entries(shipped).flatMap(([dir, names]) =>
+      names.map((name) => new URL(dir + "/" + name, root).href)
+    ),
+  );
+  for (const file of all) {
+    const code = await Deno.readTextFile(new URL(file));
+    for (const [, path] of code.matchAll(/ from\s+"(\.[^"]+)"/g)) {
+      const used = new URL(path, file).href;
+      assert(all.has(used), file + " imports " + path);
+    }
+  }
 });

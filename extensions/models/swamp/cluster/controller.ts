@@ -27,7 +27,7 @@ import {
   settings,
 } from "../serve/state.ts";
 import { inventory } from "./hub.ts";
-import { type Context, provider } from "./provider.ts";
+import { type Context, provider, say } from "./provider.ts";
 import {
   archive,
   type Controller,
@@ -68,6 +68,7 @@ import {
   replicas,
   reshaped,
   runWorker,
+  startWorkers,
   tooSmall,
   workerBinding,
   workerRequest,
@@ -531,6 +532,7 @@ async function ensure(
   context: Context,
 ) {
   const p = provider(context, c.target.behavior);
+  say(context, "Checking that nothing changed since the plan");
   // The plan again, under the claim. A scale's changes each look at their own
   // machine before they touch it: here the serve is enough.
   let request;
@@ -552,6 +554,12 @@ async function ensure(
     owns(await load(c.root), o.applyRunId, o.generation),
     "claim lost",
   );
+  // An apply's workers: a scale, a repair, an upgrade and a rotation have
+  // their own ways with them.
+  const first = !o.scale && !o.repair && !s.upgrading && !s.rotating;
+  let declared = false;
+  const name = c.plan.vmName;
+  say(context, "Asking the provider for the serve's machine {name}", { name });
   let machine = await p.ensureMachine(request);
   if (machine.operation && machine.operation.kind !== "ensure") {
     // The provider is busy with the machine for someone else's request.
@@ -568,6 +576,8 @@ async function ensure(
     s.operation = machine.operation;
     o.operationId = machine.operation.id;
     await save(c.root, s);
+    if (first) declared = await startWorkers(c, s, o.workers, request, context);
+    say(context, "Waiting for the provider to make {name}", { name });
     let done = false;
     for (let poll = 0; poll < OPERATION_POLLS && !done; poll++) {
       if (poll) await sleep(250);
@@ -590,6 +600,7 @@ async function ensure(
   // target, the fleet reaches that target with a pinned key, and a command
   // runs there.
   const remote = sshRemote(context);
+  say(context, "Waiting for {name} to start and answer over SSH", { name });
   for (const [attempt, wait] of readinessWaits(c.live).entries()) {
     if (attempt) {
       await sleep(wait);
@@ -640,7 +651,7 @@ async function ensure(
     }
     await save(c.root, s);
     o.guest = "verified";
-    await declarePaths(c, s, context);
+    if (!declared) await declarePaths(c, s, context);
     return;
   }
   o.guest = "pending";
@@ -798,6 +809,7 @@ export async function runtime(
     // first check-in. Clusters that share a fleet take turns on it, and the
     // wait for a turn counts here too.
     deadlineMs: 600000,
+    say: (what) => say(context, what),
     sources: {
       archive: c.live
         ? () => releaseArchive(root, runs(s))
@@ -1008,6 +1020,7 @@ export async function place(
     r,
     pl.pool,
   );
+  say(context, "Running a test job in pool {pool}", { pool: pl.pool });
   s.challenge = crypto.getRandomValues(new Uint8Array(32)).toHex();
   pl.status = "pending";
   pl.runId = pl.worker = pl.digest = null;
@@ -1019,6 +1032,7 @@ export async function place(
       await save(c.root, s);
     });
     pl.digest = result.digest;
+    say(context, "Checking which machine the test job ran on");
     for (const w of o.workers) {
       const target = s.workers?.[w.name]?.target;
       requireApply(target, "worker " + w.name + " not ready");
@@ -1099,6 +1113,7 @@ export async function smoke(
   }
   const r = await runtime(c, s, o, context);
   const member = boundMember({ ...s.binding, target: r.config.target }, r);
+  say(context, "Running a test job on the serve");
   s.challenge = crypto.getRandomValues(new Uint8Array(32)).toHex();
   await save(c.root, s);
   try {

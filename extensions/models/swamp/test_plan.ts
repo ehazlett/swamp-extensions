@@ -24,6 +24,16 @@
  */
 import { sandbox } from "../provider/contract/ssh_harness.ts";
 
+/**
+ * Whether the tests that need Linux run here: the sandboxes (bubblewrap), and
+ * the scripts for a member or the Hub, which use GNU `stat`, `sha256sum` and
+ * util-linux `script`. Elsewhere they are skipped. On Linux nothing is: a host
+ * that lacks one of these tools fails its tests, and so says what it lacks.
+ */
+export const linux = Deno.build.os === "linux";
+/** Of those, the ones that measure this host as a member: x86-64 only. */
+export const memberHost = linux && Deno.build.arch === "x86_64";
+
 export type Mode = "fast" | "full";
 
 export function mode(): Mode {
@@ -141,13 +151,18 @@ function inPart(unit: string): boolean {
 }
 
 /** Of a suite's selected scenarios, those this part of the run has. */
-export function mine(suite: Suite, names: readonly string[]): string[] {
+export function mine(
+  suite: Suite,
+  names: readonly string[],
+  here = linux,
+): string[] {
+  if (!here) return [];
   return names.filter((name) => inPart(suite + "/" + name));
 }
 
 /** Whether this part has a check that runs whole, in a sandbox of its own. */
-export function has(check: keyof typeof wholeCost): boolean {
-  return inPart("whole/" + check);
+export function has(check: keyof typeof wholeCost, here = linux): boolean {
+  return here && inPart("whole/" + check);
 }
 
 export function shardCount(): number {

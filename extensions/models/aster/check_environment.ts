@@ -278,9 +278,12 @@ const nothingMade = async (bed: Bed, before: string[]) =>
   assert.deepEqual(await bed.rig.creates(), before);
 
 /**
- * The retry after a stop with five machines: those five, and four new.
- * `resumed` of the four had their create sent by the run that stopped: the
- * record calls such a machine reused, with no ID from before.
+ * The retry after a stop with five creates: those five machines, and four new.
+ * Nine creates in all for nine machines, the five among them: none was made
+ * again. `kept` has the IDs of those the provider had finished: a cluster asks
+ * for its machines side by side, so a run may stop before it hears of any. A
+ * machine whose create was sent by that run is recorded as reused, with no ID
+ * from before; `resumed` is a sixth such create, that never arrived.
  */
 async function fourMore(
   bed: Bed,
@@ -289,7 +292,7 @@ async function fourMore(
   creates: string[],
   resumed = 0,
 ) {
-  equal(Object.keys(kept).length, 5);
+  equal(creates.length, 5);
   await bed.verified(retry);
   const held = await bed.held(retry);
   equal(Object.keys(held).length, MACHINES);
@@ -369,6 +372,8 @@ const ROWS: Record<string, { title: string; kinds: RigKind[]; run: Row }> = {
       assert(stopped.record.status !== "verified");
 
       await bed.rig.limit(null);
+      // That run ended by itself, so it heard of all five.
+      equal(Object.keys(kept).length, 5);
       await fourMore(bed, await bed.apply(), kept, creates);
     },
   },
@@ -441,8 +446,10 @@ const ROWS: Record<string, { title: string; kinds: RigKind[]; run: Row }> = {
       }
       assert(record?.finishedAt);
       const retry = await bed.apply();
+      // Whether the sixth create was in its cluster's journal by then.
       const resumed = bed.machines(retry)
-        .filter((m) => !kept[m.vmName] && m.result === "reused").length;
+        .filter((m) => m.result === "reused").length - 5;
+      assert(resumed === 0 || resumed === 1, String(resumed));
       await fourMore(bed, retry, kept, creates, resumed);
     },
   },

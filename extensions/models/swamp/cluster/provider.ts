@@ -32,6 +32,8 @@ import {
 import { Refusal, requireApply } from "./state.ts";
 
 export interface Context {
+  /** The step's log: each line reaches whoever follows the run as it is said. */
+  logger?: { info(message: string, props?: Record<string, unknown>): void };
   runModel?: (options: {
     definition: string;
     method: string;
@@ -65,6 +67,18 @@ export interface Context {
     put?(vault: string, key: string, value: string): Promise<void>;
     delete?(vault: string, key: string): Promise<void>;
   };
+}
+
+/**
+ * What a step is doing now, for whoever follows the run. Said before each part
+ * that takes a while, in words for a person. Never a secret or an address.
+ */
+export function say(
+  context: Pick<Context, "logger">,
+  message: string,
+  props: Record<string, string> = {},
+) {
+  context.logger?.info(message, props);
 }
 
 /** One printable line of what a provider said, or nothing of it. */

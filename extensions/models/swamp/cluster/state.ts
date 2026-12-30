@@ -23,10 +23,17 @@ export class Refusal extends Error {}
 /**
  * The waits before each SSH readiness check of a machine just made or found.
  * Live, a fresh VM takes about a minute to boot: up to about 110 s in all,
- * backing off (each check is about three runModel calls, inside the 100 a
- * method may make). The simulation's machines answer at once.
+ * close together while it is likely to come up, then backing off (each check
+ * is about three runModel calls, inside the 100 a method may make). The
+ * simulation's machines answer at once.
  */
 export const readinessWaits = (live: boolean) =>
+  live
+    ? [0, 3000, 3000, 3000, 3000, 3000, 3000, 5000, 5000, 10000, 15000, 20000]
+      .concat(20000, 20000)
+    : [0, 500, 500, 500];
+/** The waits before each look at a provider's operation that is under way. */
+export const operationWaits = (live: boolean) =>
   live
     ? [0, 5000, 10000, 15000, 20000, 20000, 20000, 20000]
     : [0, 500, 500, 500];

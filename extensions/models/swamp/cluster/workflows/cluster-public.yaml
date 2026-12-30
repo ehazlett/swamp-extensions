@@ -2,9 +2,9 @@ id: 59587e21-8cf1-4b87-a6fb-1762796769a2
 name: "@ehazlett/swamp/cluster-public"
 description: >-
   Give a cluster that is applied an address on the internet, from its
-  provider: the dashboard of its serve, with Swamp Club sign-in. The first
-  time a person has to approve the serve at Swamp Club within about ten
-  minutes; the cluster's record public has the link and the code. When it does
+  provider: the dashboard of its serve, with Swamp Club sign-in. The
+  Hub's shared Swamp Club key needs the scopes serve:* and oauth:manage for it:
+  Aster's club-key.sh makes one. When it does
   not work out, the cluster gets back what it had. Run it again with other
   people to change who gets in. It runs on the orchestrator: no placement.
 inputs:
