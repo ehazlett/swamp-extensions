@@ -157,6 +157,8 @@ interface Case {
   workers?: Map<string, Sshd>;
   /** The serve machines of the other clusters that share the provider. */
   serves?: Map<string, Sshd>;
+  /** How long one call of the provider may take: 5 s when left out. */
+  deadlineMs?: number;
 }
 
 /**
@@ -240,7 +242,10 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     keyVault: VAULT,
     target,
     // Clusters that share the provider may meet a slow create (slowCreate).
-    policy: { worker: "node-1", deadlineMs: c.serves ? 120000 : 5000 },
+    policy: {
+      worker: "node-1",
+      deadlineMs: c.deadlineMs ?? (c.serves ? 120000 : 5000),
+    },
     // No jump host here: the sandbox's sshd listens on a port of its own.
     sshPort: sshd.port,
   });

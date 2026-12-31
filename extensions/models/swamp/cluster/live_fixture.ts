@@ -742,6 +742,9 @@ export class LiveCase {
       vmName: c.vmName,
       memberDir: c.memberDir,
       workers: c.workerMachines,
+      // A key change tries the login of a machine that is offline three times,
+      // with 4 s of waits between them.
+      deadlineMs: 30000,
     });
     const workflow = await Deno.readFile(
       here("../serve/workflows/serve-smoke.yaml"),
