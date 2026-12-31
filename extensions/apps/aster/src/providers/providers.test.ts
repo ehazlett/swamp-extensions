@@ -5,6 +5,7 @@ import {
   checkedOf,
   firstIsRight,
   givenOf,
+  hubOf,
   nameProblem,
   providerRows,
   PROVIDERS,
@@ -13,6 +14,7 @@ import {
   startOf,
   stepsOf,
   withoutEmpty,
+  YOUR_HUB,
 } from "./providers.ts";
 
 const TYPE = "@acme/provider/vms";
@@ -72,6 +74,31 @@ const connection = (name: string, status: string, reason = "") =>
     reason,
     answers: { url: "u.example", maxCpus: 4 },
   });
+
+test("the Hub's address comes from the app's own page", () => {
+  const app = "/apps/@acme/aster";
+  expect(hubOf("https://hub.example.com" + app)).toBe(
+    "https://hub.example.com",
+  );
+  expect(hubOf("http://127.0.0.1:9090" + app)).toBe("http://127.0.0.1:9090");
+  expect(hubOf("https://hub.example.com/apps/w/edge/@acme/aster")).toBe(
+    "https://hub.example.com/w/edge",
+  );
+  for (
+    const none of [null, undefined, "", "about:srcdoc", "https://h/$(x)/apps/a"]
+  ) {
+    expect(hubOf(none)).toBe(YOUR_HUB);
+  }
+});
+
+test("commands are shown once they are for this address", () => {
+  const r = written("providers", {
+    guides: [{ prompt: "swamp x --server https://hub.example.com" }],
+  });
+  expect(providersOf([r], "https://hub.example.com").forHub).toBe(true);
+  expect(providersOf([r], "https://hub.example").forHub).toBe(false);
+  expect(providersOf([r]).forHub).toBe(false);
+});
 
 test("the records as the screens show them", () => {
   expect(providersOf([])).toMatchObject({ looked: false, guides: [] });

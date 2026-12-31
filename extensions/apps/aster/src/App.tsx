@@ -50,6 +50,7 @@ import {
 import { useRunEnds } from "./runs/useRun.ts";
 import { optionsOf, optionsQuery } from "./wizard/wizard.ts";
 import {
+  hubOf,
   providerRows,
   PROVIDERS,
   providersOf,
@@ -80,7 +81,8 @@ import { AreaDialog } from "./views/Maintenance.tsx";
 import { StepHead } from "./views/Steps.tsx";
 
 export function App() {
-  const { app, connected, path, navigate } = useSwamp();
+  const { app, connected, path, navigate, pageUrl } = useSwamp();
+  const hub = hubOf(pageUrl);
   const asked = parseRoute(path);
   const [dialog, setDialog] = useState<Shown | null>(null);
   // A path that is a dialog's opens it over the page it is about.
@@ -203,8 +205,8 @@ export function App() {
   );
 
   const providers = useMemo(
-    () => providersOf(connections.data?.data.results ?? []),
-    [connections.data],
+    () => providersOf(connections.data?.data.results ?? [], hub),
+    [connections.data, hub],
   );
   const madeProviders = useMemo(
     () =>

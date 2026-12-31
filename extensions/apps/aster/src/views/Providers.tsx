@@ -23,6 +23,7 @@ import {
   type FormField,
   givenOf,
   type Guide,
+  hubOf,
   nameProblem,
   type ProviderForm,
   type ProviderRow,
@@ -76,7 +77,8 @@ export interface Looking {
  * `after` reads what it wrote.
  */
 export function useLook(on: boolean, after: () => void): Looking {
-  const { client } = useSwamp();
+  const { client, pageUrl } = useSwamp();
+  const hub = hubOf(pageUrl);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const asked = useRef(false);
@@ -88,13 +90,13 @@ export function useLook(on: boolean, after: () => void): Looking {
     const r = await runProviders(
       client,
       "look",
-      { server: YOUR_HUB },
+      { server: hub },
       "providers",
     );
     setError("error" in r ? r.error : null);
     setBusy(false);
     done.current();
-  }, [client]);
+  }, [client, hub]);
   useEffect(() => {
     if (on && !asked.current) void again();
   }, [on, again]);
@@ -123,12 +125,25 @@ function LookFailed({ look }: { look: Looking }) {
   );
 }
 
-const HubHint = () => (
-  <Muted>
-    Put your Hub's address in place of{" "}
-    {YOUR_HUB}, and run it where you are signed in to the Hub.
-  </Muted>
-);
+function HubHint() {
+  const { pageUrl } = useSwamp();
+  const hub = hubOf(pageUrl);
+  return hub === YOUR_HUB
+    ? (
+      <Muted>
+        Put your Hub's address in place of{" "}
+        {YOUR_HUB}, and run it where you are signed in to the Hub.
+      </Muted>
+    )
+    : (
+      <Muted>
+        Run it on any computer with swamp. To sign in to the Hub first:{" "}
+        <code className="break-all">
+          swamp auth server-login --server {hub}
+        </code>
+      </Muted>
+    );
+}
 
 /** The providers there are to add: install one, then connect it. */
 function Available(

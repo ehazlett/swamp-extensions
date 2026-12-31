@@ -242,8 +242,10 @@ const formOf = (context: Context, type: string) =>
   ask(context, type, "setupForm", {}, setupForm);
 
 const lookArgs = z.object({
-  /** The Hub's address, for the commands of the guides. */
-  server: z.string().regex(/^(wss?|https?):\/\/[A-Za-z0-9.:[\]-]+$/).optional(),
+  /** The Hub's address, for the commands of the guides. A workspace has a path. */
+  server: z.string()
+    .regex(/^(wss?|https?):\/\/[A-Za-z0-9.:[\]-]+(\/[A-Za-z0-9._-]+)*$/)
+    .optional(),
 });
 
 /** What can be set up here, and how. Makes no provider. */

@@ -209,8 +209,12 @@ export function pullGuide(
   place: Place,
 ): Guide {
   const run = commandsOf(place);
-  const pull = "swamp extension pull " + known.type +
-    (place.server ? " --server " + quote(place.server) : "");
+  const at = place.server ? " --server " + quote(place.server) : "";
+  // A serve runs what it loaded: it takes up a pulled type when it reloads.
+  const install = [
+    "swamp extension pull " + known.type + at,
+    "swamp serve reload" + at,
+  ];
   return guide.parse({
     ...known,
     installed: false,
@@ -218,7 +222,7 @@ export function pullGuide(
       title: place.server
         ? "Install the provider on the Hub"
         : "Install the provider, in the Hub's own swamp repository",
-      commands: [pull],
+      commands: install,
     }, {
       title: "Look again: the rest of the steps follow",
       commands: [run.look, run.read("providers")],
@@ -228,9 +232,9 @@ export function pullGuide(
       "manager, with the swamp command line.",
       "",
       place.server
-        ? "1. Install the provider on the Hub:"
+        ? "1. Install the provider on the Hub, and have its serve load it:"
         : "1. In the Hub's own swamp repository, on the Hub's machine, run:",
-      "  " + pull,
+      ...install.map((c) => "  " + c),
       "2. Then run these, and follow the prompt that the record's guide for " +
       known.type + " gives:",
       "  " + run.look,

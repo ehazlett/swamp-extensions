@@ -33,8 +33,20 @@ export const providersQuery: DataQueryPayload = {
   sort: { field: "createdAt", direction: "desc" },
 };
 
-/** An app does not know its Hub's address: the reader fills it in. */
+/** For the Hub's address when the app cannot tell it: the reader fills it in. */
 export const YOUR_HUB = "wss://YOUR-HUB";
+
+/**
+ * The Hub's address for `--server`, from the app's own page on its dashboard:
+ * `<origin>/apps/@<collective>/<name>`. In a workspace the page is under
+ * `<origin>/apps/w/<workspace>/`, and the address is `<origin>/w/<workspace>`.
+ */
+export function hubOf(pageUrl: string | null | undefined): string {
+  const m =
+    /^(https?:\/\/[A-Za-z0-9.:[\]-]+)\/apps\/(?:(w\/[A-Za-z0-9._-]+)\/)?@/
+      .exec(pageUrl ?? "");
+  return m ? m[1] + (m[2] ? "/" + m[2] : "") : YOUR_HUB;
+}
 
 export interface FormField {
   name: string;
@@ -71,7 +83,7 @@ export interface Connection {
 export interface Providers {
   /** `look` ran at least once. */
   looked: boolean;
-  /** Its commands are for a reader who is not on the Hub, as the app asks. */
+  /** Its commands are for a reader at this address, as the app asks. */
   forHub: boolean;
   forms: ProviderForm[];
   guides: Guide[];
@@ -112,14 +124,19 @@ function formOf(f: Fields): ProviderForm | null {
   };
 }
 
-export function providersOf(records: readonly DataRecord[]): Providers {
+export function providersOf(
+  records: readonly DataRecord[],
+  hub: string = YOUR_HUB,
+): Providers {
   const latest = [...latestByName(ofType(records, PROVIDERS.type)).values()]
     .filter((r) => r.modelName === PROVIDERS.behavior);
   const looked = latest.find((r) => r.name === "providers");
   const f = looked ? fields(looked) : {};
   return {
     looked: !!looked,
-    forHub: JSON.stringify(f).includes(YOUR_HUB),
+    forHub: new RegExp(
+      ` --server ${hub.replace(/[^A-Za-z0-9]/g, "\\$&")}(?![A-Za-z0-9./:-])`,
+    ).test(JSON.stringify(f)),
     forms: list(f.forms).map(formOf).filter((x) => x !== null),
     guides: list(f.guides).map((g) => ({
       type: text(g.type) ?? "",

@@ -91,11 +91,12 @@ settings for the [cluster template](#cluster-template), so they are written
 once.
 
 **In the app**, Aster's first screen is about this until there is a provider: it
-lists those there are, each with the command that installs it on the Hub, and
-then a button that connects it. The **Providers** page does the same later, and
-replaces a credential. The form is the provider's own. A credential typed there
-goes to the `connect` method as a sensitive argument, and from it into the
-vault: the app cannot read the vault, and never gets it back.
+lists those there are, each with the commands that install it on the Hub and
+have its serve load it, and then a button that connects it. The **Providers**
+page does the same later, and replaces a credential. The form is the provider's
+own. A credential typed there goes to the `connect` method as a sensitive
+argument, and from it into the vault: the app cannot read the vault, and never
+gets it back.
 
 **By command or with an agent**, start with what it has to say about this swamp:
 

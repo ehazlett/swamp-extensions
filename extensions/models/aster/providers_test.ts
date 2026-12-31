@@ -325,15 +325,32 @@ Deno.test("look: an installed provider's own guide, else how to get one", async 
   assert.deepEqual(none.guides.map((g) => [g.type, g.installed]), [
     [TYPE, false],
   ]);
-  assert.match(none.guides[0].steps[0].commands[0], /^swamp extension pull /);
-  const far = await look(
-    { server: "wss://YOUR-HUB" },
-    (await world({ installed: false })).context,
-  );
-  assert.match(
-    far.guides[0].steps[0].commands[0],
-    /^swamp extension pull \S+ --server wss:\/\/YOUR-HUB$/,
-  );
+  assert.deepEqual(none.guides[0].steps[0].commands, [
+    "swamp extension pull " + TYPE,
+    "swamp serve reload",
+  ]);
+  for (
+    const server of ["wss://YOUR-HUB", "https://hub.example.com/w/edge-dns"]
+  ) {
+    const far = await look(
+      { server },
+      (await world({ installed: false })).context,
+    );
+    const install = [
+      `swamp extension pull ${TYPE} --server ${server}`,
+      `swamp serve reload --server ${server}`,
+    ];
+    assert.deepEqual(far.guides[0].steps[0].commands, install);
+    for (const c of install) assert(far.guides[0].prompt.includes("  " + c));
+  }
+});
+
+Deno.test("the Hub's address is an address and nothing a shell reads", () => {
+  const { server } = model.methods.look.arguments.shape;
+  assert(server.safeParse("https://hub.example.com:9090/w/edge").success);
+  for (const bad of ["hub.example.com", "https://hub/$(id)", "https://h/;x"]) {
+    assert(!server.safeParse(bad).success, bad);
+  }
 });
 
 Deno.test("the guide asks for every setting and never for a secret in the chat", async () => {
