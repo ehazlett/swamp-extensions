@@ -139,6 +139,10 @@ export const isRemoved = (m: ClusterModel, ends: Ends): boolean =>
   desiredOf(m).state === "absent" && !activeRunOf(m, ends) &&
   !destroyStopped(m) && !openOperation(m, ends) && !cutOff(m, ends);
 
+/** Whether there is no cluster, but for removed ones. */
+export const allRemoved = (models: Map<string, ClusterModel>): boolean =>
+  [...models.values()].every((m) => isRemoved(m, new Map()));
+
 /** Per worker: what was last seen of it, by whichever read is the newest. */
 function seenWorkers(m: ClusterModel) {
   const source = observedOf(m).source;

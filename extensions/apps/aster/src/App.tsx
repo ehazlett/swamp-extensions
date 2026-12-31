@@ -66,7 +66,7 @@ import { Wizard } from "./views/Wizard.tsx";
 import { Destroy } from "./views/Destroy.tsx";
 import { Link } from "./ui.tsx";
 import { Topology } from "./views/Topology.tsx";
-import { isRemoved } from "./topology/topology.ts";
+import { allRemoved, isRemoved } from "./topology/topology.ts";
 import { ClusterList } from "./views/ClusterList.tsx";
 import { ClusterDetails } from "./views/ClusterDetails.tsx";
 import {
@@ -123,9 +123,10 @@ export function App() {
     [clusters.data, revisions.data],
   );
   // The wizard offers providers and size classes. Without a cluster, whether
-  // there is a provider decides what the first screen is.
+  // there is a provider decides what the first screen is. Removed ones are only
+  // history; one whose destroy has not ended is there.
   const noClusters = !!clusters.data && !!revisions.data &&
-    models.size === 0;
+    allRemoved(models);
   const ofProviders = route.view === "providers" ||
     shown?.kind === "connect" || shown?.kind === "credential" ||
     (noClusters && route.view === "topology");

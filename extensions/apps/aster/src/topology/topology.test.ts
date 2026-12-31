@@ -13,6 +13,7 @@ import {
   runRecord,
 } from "../testing/fixtures.ts";
 import {
+  allRemoved,
   cellsOf,
   type ClusterNode,
   EXPAND_ALL,
@@ -272,6 +273,22 @@ describe("the map", () => {
       );
       expect(topology([stopped]).removed).toBe(1);
     }
+  });
+
+  test("removed clusters are history: only one that is there, or half gone, counts", () => {
+    const of = (...parts: ReturnType<typeof absent>[]) =>
+      allRemoved(clusterModels([], parts.flatMap((p) => p.revisions)));
+    expect(of()).toBe(true);
+    expect(of(absent("old"), absent("older"))).toBe(true);
+    for (const status of ["running", "blocked"]) {
+      const half = absent("half");
+      half.revisions.push(
+        runRecord("half", "run9", status, AT, 1, { kind: "destroy" }),
+      );
+      expect(of(absent("old"), half)).toBe(false);
+    }
+    const there = { revisions: [revision("there", 1, "standalone")] };
+    expect(of(absent("old"), there as never)).toBe(false);
   });
 
   test("nothing to draw: no first cluster, and the Hub alone", () => {
