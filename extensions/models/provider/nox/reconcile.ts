@@ -539,6 +539,8 @@ export async function poll(
       return { status: "pending" } as const;
     case "failed":
     case "cancelled":
+    // Nox lost track of the run and does not go on with it.
+    case "interrupted":
       return {
         status: "failed",
         reason: label + " operation " + parsed.data.status,
