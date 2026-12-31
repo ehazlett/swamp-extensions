@@ -28,7 +28,7 @@ import { hubPackages, stageSource } from "./stage_source.ts";
 
 const PORT = 18483;
 const HUB = "http://127.0.0.1:" + PORT;
-const TYPE = "@ehazlett/provider/nox";
+const TYPE = "@ehazlett/aster/provider/nox";
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
 
 export interface Step {

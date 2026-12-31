@@ -1,6 +1,6 @@
 # License
 
-@ehazlett/provider/ssh Copyright (C) 2026 Evan Hazlett
+@ehazlett/aster/provider/ssh Copyright (C) 2026 Evan Hazlett
 
 This program is licensed under the GNU Affero General Public License, version 3
 only (AGPLv3), matching the license of swamp itself.

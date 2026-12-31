@@ -26,7 +26,7 @@ environment at once (see [Environments](#environments)); and the Hub-wide
   members).
 
 Providers are not dependencies. Pull the one you use (for example
-`@ehazlett/provider/ssh` for hosts you already have) and
+`@ehazlett/aster/provider/ssh` for hosts you already have) and
 [connect it](#connecting-a-provider), or create its behavior as its README says.
 The cluster finds it by name, and Aster finds clusters by type. The only place
 that names a provider is the list of packages to suggest when there is none
@@ -38,7 +38,7 @@ that names a provider is the list of packages to suggest when there is none
 
    ```sh
    swamp extension pull @ehazlett/aster
-   swamp extension pull @ehazlett/provider/nox   # or another provider
+   swamp extension pull @ehazlett/aster/provider/nox   # or another provider
    ```
 
 2. Run `aster-setup` (through the serve, if one runs):
@@ -48,11 +48,11 @@ that names a provider is the list of packages to suggest when there is none
    ```
 
    Then [connect a provider](#connecting-a-provider). One without a setup of its
-   own, such as `@ehazlett/provider/ssh`, is an input instead:
+   own, such as `@ehazlett/aster/provider/ssh`, is an input instead:
 
    ```sh
    swamp workflow run @ehazlett/aster/aster-setup \
-     --input 'providers:json=[{"name":"hosts","type":"@ehazlett/provider/ssh","globalArguments":{...}}]'
+     --input 'providers:json=[{"name":"hosts","type":"@ehazlett/aster/provider/ssh","globalArguments":{...}}]'
    ```
 
 3. Set `federation.role: hub` in `.swamp/serve.yaml` (serve.yaml version 2) and
@@ -1009,13 +1009,13 @@ deno task acceptance:aster    # builds the app, then the fresh-swamp acceptance
 ```
 
 `acceptance:aster` runs `check_setup.ts` in the bubblewrap harness of
-`@ehazlett/provider/contract`, offline, with the pinned swamp CLI: a fresh repo
-gets this package, its dependencies, `@ehazlett/provider/ssh`, the contract's
-fixture provider and `@swamp/ssh` from a local extension source; `aster-setup`
-runs through its serve; the test sets `federation.role: hub` and restarts the
-serve; `swamp app approve @ehazlett/aster`; the app's cluster query returns no
-records. The first run also writes the themes, and the serve's theme index
-(`/dashboard-theme`) lists all ten with no error and no default. A second
+the provider contract, offline, with the pinned swamp CLI: a fresh repo
+gets this package, its dependencies, `@ehazlett/aster/provider/ssh`, the
+contract's fixture provider and `@swamp/ssh` from a local extension source;
+`aster-setup` runs through its serve; the test sets `federation.role: hub` and
+restarts the serve; `swamp app approve @ehazlett/aster`; the app's cluster query
+returns no records. The first run also writes the themes, and the serve's theme
+index (`/dashboard-theme`) lists all ten with no error and no default. A second
 `aster-setup` then changes no behavior, data, vault or theme and finds nothing
 missing. A secret audit reads every file, the serve log and every line printed
 for the admin token and a vault value.

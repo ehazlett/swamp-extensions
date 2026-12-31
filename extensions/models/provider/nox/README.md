@@ -1,4 +1,4 @@
-# @ehazlett/provider/nox
+# @ehazlett/aster/provider/nox
 
 The machine provider contract (`../contract/README.md`) on the Nox API. One
 provider behavior makes, reads, starts, stops and deletes VMs, and hands each
@@ -12,15 +12,16 @@ identity, idempotent create and SSH host keys").
 ## Setup
 
 With Aster, [connect it](../../aster/README.md#connecting-a-provider): the type
-`@ehazlett/provider/nox/setup` says what to ask for, tries the token, and lists
-the token's projects, networks, hosts and images to choose from. It only reads.
+`@ehazlett/aster/provider/nox/setup` says what to ask for, tries the token, and
+lists the token's projects, networks, hosts and images to choose from. It only
+reads.
 
 By hand:
 
 ```sh
 install -d -m 700 /var/lib/aster/nox
 swamp vault put aster nox-token   # a Nox API token, from stdin
-swamp behavior create @ehazlett/provider/nox nox \
+swamp behavior create @ehazlett/aster/provider/nox nox \
   --global-arg stateDir=/var/lib/aster/nox \
   --global-arg fleet=nox-ssh \
   --global-arg keyVault=default \

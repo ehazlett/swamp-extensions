@@ -1,4 +1,4 @@
-# @ehazlett/provider/ssh
+# @ehazlett/aster/provider/ssh
 
 The machine provider contract (`../contract/README.md`) over hosts that already
 exist. The hosts are the members of a `@swamp/ssh` fleet you define. This
@@ -43,7 +43,7 @@ globalArguments:
 Then create the provider behavior over it:
 
 ```sh
-swamp behavior create @ehazlett/provider/ssh lab \
+swamp behavior create @ehazlett/aster/provider/ssh lab \
   --global-arg fleet=lab-hosts \
   --global-arg 'key:json={"vault":"ssh","key":"lab-hosts"}' \
   --global-arg 'sizeClasses:json=[{"name":"small","cpus":2,"memoryMb":3800,"diskGb":38}]'

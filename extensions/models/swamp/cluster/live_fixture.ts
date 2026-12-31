@@ -9,7 +9,7 @@
  *   serve, the Nox provider and `@swamp/ssh`, and it runs `cluster-apply`
  *   (no placement). Members and the Hub's federation behavior reach it
  *   through a TCP relay the test can cut ({@link HubRelay}).
- * - **the provider**: `@ehazlett/provider/nox` over the fake Nox API
+ * - **the provider**: `@ehazlett/aster/provider/nox` over the fake Nox API
  *   (rigs.ts), whose VM answers SSH at the harness sshd.
  * - **the member**: the sshd's login user. Serve installs its own helper and
  *   the pinned release there, and the member runs the real swamp: repo,

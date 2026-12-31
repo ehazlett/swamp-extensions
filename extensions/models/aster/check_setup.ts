@@ -192,7 +192,7 @@ function providerEntries(base: string) {
   return [
     {
       name: "hosts",
-      type: "@ehazlett/provider/ssh",
+      type: "@ehazlett/aster/provider/ssh",
       globalArguments: {
         fleet: "hosts-fleet",
         key: { vault: "aster", key: "fleet-key" },
@@ -442,7 +442,7 @@ async function check() {
         const types = ensure.providerTypes.map((t: { type: string }) => t.type)
           .sort();
         assert.deepEqual(types, [
-          "@ehazlett/provider/ssh",
+          "@ehazlett/aster/provider/ssh",
           "@test/provider",
         ]);
         const fit = Object.fromEntries(
@@ -477,7 +477,7 @@ async function check() {
         assert.match(missing.manualSteps[2], /^Optional.*public address/);
         // Created as behaviors of their types, settings as given.
         const hosts = await viaHub(["behavior", "get", "hosts"]);
-        assert.equal(hosts.type, "@ehazlett/provider/ssh");
+        assert.equal(hosts.type, "@ehazlett/aster/provider/ssh");
         assert.deepEqual(hosts.globalArguments.key, {
           vault: "aster",
           key: "fleet-key",

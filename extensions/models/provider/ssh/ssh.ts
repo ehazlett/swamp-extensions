@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/provider/ssh`: the machine provider contract over hosts that
+ * `@ehazlett/aster/provider/ssh`: the machine provider contract over hosts that
  * already exist, in a `@swamp/ssh` fleet. It adds claims, size checks and the
  * contract's shape; the fleet does every SSH call. See README.md.
  */
@@ -404,7 +404,7 @@ function noPower(kind: "start" | "stop") {
 }
 
 export const model = {
-  type: "@ehazlett/provider/ssh",
+  type: "@ehazlett/aster/provider/ssh",
   version: "2026.12.24.1",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.

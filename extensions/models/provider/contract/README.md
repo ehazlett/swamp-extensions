@@ -81,7 +81,7 @@ method:
 import { methodArguments, resources } from "../contract/contract.ts";
 
 export const model = {
-  type: "@ehazlett/provider/example",
+  type: "@ehazlett/aster/provider/example",
   resources: { ...resources },
   methods: {
     ensureMachine: {

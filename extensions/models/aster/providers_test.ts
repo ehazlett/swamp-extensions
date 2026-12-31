@@ -17,7 +17,7 @@ import {
 import { guideOf, secretKey } from "./provider_guide.ts";
 import { io } from "./setup.ts";
 
-const TYPE = "@ehazlett/provider/nox";
+const TYPE = "@ehazlett/aster/provider/nox";
 const SECRET = "nox-secret-value-0001";
 const answers = {
   url: "https://nox.example.com",

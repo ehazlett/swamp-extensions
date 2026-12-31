@@ -3,7 +3,7 @@
  * a real Hub serve runs `cluster-apply`, its own federation behavior mints
  * each join token into its vault, serve streams it from there into the
  * member's join file, and the member is real (live_fixture.ts). The
- * provider is `@ehazlett/provider/nox` over the fake Nox API.
+ * provider is `@ehazlett/aster/provider/nox` over the fake Nox API.
  *
  * check_live.ts runs each row in the harness sandbox, with the secret audit
  * after every one. The rows of the simulation are in acceptance.ts; these

@@ -13,7 +13,7 @@ export const PROVIDERS_BEHAVIOR = "aster-providers";
 
 /** Provider packages with a setup of their own, for a swamp that has none. */
 export const KNOWN_PROVIDERS = [{
-  type: "@ehazlett/provider/nox",
+  type: "@ehazlett/aster/provider/nox",
   title: "Nox",
   summary: "Makes a cluster's machines as VMs on a Nox",
 }];

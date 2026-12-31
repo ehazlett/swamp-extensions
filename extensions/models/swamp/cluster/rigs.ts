@@ -2,9 +2,9 @@
  * Test rig: the two providers a cluster is tested over, each a real behavior
  * of the scratch swamp repo. The scenarios see only {@link ProviderRig}.
  *
- * - `nox`: `@ehazlett/provider/nox` on the fake Nox API, with its API token in
+ * - `nox`: `@ehazlett/aster/provider/nox` on the fake Nox API, with its API token in
  *   the vault. The fake's VM answers SSH at the harness sshd.
- * - `ssh`: `@ehazlett/provider/ssh` over an operator's `@swamp/ssh` fleet
+ * - `ssh`: `@ehazlett/aster/provider/ssh` over an operator's `@swamp/ssh` fleet
  *   whose one host is the harness sshd.
  */
 import assert from "node:assert/strict";
@@ -236,7 +236,7 @@ async function nox(bench: Bench, c: Case): Promise<ProviderRig> {
     credentialRef: "vault:" + VAULT + "/nox-token",
     limits: { cpus: 4, memoryMb: 8192, diskGb: 64 },
   };
-  await repo.define("@ehazlett/provider/nox", behavior, {
+  await repo.define("@ehazlett/aster/provider/nox", behavior, {
     stateDir,
     fleet,
     keyVault: VAULT,
@@ -466,7 +466,7 @@ async function ssh(bench: Bench, c: Case): Promise<ProviderRig> {
   });
   await repo.define("@swamp/ssh", fleet, definition(sshd.hostKey));
   const file = repo.dir + "/models/@swamp/ssh/" + fleet + ".yaml";
-  await repo.define("@ehazlett/provider/ssh", behavior, {
+  await repo.define("@ehazlett/aster/provider/ssh", behavior, {
     fleet,
     key,
     sizeClasses: [{ name: "small", ...serve }, { name: "worker", ...pool }],

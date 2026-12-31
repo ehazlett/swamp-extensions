@@ -1,5 +1,5 @@
 manifestVersion: 1
-name: "@ehazlett/provider/ssh"
+name: "@ehazlett/aster/provider/ssh"
 version: "2026.12.24.1"
 license: AGPL-3.0-only
 description: >-

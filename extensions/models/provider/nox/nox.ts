@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/provider/nox`: the machine provider contract on the Nox API.
+ * `@ehazlett/aster/provider/nox`: the machine provider contract on the Nox API.
  * See README.md.
  */
 import { z } from "npm:zod@4";
@@ -626,7 +626,7 @@ const TRANSIENT = new Set([
 ]);
 
 export const model = {
-  type: "@ehazlett/provider/nox",
+  type: "@ehazlett/aster/provider/nox",
   version: "2026.12.24.2",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.

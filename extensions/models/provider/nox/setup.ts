@@ -1,5 +1,5 @@
 /**
- * `@ehazlett/provider/nox/setup`: what a Nox provider needs, asked for,
+ * `@ehazlett/aster/provider/nox/setup`: what a Nox provider needs, asked for,
  * checked against that Nox and turned into the provider behavior's settings
  * (../contract/setup.ts). It only reads from Nox. The API token is read from
  * the vault it is in and goes nowhere but the `Authorization` header.
@@ -24,7 +24,7 @@ import { Client, DEADLINE } from "./client.ts";
 import { credentialRef, ProviderError, target } from "./state.ts";
 
 export const form = setupForm.parse({
-  provider: "@ehazlett/provider/nox",
+  provider: "@ehazlett/aster/provider/nox",
   title: "Nox",
   summary: "Makes a cluster's machines as VMs on a Nox",
   before: [
@@ -303,7 +303,7 @@ const written = async (context: Context, spec: string, value: unknown) => ({
 });
 
 export const model = {
-  type: "@ehazlett/provider/nox/setup",
+  type: "@ehazlett/aster/provider/nox/setup",
   version: "2026.12.31.1",
   globalArguments: z.object({}),
   resources: setupResources,

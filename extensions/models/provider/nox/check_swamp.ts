@@ -81,7 +81,7 @@ async function check() {
     await repo.swamp([
       "behavior",
       "create",
-      "@ehazlett/provider/nox",
+      "@ehazlett/aster/provider/nox",
       "nox",
       ...Object.entries(globals).flatMap(([key, value]) => [
         "--global-arg",

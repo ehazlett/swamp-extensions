@@ -295,7 +295,7 @@ On the Hub (hub-01: `/var/lib/swamp-hub/repo`, as the `swamp-hub` account,
 through its serve), before the first live apply:
 
 1. **Packages**: `@ehazlett/swamp/cluster` (with serve and federation),
-   `@ehazlett/provider/nox` and `@swamp/ssh`, from a local source
+   `@ehazlett/aster/provider/nox` and `@swamp/ssh`, from a local source
    (`aster/stage_source.ts` and `serve-hub sources`), never the registry.
 2. **Vaults** (names are the operator's; these are the ones used here):
    - `aster`: the Nox API token (`nox-token`), the shared member token
@@ -310,8 +310,8 @@ through its serve), before the first live apply:
    serve's account only (for example `/var/lib/swamp-hub/secrets/nox-jump`,
    0600), whose public half is in that Nox user's key library. The provider's
    `jumpIdentityFile` names it. ssh reads it itself for the jump hop.
-5. **The provider behavior and fleet**: `@ehazlett/provider/nox` as its README
-   shows (`stateDir` under the account's directory,
+5. **The provider behavior and fleet**: `@ehazlett/aster/provider/nox` as its
+   README shows (`stateDir` under the account's directory,
    `credentialRef:
    vault:aster/nox-token`, `keyVault`, `jumpIdentityFile`,
    `policy.worker`), and its `@swamp/ssh` fleet with
@@ -591,8 +591,8 @@ the last one replaced.
 With `newMachine` the serve's machine has to be gone, as its provider sees it:
 the cluster deletes no machine for a restore. If the provider still reports it,
 delete it there first (one call; the restore waits a little for a deletion that
-is still running). For `@ehazlett/provider/nox`, do that also when the VM was
-deleted behind the provider's back:
+is still running). For `@ehazlett/aster/provider/nox`, do that also when the VM
+was deleted behind the provider's back:
 
 ```sh
 swamp behavior run <provider behavior> deleteMachine --input \
@@ -1442,7 +1442,7 @@ leaves them out; `ACCEPTANCE_SCENARIOS='live: <row>'` runs one.
   pinned release (downloaded once into `~/.cache/swamp-serve/`) and the real
   swamp. systemd and the member's one esbuild download are stood in for, as in
   serve's real member check.
-- **The provider** is `@ehazlett/provider/nox` over the fake Nox API.
+- **The provider** is `@ehazlett/aster/provider/nox` over the fake Nox API.
 - **The workers** (the pool rows) are real: each replica's VM is an sshd at a
   loopback address of its own (127.0.0.10 and up) with its own `/etc/machine-id`
   and its own directory mounted at the worker layout's one path, and the real
