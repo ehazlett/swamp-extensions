@@ -254,6 +254,26 @@ describe("the map", () => {
     expect(isRemoved(old, new Map())).toBe(true);
   });
 
+  test("a destroy that stopped part way is not removed until one succeeds", () => {
+    const later = AT.replace(/T.*/, "T23:59:00.000Z");
+    for (const status of ["blocked", "pending", "failed"]) {
+      const stopped = absent("stopped");
+      stopped.revisions.push(
+        runRecord("stopped", "run8", status, AT, 1, { kind: "destroy" }),
+      );
+      const t = topology([stopped]);
+      expect(t.clusters.map((c) => c.name)).toEqual(["stopped"]);
+      expect(t.removed).toBe(0);
+      stopped.revisions.push(
+        runRecord("stopped", "run9", "verified", later, 1, {
+          kind: "destroy",
+          startedAt: later,
+        }),
+      );
+      expect(topology([stopped]).removed).toBe(1);
+    }
+  });
+
   test("nothing to draw: no first cluster, and the Hub alone", () => {
     const t = topology([absent("old")]);
     expect(firstOf(t)).toBeNull();
