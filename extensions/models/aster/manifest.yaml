@@ -34,6 +34,7 @@ models:
   - aster/ssh_key_policy.ts
   - aster/revisions.ts
   - aster/template.ts
+  - aster/providers.ts
 reports:
   - aster/setup_report.ts
 workflows:

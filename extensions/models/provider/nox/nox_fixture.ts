@@ -198,6 +198,7 @@ export class Fake {
     diskGb: [32, 48],
     presets: [{ memoryMb: 8192, diskGb: 40 }],
   };
+  projects = [{ name: "aster-test" }];
   /** `GET /ssh`: the edge jump host. */
   ssh = {
     enabled: true,
@@ -522,6 +523,8 @@ export class Fake {
     const lb = /^(GET|POST|PUT|DELETE) \/lbs(?:\/([a-z0-9-]+))?$/.exec(route);
     if (lb) return this.balancer(res, lb[1], lb[2], body, confirm);
     if (route === "GET /images") return send(this.images);
+    if (route === "GET /projects") return send(this.projects);
+    if (route === "GET /networks") return send([this.network]);
     if (route === "GET /keys") return send(shownKeys());
     if (route === "GET /ssh") return send(this.ssh);
     const byId = /^GET \/vms\?id=(.*)$/.exec(route);

@@ -6,6 +6,7 @@
 import { z } from "npm:zod@4";
 import type { ThemesRecord } from "./themes.ts";
 import type { ScheduleRecord } from "./schedule.ts";
+import { PROVIDERS_BEHAVIOR } from "./provider_guide.ts";
 
 /** The swamp build every @ehazlett package here is tested against. */
 export const TESTED_BUILD = "20261213.225510.0-sha.9320de7f";
@@ -137,6 +138,11 @@ export const ensureArgs = z.object({
    * template, and the report says so. The template type checks them.
    */
   template: z.record(z.string(), z.unknown()).default({}),
+  /**
+   * Where `aster-providers` keeps what it makes: `stateRoot` and `vault`.
+   * Left out: its own defaults.
+   */
+  connections: z.record(z.string(), z.unknown()).default({}),
 });
 export type EnsureArgs = z.infer<typeof ensureArgs>;
 
@@ -186,7 +192,15 @@ export function ownBehaviors(args: EnsureArgs) {
     method: "check",
     globalArguments: args.template,
   }];
-  return [...sizes, ...vaults, policy, revisions, ...template];
+  // How to connect a provider, and those that are.
+  const connections = {
+    kind: "providers" as const,
+    name: PROVIDERS_BEHAVIOR,
+    type: "@ehazlett/aster/providers",
+    method: "look",
+    globalArguments: args.connections as Record<string, unknown>,
+  };
+  return [...sizes, ...vaults, policy, revisions, connections, ...template];
 }
 
 /** The behavior holding every cluster's desired revisions. */
@@ -293,6 +307,7 @@ export const ensureItem = z.strictObject({
     "ssh-key-policy",
     "revisions",
     "cluster-template",
+    "providers",
   ]),
   name: z.string(),
   type: z.string(),
@@ -460,11 +475,10 @@ export function missing(
   const providers = ensure.providerTypes.filter((t) => t.behaviors.length > 0);
   if (providers.length === 0) {
     items.push({
-      what: "No provider behavior",
-      how: ensure.providerTypes.length === 0
-        ? "Pull a provider package, then run aster-setup with a providers entry"
-        : "Run aster-setup with a providers entry for one of: " +
-          ensure.providerTypes.map((t) => t.type).join(", "),
+      what: "No provider: Aster has nowhere to make machines",
+      how: "Connect one: the providers record of " + PROVIDERS_BEHAVIOR +
+        " has the commands, and a prompt for an agent (the aster README, " +
+        "Connecting a provider)",
     });
   }
   for (const t of ensure.providerTypes) {

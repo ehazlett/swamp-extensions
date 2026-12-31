@@ -173,7 +173,7 @@ export async function providerTypes(cwd: string): Promise<ProviderType[]> {
 }
 
 /** Behaviors this swamp has: name to type. */
-async function behaviors(cwd: string) {
+export async function behaviors(cwd: string) {
   const listed = behaviorList.parse(
     await swampJson(io.runner, cwd, ["behavior", "list"]),
   );
@@ -187,7 +187,7 @@ async function settingsOf(cwd: string, name: string) {
 }
 
 /** One fixed line from a failure: its first line, cut short. */
-function brief(message: string) {
+export function brief(message: string) {
   const first = message.split("\n")[0].replace(/\s+/g, " ").trim();
   return (first || "failed").slice(0, 200);
 }
@@ -337,7 +337,7 @@ async function latest<T>(
 
 export const model = {
   type: "@ehazlett/aster/setup",
-  version: "2026.12.24.1",
+  version: "2026.12.31.1",
   // No global arguments to carry: an aster-setup made by an earlier version
   // (2026.12.18.1 on a live Hub) stays usable, not stranded.
   upgrades: [{
@@ -351,6 +351,10 @@ export const model = {
   }, {
     toVersion: "2026.12.24.1",
     description: "No global arguments (public addresses)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.31.1",
+    description: "Creates aster-providers. No settings change",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),

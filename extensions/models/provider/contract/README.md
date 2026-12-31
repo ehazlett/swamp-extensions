@@ -203,6 +203,24 @@ Limits to know:
 - A provider for hosts that already exist (bring your own) writes no host
   records. Its targets name the fleet and host the operator already has.
 
+## Saying what a provider needs
+
+A provider `<type>` can come with a second behavior type, `<type>/setup`, so
+that a caller such as Aster can set it up without knowing it (`setup.ts`). It
+has three methods and no settings:
+
+| Method          | Writes                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------- |
+| `setupForm`     | `form`: what to ask for, field by field, which are secret, and what a person does first                       |
+| `setupCheck`    | `checked`: the problems with what was given so far, by field, and what there is to choose from. It only reads |
+| `setupSettings` | `made`: the provider behavior's global arguments, and its entry for a cluster's operator configuration        |
+
+No method gets a secret. The caller stores it in a vault and passes
+`secrets: {<field>: {vault, key}}`; the settings name the same key. A problem's
+message is a fixed line, never the other side's answer. `answerProblems` refuses
+a secret among the answers without repeating it. `../nox/setup.ts` is an
+example.
+
 ## Conformance
 
 ```ts

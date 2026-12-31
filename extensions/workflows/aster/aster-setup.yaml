@@ -52,6 +52,12 @@ inputs:
         wizard to create clusters. Left empty, no template is made and the
         report says so. Vault references only, never a secret.
       default: {}
+    connections:
+      type: object
+      description: >-
+        Where aster-providers keeps the providers connected with it: stateRoot
+        (/var/lib/aster/providers) and vault (aster).
+      default: {}
     refreshSchedule:
       type: string
       description: >-
@@ -86,6 +92,7 @@ jobs:
             vaults: ${{ inputs.vaults }}
             keyPattern: ${{ inputs.keyPattern }}
             template: ${{ inputs.template }}
+            connections: ${{ inputs.connections }}
       - name: themes
         dependsOn:
           - step: ensure

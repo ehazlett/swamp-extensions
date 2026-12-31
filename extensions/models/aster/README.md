@@ -26,9 +26,11 @@ environment at once (see [Environments](#environments)); and the Hub-wide
   members).
 
 Providers are not dependencies. Pull the one you use (for example
-`@ehazlett/provider/ssh` for hosts you already have) and create its behavior as
-its README says. The cluster finds it by name, and Aster finds clusters by type.
-Nothing in this package names a provider, a Hub or a host.
+`@ehazlett/provider/ssh` for hosts you already have) and
+[connect it](#connecting-a-provider), or create its behavior as its README says.
+The cluster finds it by name, and Aster finds clusters by type. The only place
+that names a provider is the list of packages to suggest when there is none
+(`provider_guide.ts`).
 
 ## Turning a swamp into a cluster manager
 
@@ -36,10 +38,17 @@ Nothing in this package names a provider, a Hub or a host.
 
    ```sh
    swamp extension pull @ehazlett/aster
-   swamp extension pull @ehazlett/provider/ssh   # or another provider
+   swamp extension pull @ehazlett/provider/nox   # or another provider
    ```
 
 2. Run `aster-setup` (through the serve, if one runs):
+
+   ```sh
+   swamp workflow run @ehazlett/aster/aster-setup
+   ```
+
+   Then [connect a provider](#connecting-a-provider). One without a setup of its
+   own, such as `@ehazlett/provider/ssh`, is an input instead:
 
    ```sh
    swamp workflow run @ehazlett/aster/aster-setup \
@@ -72,6 +81,53 @@ Nothing in this package names a provider, a Hub or a host.
 Run `aster-setup` again at any time. It creates only what is not there, changes
 nothing that is, and reports what is still missing.
 
+## Connecting a provider
+
+`aster-providers` (type `@ehazlett/aster/providers`, made by `aster-setup`)
+connects a provider that says itself what it needs: one whose package has a
+`<type>/setup` behavior (see the contract's README). It stores the credentials
+in the vault, makes the provider behavior and its state directory, and keeps the
+settings for the [cluster template](#cluster-template), so they are written
+once.
+
+Start with what it has to say about this swamp:
+
+```sh
+swamp behavior run aster-providers look --input server=wss://hub.example.com
+swamp data query 'model("aster-providers") && name == "providers"' --select content
+```
+
+The record has a guide for each provider that is installed, and for those that
+can be pulled when it is not: `steps`, the commands to run yourself, and
+`prompt`, a text for an agent that has a shell and does the same with you. Both
+ask for a secret with a hidden prompt in your own terminal, which puts it into
+the vault. An agent never sees it: it uses the key's name.
+
+| Method              | Does                                                                                                                                                      |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `look`              | Writes `providers`: the forms and guides, the provider behaviors there are, and the command for a fleet that is missing                                   |
+| `check`             | Tries what is given so far. Writes `checked`: the problems, by field, and what there is to choose from. Makes nothing and keeps no credential             |
+| `connect`           | Checks, stores the credentials and makes the provider. Writes `connection-<name>` with the status `connected`, or `failed` and why. Run it again to go on |
+| `replaceCredential` | Gives a connected provider a new credential, once it works. Else nothing changes                                                                          |
+
+They take `answers` (settings by field) and either `stored` (the vault key of
+each secret, by field) or `credentials` (the secrets themselves). Use `stored`
+on a command line, where an argument would stay in the shell's history.
+`credentials` is for a caller that has no vault access; it is a sensitive
+argument, and no record, log or output holds it.
+
+**The SSH fleet is a command of its own.** Clusters reach a provider's machines
+through a `@swamp/ssh` definition whose hosts are an expression. Only
+`swamp behavior create` can save one, so the guide's last step is that command.
+Until it is there, the cluster template refuses a cluster on that provider and
+prints it.
+
+A connection's name is the provider behavior's name, and `<name>-ssh` the
+fleet's. A name, or a vault key, that something else has is refused. Whoever may
+run `connect` decides where machines are made and with which account: give it to
+those who administer the Hub (see
+[Grants for operators](#grants-for-operators)).
+
 ## aster-setup
 
 Five steps on one behavior, `aster-setup` of type `@ehazlett/aster/setup`:
@@ -87,22 +143,22 @@ Five steps on one behavior, `aster-setup` of type `@ehazlett/aster/setup`:
 **Providers are found by type.** A provider type is any installed behavior type
 with every method of the provider contract (`capabilities`, `ensureMachine`,
 `inspectMachine`, `inspectOperation`, `startMachine`, `stopMachine`,
-`deleteMachine`). No provider, Hub or host is named in this package. A provider
-behavior needs settings only its operator knows (a fleet, a project, a key
-reference), so setup creates one only for a `providers` entry, and reports an
-installed provider type that has no behavior. An entry whose type is not
-installed is reported as skipped.
+`deleteMachine`). A provider behavior needs settings only its operator knows (a
+fleet, a project, a key reference), so setup creates one only for a `providers`
+entry, and reports an installed provider type that has no behavior. An entry
+whose type is not installed is reported as skipped.
 
 ### Inputs
 
-| Input             | Default                                                    | Is                                                                                                                                                       |
-| ----------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `providers`       | `[]`                                                       | Provider behaviors to create: `{name, type, globalArguments}`. Names and settings only: a key or credential is a vault reference.                        |
-| `sizeClasses`     | `small` 2/4096/40, `medium` 4/8192/80, `large` 8/16384/160 | `{name, cpus, memoryMb, diskGb}` each.                                                                                                                   |
-| `vaults`          | `{}`                                                       | The vault for each purpose: `ssh-keys`, `join-tokens`, `serve-secrets`. A purpose left out uses the vault named `aster`.                                 |
-| `keyPattern`      | `ssh-{environment}-{cluster}`                              | The vault key of each cluster's SSH key. Must name `{cluster}`; `{environment}` is the only other placeholder.                                           |
-| `template`        | `{}`                                                       | The [cluster template](#cluster-template)'s settings. Left empty, no template is made and the report says so.                                            |
-| `refreshSchedule` | `""`                                                       | A cron expression: refresh every cluster, with its drift report, on this schedule. `off` removes it. Empty leaves it as it is; there is none by default. |
+| Input             | Default                                                    | Is                                                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers`       | `[]`                                                       | Provider behaviors to create: `{name, type, globalArguments}`. Names and settings only: a key or credential is a vault reference.                                      |
+| `sizeClasses`     | `small` 2/4096/40, `medium` 4/8192/80, `large` 8/16384/160 | `{name, cpus, memoryMb, diskGb}` each.                                                                                                                                 |
+| `vaults`          | `{}`                                                       | The vault for each purpose: `ssh-keys`, `join-tokens`, `serve-secrets`. A purpose left out uses the vault named `aster`.                                               |
+| `keyPattern`      | `ssh-{environment}-{cluster}`                              | The vault key of each cluster's SSH key. Must name `{cluster}`; `{environment}` is the only other placeholder.                                                         |
+| `template`        | `{}`                                                       | The [cluster template](#cluster-template)'s settings. Left empty, no template is made and the report says so.                                                          |
+| `connections`     | `{}`                                                       | Where [connected providers](#connecting-a-provider) are kept: `stateRoot` (`/var/lib/aster/providers`), a directory the serve's user can write, and `vault` (`aster`). |
+| `refreshSchedule` | `""`                                                       | A cron expression: refresh every cluster, with its drift report, on this schedule. `off` removes it. Empty leaves it as it is; there is none by default.               |
 
 ### What it creates
 
@@ -113,6 +169,7 @@ installed is reported as skipped.
 | `aster-vault-<purpose>`       | `@ehazlett/aster/vault-ref`        | The vault's name for one purpose, and whether it exists. It never reads, writes or records a value.                                |
 | `aster-ssh-key-policy`        | `@ehazlett/aster/ssh-key-policy`   | One Ed25519 key per cluster, in the vault `aster-vault-ssh-keys` names, under the key `keyPattern` makes. Names only, never a key. |
 | `aster-revisions`             | `@ehazlett/aster/revisions`        | Every cluster's desired revisions (see [Desired revisions](#desired-revisions)). No settings; created through its `summary`.       |
+| `aster-providers`             | `@ehazlett/aster/providers`        | Where connected providers are kept (see [Connecting a provider](#connecting-a-provider)). Created through its `look`.              |
 | `aster-cluster-template`      | `@ehazlett/aster/cluster-template` | Only with `template`: the settings every cluster the wizard creates shares. Created through its `check`.                           |
 
 Setup creates no vault: a missing vault is reported with the command that
@@ -612,17 +669,17 @@ swamp workflow run @ehazlett/aster/aster-setup \
       "limits":{"cpus":4,"memoryMb":8192,"diskGb":64}}}}'
 ```
 
-| Setting             | Is                                                                                                                                                 |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stateRoot`         | Absolute; each cluster's state directory is `<stateRoot>/<cluster>`                                                                                |
-| `live`              | The cluster package's live mode; false runs the simulation                                                                                         |
-| `hub`, `hubName`    | The Hub members join, and its name                                                                                                                 |
-| `federation`        | Live only: the `@ehazlett/swamp/federation` behavior on this Hub                                                                                   |
-| `layout`, `workers` | Passed to each cluster as they are (the cluster README). Without `workers` (`{behavior}`, a worker behavior), only standalone clusters can be made |
-| `memberToken`       | Vault references of the shared member Club token: `club` and `signin`                                                                              |
-| `tlsVault`          | Where each cluster's member TLS files go: `<cluster>-key`, `-cert`, `-ca`, `-ca-key`                                                               |
-| `profiles`          | Swamp release by profile name                                                                                                                      |
-| `providers`         | Each provider behavior's operator entry, by the behavior's name. A spec naming another provider is refused                                         |
+| Setting             | Is                                                                                                                                                        |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateRoot`         | Absolute; each cluster's state directory is `<stateRoot>/<cluster>`                                                                                       |
+| `live`              | The cluster package's live mode; false runs the simulation                                                                                                |
+| `hub`, `hubName`    | The Hub members join, and its name                                                                                                                        |
+| `federation`        | Live only: the `@ehazlett/swamp/federation` behavior on this Hub                                                                                          |
+| `layout`, `workers` | Passed to each cluster as they are (the cluster README). Without `workers` (`{behavior}`, a worker behavior), only standalone clusters can be made        |
+| `memberToken`       | Vault references of the shared member Club token: `club` and `signin`                                                                                     |
+| `tlsVault`          | Where each cluster's member TLS files go: `<cluster>-key`, `-cert`, `-ca`, `-ca-key`                                                                      |
+| `profiles`          | Swamp release by profile name                                                                                                                             |
+| `providers`         | Each provider behavior's operator entry, by the behavior's name. A [connected](#connecting-a-provider) one needs none; a spec naming any other is refused |
 
 `create` makes the member's TLS files when none of the four is there: a CA for
 the cluster and a certificate for `localhost` and `127.0.0.1`, signed by it. A
@@ -909,6 +966,16 @@ acts only on a destroy plan someone reviewed (the view grant runs the plan).
 ```sh
 swamp access grant create --subject group:aster-destroy --allow run \
   --on 'workflow:@ehazlett/aster/aster-cluster-destroy'
+```
+
+**Providers**: connect one, or replace its credential. Its accounts and machines
+are at stake, so keep this for the Hub's administrators.
+
+```sh
+swamp access grant create --subject group:aster-admin --allow run \
+  --on 'behavior:aster-providers'
+swamp access grant create --subject group:aster-admin --allow read \
+  --on 'data:aster-providers'
 ```
 
 A workflow `run` grant covers the whole run by default, the cluster runs under

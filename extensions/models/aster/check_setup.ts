@@ -225,6 +225,7 @@ const OWN = [
   "aster-vault-serve-secrets",
   "aster-ssh-key-policy",
   "aster-revisions",
+  "aster-providers",
   "aster-cluster-template",
 ];
 

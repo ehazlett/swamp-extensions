@@ -11,6 +11,12 @@ identity, idempotent create and SSH host keys").
 
 ## Setup
 
+With Aster, [connect it](../../aster/README.md#connecting-a-provider): the type
+`@ehazlett/provider/nox/setup` says what to ask for, tries the token, and lists
+the token's projects, networks, hosts and images to choose from. It only reads.
+
+By hand:
+
 ```sh
 install -d -m 700 /var/lib/aster/nox
 swamp vault put aster nox-token   # a Nox API token, from stdin

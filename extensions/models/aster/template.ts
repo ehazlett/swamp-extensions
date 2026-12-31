@@ -15,6 +15,8 @@
 import { z } from "npm:zod@4";
 import { destroyedBefore } from "../swamp/cluster/destroyed.ts";
 import { type Runner, spawnRunner, swampJson } from "./cli.ts";
+import { fleetCommand, SSH_TYPE } from "./provider_guide.ts";
+import { connectionOf, PROVIDERS_BEHAVIOR } from "./providers.ts";
 import {
   authoritativeRecord,
   names,
@@ -67,9 +69,11 @@ export const templateSettings = z.object({
   profiles: z.record(z.string(), z.string()),
   /**
    * The operator entry of each provider behavior a cluster may use, by the
-   * provider behavior's name, as the cluster README has them.
+   * provider behavior's name, as the cluster README has them. One that was
+   * connected with `aster-providers` needs none.
    */
-  providers: z.record(behaviorName, z.record(z.string(), z.unknown())),
+  providers: z.record(behaviorName, z.record(z.string(), z.unknown()))
+    .default({}),
 });
 export type TemplateSettings = z.infer<typeof templateSettings>;
 
@@ -334,11 +338,24 @@ export async function create(
   const cluster = named.data;
   const r = await presentRevision(context, cluster);
   const provider = String(r.desired!.provider);
-  const entry = t.providers[provider];
+  // The operator's own entry, else what connecting the provider wrote.
+  const connection = t.providers[provider]
+    ? null
+    : await connectionOf(context, provider);
+  const entry = t.providers[provider] ?? connection?.entry;
   if (!entry) {
     throw new SpecError(
-      `provider ${provider} has no entry in the cluster template: add one ` +
-        `to ${TEMPLATE}'s providers`,
+      `provider ${provider} is not connected: connect it with ` +
+        `${PROVIDERS_BEHAVIOR}, or add an entry to ${TEMPLATE}'s providers`,
+    );
+  }
+  if (
+    connection &&
+    (await existing(context, connection.fleet))?.type !== SSH_TYPE
+  ) {
+    throw new SpecError(
+      `provider ${provider} has no SSH fleet yet. Make it with: ` +
+        fleetCommand(provider, null),
     );
   }
   const stateDir = t.stateRoot + "/" + cluster;
@@ -641,7 +658,7 @@ export async function check(context: Context) {
 
 export const model = {
   type: "@ehazlett/aster/cluster-template",
-  version: "2026.12.29.2",
+  version: "2026.12.31.1",
   upgrades: [{
     toVersion: "2026.12.22.1",
     description: "Global arguments unchanged (createEnvironment)",
@@ -654,6 +671,10 @@ export const model = {
     toVersion: "2026.12.29.2",
     description:
       "Global arguments unchanged (a destroyed cluster's name again)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.31.1",
+    description: "Global arguments unchanged (connected providers)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: templateSettings,

@@ -78,6 +78,7 @@ Deno.test("ensure arguments default to three classes and the aster vault", () =>
     "aster-vault-serve-secrets",
     "aster-ssh-key-policy",
     "aster-revisions",
+    "aster-providers",
   ]);
   assert(
     own.filter((o) => o.kind === "vault-ref").every((o) =>
@@ -235,7 +236,7 @@ Deno.test("missing: build, platform, items, providers, sizes and vaults", () => 
   assert.equal(out.items.filter((i) => /Vault v/.test(i.what)).length, 1);
 });
 
-Deno.test("missing: no provider behavior names the installed types", () => {
+Deno.test("missing: without a provider, it says where the way to connect one is", () => {
   const items = okEnsure.items.filter((i) => i.kind === "cluster-template");
   const out = missing(okChecks, {
     ...okEnsure,
@@ -243,9 +244,9 @@ Deno.test("missing: no provider behavior names the installed types", () => {
     providerTypes: [{ type: "@a/p", behaviors: [], requiredArguments: [] }],
   });
   assert.equal(out.items.length, 1);
-  assert.match(out.items[0].how, /@a\/p/);
+  assert.match(out.items[0].how, /providers record of aster-providers/);
   const none = missing(okChecks, { ...okEnsure, items, providerTypes: [] });
-  assert.match(none.items[0].how, /Pull a provider package/);
+  assert.deepEqual(none.items, out.items);
 });
 
 // ---- Methods, against a fake swamp ----
@@ -397,7 +398,7 @@ Deno.test("ensure finds providers by type and creates each behavior once", async
   assert.equal(by["aster-ssh-key-policy"], "created");
   // aster-revisions too, with no settings, through its read-only summary.
   assert.equal(by["aster-revisions"], "created");
-  assert.equal(runs.length, 9);
+  assert.equal(runs.length, 10);
   assert.deepEqual(first.sizeFits, [
     { sizeClass: "small", providers: ["p1"] },
     { sizeClass: "medium", providers: ["p1"] },

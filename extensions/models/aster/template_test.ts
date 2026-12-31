@@ -315,6 +315,43 @@ Deno.test("checkNames: a name another behavior has is refused, a cluster's is no
   }
 });
 
+Deno.test("create: a connected provider needs no entry, and says when its fleet is missing", async () => {
+  const { store, dir, t } = await bench();
+  try {
+    await propose({ cluster: "ci", spec }, store.revisions());
+    store.put("aster-providers", "connection", "connection-lab-vms", {
+      name: "lab-vms",
+      type: "@acme/vms",
+      title: "VMs",
+      status: "connected",
+      reason: "",
+      answers: {},
+      credentials: { token: { vault: "aster", key: "api" } },
+      stateDir: "/var/lib/aster/providers/lab-vms",
+      fleet: "lab-vms-ssh",
+      entry: ENTRY,
+      connectedAt: "2026-12-31T00:00:00.000Z",
+      at: "2026-12-31T00:00:00.000Z",
+    });
+    const context = store.template({ ...t, providers: {} });
+    await assert.rejects(
+      () => create({ cluster: "ci" }, context),
+      /no SSH fleet yet. Make it with: swamp behavior create @swamp\/ssh lab-vms-ssh /,
+    );
+    assert.deepEqual(store.runs, []);
+    store.behaviors.set("lab-vms-ssh", {
+      type: "@swamp/ssh",
+      globalArguments: {},
+    });
+    const made = await create({ cluster: "ci" }, context);
+    assert.equal(made.status, "created");
+    const c = await current(made.stateDir, (await load(made.stateDir)).scope);
+    assert(JSON.stringify(c).includes(ENTRY.credentialRef));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("create: refusals come back from the behavior that makes them", async () => {
   const { store, dir, t } = await bench();
   try {
@@ -329,10 +366,10 @@ Deno.test("create: refusals come back from the behavior that makes them", async 
       /lowercase name/,
     );
     await propose({ cluster: "ci", spec }, store.revisions());
-    // A provider the template has no entry for.
+    // A provider that is not connected, and that the template has no entry for.
     await assert.rejects(
       () => create({ cluster: "ci" }, store.template({ ...t, providers: {} })),
-      /no entry in the cluster template/,
+      /provider .* is not connected: connect it with aster-providers/,
     );
     // An operator-made cluster of that name is not the template's.
     store.behaviors.set("ci", {
