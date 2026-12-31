@@ -161,10 +161,15 @@ describe("who gets in, as typed", () => {
 
 test("a refusal over the Hub's key comes with how to make one", () => {
   const why =
-    "the shared Swamp Club key lacks oauth:manage: make one with club-key.sh (Aster's README)";
+    "the shared Swamp Club key lacks oauth:manage: make a new one with swamp auth token create";
   expect(needsKey(why)).toBe(true);
+  // As a run from before says it.
+  expect(needsKey("make one with club-key.sh (Aster's README)")).toBe(true);
   for (const other of ["the address does not answer (no reply)", "", null]) {
     expect(needsKey(other)).toBe(false);
   }
-  expect(KEY_COMMAND).toContain("club-key.sh");
+  expect(KEY_COMMAND).toContain("--scopes 'serve:*,oauth:manage'");
+  for (const key of ["member-club", "member-signin"]) {
+    expect(KEY_COMMAND).toContain(`swamp vault put aster ${key} `);
+  }
 });

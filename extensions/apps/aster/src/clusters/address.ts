@@ -78,10 +78,21 @@ export function failedTry(m: ClusterModel): RunEntry | null {
 
 /** Whether a refusal is about the Hub's shared Swamp Club key. */
 export const needsKey = (reason: string | null | undefined) =>
-  !!reason?.includes("club-key.sh");
+  // The second is what an older run says.
+  /swamp auth token create|club-key\.sh/.test(reason ?? "");
 
-/** What makes a right one and stores it. An app does not know its Hub's address. */
-export const KEY_COMMAND = "sh club-key.sh --server wss://YOUR-HUB";
+/**
+ * What makes a right one and stores it, without showing it. An app knows
+ * neither its Hub's address nor the reader's collective: they fill in both.
+ * One chain, so that nothing is stored when no key was made.
+ */
+export const KEY_COMMAND = `HUB=wss://YOUR-HUB
+COLLECTIVE=YOUR-COLLECTIVE
+jq --version >/dev/null &&
+KEY=$(swamp auth token create --collective "$COLLECTIVE" --scopes 'serve:*,oauth:manage' --name aster-clusters --json) &&
+printf %s "$KEY" | jq -j .key | swamp vault put aster member-club --server "$HUB" --yes &&
+printf %s "$KEY" | jq -j .signinToken | swamp vault put aster member-signin --server "$HUB" --yes
+unset KEY`;
 
 /** Who gets in, as typed. */
 export interface AccessForm {

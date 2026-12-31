@@ -41,7 +41,7 @@ const whoami = z.object({
   collectiveToken: z.boolean().optional(),
   scopes: z.array(z.string()).optional(),
 });
-const HOW = "make one with club-key.sh (Aster's README)";
+const HOW = "make a new one with swamp auth token create";
 /**
  * Refuse a key the serve would stop on, while nothing is touched yet. A serve
  * needs `serve:*` to run and `oauth:manage` to register its sign-in client.

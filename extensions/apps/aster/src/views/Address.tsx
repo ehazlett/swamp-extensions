@@ -102,14 +102,14 @@ function KeyHelp() {
   return (
     <div className="mt-3 flex flex-col items-start gap-2">
       <p>
-        club-key.sh, in the Aster package, makes the key and stores it on the
-        Hub. Its README has the download. Run it where you are signed in to
-        Swamp Club, as an owner or admin of your collective, then try again.
+        These commands make the key and store it on the Hub, without showing it.
+        Fill in the first two lines. Run them where you are signed in to Swamp
+        Club, as an owner or admin of your collective, then try again.
       </p>
       <code className="block w-full rounded-md border p-2 font-mono text-xs break-all whitespace-pre-wrap">
         {KEY_COMMAND}
       </code>
-      <Copy text={KEY_COMMAND} what="the command" />
+      <Copy text={KEY_COMMAND} what="the commands" />
     </div>
   );
 }

@@ -245,7 +245,7 @@ Deno.test("public: nobody approves, and the cluster is what it was", () =>
 
 Deno.test("public: a key the serve would stop on is refused before anything is touched", () =>
   rig(async (r) => {
-    const how = ": make one with club-key.sh (Aster's README)";
+    const how = ": make a new one with swamp auth token create";
     for (
       const [scopes, why] of [
         [["serve:*"], "the shared Swamp Club key lacks oauth:manage"],
@@ -278,7 +278,7 @@ Deno.test("public: a serve that does not start says why, and the address goes", 
     assert.deepEqual((await r.run()).slice(1), [
       "serve:stopped",
       "finish:closed",
-      "the serve stopped at its start: its Swamp Club key lacks a scope, make one with club-key.sh (Aster's README)",
+      "the serve stopped at its start: its Swamp Club key lacks a scope, make a new one with swamp auth token create",
     ]);
     assert.equal(r.calls.at(-1), "deletePublicAddress");
   }));

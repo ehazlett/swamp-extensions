@@ -395,9 +395,22 @@ address once the cluster is verified. An address that does not open is a failed
 ## The Swamp Club key
 
 Every cluster's serve runs with one key of a Swamp Club collective, from the
-Hub's vault. `club-key.sh` makes one with the scopes the clusters need and puts
-it there. Run it on a computer where `swamp auth login` signed you in, as an
-owner or admin of the collective, and where you may write to the Hub's vault:
+Hub's vault. It needs the scopes `serve:*` and `oauth:manage`. Make it on a
+computer where `swamp auth login` signed you in, as an owner or admin of the
+collective, and where you may write to the Hub's vault. The key is not shown:
+
+```sh
+HUB=wss://YOUR-HUB
+COLLECTIVE=YOUR-COLLECTIVE
+jq --version >/dev/null &&
+KEY=$(swamp auth token create --collective "$COLLECTIVE" --scopes 'serve:*,oauth:manage' --name aster-clusters --json) &&
+printf %s "$KEY" | jq -j .key | swamp vault put aster member-club --server "$HUB" --yes &&
+printf %s "$KEY" | jq -j .signinToken | swamp vault put aster member-signin --server "$HUB" --yes
+unset KEY
+```
+
+`club-key.sh` does the same with more checks: it asks first, finds your
+collective, and says what is left when it stops half way:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/ehazlett/swamp-extensions/main/extensions/models/aster/club-key.sh
