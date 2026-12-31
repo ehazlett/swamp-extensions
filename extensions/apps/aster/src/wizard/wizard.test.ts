@@ -478,11 +478,11 @@ describe("wizard: create, plan preview, apply, through the mock host", () => {
     expect([...manifest.run ?? []].sort()).toEqual(
       Object.values(WORKFLOWS).sort(),
     );
-    expect(manifest.methods).toEqual([{
+    expect(manifest.methods).toContainEqual({
       behavior: PROPOSE.behavior,
       type: PROPOSE.type,
       methods: [PROPOSE.method],
-    }]);
+    });
   });
 });
 

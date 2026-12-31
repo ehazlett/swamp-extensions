@@ -18,6 +18,9 @@ export type Shown =
   | { kind: "new"; cluster: string | null }
   | { kind: "destroy"; cluster: string }
   | { kind: "area"; cluster: string; area: Area }
+  /** Connect a provider: of that type, or of one to choose. */
+  | { kind: "connect"; type: string | null; name?: string }
+  | { kind: "credential"; name: string }
   /** An operation, followed. Its record may not name its cluster yet. */
   | { kind: "run"; runId: string; cluster: string | null };
 

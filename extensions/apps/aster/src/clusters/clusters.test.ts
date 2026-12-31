@@ -97,6 +97,10 @@ describe("app.yaml", () => {
       behavior: "aster-revisions",
       type: "@ehazlett/aster/revisions",
       methods: ["propose"],
+    }, {
+      behavior: "aster-providers",
+      type: "@ehazlett/aster/providers",
+      methods: ["look", "check", "connect", "replaceCredential"],
     }]);
     expect(manifest.platform).toBe("1.11");
   });

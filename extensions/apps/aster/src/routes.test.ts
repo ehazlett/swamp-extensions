@@ -19,6 +19,8 @@ test("paths round-trip to views", () => {
   expect(parseRoute(REMOVED_PATH)).toEqual({ view: "list", removed: true });
   expect(parseRoute("/table/other")).toEqual({ view: "topology" });
   expect(parseRoute("/operations")).toEqual({ view: "operations" });
+  expect(parseRoute("/providers")).toEqual({ view: "providers" });
+  expect(parseRoute("/providers/x")).toEqual({ view: "topology" });
   expect(parseRoute(clusterPath("ci"))).toEqual({
     view: "cluster",
     name: "ci",

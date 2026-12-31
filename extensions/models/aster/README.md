@@ -74,7 +74,7 @@ that names a provider is the list of packages to suggest when there is none
    ```
 
    Approving shows the app's grant: the reads `data:read`, `runs:read` and
-   `federation:read`, and the workflows and the one method it runs (see
+   `federation:read`, and the workflows and methods it runs (see
    [Grants for operators](#grants-for-operators)). Add `--server <url>` to
    approve it on a serve, where one approval covers every instance.
 
@@ -90,7 +90,14 @@ in the vault, makes the provider behavior and its state directory, and keeps the
 settings for the [cluster template](#cluster-template), so they are written
 once.
 
-Start with what it has to say about this swamp:
+**In the app**, Aster's first screen is about this until there is a provider: it
+lists those there are, each with the command that installs it on the Hub, and
+then a button that connects it. The **Providers** page does the same later, and
+replaces a credential. The form is the provider's own. A credential typed there
+goes to the `connect` method as a sensitive argument, and from it into the
+vault: the app cannot read the vault, and never gets it back.
+
+**By command or with an agent**, start with what it has to say about this swamp:
 
 ```sh
 swamp behavior run aster-providers look --input server=wss://hub.example.com
@@ -890,13 +897,13 @@ theme's status tokens, so every theme, light or dark, applies.
 The app asks for no more than it uses. Its `app.yaml` lists in `run:` the
 workflows it starts (every `aster-cluster-*` one, `aster-environment-plan` and
 `-apply`; it does not start `aster-environment-create` or `aster-fleet-refresh`)
-and in `methods:` one method, `propose` on `aster-revisions`, pinned to
-`@ehazlett/aster/revisions`. It never creates a behavior: a new cluster comes
-from the [cluster template](#cluster-template) inside `aster-cluster-create`.
-Each action is its own workflow, so serve's grants decide who may do what; the
-viewer's own grants always apply on top, and a refused button shows serve's
-refusal. An app whose `run:` list grew goes back for approval: run
-`swamp app approve @ehazlett/aster` again after an upgrade.
+and in `methods:` `propose` on `aster-revisions` and the four methods of
+`aster-providers`, each pinned to its type. The app itself creates no behavior:
+a new cluster comes from the [cluster template](#cluster-template) inside
+`aster-cluster-create`. Each action is its own workflow, so serve's grants
+decide who may do what; the viewer's own grants always apply on top, and a
+refused button shows serve's refusal. An app whose `run:` list grew goes back
+for approval: run `swamp app approve @ehazlett/aster` again after an upgrade.
 
 Under `swamp serve`, give each operator group only the rights it needs, as three
 separate grants. The examples use a group per right and assume cluster behaviors
@@ -968,8 +975,8 @@ swamp access grant create --subject group:aster-destroy --allow run \
   --on 'workflow:@ehazlett/aster/aster-cluster-destroy'
 ```
 
-**Providers**: connect one, or replace its credential. Its accounts and machines
-are at stake, so keep this for the Hub's administrators.
+**Providers**: connect one, or replace its credential, in the app too. Its
+accounts and machines are at stake, so keep this for the Hub's administrators.
 
 ```sh
 swamp access grant create --subject group:aster-admin --allow run \

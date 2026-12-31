@@ -326,6 +326,14 @@ Deno.test("look: an installed provider's own guide, else how to get one", async 
     [TYPE, false],
   ]);
   assert.match(none.guides[0].steps[0].commands[0], /^swamp extension pull /);
+  const far = await look(
+    { server: "wss://YOUR-HUB" },
+    (await world({ installed: false })).context,
+  );
+  assert.match(
+    far.guides[0].steps[0].commands[0],
+    /^swamp extension pull \S+ --server wss:\/\/YOUR-HUB$/,
+  );
 });
 
 Deno.test("the guide asks for every setting and never for a secret in the chat", async () => {

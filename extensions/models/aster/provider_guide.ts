@@ -209,12 +209,15 @@ export function pullGuide(
   place: Place,
 ): Guide {
   const run = commandsOf(place);
-  const pull = "swamp extension pull " + known.type;
+  const pull = "swamp extension pull " + known.type +
+    (place.server ? " --server " + quote(place.server) : "");
   return guide.parse({
     ...known,
     installed: false,
     steps: [{
-      title: "Install the provider, in the Hub's own swamp repository",
+      title: place.server
+        ? "Install the provider on the Hub"
+        : "Install the provider, in the Hub's own swamp repository",
       commands: [pull],
     }, {
       title: "Look again: the rest of the steps follow",
@@ -224,7 +227,9 @@ export function pullGuide(
       `Install the ${known.title} provider for Aster, my swamp cluster ` +
       "manager, with the swamp command line.",
       "",
-      "1. In the Hub's own swamp repository, on the Hub's machine, run:",
+      place.server
+        ? "1. Install the provider on the Hub:"
+        : "1. In the Hub's own swamp repository, on the Hub's machine, run:",
       "  " + pull,
       "2. Then run these, and follow the prompt that the record's guide for " +
       known.type + " gives:",

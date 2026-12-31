@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   useDataChanges,
   useRequest,
@@ -43,11 +43,25 @@ import {
   ENVIRONMENTS_PATH,
   OPERATIONS_PATH,
   parseRoute,
+  PROVIDERS_PATH,
   type Route,
   TABLE_PATH,
 } from "./routes.ts";
 import { useRunEnds } from "./runs/useRun.ts";
 import { optionsOf, optionsQuery } from "./wizard/wizard.ts";
+import {
+  providerRows,
+  PROVIDERS,
+  providersOf,
+  providersQuery,
+} from "./providers/providers.ts";
+import {
+  Connect,
+  ProviderList,
+  ReplaceCredential,
+  Start,
+  useLook,
+} from "./views/Providers.tsx";
 import { Wizard } from "./views/Wizard.tsx";
 import { Destroy } from "./views/Destroy.tsx";
 import { Link } from "./ui.tsx";
@@ -100,21 +114,6 @@ export function App() {
   const members = useRequest("federation.member.list", undefined, {
     enabled: ofMembers,
   });
-  // Only the wizard offers providers and size classes.
-  const choices = useRequest("data.query", optionsQuery, {
-    enabled: shown?.kind === "new",
-  });
-  const { version } = useDataChanges({ types: [CLUSTER_TYPE, REVISIONS_TYPE] });
-  const { refetch: refetchClusters } = clusters;
-  const { refetch: refetchRevisions } = revisions;
-  const { refetch: refetchMembers } = members;
-  useEffect(() => {
-    if (version === 0) return;
-    refetchClusters();
-    refetchRevisions();
-    if (ofMembers) refetchMembers();
-  }, [version, refetchClusters, refetchRevisions, refetchMembers, ofMembers]);
-
   const models = useMemo(
     () =>
       clusterModels(
@@ -123,6 +122,47 @@ export function App() {
       ),
     [clusters.data, revisions.data],
   );
+  // The wizard offers providers and size classes. Without a cluster, whether
+  // there is a provider decides what the first screen is.
+  const noClusters = !!clusters.data && !!revisions.data &&
+    models.size === 0;
+  const ofProviders = route.view === "providers" ||
+    shown?.kind === "connect" || shown?.kind === "credential" ||
+    (noClusters && route.view === "topology");
+  const choices = useRequest("data.query", optionsQuery, {
+    enabled: shown?.kind === "new" || ofProviders,
+  });
+  const connections = useRequest("data.query", providersQuery, {
+    enabled: ofProviders,
+  });
+  const { version } = useDataChanges({
+    types: [CLUSTER_TYPE, REVISIONS_TYPE, PROVIDERS.type],
+  });
+  const { refetch: refetchClusters } = clusters;
+  const { refetch: refetchRevisions } = revisions;
+  const { refetch: refetchMembers } = members;
+  const { refetch: refetchChoices } = choices;
+  const { refetch: refetchConnections } = connections;
+  const readProviders = useCallback(() => {
+    refetchChoices();
+    refetchConnections();
+  }, [refetchChoices, refetchConnections]);
+  useEffect(() => {
+    if (version === 0) return;
+    refetchClusters();
+    refetchRevisions();
+    if (ofMembers) refetchMembers();
+    if (ofProviders) readProviders();
+  }, [
+    version,
+    refetchClusters,
+    refetchRevisions,
+    refetchMembers,
+    ofMembers,
+    ofProviders,
+    readProviders,
+  ]);
+
   const environments = useMemo(
     () => environmentModels(models, revisions.data?.data.results ?? []),
     [models, revisions.data],
@@ -161,11 +201,40 @@ export function App() {
     [members.error, members.data],
   );
 
+  const providers = useMemo(
+    () => providersOf(connections.data?.data.results ?? []),
+    [connections.data],
+  );
+  const madeProviders = useMemo(
+    () =>
+      optionsOf(choices.data?.data.results ?? []).providers.map((p) => p.name),
+    [choices.data],
+  );
+  const providerNames = [
+    ...new Set([
+      ...madeProviders,
+      ...providers.connections.map((c) => c.name),
+    ]),
+  ];
+  const readingProviders = ofProviders &&
+    ((choices.loading && !choices.data) ||
+      (connections.loading && !connections.data));
+  // Nothing to make a cluster on: the first screen is about that.
+  const starting = route.view === "topology" && noClusters &&
+    !!choices.data && !!connections.data && madeProviders.length === 0 &&
+    !providers.connections.some((c) => c.status === "connected");
+  const look = useLook(
+    route.view === "providers" || shown?.kind === "connect" || starting,
+    readProviders,
+  );
+
   const ofEnvironments = route.view === "environments" ||
     route.view === "environment" || route.view === "environmentRun";
   const crumbs: { label: string; to?: string }[] = [
     ofEnvironments
       ? { label: "Environments", to: ENVIRONMENTS_PATH }
+      : route.view === "providers"
+      ? { label: "Providers" }
       : { label: "Clusters", to: "/" },
   ];
   if (route.view === "environment") crumbs.push({ label: route.name });
@@ -291,6 +360,36 @@ export function App() {
         ].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))}
       />
     );
+  } else if (route.view === "providers") {
+    const unread = connections.error ?? choices.error;
+    body = unread
+      ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not read the providers</AlertTitle>
+          <AlertDescription>{unread}</AlertDescription>
+        </Alert>
+      )
+      : readingProviders
+      ? <Skeleton className="h-24 w-full" />
+      : providerNames.length === 0
+      ? <Start providers={providers} look={look} />
+      : (
+        <ProviderList
+          rows={providerRows(
+            providers,
+            madeProviders,
+            (name) =>
+              [...models.values()].filter((m) =>
+                clusterRow(m).provider === name && !isRemoved(m, cut)
+              ).length,
+          )}
+          look={look}
+        />
+      );
+  } else if (route.view === "topology" && readingProviders) {
+    body = <Skeleton className="h-24 w-full" />;
+  } else if (starting) {
+    body = <Start providers={providers} look={look} />;
   } else if (route.view === "topology") {
     body = (
       <Topology
@@ -328,6 +427,37 @@ export function App() {
         read={memberRead}
       />
     );
+  } else if (shown?.kind === "connect") {
+    over = readingProviders
+      ? (
+        <>
+          <StepHead title="Connect a provider">Reading the providers.</StepHead>
+          <Skeleton className="h-24 w-full" />
+        </>
+      )
+      : (
+        <Connect
+          type={shown.type}
+          again={shown.name ?? null}
+          providers={providers}
+          taken={providerNames}
+          look={look}
+          onConnected={readProviders}
+        />
+      );
+  } else if (shown?.kind === "credential") {
+    const connection = providers.connections.find((c) => c.name === shown.name);
+    const form = providers.forms.find((f) => f.type === connection?.type);
+    if (form) {
+      over = (
+        <ReplaceCredential
+          key={shown.name}
+          name={shown.name}
+          form={form}
+          onReplaced={readProviders}
+        />
+      );
+    }
   } else if (shown && (loading || error)) {
     over = (
       <>
@@ -380,6 +510,11 @@ export function App() {
       to: OPERATIONS_PATH,
       current: route.view === "operations",
     },
+    {
+      label: "Providers",
+      to: PROVIDERS_PATH,
+      current: route.view === "providers",
+    },
   ];
 
   return (
@@ -402,12 +537,14 @@ export function App() {
             ))}
             {connected ? null : <Badge variant="outline">Reconnecting</Badge>}
           </nav>
-          <Button
-            className="ml-auto"
-            onClick={() => setDialog({ kind: "new", cluster: null })}
-          >
-            New cluster
-          </Button>
+          {starting ? null : (
+            <Button
+              className="ml-auto"
+              onClick={() => setDialog({ kind: "new", cluster: null })}
+            >
+              New cluster
+            </Button>
+          )}
         </header>
         {crumbs.length > 1
           ? (

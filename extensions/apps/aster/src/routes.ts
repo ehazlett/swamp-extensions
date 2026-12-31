@@ -8,6 +8,7 @@ export type Route =
   /** Destroying one, in steps. */
   | { view: "destroy"; name: string }
   | { view: "operations" }
+  | { view: "providers" }
   | { view: "run"; runId: string }
   /** The creation wizard; with a cluster, a new desired spec for it. */
   | { view: "new"; cluster: string | null }
@@ -29,6 +30,9 @@ export function parseRoute(path: string): Route {
     .split("/");
   if (first === "operations" && second === undefined) {
     return { view: "operations" };
+  }
+  if (first === "providers" && second === undefined) {
+    return { view: "providers" };
   }
   if (first === "table" && second === undefined) {
     return { view: "list", removed: false };
@@ -78,5 +82,6 @@ export const environmentPath = (name: string) =>
 export const environmentRunPath = (name: string, runId: string) =>
   `${environmentPath(name)}/runs/${encodeURIComponent(runId)}`;
 export const OPERATIONS_PATH = "/operations";
+export const PROVIDERS_PATH = "/providers";
 export const newPath = (cluster?: string) =>
   cluster ? `/new/${encodeURIComponent(cluster)}` : "/new";
