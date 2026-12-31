@@ -94,8 +94,17 @@ const ASTER_FILES = [
   "settings.ts",
   "size_class.ts",
   "template.ts",
+  "provider_guide.ts",
+  "providers.ts",
   "tls.ts",
   "cli.ts",
+  // What connecting a provider shares with the setup.
+  "setup.ts",
+  "schedule.ts",
+  "themes.ts",
+  "themes_packaged.ts",
+  "theme_seal.ts",
+  "vault_ref.ts",
 ];
 const WORKFLOWS = [
   "aster-cluster-plan",
@@ -745,6 +754,9 @@ export async function installAster(
   rigs: ProviderRig[],
 ) {
   await repo.addFiles("aster", ASTER_FILES.map((f) => here("./" + f)));
+  await repo.addFiles("provider/contract", [
+    here("../provider/contract/setup.ts"),
+  ]);
   for (const name of WORKFLOWS) {
     await Deno.copyFile(
       here("../../workflows/aster/" + name + ".yaml"),

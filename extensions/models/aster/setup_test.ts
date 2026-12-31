@@ -377,6 +377,13 @@ Deno.test("checks read the fingerprint and the platform probe", async () => {
   assert.deepEqual(again.federation, { role: "hub", ok: true });
 });
 
+/** A swamp with these types and nothing else, for the runner too. */
+function fakeOf(types: Fake["types"]): Fake {
+  const fake: Fake = { types, behaviors: {}, calls: [] };
+  io.runner = fakeRunner(fake);
+  return fake;
+}
+
 Deno.test("ensure finds providers by type and creates each behavior once", async () => {
   const fake: Fake = { types: PROVIDERS, behaviors: {}, calls: [] };
   io.runner = fakeRunner(fake);
@@ -406,6 +413,19 @@ Deno.test("ensure finds providers by type and creates each behavior once", async
   ]);
   assert(first.vaults.every((v) => v.exists));
   assert.deepEqual(first.providerTypes[0].behaviors, ["p1"]);
+
+  // A provider named under Aster is one; Aster's own types are not looked at.
+  const under = "@ehazlett/aster/provider/ssh";
+  const own = "@ehazlett/aster/providers";
+  const named = await runEnsure(
+    ensureArgs.parse({ providers: [{ name: "p1", type: under }] }),
+    fakeContext(
+      fakeOf({ [under]: PROVIDERS["@a/ssh"], [own]: PROVIDERS["@a/ssh"] }),
+    ).context,
+  );
+  assert.deepEqual(named.providerTypes.map((t) => t.type), [under]);
+  assert.equal(named.items[0].action, "created");
+  io.runner = fakeRunner(fake);
 
   // A repeat creates nothing.
   const again = fakeContext(fake);

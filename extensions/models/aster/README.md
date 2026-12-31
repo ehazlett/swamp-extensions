@@ -1008,14 +1008,14 @@ deno task acceptance:aster    # builds the app, then the fresh-swamp acceptance
                               # and the revisions acceptance
 ```
 
-`acceptance:aster` runs `check_setup.ts` in the bubblewrap harness of
-the provider contract, offline, with the pinned swamp CLI: a fresh repo
-gets this package, its dependencies, `@ehazlett/aster/provider/ssh`, the
-contract's fixture provider and `@swamp/ssh` from a local extension source;
-`aster-setup` runs through its serve; the test sets `federation.role: hub` and
-restarts the serve; `swamp app approve @ehazlett/aster`; the app's cluster query
-returns no records. The first run also writes the themes, and the serve's theme
-index (`/dashboard-theme`) lists all ten with no error and no default. A second
+`acceptance:aster` runs `check_setup.ts` in the bubblewrap harness of the
+provider contract, offline, with the pinned swamp CLI: a fresh repo gets this
+package, its dependencies, `@ehazlett/aster/provider/ssh`, the contract's
+fixture provider and `@swamp/ssh` from a local extension source; `aster-setup`
+runs through its serve; the test sets `federation.role: hub` and restarts the
+serve; `swamp app approve @ehazlett/aster`; the app's cluster query returns no
+records. The first run also writes the themes, and the serve's theme index
+(`/dashboard-theme`) lists all ten with no error and no default. A second
 `aster-setup` then changes no behavior, data, vault or theme and finds nothing
 missing. A secret audit reads every file, the serve log and every line printed
 for the admin token and a vault value.

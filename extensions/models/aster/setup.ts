@@ -143,13 +143,18 @@ export interface ProviderType {
   requiredArguments: string[];
 }
 
+/** Aster's own types. Its providers are named under it, but are packages. */
+const ownType = (type: string) =>
+  type.startsWith("@ehazlett/aster/") &&
+  !type.startsWith("@ehazlett/aster/provider/");
+
 /** Every installed type with all the contract's methods. Aster's own aside. */
 export async function providerTypes(cwd: string): Promise<ProviderType[]> {
   const listed = typeList.parse(
     await swampJson(io.runner, cwd, ["behavior", "type", "search"]),
   );
   const candidates = [...new Set(listed.results.map((r) => r.normalized))]
-    .filter((t) => t.startsWith("@") && !t.startsWith("@ehazlett/aster/"))
+    .filter((t) => t.startsWith("@") && !ownType(t))
     .sort();
   const described = await mapLimited(candidates, 6, async (type) => {
     try {
