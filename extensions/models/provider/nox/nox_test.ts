@@ -953,6 +953,8 @@ Deno.test("failed, missing, foreign or unprovable operations never bind or resub
     await failed("create operation failed");
     f.runStatus = "cancelled";
     await failed("create operation cancelled");
+    f.runStatus = "interrupted";
+    await failed("create operation interrupted");
     f.runStatus = "bogus";
     await failed("unknown create status");
     f.runStatus = "succeeded";
@@ -1307,6 +1309,26 @@ Deno.test("delete removes an owned machine, its library key, its host record and
     assert.deepEqual(await p.remove(), absent);
     assert.equal((await p.operation(again.operation)).status, "succeeded");
     assert.equal(f.count("DELETE /vms/"), 2);
+  }));
+
+Deno.test("a delete that Nox interrupted is reported, and the next one sends anew", () =>
+  scenario(async (f, p) => {
+    await p.make();
+    const deleting = await p.remove();
+    f.runStatus = "interrupted";
+    f.vm.state = "running";
+    // Until its run is read, a delete that is asked for again is the same one.
+    assert.deepEqual(await p.remove(), deleting);
+    const ended = await p.operation(deleting.operation);
+    assert.equal(ended.status, "failed");
+    assert.equal(ended.diagnostic, "delete operation interrupted");
+    assert.equal(f.checkpoint().deleteRunId, null);
+    f.runStatus = "succeeded";
+    const again = await p.remove();
+    assert.notEqual(again.operation?.id, deleting.operation?.id);
+    assert.equal(f.count("DELETE /vms/"), 2);
+    assert.equal((await p.operation(again.operation)).status, "succeeded");
+    assert.equal((await p.inspect()).state, "absent");
   }));
 
 Deno.test("delete removes the host record before its vault key, and names a key the vault keeps", () =>
