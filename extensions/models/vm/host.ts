@@ -19,6 +19,7 @@ import {
   agentCheckAndStage,
   agentGetFile,
   agentHomeOf,
+  readHostAgent,
 } from "../_lib/host/noxagent.ts";
 import { worthWriting } from "../_lib/host/worthwriting.ts";
 import { INCOMING_MARKER, MIGRATE_DIR } from "./_lib/migrate.ts";
@@ -1252,8 +1253,8 @@ const CHECK_PARALLEL = 8;
 
 /**
  * Look at every VM placed on this host, in one dispatch: record each one's
- * status (process, VMM, config, nox-agent; staging the host's agent build like
- * a VM's sync) in this host's data as vm-<name>, only when it changed (or as a
+ * status (process, VMM, config, nox-agent; staging or dropping its update
+ * like a VM's sync) in this host's data as vm-<name>, only when it changed (or as a
  * heartbeat), work out which need a key sync, and refresh the host's facts.
  * Status records of VMs no longer here go.
  */
@@ -1263,7 +1264,12 @@ async function check(ctx: Ctx) {
   const sup = ctx._supervisor ?? supervisorFor("systemd", runner);
   const L = layout(ctx.globalArgs.dataDir);
   const placed = await placedVms(ctx, Deno.hostname());
-  const guestAgent = (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null;
+  const log = (msg: string, props: Record<string, unknown>) =>
+    ctx.logger.info(msg, props);
+  // Once for all the VMs, and before any of them is asked what it runs.
+  const guestAgent = placed.length
+    ? await readHostAgent(runner, GUEST_AGENT, log)
+    : null;
   const observed = new Map<string, VmData>();
   const keysDueList: string[] = [];
   const writes: Array<{ name: string; data: VmData }> = [];
@@ -1292,7 +1298,7 @@ async function check(ctx: Ctx) {
         ? await agentCheckAndStage(
           data.vsockSocket,
           guestAgent,
-          (msg, props) => ctx.logger.info(msg, props),
+          log,
         )
         : prev?.agent ?? null;
       observed.set(v.name, data);

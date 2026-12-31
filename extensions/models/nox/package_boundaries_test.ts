@@ -94,6 +94,7 @@ export const PACKAGES: Record<string, Package> = {
       "vm/_lib/netmove_test.ts",
       "vm/_lib/netunit.ts",
       "vm/_lib/noxagent_exec_test.ts",
+      "vm/_lib/noxagent_stage_test.ts",
       "vm/_lib/requirenew.ts",
       "vm/_lib/supervisor/mod.ts",
       "vm/_lib/supervisor/systemd.ts",

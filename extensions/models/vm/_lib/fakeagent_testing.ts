@@ -21,6 +21,11 @@ export interface FakeScript {
   /** The reply to hello (default: ok with caps gateway and exec). */
   hello?: AgentReply;
   exec?: FakeExec;
+  /**
+   * Take stage and unstage as nox-agent does, and keep hello's `staged` in step
+   * (it changes `hello`). Each may refuse with an error; both are refused without this.
+   */
+  staging?: { refuseStage?: string; refuseUnstage?: string };
   /** Run nox-gateway as an LB VM's nox-agent does (the op gateway); refused without it. */
   gateway?: FakeGateway;
 }
@@ -200,6 +205,29 @@ export async function fakeAgent(script: FakeScript): Promise<FakeAgent> {
     } else config = sha.slice(0, 16); // as nox-gateway names a config
     return { ok: true };
   };
+  const staging = async (
+    how: { refuseStage?: string; refuseUnstage?: string },
+    hello: AgentReply,
+    req: Record<string, unknown>,
+    conn: Deno.Conn,
+    pending: { buf: Uint8Array },
+  ): Promise<AgentReply> => {
+    if (req.op === "stage") {
+      const body = await readBody(conn, pending, Number(req.size));
+      if (how.refuseStage) return { ok: false, error: how.refuseStage };
+      if (await sha256(body) !== req.sha256) {
+        return { ok: false, error: "checksum mismatch" };
+      }
+      hello.staged = String(req.sha256);
+      return { ok: true, staged: hello.staged };
+    }
+    if (how.refuseUnstage) return { ok: false, error: how.refuseUnstage };
+    if (hello.staged && hello.staged !== req.sha256) {
+      return { ok: false, error: "another build is staged" };
+    }
+    delete hello.staged;
+    return { ok: true };
+  };
   const handlers: Promise<void>[] = [];
 
   const handle = async (conn: Deno.Conn) => {
@@ -221,6 +249,20 @@ export async function fakeAgent(script: FakeScript): Promise<FakeAgent> {
             ) + "\n",
           ),
         );
+        return;
+      }
+      if (
+        (req.op === "stage" || req.op === "unstage") && script.staging &&
+        script.hello
+      ) {
+        const r = await staging(
+          script.staging,
+          script.hello,
+          req,
+          conn,
+          pending,
+        );
+        await conn.write(enc.encode(JSON.stringify(r) + "\n"));
         return;
       }
       if (req.op === "gateway" && script.gateway) {

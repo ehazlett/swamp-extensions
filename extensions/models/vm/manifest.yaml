@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/vm"
-version: 2026.12.27.2
+version: 2026.12.30.1
 license: AGPL-3.0-only
 description: "VM provisioning on Linux KVM hosts: host facts and setup, base images, sparse raw disks, NAT bridge networks with IP leases, SSH keys, and cloud-hypervisor VMs under a pluggable process supervisor, with live and cold migration between hosts."
 repository: https://github.com/ehazlett/swamp-extensions
@@ -34,9 +34,15 @@ workflows:
   - workflows/host-configure.yaml
   - workflows/host-upgrade.yaml
 releaseNotes: >-
-  Downloads of the host helpers and of nox's agents each have a temporary file
-  of their own, so installs and updates that overlap on one host no longer
-  break each other.
+  A host no longer stages an older nox-agent in a VM. nox-agent's builds now
+  have a number, and a host stages its copy only when that is the newer build.
+  It drops a staged build when the VM already runs the host's build or a newer
+  one. Between two builds without a number it changes nothing, so an agent from
+  before the numbers is updated once its host has a numbered copy. A build
+  staged by hand is dropped too, so apply it at once.
+  Earlier (2026.12.27.2): Downloads of the host helpers and of nox's agents
+  each have a temporary file of their own, so installs and updates that overlap
+  on one host no longer break each other.
   Earlier (2026.12.27.1): First release. Every host needs a swamp worker and
   Linux with KVM. Create the vm-keys vault before the first VM: it holds the
   VMs' console keys and the one-time tokens for image copies and migrations.

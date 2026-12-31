@@ -101,6 +101,7 @@ import {
   agentRequest,
   agentRun,
   agentSetIp,
+  readHostAgent,
 } from "../_lib/host/noxagent.ts";
 import { unitName } from "./_lib/supervisor/systemd.ts";
 import type { LaunchConfig } from "./_lib/supervisor/types.ts";
@@ -3705,7 +3706,7 @@ export const behavior = {
     },
     sync: {
       description:
-        "Refresh process/VMM state (captures the log tail when the VM has failed) and nox-agent's version, staging the host's build when the guest runs another",
+        "Refresh process/VMM state (captures the log tail when the VM has failed) and nox-agent's version, staging the host's build when it is newer than the guest's and dropping a staged one when the guest runs the host's build or a newer one",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         await requireHypervisorHost();
@@ -3718,14 +3719,16 @@ export const behavior = {
           return { dataHandles: [] };
         }
         const h = await requireHandle(ctx);
-        const { sup } = deps(ctx, h.kind);
+        const { runner, sup } = deps(ctx, h.kind);
         const data = await observe(ctx, h, sup);
-        // Keep nox-agent current: stage the host's build when the guest runs another (applies at its next boot).
+        // Keep nox-agent current: stage the host's build when it is newer than the guest's (applies at its next boot).
         if (data.state === "running" && data.vsockSocket) {
+          const log = (msg: string, props: Record<string, unknown>) =>
+            ctx.logger.info(msg, props);
           data.agent = await agentCheckAndStage(
             data.vsockSocket,
-            (await pathExists(GUEST_AGENT)) ? GUEST_AGENT : null,
-            (msg, props) => ctx.logger.info(msg, props),
+            await readHostAgent(runner, GUEST_AGENT, log),
+            log,
           );
         } else {
           const prev = (await ctx.readResource("vm")) as VmData | null;

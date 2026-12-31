@@ -6,6 +6,7 @@
  *
  * @module
  */
+import type { Runner } from "./exec.ts";
 
 /** nox-agent's vsock port in the guest. */
 export const AGENT_VSOCK_PORT = 6620;
@@ -21,7 +22,7 @@ export interface AgentReply {
   staged?: string;
   /** trim: what fstrim reported. */
   output?: string;
-  /** hello: what the agent can do (newer agents): "trim", "setip", "gateway", "exec". */
+  /** hello: what the agent can do (newer agents): "trim", "setip", "gateway", "exec", "unstage". */
   caps?: string[];
 }
 
@@ -428,15 +429,112 @@ async function sha256Hex(b: Uint8Array<ArrayBuffer>): Promise<string> {
   return Array.from(d, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+/** This host's nox-agent, the copy its VMs get. */
+export interface HostAgent {
+  bytes: Uint8Array<ArrayBuffer>;
+  sha256: string;
+  /** What `nox-agent version` printed, or null when it couldn't say. */
+  version: string | null;
+}
+
+type Log = (msg: string, props: Record<string, unknown>) => void;
+
+/** How often a copy that is replaced while it is read is tried again. */
+const HOST_AGENT_TRIES = 5;
+
 /**
- * Ask the VM's agent what it runs and, when that isn't the host's build (and
- * isn't already staged), stage the host's build for its next start. Null when
- * the guest has no agent answering.
+ * Read this host's nox-agent and its version. Null when there is none, or when
+ * it couldn't be read. An update on this host can replace the file at any
+ * moment (always by renaming a new one over it), so the version counts only
+ * when the path still is the open file afterwards. lb/load-balancer.ts's
+ * openGateway and readOpen do the same for nox-gateway: keep the two alike.
+ */
+export async function readHostAgent(
+  runner: Runner,
+  path: string,
+  log: Log,
+): Promise<HostAgent | null> {
+  try {
+    for (let i = 0; i < HOST_AGENT_TRIES; i++) {
+      using file = await Deno.open(path, { read: true });
+      let version: string | null = null;
+      let failed = "it printed nothing";
+      try {
+        version = (await runner.run(path, ["version"], {
+          signal: AbortSignal.timeout(10_000),
+        })).stdout.trim() || null;
+      } catch (err) {
+        failed = String((err as Error).message ?? err);
+      }
+      const opened = await file.stat();
+      const now = await Deno.stat(path);
+      if (opened.dev !== now.dev || opened.ino !== now.ino) continue;
+      if (version === null) {
+        log(
+          "Couldn't read the version of this host's nox-agent, so no update is staged or dropped: {err}",
+          { err: failed },
+        );
+      }
+      const bytes = new Uint8Array(opened.size);
+      for (let off = 0; off < bytes.length;) {
+        const n = await file.read(bytes.subarray(off));
+        if (n === null) throw new Error("it got shorter while it was read");
+        off += n;
+      }
+      return { bytes, sha256: await sha256Hex(bytes), version };
+    }
+    throw new Error(
+      `it keeps being replaced while its version is read (${HOST_AGENT_TRIES} tries)`,
+    );
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) {
+      log("Couldn't read this host's nox-agent: {err}", {
+        err: String((err as Error).message ?? err),
+      });
+    }
+    return null;
+  }
+}
+
+/**
+ * The build number in a nox-agent version, "<number>-src-<hash>" as nox's
+ * guest/nox-agent/build.sh writes it, or null. Any other form has none: builds
+ * from before the numbers, and versions someone chose (a date isn't a number).
+ */
+export function agentBuildNumber(version: string): bigint | null {
+  const m = /^([1-9][0-9]*)-src-[0-9a-f]{12}$/.exec(version);
+  return m ? BigInt(m[1]) : null;
+}
+
+/**
+ * What to do in a VM that runs `running` on a host whose copy is `host`: stage
+ * the host's copy, drop whatever is staged, or leave things as they are. A
+ * build without a number is older than any with one. Two builds nothing orders
+ * are left alone, so that a host never stages an older one.
+ */
+function stagingFor(
+  running: { version: string; sha256: string },
+  host: HostAgent | null,
+): "stage" | "drop" | "leave" {
+  if (!host || host.version === null) return "leave";
+  if (host.sha256 === running.sha256) return "drop";
+  const vm = agentBuildNumber(running.version);
+  const own = agentBuildNumber(host.version);
+  if (vm !== null && (own === null || own < vm)) return "drop";
+  if (own !== null && (vm === null || own > vm)) return "stage";
+  return "leave";
+}
+
+/**
+ * Ask the VM's agent what it runs, and see to the update it applies at its next
+ * start: stage the host's copy when that is a newer build, and drop a staged
+ * build when the VM already runs the host's build or a newer one (an older host
+ * may have staged it). Null when the guest has no agent answering.
  */
 export async function agentCheckAndStage(
   socket: string,
-  hostBinary: string | null,
-  log: (msg: string, props: Record<string, unknown>) => void,
+  host: HostAgent | null,
+  log: Log,
 ): Promise<AgentState | null> {
   let hello: AgentReply;
   try {
@@ -445,28 +543,22 @@ export async function agentCheckAndStage(
     return null;
   }
   if (!hello.ok || !hello.sha256) return null;
+  const running = { version: hello.version ?? "", sha256: hello.sha256 };
   let staged = hello.staged || null;
-  let want: string | null = null;
-  let bin: Uint8Array<ArrayBuffer> | null = null;
-  if (hostBinary) {
-    try {
-      bin = await Deno.readFile(hostBinary);
-      want = await sha256Hex(bin);
-    } catch { /* no host copy */ }
-  }
-  if (bin && want && want !== hello.sha256 && want !== staged) {
+  const todo = stagingFor(running, host);
+  if (todo === "stage" && host && host.sha256 !== staged) {
     try {
       const r = await agentRequest(
         socket,
-        { op: "stage", size: bin.length, sha256: want },
+        { op: "stage", size: host.bytes.length, sha256: host.sha256 },
         120_000,
-        bin,
+        host.bytes,
       );
       if (r.ok) {
-        staged = want;
+        staged = host.sha256;
         log(
           "Staged nox-agent update {sha} (applies at the guest's next boot)",
-          { sha: want.slice(0, 12) },
+          { sha: staged.slice(0, 12) },
         );
       } else {
         log("nox-agent refused the update: {err}", {
@@ -479,10 +571,27 @@ export async function agentCheckAndStage(
       });
     }
   }
+  // An agent that can't drop it keeps it, and it is still recorded as staged.
+  if (todo === "drop" && staged && hello.caps?.includes("unstage")) {
+    const sha = staged.slice(0, 12);
+    try {
+      const r = await agentRequest(socket, { op: "unstage", sha256: staged });
+      if (!r.ok) throw new Error(r.error ?? "unknown");
+      log(
+        "Dropped the staged nox-agent {sha}: the guest runs {version}, which is this host's build or a newer one",
+        { sha, version: running.version },
+      );
+      staged = null;
+    } catch (err) {
+      log("Couldn't drop the staged nox-agent {sha}: {err}", {
+        sha,
+        err: String((err as Error).message ?? err),
+      });
+    }
+  }
   return {
-    version: hello.version ?? "",
-    sha256: hello.sha256,
-    staged: staged && staged !== hello.sha256 ? staged : null,
-    current: !want || want === hello.sha256,
+    ...running,
+    staged: staged && staged !== running.sha256 ? staged : null,
+    current: !host || host.sha256 === running.sha256,
   };
 }
