@@ -6,6 +6,7 @@
  */
 import { z } from "npm:zod@4";
 import { type Client, problem, type Reply, retryable } from "./client.ts";
+import { OPEN } from "./address.ts";
 import { credentialChecked, located } from "./reconcile.ts";
 import { ProviderError, requireSafe, type Session } from "./state.ts";
 
@@ -93,7 +94,7 @@ export async function setOwnedRules(
         requireSafe(seen.success, "invalid network rules operation");
         status = seen.data.status;
         if (status !== "succeeded") await client.pause(attempt);
-      } while (["pending", "queued", "running"].includes(status));
+      } while (OPEN.includes(status));
       if (status !== "succeeded") failures++;
     } else if (reply?.status === 502 && code === "swamp_error") {
       failures++;

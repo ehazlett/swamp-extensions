@@ -561,7 +561,11 @@ function pathsMethod(
           (args.network ?? g.target.network) === g.target.network,
           "network not offered",
         );
-        const client = clientOf(g, await credential(context, g));
+        const client = clientOf(
+          g,
+          await credential(context, g),
+          context.signal,
+        );
         const names = new Map<string, string>();
         const vmOf = async (identity: MachineIdentity) => {
           const name = await machineName(identity);

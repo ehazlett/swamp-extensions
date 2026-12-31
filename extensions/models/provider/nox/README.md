@@ -6,8 +6,7 @@ over as an SSH target with its own key and the guest's own host key pinned.
 
 It is tested offline against a fake of the Nox API (`nox_fixture.ts`) with the
 shapes and rules of the live one. It needs Nox with VM ids, keyed creates and
-guest host keys (nox-76, live since 2026-12-18; nox `docs/design/api.md`, "VM
-identity, idempotent create and SSH host keys").
+guest host keys.
 
 ## Setup
 
@@ -60,11 +59,11 @@ is refused with `checkpoint mismatch`.
 
 ## Methods
 
-The ten contract methods, with the contract's arguments and records.
+The contract methods, with the contract's arguments and records.
 
 | Method                 | Answers                                                                                                                                                                                                                           |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capabilities`         | The image, limits and network on offer, and the `stop` feature. No size classes: the catalog names none. GETs only                                                                                                                |
+| `capabilities`         | The image, limits and network on offer, and the features: `stop`, `rotate-key` and, with a domain for it, `public-address`. No size classes: the catalog names none. GETs only                                                    |
 | `inspectMachine`       | The machine as it is now, and its SSH target once it has run. GETs only, and the checkpoint is not changed. This is also the plan: `absent` means `ensureMachine` would create, `pending` with an operation means it would resume |
 | `ensureMachine`        | The owned machine as it is, or the one create it submitted, as a `pending` machine with an `ensure` operation. Never waits for the run                                                                                            |
 | `inspectOperation`     | One step of an operation: reads its run and, when the run succeeded, verifies and records the result. `pending`, `succeeded`, or `failed` with one fixed line. Never an API body                                                  |
@@ -142,7 +141,7 @@ What every method keeps:
 - **A failed operation changes nothing but its own run.** A failed create stays
   saved and is reported again (Nox replays a failed create too). A failed start,
   stop or delete run is reported once and forgotten, so the next call sends a
-  new one.
+  new one. A run that Nox cancelled or interrupted has failed.
 
 A machine whose create is `failed` or unresolved cannot be deleted through the
 provider in this phase: its directory, its library key and its vault key stay
@@ -292,8 +291,8 @@ methods, by the name of its behavior. It imports nothing from this package.
 ## Fake endpoint contract
 
 `nox_fixture.ts` is a working HTTP fake of the Nox `/api/v1` routes the provider
-uses, with their shapes and rules (nox `docs/design/api.md` and
-`control/noxd/internal/apispec/spec.json`):
+uses, with their shapes and rules (a Nox serves its own reference at
+`/api/docs.md`):
 
 - Every request needs `Authorization: Bearer <token>` (401 `bad_token`).
 - `GET /vms?id=<uuid>` (a bare array) and `GET /vms/<name>` (404 `unknown_vm`
@@ -362,5 +361,4 @@ the key this provider made for it. What that suite shows of this provider:
   not in swamp's data, the run history, the reports, the checkpoint, the CLI
   output or any request body the fake API received.
 
-The live run against Nox is a later step of swamp-extens-29; this package writes
-nothing to a live Nox in its tests.
+This package writes nothing to a live Nox in its tests.

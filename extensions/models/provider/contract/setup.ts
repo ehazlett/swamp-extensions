@@ -65,7 +65,8 @@ export const setupAnswers = z.record(
   z.union([z.string().max(1024), z.number()]),
 );
 export type SetupAnswers = z.infer<typeof setupAnswers>;
-/** Where each secret is, by field. */
+/** Where each secret is, by field: references, never a value. */
+// swamp-quality-ignore credentials-sensitive-field
 export const setupSecrets = z.record(fieldName, vaultRef);
 export type SetupSecrets = z.infer<typeof setupSecrets>;
 

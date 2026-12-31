@@ -1093,6 +1093,7 @@ Deno.test("a cancelled run stops asking Nox at once, and its create is made once
     };
     f.stall = true;
     await cancelled(p.ensure, STOPPED);
+    await cancelled(() => p.paths(wanted(1)), STOPPED);
     f.stall = false;
     assert.equal(f.posts.length, 0);
     let answer = () => {};
@@ -1565,6 +1566,10 @@ Deno.test("a rule write that is lost, slow or shown late ends in one set", async
     ["longer than Nox waits", (f) => {
       f.rulesResponse = "slow";
       f.statuses = ["running", "running"];
+    }],
+    ["suspended for a while", (f) => {
+      f.rulesResponse = "slow";
+      f.statuses = ["suspended", "running"];
     }],
     ["shown a read later", (f) => f.rulesResponse = "late"],
     ["a run that fails once", (f) => {

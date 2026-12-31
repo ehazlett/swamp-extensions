@@ -39,7 +39,8 @@ const runs = z.array(z.object({
 }));
 const started = z.object({ runId: z.uuid() });
 const ended = z.object({ status: z.string() });
-const OPEN = ["pending", "queued", "running", "suspended"];
+/** What Nox says of a run that has not ended. */
+export const OPEN = ["pending", "queued", "running", "suspended"];
 
 /** What an address answers for: a VM of the cluster and a port on it. */
 export interface Backend {
