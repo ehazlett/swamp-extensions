@@ -60,6 +60,7 @@ async function check() {
         "state.ts",
         "keys.ts",
         "client.ts",
+        "jump.ts",
       ].map(here),
     );
     const globals = {

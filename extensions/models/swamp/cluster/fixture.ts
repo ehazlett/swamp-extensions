@@ -88,6 +88,7 @@ export const shipped: Record<string, string[]> = {
     "state.ts",
     "keys.ts",
     "client.ts",
+    "jump.ts",
   ],
   "provider/ssh": ["ssh.ts"],
   "swamp/serve": [
