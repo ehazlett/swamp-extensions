@@ -1,0 +1,27 @@
+manifestVersion: 1
+name: "@ehazlett/probe/ping"
+version: "2027.01.01.1"
+license: AGPL-3.0-only
+description: >-
+  Read-only ping probe: pings a group of hosts at once and records which
+  answer, how many packets were lost and the round-trip time, as one
+  normalized sample for alerting with @ehazlett/alert/rules.
+repository: https://github.com/ehazlett/swamp-extensions
+paths:
+  base: manifest
+models:
+  - ping.ts
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - COPYING.txt
+platforms:
+  - linux-x86_64
+  - linux-aarch64
+  - darwin-x86_64
+  - darwin-aarch64
+labels:
+  - probe
+  - ping
+  - network
+  - monitoring

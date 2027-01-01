@@ -8,6 +8,7 @@ Extensions for [Swamp](https://github.com/swamp-club/swamp), published under
 | Extension                                                                  | Description                                                                   |
 | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | [`@ehazlett/probe/system`](extensions/models/probe/system/README.md)       | CPU, memory and disk usage for a host                                         |
+| [`@ehazlett/probe/ping`](extensions/models/probe/ping/README.md)           | Which hosts answer, packet loss and round-trip time                           |
 | [`@ehazlett/alert/rules`](extensions/models/alert/rules/README.md)         | Alert rules over probe samples                                                |
 | [`@ehazlett/notify/webhook`](extensions/models/notify/webhook/README.md)   | Alert notifications to Slack, Discord, ntfy or any webhook                    |
 | [`@ehazlett/notify/pushover`](extensions/models/notify/pushover/README.md) | Alert notifications via Pushover                                              |
