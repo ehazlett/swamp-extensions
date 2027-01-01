@@ -44,11 +44,14 @@ Deno.test("a URL and a token list what there is to choose from", async () => {
   await withFake(async (fake, url) => {
     const r = await check({ answers: { url: url + "/" }, secrets }, vaults());
     assert.equal(r.ok, false);
-    assert.deepEqual(about(r), ["project", "network", "worker"]);
+    assert.deepEqual(about(r), ["project", "network"]);
     assert.deepEqual(r.choices, {
       project: [{ value: "aster-test", label: "aster-test" }],
       network: [{ value: "demo-lab", label: "demo-lab" }],
-      worker: [{ value: "node-1", label: "node-1 (4 CPUs)" }],
+      worker: [
+        { value: "any", label: "Any: Nox chooses" },
+        { value: "node-1", label: "node-1 (4 CPUs)" },
+      ],
       image: [{ value: "debian-13", label: "debian-13" }],
     });
     assert(fake.requests.every((q) => q.startsWith("GET ")));
@@ -70,8 +73,38 @@ Deno.test("answers that work make settings the provider takes", async () => {
     const g = provider.globalArguments.parse(made.globalArguments);
     assert.equal(g.target.credentialRef, "vault:aster/lab-token");
     assert.deepEqual(g.target.limits, { cpus: 4, memoryMb: 8192, diskGb: 64 });
+    assert.equal(g.policy.worker, "node-1");
+    assert.equal(g.jump, "auto");
     assert.deepEqual(made.entry, made.globalArguments.target);
     assert(!JSON.stringify([r, made]).includes(TOKEN));
+  });
+});
+
+Deno.test("no host is needed, and how the Hub gets there is told", async () => {
+  await withFake(async (fake, url) => {
+    const { worker: _, ...rest } = answers;
+    const given = { url, ...rest };
+    const r = await check({ answers: given, secrets }, vaults());
+    assert.deepEqual([r.ok, r.problems], [true, []]);
+    assert.match(r.notes[0], /through this Nox's jump host/);
+    const made = settings({
+      answers: given,
+      secrets,
+      stateDir: "/var/lib/aster/providers/lab",
+      fleet: "lab-ssh",
+      keyVault: "aster",
+    });
+    const g = provider.globalArguments.parse(made.globalArguments);
+    assert.deepEqual(g.policy, { deadlineMs: 60000 });
+    fake.ssh.enabled = false;
+    const without = await check({ answers: given, secrets }, vaults());
+    assert.equal(without.ok, true);
+    assert.match(without.notes[0], /no jump host/);
+    const big = await check(
+      { answers: { ...given, maxCpus: 64 }, secrets },
+      vaults(),
+    );
+    assert.deepEqual(about(big), ["maxCpus"]);
   });
 });
 
@@ -95,9 +128,6 @@ Deno.test("each thing that is wrong is said of its field", async () => {
     assert.deepEqual(await say({ maxDiskGb: 0 }), ["maxDiskGb"]);
     assert.deepEqual(await say({ url: "http://nox.example.com" }), ["url"]);
     assert.deepEqual(await say({ url: "https://nox.example.com/x" }), ["url"]);
-    assert.deepEqual(await say({ jumpIdentityFile: "key" }), [
-      "jumpIdentityFile",
-    ]);
     // The token among the settings: refused, and not repeated.
     const leaked = await check(
       { answers: { url, ...answers, token: TOKEN }, secrets },

@@ -15,7 +15,8 @@ import {
 } from "../contract/contract.ts";
 import { checkProvider, Recorder } from "../contract/conformance.ts";
 import { sandbox } from "../contract/ssh_harness.ts";
-import { DEADLINE, STOPPED } from "./client.ts";
+import { Client, DEADLINE, STOPPED } from "./client.ts";
+import { ensureJumpKey, jumpKeyFile } from "./jump.ts";
 import { generateKey, keyName, publicKeyOf, type Vaults } from "./keys.ts";
 import { model } from "./nox.ts";
 import { logins, pause } from "./rotate.ts";
@@ -62,6 +63,7 @@ function settings(stateDir: string, baseUrl: string, deadlineMs: number) {
     target: Record<string, unknown> & { limits: unknown };
     policy: Record<string, unknown>;
     jumpIdentityFile?: string;
+    jump?: "auto";
     sshPort?: number;
   };
 }
@@ -195,10 +197,11 @@ class Provider {
   }
 }
 
-async function files(dir: string, out: string[] = []) {
+async function files(dir: string, skip: string, out: string[] = []) {
   for await (const entry of Deno.readDir(dir)) {
     const path = dir + "/" + entry.name;
-    if (entry.isDirectory) await files(path, out);
+    if (path === skip) continue;
+    if (entry.isDirectory) await files(path, skip, out);
     else out.push(await Deno.readTextFile(path));
   }
   return out;
@@ -206,11 +209,18 @@ async function files(dir: string, out: string[] = []) {
 
 /**
  * No private key in data, logs, the state directory or anything sent to Nox,
- * and the API token nowhere but in its header.
+ * and the API token nowhere but in its header. The one file that holds a key is
+ * the provider's own for the jump host, and that key is nowhere else.
  */
 async function audit(root: string, f: Fake, p?: Provider) {
-  const surfaces = [...await files(root), ...f.sent];
+  const jumpKey = jumpKeyFile(root + "/state");
+  const surfaces = [...await files(root, jumpKey), ...f.sent];
   const secrets: string[] = [];
+  const own = await Deno.readTextFile(jumpKey).catch(() => null);
+  if (own !== null) {
+    assert.equal((await Deno.stat(jumpKey)).mode! & 0o777, 0o600);
+    secrets.push(own);
+  }
   if (p) {
     surfaces.push(JSON.stringify([...p.recorder.records]), ...p.logs);
     secrets.push(...p.vault.seen, ...p.recorder.secrets.values());
@@ -666,6 +676,9 @@ Deno.test("settings: an HTTPS or loopback origin, a vault reference, and no simu
   assert(parse({ sshPort: 2222 }));
   assert(!parse({ jumpIdentityFile: JUMP_KEY, sshPort: 2222 }));
   assert(!parse({ jumpIdentityFile: "relative/key" }));
+  assert(parse({ jump: "auto" }));
+  assert(!parse({ jump: "auto", sshPort: 2222 }));
+  assert(!parse({ jump: "auto", jumpIdentityFile: JUMP_KEY }));
 });
 
 Deno.test("missing or modified operator inputs and checkpoints stop before HTTP", () =>
@@ -906,6 +919,107 @@ Deno.test("through Nox's jump host, a member is <name>.<network> on port 22 with
     },
     2000,
     { jumpIdentityFile: JUMP_KEY },
+  ));
+
+Deno.test("jump auto: one key of its own, registered before there is a machine", () =>
+  scenario(
+    async (f, p) => {
+      const op = (await p.ensure()).operation;
+      const mine = () => f.library.filter((k) => k.name.startsWith("aster-"));
+      const [key] = mine().filter((k) => k.name.startsWith("aster-jump-"));
+      assert(key);
+      assert(
+        f.requests.indexOf("POST /keys") < f.requests.indexOf("POST /vms"),
+      );
+      assert.equal((await p.operation(op)).status, "succeeded");
+      const made = await p.inspect();
+      const file = made.ssh!.jump!.identityFile;
+      assert.match(file, /^\/.*\/jump-key$/);
+      assert.equal(Deno.statSync(file).mode! & 0o777, 0o600);
+      const secret = Deno.readTextFileSync(file);
+      assert.equal(publicKeyOf(secret), key.publicKey);
+      assert(!f.sent.some((s) => s.includes(secret)));
+      assert.equal(made.ssh!.address, name + ".demo-lab");
+      // It is on no machine, and is made and registered once.
+      assert(
+        !f.posts[0].keys || !(f.posts[0].keys as string[]).includes(key.id),
+      );
+      assert.deepEqual(await p.inspect(), made);
+      await p.ensure();
+      assert.equal(Deno.readTextFileSync(file), secret);
+      assert.equal(
+        mine().filter((k) => k.name.startsWith("aster-jump-")).length,
+        1,
+      );
+      // The jump host is gone: this machine is not reached another way.
+      f.ssh.enabled = false;
+      await assert.rejects(p.inspect(), /Nox jump host unavailable/);
+    },
+    2000,
+    { jump: "auto" },
+  ));
+
+Deno.test("jump auto, and a Nox without a jump host: the VM's own address, for good", () =>
+  scenario(
+    async (f, p) => {
+      f.ssh.enabled = false;
+      const made = await p.make();
+      assert.equal(made.ssh?.address, address);
+      assert.equal(made.ssh?.jump, undefined);
+      assert(!f.library.some((k) => k.name.startsWith("aster-jump-")));
+      f.ssh.enabled = true;
+      assert.deepEqual(await p.inspect(), made);
+    },
+    2000,
+    { jump: "auto" },
+  ));
+
+Deno.test("jump key: made at once by several, there is one; an open file is refused", () =>
+  scenario(async (f, p) => {
+    const dir = await Deno.makeTempDir();
+    try {
+      const client = new Client(
+        p.globalArgs.target.baseUrl as string,
+        TOKEN,
+        2000,
+      );
+      const files = await Promise.all(
+        Array.from({ length: 6 }, () => ensureJumpKey(client, dir)),
+      );
+      assert.equal(new Set(files).size, 1);
+      assert.deepEqual([...Deno.readDirSync(dir)].map((e) => e.name), [
+        "jump-key",
+      ]);
+      assert.equal(f.library.length, 1);
+      await Deno.chmod(files[0], 0o644);
+      await assert.rejects(
+        ensureJumpKey(client, dir),
+        /invalid jump host key/,
+      );
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  }));
+
+Deno.test("without a host in the policy, Nox is left to choose one that will do", () =>
+  scenario(
+    async (f, p) => {
+      f.host.online = false;
+      await assert.rejects(p.ensure(), /worker unavailable/);
+      f.host.online = true;
+      f.network.members = [];
+      await assert.rejects(p.ensure(), /network unavailable/);
+      f.network.members = [{ worker: "node-1" }];
+      f.images.images[0].arches = ["aarch64"];
+      await assert.rejects(p.ensure(), /image or size unavailable/);
+      f.images.images[0].arches = ["x86_64"];
+      assert.equal(f.posts.length, 0);
+      await p.make();
+      assert.equal(f.posts.length, 1);
+      assert(!("host" in f.posts[0]));
+    },
+    2000,
+    { policy: { deadlineMs: 2000 } },
   ));
 
 Deno.test("without a jump host the target takes the configured SSH port", () =>

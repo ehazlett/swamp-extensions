@@ -169,34 +169,45 @@ const catalog = z.object({
   presets: z.array(z.object({ memoryMb: z.number(), diskGb: z.number() })),
 });
 
+/** Whether the host is among these. Any will do when none was named. */
+const onHost = (among: string[], worker: string | undefined) =>
+  worker === undefined ? among.length > 0 : among.includes(worker);
+
 async function preflight(client: Client, config: Settings) {
   const { worker } = config.policy;
   const { cpus, memoryMb, diskGb } = config.size;
   const fleet = hosts.safeParse((await client.get("/hosts")).body);
   requireSafe(fleet.success, "invalid host inventory");
-  const selected = fleet.data.filter((h) => h.worker === worker);
-  const host = selected[0];
+  // The one that was named, or those Nox can choose from.
+  const able = fleet.data.filter((h) =>
+    (worker === undefined || h.worker === worker) &&
+    h.online && h.ready && h.cpus >= cpus &&
+    h.memoryAvailableBytes >= memoryMb * 2 ** 20 &&
+    h.storage.freeBytes >= diskGb * 2 ** 30
+  );
   requireSafe(
-    selected.length === 1 && host.online && host.ready && host.cpus >= cpus &&
-      host.memoryAvailableBytes >= memoryMb * 2 ** 20 &&
-      host.storage.freeBytes >= diskGb * 2 ** 30,
+    worker === undefined ? able.length > 0 : able.length === 1,
     "worker unavailable",
   );
   const net = network.safeParse(
     (await client.get("/networks/" + config.network)).body,
   );
   requireSafe(
-    net.success && net.data.name === config.network &&
-      net.data.members.some((m) => m.worker === worker),
+    net.success && net.data.name === config.network,
     "network unavailable",
   );
+  const on = able.filter((h) =>
+    net.data.members.some((m) => m.worker === h.worker)
+  );
+  requireSafe(on.length, "network unavailable");
   const result = catalog.safeParse((await client.get("/images")).body);
   requireSafe(result.success, "invalid image catalog");
   const sizes = result.data;
   const images = sizes.images.filter((i) => i.id === config.image);
   requireSafe(
-    images.length === 1 && images[0].hosts.includes(worker) &&
-      images[0].arches.includes(host.arch) && diskGb >= images[0].minDiskGb &&
+    images.length === 1 && onHost(images[0].hosts, worker) &&
+      on.some((h) => images[0].arches.includes(h.arch)) &&
+      diskGb >= images[0].minDiskGb &&
       (sizes.memoryMb.includes(memoryMb) ||
         sizes.presets.some((p) => p.memoryMb === memoryMb)) &&
       (sizes.diskGb.includes(diskGb) ||
@@ -217,7 +228,7 @@ export async function offer(
     (await client.get("/networks/" + target.network)).body,
   );
   const offered = images.data.images.filter((i) =>
-    i.id === target.image && i.hosts.includes(policy.worker)
+    i.id === target.image && onHost(i.hosts, policy.worker)
   );
   requireSafe(offered.length === 1, "image or size unavailable");
   return {
@@ -225,7 +236,7 @@ export async function offer(
     sizeClasses: [],
     limits: target.limits,
     networks: net.success && net.data.name === target.network &&
-        net.data.members.some((m) => m.worker === policy.worker)
+        onHost(net.data.members.map((m) => m.worker), policy.worker)
       ? [target.network]
       : [],
     features: [
@@ -243,6 +254,13 @@ const sshInfo = z.object({
   hostKey: z.string().nullable(),
   user: z.string(),
 });
+
+/** Whether this Nox has a jump host at all. */
+export async function hasJumpHost(client: Client) {
+  const info = sshInfo.safeParse((await client.get("/ssh")).body);
+  requireSafe(info.success, "Nox jump host unavailable");
+  return info.data.enabled;
+}
 
 /**
  * Nox's edge jump host, from `GET /ssh`: its address, port, user and host
@@ -407,7 +425,8 @@ async function post(client: Client, s: Session): Promise<View> {
     project: config.target.project,
     network: config.network,
     image: config.image,
-    host: config.policy.worker,
+    // Left out, Nox takes the host of the network with the most room.
+    ...config.policy.worker === undefined ? {} : { host: config.policy.worker },
     vcpus: config.size.cpus,
     memoryMb: config.size.memoryMb,
     diskGb: config.size.diskGb,

@@ -61,7 +61,8 @@ export type Target = z.infer<typeof target>;
 
 /** Where new VMs run, and how long one call may take. */
 export const policy = z.strictObject({
-  worker: name,
+  /** The Nox host they run on. Not set: Nox chooses one for each. */
+  worker: name.optional(),
   deadlineMs: z.int().min(50).max(120000),
 });
 export type Policy = z.infer<typeof policy>;
@@ -80,7 +81,7 @@ const machineSettings = z.strictObject({
   origin: z.strictObject({
     baseUrl: target.shape.baseUrl,
     project: target.shape.project,
-    worker: name,
+    worker: name.optional(),
   }),
 });
 export type MachineSettings = z.infer<typeof machineSettings>;

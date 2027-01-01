@@ -25,8 +25,8 @@ swamp behavior create @ehazlett/aster/provider/nox nox \
   --global-arg fleet=nox-ssh \
   --global-arg keyVault=default \
   --global-arg 'target:json={"baseUrl":"https://nox.example.com","project":"aster","network":"lab","image":"debian-13","credentialRef":"vault:aster/nox-token","limits":{"cpus":4,"memoryMb":8192,"diskGb":64}}' \
-  --global-arg 'policy:json={"worker":"node-1","deadlineMs":60000}' \
-  --global-arg jumpIdentityFile=/etc/aster/nox-jump-key
+  --global-arg 'policy:json={"deadlineMs":60000}' \
+  --global-arg jump=auto
 ```
 
 | Global argument    | Holds                                                                                                                                                                                                              |
@@ -35,8 +35,9 @@ swamp behavior create @ehazlett/aster/provider/nox nox \
 | `fleet`            | The `@swamp/ssh` definition whose `hosts` is `fleetHosts("<this behavior>")`. Create it once, as the contract README shows                                                                                         |
 | `keyVault`         | The vault a new private key waits in until the machine's host record holds it                                                                                                                                      |
 | `target`           | The Nox origin (HTTPS; plain HTTP only on `127.0.0.1`, for an offline fake), the project, the one network and image on offer, the vault reference of the API token (`vault:<vault>/<key>`) and the limits          |
-| `policy`           | The Nox worker that hosts new VMs and the deadline of one call, in ms (at most 120000)                                                                                                                             |
+| `policy`           | `deadlineMs`, the deadline of one call (at most 120000), and optionally `worker`, the Nox host of every new VM. Without it Nox chooses. It cannot change while there are machines                                  |
 | `jumpIdentityFile` | Optional. A private key file on the runner that Nox's edge jump host admits (a key in the token user's Nox key library). Set, every target goes through the jump host. Unset, targets use the VM's overlay address |
+| `jump`             | Optional, `auto`: new machines are reached through the jump host when this Nox has one, with a key the provider makes itself, else at their overlay address. Not with `jumpIdentityFile` or `sshPort`              |
 | `sshPort`          | Optional, without a jump host only: the port the VMs' sshd answers on (default 22)                                                                                                                                 |
 
 The API token is read from the vault inside each method and sent only as the
@@ -53,9 +54,9 @@ the Nox origin, project and worker it was made on: a machine is refused once
 those provider settings change. The checkpoint stores the phase, the create's
 request key, its run, the VM's Nox `id` and the key's library ID and
 fingerprint. Its checksum detects corruption. Protect the files against
-tampering and rollback, and never replace a lock. No file holds a private key or
-the API token. A checkpoint of the simulated provider (2026.12.18.3 and before)
-is refused with `checkpoint mismatch`.
+tampering and rollback, and never replace a lock. No file of a machine holds a
+private key or the API token. A checkpoint of the simulated provider
+(2026.12.18.3 and before) is refused with `checkpoint mismatch`.
 
 ## Methods
 
@@ -102,8 +103,9 @@ What every method keeps:
   machine is `failed` and nothing is sent again. `409 vm_exists` is another
   create of the name (`VM name collision`), and any other refusal (`400`, `404`)
   made nothing: both forget the intent, so the next ensure starts with a new
-  key. The per-machine lock serialises the creates of one name, and the pinned
-  worker keeps two of them off two hosts.
+  key. The per-machine lock serialises the creates of one name. Without a
+  `worker` in the policy Nox chooses the host of each create, the one of the
+  network with the most room; a create sent again is still the same one.
 - **Binding by the VM's id.** The machine is bound when its create run succeeded
   with `inputs.id` and `inputs.name` of the create, and `GET /vms?id=` shows
   that VM with the create's `createRequestId`, the project, network, image (when
@@ -184,6 +186,14 @@ file, and the target's address is `<name>.<network>` on port 22, which the jump
 host relays to the VM's own sshd. The host record carries the matching
 `jumpProxyCommand` as `proxyCommand` (see the contract README). Without it, the
 target is the VM's overlay address on `sshPort` (22).
+
+With `jump` set to `auto`, which connecting a provider in Aster does, nobody
+supplies that file: the provider makes `jump-key` (0600) in `stateDir` and adds
+its public half to the token user's Nox key library as `aster-jump-<digest>`,
+before the first machine is made. The key only opens the relay: each machine
+still checks its own. A Nox without a jump host gives targets at the overlay
+address, which the runner must reach itself. Each machine keeps the way it was
+made with. Deleting the provider leaves the key in the library: remove it there.
 
 The target also has the login user (`keys.loginUser`), the vault reference, and
 the fleet and host name. It never holds key material, and neither do the

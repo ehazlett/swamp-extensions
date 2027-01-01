@@ -18,6 +18,7 @@ import {
   publicAddressRecord,
   publicKeyLine,
   resources,
+  type SshHost,
   sshHost,
   sshHostRecord,
   type SshJump,
@@ -31,6 +32,7 @@ import {
   begin,
   clientOf,
   type Gone,
+  hasJumpHost,
   jumpHost,
   look,
   offer,
@@ -53,6 +55,7 @@ import {
   type Vaults,
 } from "./keys.ts";
 import { type Client, DEADLINE, STOPPED } from "./client.ts";
+import { ensureJumpKey, jumpKeyFile } from "./jump.ts";
 import { rotate, type Rotating, rotating } from "./rotate.ts";
 import {
   balancerName,
@@ -87,14 +90,24 @@ const globals = z.strictObject({
   /**
    * A private key file on the runner that Nox's edge jump host admits. Set,
    * targets go through the jump host (`GET /api/v1/ssh`) to the VM's own
-   * sshd at `<name>.<network>`. Unset, they go to the VM's overlay address.
+   * sshd at `<name>.<network>`. Unset, they go to the VM's overlay address,
+   * or as `jump` says.
    */
   jumpIdentityFile: sshJump.shape.identityFile.optional(),
+  /**
+   * `auto`: new machines are reached through the jump host when this Nox has
+   * one, with a key the provider makes and registers itself, and else at the
+   * VM's overlay address. A machine keeps the way it was made with.
+   */
+  jump: z.literal("auto").optional(),
   /** The port the VMs' sshd answers on, without a jump host. Default 22. */
   sshPort: z.int().min(1).max(65535).optional(),
 }).refine(
   (g) => !(g.jumpIdentityFile && g.sshPort),
   "the jump host reaches port 22 only",
+).refine(
+  (g) => !(g.jump && (g.jumpIdentityFile || g.sshPort)),
+  "jump auto makes its own key and uses port 22",
 );
 type Globals = z.infer<typeof globals>;
 
@@ -227,16 +240,34 @@ async function guestHostKey(vm: Vm) {
   return line.data;
 }
 
-/** Nox's jump host, when the provider is set to reach machines through it. */
-async function jumpFor(c: Call): Promise<SshJump | undefined> {
-  if (!c.g.jumpIdentityFile) return undefined;
+/** Make ready to reach a new machine: false when that is not by a jump host. */
+async function jumpReady(c: Call) {
+  if (c.g.jump !== "auto" || !await hasJumpHost(c.client())) return false;
+  await ensureJumpKey(c.client(), c.g.stateDir);
+  return true;
+}
+
+/**
+ * Nox's jump host, when machines are reached through it. `made` is the host
+ * record of a machine that has one: it stays with the way it was made with.
+ */
+async function jumpFor(
+  c: Call,
+  made?: SshHost,
+): Promise<SshJump | undefined> {
+  const identityFile = c.g.jumpIdentityFile ??
+    (c.g.jump === "auto" &&
+        (made ? made.transport.proxyCommand : await jumpReady(c))
+      ? jumpKeyFile(c.g.stateDir)
+      : undefined);
+  if (!identityFile) return undefined;
   const found = await jumpHost(c.client());
   const jump = sshJump.safeParse({
     ...found,
     hostKeyFingerprint: publicKeyLine.safeParse(found.hostKey).success
       ? await fingerprint(found.hostKey)
       : "",
-    identityFile: c.g.jumpIdentityFile,
+    identityFile,
   });
   requireSafe(jump.success, "Nox jump host unavailable");
   return jump.data;
@@ -275,7 +306,7 @@ async function sshFor(
   const existing = await hostRecord(c);
   const ready = view.vm.state === "running" && view.vm.sshHostKeys;
   if (!existing && !ready) return { handles: [] };
-  const jump = await jumpFor(c);
+  const jump = await jumpFor(c, existing?.entry);
   const seen = await reachable(c, view.vm, jump);
   if (existing) {
     const { entry, key } = existing;
@@ -619,6 +650,8 @@ const TRANSIENT = new Set([
   "Nox permission refused",
   "invalid Nox credential",
   "Nox jump host unavailable",
+  "invalid jump host key",
+  "jump host key not stored",
   "provider busy",
   "checkpoint write failed",
   "invalid provider state",
@@ -631,7 +664,7 @@ const TRANSIENT = new Set([
 
 export const model = {
   type: "@ehazlett/aster/provider/nox",
-  version: "2026.12.24.2",
+  version: "2026.12.31.2",
   // The global arguments have not changed since: a definition made by an
   // earlier version is upgradable, not stranded.
   upgrades: [
@@ -643,6 +676,7 @@ export const model = {
     "2026.12.23.5",
     "2026.12.24.1",
     "2026.12.24.2",
+    "2026.12.31.2",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",
@@ -700,6 +734,8 @@ export const model = {
             },
           };
           await initializeMachine(c.g.stateDir, settings, c.live);
+          // Before there is a machine to reach, so that no edge is behind.
+          if (!await hostRecord(c)) await jumpReady(c);
           return await withState(c.dir, c.live, async (s) => {
             requireSafe(
               JSON.stringify(s.config.size) === JSON.stringify(args.size),

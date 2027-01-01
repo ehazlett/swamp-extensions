@@ -5,7 +5,6 @@
  * the vault it is in and goes nowhere but the `Authorization` header.
  */
 import { z } from "npm:zod@4";
-import { sshJump } from "../contract/contract.ts";
 import {
   answerProblems,
   type SetupAnswers,
@@ -22,6 +21,9 @@ import {
 } from "../contract/setup.ts";
 import { Client, DEADLINE } from "./client.ts";
 import { credentialRef, ProviderError, target } from "./state.ts";
+
+/** The host that means Nox chooses one. */
+const ANY = "any";
 
 export const form = setupForm.parse({
   provider: "@ehazlett/aster/provider/nox",
@@ -53,15 +55,17 @@ export const form = setupForm.parse({
   }, {
     name: "network",
     label: "Network",
-    help: "The network the machines are on. The Hub must reach it",
+    help: "The network the machines are on",
     kind: "choice",
     required: true,
   }, {
     name: "worker",
     label: "Host",
-    help: "The Nox host that runs the machines",
+    help: "The Nox host that runs the machines, or " + ANY + ": Nox then " +
+      "takes the one with the most room for each",
     kind: "choice",
     required: true,
+    default: ANY,
   }, {
     name: "image",
     label: "Image",
@@ -90,14 +94,6 @@ export const form = setupForm.parse({
     kind: "number",
     required: true,
     default: 64,
-  }, {
-    name: "jumpIdentityFile",
-    label: "Jump host key file",
-    help: "Only when the Hub is not on that network: a private key file on " +
-      "the Hub that Nox's jump host takes",
-    kind: "text",
-    required: false,
-    example: "/etc/aster/nox-jump-key",
   }],
 });
 
@@ -154,10 +150,6 @@ export async function check(
       wrong(name, "This must be a whole number above 0");
     }
   }
-  if (
-    a.jumpIdentityFile !== undefined &&
-    !sshJump.shape.identityFile.safeParse(a.jumpIdentityFile).success
-  ) wrong("jumpIdentityFile", "This must be the full path of a file");
   const origin = originOf(a.url);
   if (a.url !== undefined && !origin) {
     wrong("url", "This must be an https:// address without a path");
@@ -199,22 +191,27 @@ export async function check(
     );
     const host = usable.find((h) => h.worker === a.worker);
     const offered = catalog.images.filter((i) =>
-      !host || i.hosts.includes(host.worker)
+      host ? i.hosts.includes(host.worker) : i.hosts.length > 0
     );
     const plain = (value: string) => ({ value, label: value });
     choices.project = projects.map((p) => plain(p.name));
     choices.network = nets.map((n) => plain(n.name));
-    choices.worker = usable.map((h) => ({
-      value: h.worker,
-      label: h.worker + " (" + h.cpus + " CPUs)",
-    }));
+    choices.worker = usable.length
+      ? [
+        { value: ANY, label: "Any: Nox chooses" },
+        ...usable.map((h) => ({
+          value: h.worker,
+          label: h.worker + " (" + h.cpus + " CPUs)",
+        })),
+      ]
+      : [];
     choices.image = offered.map((i) => plain(i.id));
     for (
       const [name, none] of [
         ["project", "This Nox has no project: make one first"],
         ["network", "This Nox has no network: make one first"],
         ["worker", "No host of this network is up"],
-        ["image", "This host has no image"],
+        ["image", "There is no image for that host"],
       ] as const
     ) {
       const given = a[name];
@@ -226,16 +223,22 @@ export async function check(
         wrong(name, "This Nox does not offer that here: choose one it lists");
       }
     }
-    if (host && (a.maxCpus as number) > host.cpus) {
-      wrong("maxCpus", "That host has " + host.cpus + " CPUs");
-    }
-    if (a.jumpIdentityFile !== undefined && !edge.enabled) {
-      wrong("jumpIdentityFile", "This Nox has no jump host");
+    const most = Math.max(...(host ? [host] : usable).map((h) => h.cpus));
+    if (usable.length && (a.maxCpus as number) > most) {
+      wrong(
+        "maxCpus",
+        (host ? "That host has " : "The largest host has ") + most + " CPUs",
+      );
     }
     if (edge.allowed === false) {
       wrong("token", "This token's user may not make machines: use an admin's");
     }
     notes.push(
+      edge.enabled
+        ? "The Hub reaches the machines through this Nox's jump host, with a " +
+          "key it makes and adds to your Nox keys"
+        : "This Nox has no jump host, so the Hub must be on that network or " +
+          "have a route to it",
       "Nox does not say whether a token is read-only: with one that is, the " +
         "first cluster fails when its machines are made",
     );
@@ -289,10 +292,11 @@ export function settings(
       fleet: input.fleet,
       keyVault: input.keyVault,
       target: entry.data,
-      policy: { worker: a.worker, deadlineMs: 60000 },
-      ...a.jumpIdentityFile === undefined
-        ? {}
-        : { jumpIdentityFile: a.jumpIdentityFile },
+      policy: {
+        ...a.worker === ANY ? {} : { worker: a.worker },
+        deadlineMs: 60000,
+      },
+      jump: "auto",
     },
     entry: entry.data,
   });
@@ -304,7 +308,7 @@ const written = async (context: Context, spec: string, value: unknown) => ({
 
 export const model = {
   type: "@ehazlett/aster/provider/nox/setup",
-  version: "2026.12.31.1",
+  version: "2026.12.31.2",
   globalArguments: z.object({}),
   resources: setupResources,
   methods: {
