@@ -16,7 +16,8 @@ import {
   accessProblem,
   addressOf,
   failedTry,
-  KEY_COMMAND,
+  keyCheckOf,
+  keyCommand,
   namesOf,
   needsKey,
 } from "./address.ts";
@@ -168,8 +169,29 @@ test("a refusal over the Hub's key comes with how to make one", () => {
   for (const other of ["the address does not answer (no reply)", "", null]) {
     expect(needsKey(other)).toBe(false);
   }
-  expect(KEY_COMMAND).toContain("--scopes 'serve:*,oauth:manage'");
+});
+
+test("the commands for a key name this Hub and where its key goes", () => {
+  const usual = keyCommand("https://hub.example.com");
+  expect(usual).toContain("HUB=https://hub.example.com\n");
+  expect(usual).toContain("--scopes 'serve:*,oauth:manage'");
   for (const key of ["member-club", "member-signin"]) {
-    expect(KEY_COMMAND).toContain(`swamp vault put aster ${key} `);
+    expect(usual).toContain(`swamp vault put aster ${key} `);
   }
+  const check = keyCheckOf({
+    status: "refused",
+    reason: "lacks oauth:manage",
+    club: { vault: "keys", key: "club" },
+    signin: { vault: "keys", key: "x; rm" },
+  });
+  expect(check.state).toBe("refused");
+  const own = keyCommand("https://hub.example.com", check.place);
+  expect(own).toContain("swamp vault put keys club ");
+  // Nothing that is no plain name gets into a command.
+  expect(own).toContain("swamp vault put aster member-signin ");
+});
+
+test("a check that says nothing known refuses nothing", () => {
+  expect(keyCheckOf({}).state).toBe("unknown");
+  expect(keyCheckOf({ status: "fits", reason: "" }).state).toBe("fits");
 });

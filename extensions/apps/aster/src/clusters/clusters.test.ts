@@ -1,3 +1,4 @@
+import { KEY_CHECK } from "./address.ts";
 import { describe, expect, test } from "bun:test";
 import type { DataQueryReply, DataRecord } from "@swamp-club/app-sdk";
 import {
@@ -97,6 +98,10 @@ describe("app.yaml", () => {
       behavior: "aster-revisions",
       type: "@ehazlett/aster/revisions",
       methods: ["propose"],
+    }, {
+      behavior: KEY_CHECK.behavior,
+      type: KEY_CHECK.type,
+      methods: [KEY_CHECK.method],
     }, {
       behavior: "aster-providers",
       type: "@ehazlett/aster/providers",

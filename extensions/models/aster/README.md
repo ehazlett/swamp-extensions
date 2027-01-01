@@ -447,7 +447,9 @@ What it takes, once per Hub:
   when no provider offers addresses, and counts nothing as missing;
 - the shared Swamp Club key (`memberToken`) with the scopes `serve:*` and
   `oauth:manage`: see [The Swamp Club key](#the-swamp-club-key). Without them
-  the address is refused before the cluster is touched.
+  the address is refused before the cluster is touched. The create form asks for
+  this as soon as a public address is chosen, and a key that will not do comes
+  with the commands for a new one.
 
 ```sh
 swamp workflow run @ehazlett/aster/aster-cluster-public --input cluster=ci \
@@ -718,6 +720,11 @@ refused says why in `environment-<environment>` and stops no other.
 `check` (setup's create method) checks that each named provider has a
 capabilities record, that the vaults exist, and that live mode names a
 federation behavior.
+
+`checkKey` asks Swamp Club what the shared key (`memberToken`'s `club`) may do
+and records `key`: `fits`, `refused` with the reason, or `unknown` when Swamp
+Club gave no answer. It never shows the key. The app runs it for a new cluster
+with a public address: a refused key stops the form, an unknown one does not.
 
 ## The app
 
@@ -992,6 +999,14 @@ swamp access grant create --subject group:aster-admin --allow run \
   --on 'behavior:aster-providers'
 swamp access grant create --subject group:aster-admin --allow read \
   --on 'data:aster-providers'
+```
+
+**The key check** of the create form, for those who create clusters. Without it
+the form says that the key could not be checked, and goes on.
+
+```sh
+swamp access grant create --subject group:aster-apply --allow run \
+  --on 'behavior:aster-cluster-template'
 ```
 
 A workflow `run` grant covers the whole run by default, the cluster runs under

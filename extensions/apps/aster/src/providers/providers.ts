@@ -19,6 +19,7 @@ import {
   strings,
   text,
 } from "../clusters/records.ts";
+import { runMethod } from "../runs/method.ts";
 
 /** The methods the app runs on it: app.yaml's `methods:`, no more. */
 export const PROVIDERS = {
@@ -273,41 +274,13 @@ export function checkedOf(f: Fields): Checked {
 export const firstIsRight = (form: ProviderForm, c: Checked) =>
   !c.problems[""] && stepsOf(form).first.every((f) => !c.problems[f.name]);
 
-/** Run one method, and return the record of that name it wrote. */
-export async function runProviders(
+/** Run one of its methods, and return the record of that name it wrote. */
+export const runProviders = (
   client: SwampClient,
   method: typeof PROVIDERS.methods[number],
   inputs: Record<string, unknown>,
   record: string,
-): Promise<{ record: Fields } | { error: string }> {
-  try {
-    for await (
-      const event of client.modelMethodRunStream({
-        modelIdOrName: PROVIDERS.behavior,
-        methodName: method,
-        inputs,
-        // what is typed is data; never evaluated
-        literalInputs: true,
-        expectedType: PROVIDERS.type,
-      })
-    ) {
-      if (event.kind === "error") return { error: event.error.message };
-      if (event.kind === "cancelled") {
-        return { error: event.reason ?? `${method} was cancelled` };
-      }
-      if (event.kind === "completed") {
-        if (event.run.status !== "succeeded") {
-          return { error: `${method} finished ${event.run.status}` };
-        }
-        const made = event.run.dataArtifacts.find((d) => d.name === record);
-        return { record: object(made?.attributes) ?? {} };
-      }
-    }
-    return { error: `${method} ended without a result` };
-  } catch (reason) {
-    return { error: reason instanceof Error ? reason.message : String(reason) };
-  }
-}
+) => runMethod(client, PROVIDERS, method, inputs, record);
 
 export interface ProviderRow {
   name: string;

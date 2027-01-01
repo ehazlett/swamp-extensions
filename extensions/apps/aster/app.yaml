@@ -73,6 +73,11 @@ methods:
   - behavior: aster-revisions
     type: "@ehazlett/aster/revisions"
     methods: [propose]
+  # The create form, when a public address is chosen: whether the Hub's Swamp
+  # Club key will do. It reads the key on the Hub and says only yes or why not.
+  - behavior: aster-cluster-template
+    type: "@ehazlett/aster/cluster-template"
+    methods: [checkKey]
   # Connecting a provider: what there is, trying an account, connecting it, a
   # new credential for one, and taking one away that no cluster is on. A credential is a sensitive argument: swamp puts
   # it in no record or log, and the method puts it into the vault.

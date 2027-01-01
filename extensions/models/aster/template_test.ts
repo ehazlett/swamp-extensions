@@ -19,6 +19,7 @@ import {
 import {
   certify,
   check,
+  checkKey,
   checkNames,
   type Context,
   create,
@@ -558,6 +559,47 @@ Deno.test("check: the providers' catalogs and the vaults the template names", as
     assert.match(bad.problems.join("\n"), /racks has no capabilities/);
     assert.match(bad.problems.join("\n"), /vault tls does not exist/);
   } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("checkKey: says whether the shared key will do, and never the key", async () => {
+  const { store, dir, t } = await bench();
+  const { scopes } = io;
+  const asked: string[] = [];
+  const says = (s: string[] | null | undefined) =>
+    io.scopes = (key) => {
+      asked.push(key);
+      return Promise.resolve(s);
+    };
+  try {
+    says(["serve:*", "oauth:manage"]);
+    const none = await checkKey(store.template(t));
+    assert.equal(none.status, "refused");
+    assert.match(none.reason, /vault aster gives no shared .*member-club/);
+    assert.deepEqual(asked, []);
+
+    store.vault.set("aster/member-club", "the-secret\n");
+    for (
+      const [s, status, reason] of [
+        [["serve:*", "oauth:manage"], "fits", /^$/],
+        [["*", "oauth:manage"], "fits", /^$/],
+        [["serve:*"], "refused", /lacks oauth:manage: make a new one/],
+        [[], "refused", /lacks serve:\* and oauth:manage/],
+        [null, "refused", /refuses the shared key/],
+        [undefined, "unknown", /no answer/],
+      ] as const
+    ) {
+      says(s && [...s]);
+      const said = await checkKey(store.template(t));
+      assert.equal(said.status, status);
+      assert.match(said.reason, reason);
+      assert.deepEqual(said.club, t.memberToken.club);
+      assert(!JSON.stringify(said).includes("the-secret"));
+    }
+    assert.deepEqual(new Set(asked), new Set(["the-secret"]));
+  } finally {
+    io.scopes = scopes;
     await Deno.remove(dir, { recursive: true });
   }
 });

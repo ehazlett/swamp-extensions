@@ -53,7 +53,7 @@ import {
   type WizardForm,
   WORKFLOWS,
 } from "../wizard/wizard.ts";
-import { AccessFields } from "./Address.tsx";
+import { AccessFields, KeyState, useKeyCheck } from "./Address.tsx";
 import { ScaleReview } from "./Lifecycle.tsx";
 import { StageList } from "./Progress.tsx";
 import { useDialogs } from "./Dialogs.tsx";
@@ -392,6 +392,10 @@ export function Wizard(
   const from = options.providers.find((p) => p.name === form.provider);
   const open = access.on && !changing && from?.publicAddress === true;
   const accessWrong = open ? accessProblem(access) : "";
+  // Before anything is made: its address would not open with a wrong key. A
+  // check that could not be made stops nobody.
+  const key = useKeyCheck(open && !app.local);
+  const keyWrong = open && (key.busy || key.said?.state === "refused");
   const busy = stage.kind === "planning" || stage.kind === "applying";
   const set = (over: Partial<WizardForm>) => {
     setForm({ ...form, ...over });
@@ -490,7 +494,7 @@ export function Wizard(
     pools.some((p) =>
       !p.name.trim() || replicasOf(p) < 1 ||
       resolvedSize(p.size, form, options) === null
-    ) || accessWrong !== "";
+    ) || accessWrong !== "" || keyWrong;
   // One pool is a number and a size. Its name, its labels and more pools are
   // there when asked for.
   const [every, setEvery] = useState(pools.length > 1);
@@ -720,6 +724,7 @@ export function Wizard(
                     They sign in with Swamp Club. The address opens once the
                     cluster is ready.
                   </p>
+                  <KeyState check={key} />
                 </>
               )
               : null}

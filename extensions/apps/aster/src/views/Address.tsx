@@ -1,5 +1,11 @@
-import { type ReactNode, useState } from "react";
-import { useCopyText } from "@swamp-club/app-sdk/react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { useCopyText, useSwamp } from "@swamp-club/app-sdk/react";
 import {
   Alert,
   AlertDescription,
@@ -16,12 +22,18 @@ import {
   ADDRESS_SAYS,
   addressOf,
   failedTry,
-  KEY_COMMAND,
+  KEY_CHECK,
+  type KeyCheck,
+  keyCheckOf,
+  keyCommand,
+  type KeyPlace,
   needsKey,
   noAccess,
 } from "../clusters/address.ts";
 import type { ClusterModel, Tone } from "../clusters/clusters.ts";
+import { hubOf, YOUR_HUB } from "../providers/providers.ts";
 import { runPath } from "../routes.ts";
+import { runMethod } from "../runs/method.ts";
 import type { Ends } from "../topology/topology.ts";
 import { Link } from "../ui.tsx";
 import { WORKFLOWS } from "../wizard/wizard.ts";
@@ -98,19 +110,99 @@ export function AddressLinks({ hostname }: { hostname: string }) {
 }
 
 /** How to make the key a public address needs, on the reader's computer. */
-function KeyHelp() {
+function KeyHelp({ place }: { place?: KeyPlace }) {
+  const hub = hubOf(useSwamp().pageUrl);
+  const command = keyCommand(hub, place);
   return (
     <div className="mt-3 flex flex-col items-start gap-2">
       <p>
         These commands make the key and store it on the Hub, without showing it.
-        Fill in the first two lines. Run them where you are signed in to Swamp
-        Club, as an owner or admin of your collective, then try again.
+        Fill in{" "}
+        {hub === YOUR_HUB ? "the first two lines" : "your collective"}. Run them
+        where you are signed in to Swamp Club, as an owner or admin of the
+        collective, then try again.
       </p>
       <code className="block w-full rounded-md border p-2 font-mono text-xs break-all whitespace-pre-wrap">
-        {KEY_COMMAND}
+        {command}
       </code>
-      <Copy text={KEY_COMMAND} what="the commands" />
+      <Copy text={command} what="the commands" />
     </div>
+  );
+}
+
+export interface KeyChecking {
+  busy: boolean;
+  /** Null until the Hub answered, and when the check itself did not run. */
+  said: KeyCheck | null;
+  error: string | null;
+  again: () => void;
+}
+
+/** Asks the Hub about its Swamp Club key, once when `on` and then when asked. */
+export function useKeyCheck(on: boolean): KeyChecking {
+  const { client } = useSwamp();
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<KeyCheck | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const asked = useRef(false);
+  const again = useCallback(async () => {
+    asked.current = true;
+    setBusy(true);
+    const r = await runMethod(
+      client,
+      KEY_CHECK,
+      KEY_CHECK.method,
+      {},
+      KEY_CHECK.record,
+    );
+    setSaid("error" in r ? null : keyCheckOf(r.record));
+    setError("error" in r ? r.error : null);
+    setBusy(false);
+  }, [client]);
+  useEffect(() => {
+    if (on && !asked.current) void again();
+  }, [on, again]);
+  return { busy, said, error, again };
+}
+
+/** What the check of the key came to. A key that will do needs no words. */
+export function KeyState({ check }: { check: KeyChecking }) {
+  const { busy, said, error, again } = check;
+  const refused = said?.state === "refused";
+  if (busy && !refused) {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Checking the Hub's Swamp Club key.
+      </p>
+    );
+  }
+  if (!refused) {
+    return error || said?.state === "unknown"
+      ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          The Hub's Swamp Club key could not be checked:{" "}
+          {error || said?.reason}. You can go on; the address may not open.
+        </p>
+      )
+      : null;
+  }
+  return (
+    <Alert variant="destructive" role="alert">
+      <AlertTitle>A public address needs another Swamp Club key</AlertTitle>
+      <AlertDescription>
+        The Hub says: {said.reason}. To go on without an address, choose None.
+        <KeyHelp place={said.place} />
+        <Button
+          size="sm"
+          variant="outline"
+          className="mt-3"
+          disabled={busy}
+          onClick={again}
+        >
+          {busy ? "Checking" : "Check the key again"}
+        </Button>
+      </AlertDescription>
+    </Alert>
   );
 }
 

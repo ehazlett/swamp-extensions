@@ -10,6 +10,7 @@
  * address itself, and puts back what was there when any of it did not work.
  * `publicClose` takes it all away.
  */
+import { keyProblem, keyScopes, MAKE_KEY } from "./club_key.ts";
 import { z } from "npm:zod@4";
 import type { PublicAddress } from "../../provider/contract/contract.ts";
 import {
@@ -37,15 +38,7 @@ import {
 } from "./state.ts";
 import { serveIdentity } from "./validation.ts";
 
-const whoami = z.object({
-  collectiveToken: z.boolean().optional(),
-  scopes: z.array(z.string()).optional(),
-});
-const HOW = "make a new one with swamp auth token create";
-/**
- * Refuse a key the serve would stop on, while nothing is touched yet. A serve
- * needs `serve:*` to run and `oauth:manage` to register its sign-in client.
- */
+/** Refuse a key the serve would stop on, while nothing is touched yet. */
 async function keyFits(c: Controller, context: Context, out: Outside) {
   say(context, "Checking the shared Swamp Club key");
   const { vault, key } = c.sources.club;
@@ -54,14 +47,8 @@ async function keyFits(c: Controller, context: Context, out: Outside) {
   const scopes = await out.scopes(value.trim());
   // No answer: the serve finds out, and says why it stopped.
   if (scopes === undefined) return;
-  requireApply(scopes, "Swamp Club refuses the shared key: " + HOW);
-  const lacks = ["serve:*", "oauth:manage"].filter((x) =>
-    !scopes.includes(x) && !(x === "serve:*" && scopes.includes("*"))
-  );
-  requireApply(
-    !lacks.length,
-    "the shared Swamp Club key lacks " + lacks.join(" and ") + ": " + HOW,
-  );
+  const problem = keyProblem(scopes);
+  requireApply(!problem, problem ?? "");
 }
 
 /** What reaches outside this package, for tests. */
@@ -69,11 +56,8 @@ export interface Outside {
   publish: typeof publishMember;
   await: typeof awaitSignIn;
   unpublish: typeof unpublishMember;
-  /**
-   * What the shared Swamp Club key may do: its scopes, null when Swamp Club
-   * refuses it, undefined when it gives no answer to go by.
-   */
-  scopes(key: string): Promise<string[] | null | undefined>;
+  /** What the shared Swamp Club key may do. */
+  scopes: typeof keyScopes;
   /** The status a GET of the address answers with, or null for no answer. */
   status(url: string): Promise<number | null>;
   sleep(ms: number): Promise<void>;
@@ -82,26 +66,7 @@ const outside: Outside = {
   publish: publishMember,
   await: awaitSignIn,
   unpublish: unpublishMember,
-  async scopes(key) {
-    try {
-      const r = await fetch("https://swamp-club.com/api/whoami", {
-        headers: { "x-api-key": key },
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
-      });
-      if (r.status === 401) {
-        await r.body?.cancel();
-        return null;
-      }
-      const said = whoami.safeParse(await r.json());
-      if (!r.ok || !said.success) return undefined;
-      const { collectiveToken, scopes = [] } = said.data;
-      // A person's own key runs a serve without that scope.
-      return collectiveToken ? scopes : ["serve:*", ...scopes];
-    } catch {
-      return undefined;
-    }
-  },
+  scopes: keyScopes,
   async status(url) {
     try {
       const r = await fetch(url, {
@@ -335,7 +300,7 @@ const waiting = (at: SignIn): Partial<PublicRecord> =>
 
 /** Why a serve did not stay up, for a person. */
 const STOPPED: Record<Extract<SignIn, { state: "stopped" }>["why"], string> = {
-  "key-scope": "its Swamp Club key lacks a scope, " + HOW,
+  "key-scope": "its Swamp Club key lacks a scope, " + MAKE_KEY,
   people: "Swamp Club could not look up the people to let in",
   "not-signed-in": "Swamp Club refused its key",
   unknown: "its machine has the log (journalctl -u swamp-serve)",

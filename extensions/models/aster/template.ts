@@ -13,6 +13,7 @@
  * cluster's in its `initialize`.
  */
 import { z } from "npm:zod@4";
+import { keyProblem, keyScopes } from "../swamp/cluster/club_key.ts";
 import { destroyedBefore } from "../swamp/cluster/destroyed.ts";
 import { type Runner, spawnRunner, swampJson } from "./cli.ts";
 import { fleetCommand, SSH_TYPE } from "./provider_guide.ts";
@@ -30,8 +31,11 @@ import {
   signedBy,
 } from "./tls.ts";
 
-/** Tests replace the runner. */
-export const io: { runner: Runner } = { runner: spawnRunner };
+/** Tests replace these. */
+export const io: { runner: Runner; scopes: typeof keyScopes } = {
+  runner: spawnRunner,
+  scopes: keyScopes,
+};
 
 export const CLUSTER_TYPE = "@ehazlett/swamp/cluster";
 export const REVISIONS = "aster-revisions";
@@ -656,6 +660,40 @@ export async function check(context: Context) {
   });
 }
 
+/** `key`: whether the shared Swamp Club key will do for a public address. */
+export const keyRecord = z.strictObject({
+  /** `unknown`: Swamp Club gave no answer to go by. */
+  status: z.enum(["fits", "refused", "unknown"]),
+  reason: z.string().max(200),
+  /** Where a new key goes. Never the key. */
+  club: vaultRef,
+  signin: vaultRef,
+  checkedAt: z.string(),
+});
+
+/** Ask Swamp Club what the shared key may do, before a cluster is made. */
+export async function checkKey(context: Context) {
+  const { memberToken } = templateSettings.parse(context.globalArgs);
+  const { vault, key } = memberToken.club;
+  const value = (await held(vaults(context), vault, key))?.trim();
+  const scopes = value ? await io.scopes(value) : undefined;
+  const reason = !value
+    ? `vault ${vault} gives no shared Swamp Club key (${key})`
+    : scopes === undefined
+    ? "Swamp Club gave no answer about the shared key"
+    : keyProblem(scopes);
+  return keyRecord.parse({
+    status: !reason
+      ? "fits"
+      : value && scopes === undefined
+      ? "unknown"
+      : "refused",
+    reason: (reason ?? "").slice(0, 200),
+    ...memberToken,
+    checkedAt: now(),
+  });
+}
+
 export const model = {
   type: "@ehazlett/aster/cluster-template",
   version: "2026.12.31.1",
@@ -684,6 +722,13 @@ export const model = {
       schema: checkRecord,
       lifetime: "infinite" as const,
       garbageCollection: 10,
+    },
+    key: {
+      description:
+        "Whether the shared Swamp Club key will do for a public address",
+      schema: keyRecord,
+      lifetime: "infinite" as const,
+      garbageCollection: 5,
     },
     names: {
       description: "The cluster names checkNames found free",
@@ -714,6 +759,19 @@ export const model = {
         return {
           dataHandles: [
             await context.writeResource("check", "check", await check(context)),
+          ],
+        };
+      },
+    },
+    checkKey: {
+      description:
+        "Ask Swamp Club whether the shared key has the scopes a public " +
+        "address needs. Changes nothing, and never shows the key",
+      arguments: z.object({}),
+      async execute(_: unknown, context: Context) {
+        return {
+          dataHandles: [
+            await context.writeResource("key", "key", await checkKey(context)),
           ],
         };
       },

@@ -131,6 +131,7 @@ export const shipped: Record<string, string[]> = {
     "repair.ts",
     "payloads.ts",
     "public.ts",
+    "club_key.ts",
   ],
 };
 
