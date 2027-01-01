@@ -53,6 +53,13 @@ sw() {
   else return 97
   fi
 }
+# swamp, and when it refuses, the error it printed: with --json on its
+# standard error, which a success leaves out.
+ask() {
+  if said=$(sw "$@" 2>"$errs"); then printf '%s\n' "$said"
+  else printf '%s\n' "$said"; cat -- "$errs"; return 1
+  fi
+}
 why() {
   case $1 in
   *unauthorized*|*"Access denied"*) fail unauthorized ;;
@@ -70,28 +77,31 @@ token() {
 `;
 
 /** The metadata operations: through `@swamp/ssh`. */
-export const memberScript = (prelude + String.raw`case $op in
+export const memberScript =
+  (prelude + String.raw`errs=$(mktemp) || fail temporary-file
+trap 'rm -f -- "$errs"' EXIT
+case $op in
 tokens)
-  out=$(sw worker token list) || why "$out" list
+  out=$(ask worker token list) || why "$out" list
   printf '%s\n' "$out"
   ;;
 workers)
-  out=$(sw worker list --all) || why "$out" list
+  out=$(ask worker list --all) || why "$out" list
   printf '%s\n' "$out"
   ;;
 servers)
-  out=$(sw access token list) || why "$out" list
+  out=$(ask access token list) || why "$out" list
   printf '%s\n' "$out"
   ;;
 revoke)
   # revoke <name>
-  if out=$(sw worker token revoke "$1"); then printf '%s\n' "$out"
+  if out=$(ask worker token revoke "$1"); then printf '%s\n' "$out"
   else case $out in *"not found"*) printf '{"absent":true}\n' ;; *) why "$out" revoke ;; esac
   fi
   ;;
 revoke-server)
   # revoke-server <token name>
-  if out=$(sw access token revoke "$1"); then printf '%s\n' "$out"
+  if out=$(ask access token revoke "$1"); then printf '%s\n' "$out"
   else case $out in *"not found"*) printf '{"absent":true}\n' ;; *) why "$out" revoke ;; esac
   fi
   ;;

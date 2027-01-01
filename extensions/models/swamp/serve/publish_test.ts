@@ -379,6 +379,32 @@ Deno.test("a code nobody approved ends, and the member goes back to what it was"
     assert(!(await r.calls()).some((c) => c.startsWith("grant")));
   }));
 
+// A private serve runs with `--admins user:serve-admin`, and swamp keeps that
+// as a grant of its own, which it revokes when the public one starts.
+Deno.test("the serve's admin token gets a grant that outlasts going public", () =>
+  rig(async (r) => {
+    await r.flag("waiting", false);
+    const grant = (source: string) =>
+      JSON.stringify({
+        subject: { kind: "user", name: "serve-admin" },
+        effect: "allow",
+        actions: ["admin"],
+        resource: { kind: "access", pattern: "*" },
+        state: "active",
+        source,
+      }) + "\n";
+    const wanted = "grant user:serve-admin admin access:*";
+    for (
+      const [source, made] of [["config", true], ["method", false]] as const
+    ) {
+      await unpublishMember(r.input, r.as({ publicBefore: [access] }));
+      await Deno.writeTextFile(r.dir + "/rig/grants", grant(source));
+      await r.calls();
+      await publishMember(r.input, r.as({ public: access }));
+      assertEquals((await r.calls()).includes(wanted), made, source);
+    }
+  }));
+
 Deno.test("a serve that stopped says why in a word, and never its log", () =>
   rig(async (r) => {
     const open = r.as({ public: access });

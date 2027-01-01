@@ -158,6 +158,50 @@ Deno.test("worker: the remote scripts are valid sh", async () => {
   }
 });
 
+// swamp prints its --json errors on standard error, and a banner there too.
+Deno.test("worker: a member's refusal says which one it is", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const me = new TextDecoder().decode(
+      (await new Deno.Command("id", { args: ["-un"] }).output()).stdout,
+    ).trim();
+    const revoke = async (script: string) => {
+      await Deno.writeTextFile(dir + "/swamp", "#!/bin/sh\n" + script, {
+        mode: 0o755,
+      });
+      const out = await new Deno.Command("sh", {
+        args: [
+          ...["-c", memberScript, "swamp-worker-member", "revoke", me],
+          ...[dir + "/swamp", "https://localhost:9443", dir + "/admin"],
+          ...[dir + "/ca", dir, dir, dir, "-", "-", "build-1"],
+        ],
+      }).output();
+      assert(out.success);
+      return JSON.parse(new TextDecoder().decode(out.stdout));
+    };
+    const refuse = (why: string) =>
+      `echo "     Remote   https://localhost:9443" >&2
+printf '{\\n  "error": "%s"\\n}\\n' "${why}" >&2; exit 1\n`;
+    assertEquals(
+      await revoke(
+        refuse("Server reported unauthorized: Access denied: user:a"),
+      ),
+      { error: "unauthorized" },
+    );
+    assertEquals(
+      await revoke(refuse("Enrollment token 'build-1' not found.")),
+      { absent: true },
+    );
+    assertEquals(await revoke(refuse("Something else")), { error: "revoke" });
+    assertEquals(
+      await revoke(`echo banner >&2; echo '{"state":"revoked"}'\n`),
+      { state: "revoked" },
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("worker: reach says whether a TCP connection opens", async () => {
   const reach = async (host: string, port: number) => {
     const out = await new Deno.Command("sh", {

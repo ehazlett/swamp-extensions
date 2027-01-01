@@ -122,6 +122,7 @@ const listing = z.object({
     actions: z.array(z.string()),
     resource: z.object({ kind: z.string(), pattern: z.string() }),
     state: z.string(),
+    source: z.string().optional(),
   })),
 });
 
@@ -196,6 +197,8 @@ export function publishMember(input: unknown, r: Runtime): Promise<SignIn> {
     for (const [subject, allow, on] of publicGrants(access)) {
       const there = grants.some((x) =>
         x.effect === "allow" && x.state === "active" &&
+        // One swamp made from `--admins` ends with the restart that changes it.
+        x.source !== "config" &&
         x.subject.kind + ":" + x.subject.name === subject &&
         x.actions.includes(allow) &&
         // swamp keeps a behavior grant under its older name.
