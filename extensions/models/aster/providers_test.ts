@@ -11,6 +11,7 @@ import {
   type Context,
   look,
   model,
+  remove,
   replaceArgs,
   replaceCredential,
 } from "./providers.ts";
@@ -165,6 +166,7 @@ Deno.test("credentials are a sensitive argument of every method that takes them"
     "check",
     "connect",
     "replaceCredential",
+    "remove",
   ]);
 });
 
@@ -249,10 +251,18 @@ Deno.test("a connect that stopped after storing the credential goes on", async (
 Deno.test("what is someone else's is left alone", async () => {
   const w = await world();
   w.vault.set("lab-token", "theirs");
-  const held = (await connect(lab(), w.context)).connection;
-  assert.match(held.reason, /has a key lab-token already/);
-  assert.deepEqual([...w.vault], [["lab-token", "theirs"]]);
+  w.vault.set("lab-token-2", "theirs too");
+  const made = (await connect(lab(), w.context)).connection;
+  assert.equal(made.status, "connected", made.reason);
+  assert.equal(made.credentials.token.key, "lab-token-3");
+  assert.equal(made.entry!.credentialRef, "vault:aster/lab-token-3");
+  assert.deepEqual([...w.vault], [
+    ["lab-token", "theirs"],
+    ["lab-token-2", "theirs too"],
+    ["lab-token-3", SECRET],
+  ]);
   w.vault.clear();
+  w.records.clear();
   w.behaviors.set("lab", TYPE);
   await assert.rejects(connect(lab(), w.context), /the name lab is taken/);
   w.behaviors.delete("lab");
@@ -311,6 +321,103 @@ Deno.test("a credential is replaced only by one that works", async () => {
   await replaceCredential(input, w.context);
   assert.deepEqual([...w.vault], [["lab-token", next]]);
   assert(!outside(w).includes(next));
+});
+
+/** Remove `lab` as swamp runs it: the method writes what it returns. */
+const removeLab = (w: World) => {
+  w.written.clear();
+  return model.methods.remove.execute({ name: "lab" }, w.context);
+};
+
+Deno.test("a removed provider leaves nothing of its own, and its name is free", async () => {
+  const w = await world();
+  w.vault.set("lab-token", "theirs");
+  await connect(lab(), w.context);
+  w.behaviors.set("lab-ssh", "@swamp/ssh");
+  await Deno.writeTextFile(w.stateRoot + "/lab/jump-key", "x");
+  await removeLab(w);
+  assert.deepEqual([...w.vault], [["lab-token", "theirs"]]);
+  await assert.rejects(Deno.stat(w.stateRoot + "/lab"), Deno.errors.NotFound);
+  const gone = w.records.get("aster-providers|connection|connection-lab")!;
+  assert.deepEqual(
+    [gone.status, gone.entry, gone.credentials, gone.answers],
+    ["removed", null, {}, {}],
+  );
+  // Its definition is still there, and is no provider any more.
+  assert(w.behaviors.has("lab"));
+  assert.deepEqual((await look({}, w.context)).existing, []);
+  await assert.rejects(removeLab(w), /lab is not a provider connected here/);
+  const { connection } = await connect(lab(), w.context);
+  assert.equal(connection.status, "connected", connection.reason);
+  assert((await Deno.stat(w.stateRoot + "/lab")).isDirectory);
+  assert.equal((await look({}, w.context)).existing[0].fleetCommand, null);
+});
+
+Deno.test("one that never got connected is removed too, and a lent key stays", async () => {
+  const w = await world();
+  w.vault.set("shared", SECRET);
+  w.capabilities = false;
+  const { connection } = await connect(
+    lab({ credentials: undefined, stored: { token: "shared" } }),
+    w.context,
+  );
+  assert.equal(connection.status, "failed");
+  await removeLab(w);
+  assert.deepEqual([...w.vault.keys()], ["shared"]);
+  assert(w.log.some((l) => l.includes("aster/shared")));
+});
+
+Deno.test("a key that another provider uses stays when this one goes", async () => {
+  const w = await world();
+  await connect(lab(), w.context);
+  await connect(
+    lab({
+      name: "west",
+      credentials: undefined,
+      stored: { token: "lab-token" },
+    }),
+    w.context,
+  );
+  await removeLab(w);
+  assert.deepEqual([...w.vault], [["lab-token", SECRET]]);
+});
+
+Deno.test("a provider that something is on is not removed, and nothing changes", async () => {
+  const w = await world();
+  await connect(lab(), w.context);
+  const before = structuredClone([...w.records]);
+  const refused = async (why: RegExp) => {
+    await assert.rejects(remove({ name: "lab" }, w.context), why);
+    assert.deepEqual([...w.vault], [["lab-token", SECRET]]);
+    assert((await Deno.stat(w.stateRoot + "/lab")).isDirectory);
+  };
+  const machine = "lab|machine|machine-a";
+  w.records.set(machine, { state: "failed" });
+  await refused(/still has machines/);
+  w.records.set(machine, { state: "absent" });
+  await Deno.mkdir(w.stateRoot + "/lab/machine-a");
+  await refused(/still has machines/);
+  await Deno.remove(w.stateRoot + "/lab/machine-a");
+  const hash = "0".repeat(64);
+  const cluster = (state: string) => {
+    w.records.set("aster-revisions|authoritative|authoritative-ci", {
+      cluster: "ci",
+      revision: 1,
+      digest: hash,
+      state,
+      since: "now",
+    });
+  };
+  // One that cannot be read is not taken for none.
+  cluster("present");
+  await refused(/unreadable revision of ci/);
+  cluster("absent");
+  w.records.delete("aster-revisions|authoritative|authoritative-ci");
+  w.records.delete(machine);
+  assert.deepEqual([...w.records], before);
+  cluster("absent");
+  await remove({ name: "lab" }, w.context);
+  assert.equal(w.vault.size, 0);
 });
 
 Deno.test("look: an installed provider's own guide, else how to get one", async () => {

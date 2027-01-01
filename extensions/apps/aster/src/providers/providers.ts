@@ -24,7 +24,7 @@ import {
 export const PROVIDERS = {
   behavior: "aster-providers",
   type: "@ehazlett/aster/providers",
-  methods: ["look", "check", "connect", "replaceCredential"],
+  methods: ["look", "check", "connect", "replaceCredential", "remove"],
 } as const;
 
 export const providersQuery: DataQueryPayload = {
@@ -88,6 +88,8 @@ export interface Providers {
   forms: ProviderForm[];
   guides: Guide[];
   connections: Connection[];
+  /** Names whose connection was removed: their old records say nothing. */
+  removed: Set<string>;
   /** By provider: the command that makes its missing SSH fleet. */
   fleets: Map<string, string>;
   vault: string;
@@ -157,10 +159,14 @@ export function providersOf(
       }),
     ),
     vault: text(object(f.vault)?.name) ?? "",
+    removed: new Set(
+      latest.filter((r) => r.name.startsWith("connection-")).map(fields)
+        .flatMap((c) => c.status === "removed" ? [text(c.name) ?? ""] : []),
+    ),
     connections: latest.filter((r) => r.name.startsWith("connection-"))
       .map(fields).flatMap((c) => {
         const name = text(c.name);
-        return name
+        return name && c.status !== "removed"
           ? [{
             name,
             type: text(c.type) ?? "",
@@ -313,6 +319,8 @@ export interface ProviderRow {
   /** Its form's type: its credential can be replaced here. */
   form: ProviderForm | null;
   clusters: number;
+  /** It was connected here, so it can be removed here. */
+  ours: boolean;
 }
 
 /** Every provider there is: connected here, or made by hand. */
@@ -340,6 +348,7 @@ export function providerRows(
         : command ?? "",
       form,
       clusters: clustersOn(c.name),
+      ours: true,
     };
   });
   const known = new Set(rows.map((r) => r.name));
@@ -352,6 +361,7 @@ export function providerRows(
       detail: "",
       form: null,
       clusters: clustersOn(name),
+      ours: false,
     });
   }
   return rows.sort((a, b) => a.name.localeCompare(b.name));

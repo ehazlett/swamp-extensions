@@ -73,9 +73,9 @@ methods:
   - behavior: aster-revisions
     type: "@ehazlett/aster/revisions"
     methods: [propose]
-  # Connecting a provider: what there is, trying an account, connecting it, and
-  # a new credential for one. A credential is a sensitive argument: swamp puts
+  # Connecting a provider: what there is, trying an account, connecting it, a
+  # new credential for one, and taking one away that no cluster is on. A credential is a sensitive argument: swamp puts
   # it in no record or log, and the method puts it into the vault.
   - behavior: aster-providers
     type: "@ehazlett/aster/providers"
-    methods: [look, check, connect, replaceCredential]
+    methods: [look, check, connect, replaceCredential, remove]

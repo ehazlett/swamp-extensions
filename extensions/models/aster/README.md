@@ -93,10 +93,10 @@ once.
 **In the app**, Aster's first screen is about this until there is a provider: it
 lists those there are, each with the commands that install it on the Hub and
 have its serve load it, and then a button that connects it. The **Providers**
-page does the same later, and replaces a credential. The form is the provider's
-own. A credential typed there goes to the `connect` method as a sensitive
-argument, and from it into the vault: the app cannot read the vault, and never
-gets it back.
+page does the same later, replaces a credential, and deletes a provider. The
+form is the provider's own. A credential typed there goes to the `connect`
+method as a sensitive argument, and from it into the vault: the app cannot read
+the vault, and never gets it back.
 
 **By command or with an agent**, start with what it has to say about this swamp:
 
@@ -111,12 +111,13 @@ can be pulled when it is not: `steps`, the commands to run yourself, and
 ask for a secret with a hidden prompt in your own terminal, which puts it into
 the vault. An agent never sees it: it uses the key's name.
 
-| Method              | Does                                                                                                                                                      |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `look`              | Writes `providers`: the forms and guides, the provider behaviors there are, and the command for a fleet that is missing                                   |
-| `check`             | Tries what is given so far. Writes `checked`: the problems, by field, and what there is to choose from. Makes nothing and keeps no credential             |
-| `connect`           | Checks, stores the credentials and makes the provider. Writes `connection-<name>` with the status `connected`, or `failed` and why. Run it again to go on |
-| `replaceCredential` | Gives a connected provider a new credential, once it works. Else nothing changes                                                                          |
+| Method              | Does                                                                                                                                                                        |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `look`              | Writes `providers`: the forms and guides, the provider behaviors there are, and the command for a fleet that is missing                                                     |
+| `check`             | Tries what is given so far. Writes `checked`: the problems, by field, and what there is to choose from. Makes nothing and keeps no credential                               |
+| `connect`           | Checks, stores the credentials and makes the provider. Writes `connection-<name>` with the status `connected`, or `failed` and why. Run it again to go on                   |
+| `replaceCredential` | Gives a connected provider a new credential, once it works. Else nothing changes                                                                                            |
+| `remove`            | Takes a provider away: the credentials that were stored for it, its state directory and its settings. Refused while a cluster or a machine is on it. Its name is free again |
 
 They take `answers` (settings by field) and either `stored` (the vault key of
 each secret, by field) or `credentials` (the secrets themselves). Use `stored`
@@ -131,10 +132,17 @@ Until it is there, the cluster template refuses a cluster on that provider and
 prints it.
 
 A connection's name is the provider behavior's name, and `<name>-ssh` the
-fleet's. A name, or a vault key, that something else has is refused. Whoever may
-run `connect` decides where machines are made and with which account: give it to
-those who administer the Hub (see
+fleet's. A name that something else has is refused; a credential never takes the
+place of another, it goes under the next free key (`<name>-token-2`). Whoever
+may run `connect` decides where machines are made and with which account: give
+it to those who administer the Hub (see
 [Grants for operators](#grants-for-operators)).
+
+**Removing one** (the app's **Delete**, or `remove`) leaves two definitions that
+hold no secret, the provider's and its fleet's: only `swamp behavior delete` can
+take those, and the next provider of the name uses them again. A credential you
+lent with `stored`, or that another provider uses, stays in the vault. What was
+made at the provider for the Hub, such as its API token, is yours to revoke.
 
 ## aster-setup
 

@@ -100,6 +100,21 @@ test("commands are shown once they are for this address", () => {
   expect(providersOf([r]).forHub).toBe(false);
 });
 
+test("a removed provider is no row, whatever its old records say", () => {
+  const p = providersOf([
+    looked,
+    connection("lab", "connected"),
+    connection("gone", "removed"),
+  ]);
+  expect(p.connections.map((c) => c.name)).toEqual(["lab"]);
+  expect([...p.removed]).toEqual(["gone"]);
+  const made = ["lab", "hosts"];
+  expect(providerRows(p, made, () => 0).map((r) => [r.name, r.ours])).toEqual([
+    ["hosts", false],
+    ["lab", true],
+  ]);
+});
+
 test("the records as the screens show them", () => {
   expect(providersOf([])).toMatchObject({ looked: false, guides: [] });
   const p = providersOf([

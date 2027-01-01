@@ -388,6 +388,22 @@ export function ProviderList(
                       Replace credential
                     </Button>
                   )}
+                {r.ours
+                  ? (
+                    <Button
+                      variant="outline"
+                      aria-label={`Delete ${r.name}`}
+                      disabled={r.clusters > 0}
+                      title={r.clusters > 0
+                        ? "Destroy its clusters first"
+                        : undefined}
+                      onClick={() =>
+                        open({ kind: "removeProvider", name: r.name })}
+                    >
+                      Delete
+                    </Button>
+                  )
+                  : null}
               </div>
               {r.state === "failed" ? <Wrong>{r.detail}</Wrong> : null}
               {r.state === "fleet"
@@ -744,6 +760,58 @@ export function Connect(
         <Available providers={providers} look={look} />
       </>
     );
+}
+
+/** Take a provider away, after saying what goes with it. */
+export function RemoveProvider(
+  { name, onRemoved }: { name: string; onRemoved: () => void },
+) {
+  const { client } = useSwamp();
+  const { close } = useDialogs();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    setBusy(true);
+    const r = await runProviders(
+      client,
+      "remove",
+      { name },
+      `connection-${name}`,
+    );
+    setBusy(false);
+    setError("error" in r ? r.error : null);
+    if ("error" in r) return;
+    onRemoved();
+    close();
+  };
+  return (
+    <>
+      <StepHead title={`Delete ${name}`}>
+        Its settings and the credential Aster stored for it are deleted. You can
+        connect a provider by this name again.
+      </StepHead>
+      <Muted>
+        This does not end the credential itself: revoke it where you made it if
+        you no longer need it.
+      </Muted>
+      {error
+        ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>Not deleted</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )
+        : null}
+      <StepFoot>
+        <Button variant="outline" disabled={busy} onClick={close}>
+          Cancel
+        </Button>
+        <Button variant="destructive" disabled={busy} onClick={remove}>
+          {busy ? "Deleting" : "Delete provider"}
+        </Button>
+      </StepFoot>
+    </>
+  );
 }
 
 /** A new credential for a provider, kept only once it works. */

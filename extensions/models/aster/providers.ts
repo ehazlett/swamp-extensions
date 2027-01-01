@@ -4,8 +4,8 @@
  * set up and writes how; `check` tries what was given; `connect` stores the
  * credentials in the vault and makes the provider behavior and its state
  * directory (the `@swamp/ssh` fleet is a command: see provider_guide.ts); `replaceCredential` changes a credential once the
- * new one works. The cluster template reads a connection's record, so a
- * provider's settings are written once.
+ * new one works; `remove` takes a connection away. The cluster template reads a
+ * connection's record, so a provider's settings are written once.
  *
  * A credential comes in as a sensitive argument, or is in the vault already and
  * is named by its key. It goes to the vault and nowhere else: a provider's
@@ -38,7 +38,13 @@ import {
   secretKey,
   SSH_TYPE,
 } from "./provider_guide.ts";
-import { SpecError } from "./revision.ts";
+import {
+  authoritativeRecord,
+  names,
+  revisionRecord,
+  REVISIONS_BEHAVIOR,
+  SpecError,
+} from "./revision.ts";
 import { PREFIX } from "./settings.ts";
 import { behaviors, brief, io } from "./setup.ts";
 
@@ -70,9 +76,9 @@ export const connectionRecord = z.strictObject({
   title: line,
   /**
    * `connecting`: under way, or cut off. `failed`: read `reason`; connecting
-   * it again goes on.
+   * it again goes on. `removed`: gone, and its name free.
    */
-  status: z.enum(["connecting", "connected", "failed"]),
+  status: z.enum(["connecting", "connected", "failed", "removed"]),
   reason: line,
   answers: setupAnswers,
   /** Where each credential is. Never one. */
@@ -269,6 +275,8 @@ export async function look(
   for (const [name, type] of [...there].sort()) {
     if (!types.has(type)) continue;
     const c = await connectionOf(context, name);
+    // Only its definition is left, for the next one of the name.
+    if (c?.status === "removed") continue;
     const lacks = c?.status === "connected" && there.get(c.fleet) !== SSH_TYPE;
     existing.push({
       name,
@@ -305,6 +313,7 @@ export const replaceArgs = z.object({
   credentials: given.credentials,
   stored: given.stored,
 });
+export const removeArgs = z.object({ name: connectionName });
 type Given = Pick<z.infer<typeof checkArgs>, "credentials" | "stored">;
 
 function vaultOf(context: Context) {
@@ -416,6 +425,22 @@ export async function check(
   return checkedRecord.parse({ ...said, type: input.type, at: now() });
 }
 
+const holds = (v: ReturnType<typeof vaultOf>, vault: string, key: string) =>
+  v.get(vault, key).then(() => true, () => false);
+
+/** The first of `key`, `key-2`, ... that holds nothing: what is there stays. */
+async function freeKey(
+  v: ReturnType<typeof vaultOf>,
+  vault: string,
+  key: string,
+) {
+  for (let n = 1; n < 100; n++) {
+    const next = n === 1 ? key : key + "-" + n;
+    if (!await holds(v, vault, next)) return next;
+  }
+  throw new SpecError("vault " + vault + " has too many keys called " + key);
+}
+
 const told = (problems: { message: string }[]) =>
   problems.map((p) => p.message).join(". ").slice(0, 300);
 
@@ -488,17 +513,8 @@ export async function connect(
       // Each credential's own key, noted before anything is written to it.
       const credentials: Connection["credentials"] = {};
       for (const field of Object.keys(secrets)) {
-        const key = input.stored[field] ?? secretKey(name, field);
-        const ours = record.credentials[field]?.key === key;
-        if (!input.stored[field] && !ours) {
-          const held = await v.get(g.vault, key).then(() => true, () => false);
-          if (held) {
-            throw new SpecError(
-              "vault " + g.vault + " has a key " + key + " already: use " +
-                "another name, or give it as a stored credential",
-            );
-          }
-        }
+        const key = input.stored[field] ?? record.credentials[field]?.key ??
+          await freeKey(v, g.vault, secretKey(name, field));
         credentials[field] = { vault: g.vault, key };
       }
       await save("started-", { credentials });
@@ -590,6 +606,147 @@ export async function replaceCredential(
     }
   });
   return connectionRecord.parse({ ...c, at: now() });
+}
+
+/** The clusters that are to be there, and on this provider. */
+async function clustersOn(context: Context, provider: string) {
+  const found: string[] = [];
+  const seen = new Set(
+    (await context.readModelData(REVISIONS_BEHAVIOR, "authoritative")).map((
+      r,
+    ) => r.name),
+  );
+  for (const record of seen) {
+    const a = authoritativeRecord.safeParse(
+      await newest(context, REVISIONS_BEHAVIOR, "authoritative", record),
+    );
+    if (!a.success) throw new SpecError("unreadable record " + record);
+    const { cluster, revision, state } = a.data;
+    if (state !== "present") continue;
+    const r = revisionRecord.safeParse(
+      await newest(
+        context,
+        REVISIONS_BEHAVIOR,
+        "revision",
+        names.revision(cluster, revision),
+      ),
+    );
+    if (!r.success) throw new SpecError("unreadable revision of " + cluster);
+    if (r.data.desired?.provider === provider) found.push(cluster);
+  }
+  return found.sort();
+}
+
+/** The machines a provider last recorded as being there. */
+async function machinesOf(context: Context, provider: string) {
+  const all = new Set(
+    (await context.readModelData(provider, "machine")).map((r) => r.name),
+  );
+  const there: string[] = [];
+  for (const name of all) {
+    const m = await newest(context, provider, "machine", name);
+    if (m?.state !== "absent") there.push(name);
+  }
+  return there.sort();
+}
+
+/** Whether a provider's state directory has one of a machine in it. */
+async function holdsMachines(stateDir: string) {
+  try {
+    for await (const entry of Deno.readDir(stateDir)) {
+      if (!entry.isFile) return true;
+    }
+  } catch (e) {
+    if (!(e instanceof Deno.errors.NotFound)) throw e;
+  }
+  return false;
+}
+
+/**
+ * Take a connection away: its own credentials, its state directory and its
+ * settings. Refused while a cluster or a machine is on it: what it knows of
+ * them is in there. Only `swamp behavior delete` removes a definition, so the
+ * provider's and its fleet's stay, for the next connection of the name.
+ */
+export async function remove(
+  input: z.infer<typeof removeArgs>,
+  context: Context,
+): Promise<{ connection: Connection; kept: string[] }> {
+  const g = providersSettings.parse(context.globalArgs);
+  const { name } = input;
+  const c = await connectionOf(context, name);
+  const noted = await connectionOf(context, name, "started-");
+  const from = c ?? noted;
+  if (!from || (c ?? noted)?.status === "removed") {
+    throw new SpecError(name + " is not a provider connected here");
+  }
+  const clusters = await clustersOn(context, name);
+  if (clusters.length) {
+    throw new SpecError(
+      brief(name + " has clusters: destroy them first: " + clusters.join(", ")),
+    );
+  }
+  if (!from.stateDir.endsWith("/" + name)) {
+    throw new SpecError(name + " has an unknown state directory");
+  }
+  if (
+    (await machinesOf(context, name)).length ||
+    await holdsMachines(from.stateDir)
+  ) {
+    throw new SpecError(
+      name + " still has machines: destroy their clusters first",
+    );
+  }
+  // A key that was made for it goes. One that was only lent to it stays.
+  const v = vaultOf(context);
+  const kept: string[] = [];
+  const elsewhere = new Set<string>();
+  for (
+    const r of await context.readModelData(PROVIDERS_BEHAVIOR, "connection")
+  ) {
+    const other = r.name.replace(/^(connection|started)-/, "");
+    if (other === name) continue;
+    const o = await connectionOf(context, other);
+    if (!o || o.status === "removed") continue;
+    for (const { vault, key } of Object.values(o.credentials)) {
+      elsewhere.add(vault + "/" + key);
+    }
+  }
+  const held = [noted, c].flatMap((r) => Object.entries(r?.credentials ?? {}));
+  for (const [field, { vault, key }] of held) {
+    const own = secretKey(name, field);
+    const made = key === own ||
+      (key.startsWith(own + "-") && /^\d+$/.test(key.slice(own.length + 1)));
+    if (!made || elsewhere.has(vault + "/" + key)) {
+      if (!kept.includes(vault + "/" + key)) kept.push(vault + "/" + key);
+    } else if (await holds(v, vault, key)) {
+      await quietly(
+        "vault " + vault + " did not delete the credential",
+        () => v.delete(vault, key),
+      );
+    }
+  }
+  await quietly(
+    "the directory " + from.stateDir + " could not be removed",
+    () =>
+      Deno.remove(from.stateDir, { recursive: true }).catch((e) => {
+        if (!(e instanceof Deno.errors.NotFound)) throw e;
+      }),
+  );
+  return {
+    connection: connectionRecord.parse({
+      ...from,
+      stateDir: g.stateRoot + "/" + name,
+      status: "removed",
+      reason: "",
+      answers: {},
+      credentials: {},
+      entry: null,
+      connectedAt: null,
+      at: now(),
+    }),
+    kept,
+  };
 }
 
 export const model = {
@@ -685,6 +842,31 @@ export const model = {
             ),
           ],
         };
+      },
+    },
+    remove: {
+      description:
+        "Take a connected provider away, with its credentials and state directory, and free its name. Refused while a cluster or machine is on it",
+      arguments: removeArgs,
+      async execute(args: unknown, context: Context) {
+        const { connection: c, kept } = await remove(
+          removeArgs.parse(args),
+          context,
+        );
+        // The note goes first: cut off between them, it can be run again.
+        const dataHandles = [];
+        for (const as of ["started-", "connection-"]) {
+          dataHandles.push(
+            await context.writeResource("connection", as + c.name, c),
+          );
+        }
+        context.logger.info("{name} is removed", { name: c.name });
+        if (kept.length) {
+          context.logger.info("Left in the vault, not made for it: {kept}", {
+            kept: kept.join(", "),
+          });
+        }
+        return { dataHandles };
       },
     },
   },

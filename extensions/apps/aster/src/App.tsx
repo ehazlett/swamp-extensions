@@ -59,6 +59,7 @@ import {
 import {
   Connect,
   ProviderList,
+  RemoveProvider,
   ReplaceCredential,
   Start,
   useLook,
@@ -208,11 +209,14 @@ export function App() {
     () => providersOf(connections.data?.data.results ?? [], hub),
     [connections.data, hub],
   );
-  const madeProviders = useMemo(
-    () =>
-      optionsOf(choices.data?.data.results ?? []).providers.map((p) => p.name),
-    [choices.data],
-  );
+  const options = useMemo(() => {
+    const all = optionsOf(choices.data?.data.results ?? []);
+    return {
+      ...all,
+      providers: all.providers.filter((p) => !providers.removed.has(p.name)),
+    };
+  }, [choices.data, providers]);
+  const madeProviders = options.providers.map((p) => p.name);
   const providerNames = [
     ...new Set([
       ...madeProviders,
@@ -461,6 +465,17 @@ export function App() {
         />
       );
     }
+  } else if (shown?.kind === "removeProvider") {
+    over = (
+      <RemoveProvider
+        key={shown.name}
+        name={shown.name}
+        onRemoved={() => {
+          readProviders();
+          look.again();
+        }}
+      />
+    );
   } else if (shown && (loading || error)) {
     over = (
       <>
@@ -484,7 +499,7 @@ export function App() {
         <Wizard
           key={shown.cluster ?? ""}
           models={models}
-          options={optionsOf(choices.data.data.results)}
+          options={options}
           initial={shown.cluster ?? undefined}
           read={memberRead}
           ends={ends}
