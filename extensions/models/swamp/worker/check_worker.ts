@@ -556,6 +556,48 @@ export const scenarios: Record<string, Scenario> = {
     assert.equal(summary((await b.run(NAME, "health")).record).healthy, true);
   },
 
+  async "update restarts a changed worker on the same token, and then leaves it alone"(
+    b,
+  ) {
+    const token = await Deno.readTextFile(b.root + "/secrets/token");
+    const starts = await b.starts();
+    const other = structuredClone(b.settings);
+    other.concurrency = 2;
+    await b.define("w1-update", other);
+    // Another build in place of the pinned one: the worker runs on.
+    const l = workerSettings.parse(other).layout;
+    await Deno.writeTextFile(l.binary + ".other", "#!/bin/sh\n", {
+      mode: 0o755,
+    });
+    await Deno.rename(l.binary + ".other", l.binary);
+    const ran = await b.run("w1-update", "update");
+    assert(ran.success, ran.out.slice(-3000));
+    const s = summary(ran.record);
+    assert.deepEqual(
+      [s.changed, s.binary, s.unit, s.stop, s.start, s.bound],
+      [true, "installed", "installed", "stopped", "started", true],
+    );
+    assert.equal(ran.record?.machineId, firstMachine);
+    assert.equal(await b.starts(), starts + 1);
+    assert.equal(await Deno.readTextFile(b.root + "/secrets/token"), token);
+    assert.equal((await workerRow(b))?.status, "idle");
+
+    const pid = await b.pid();
+    const again = await b.run("w1-update", "update");
+    assert(again.success, again.out.slice(-2000));
+    assert.equal(summary(again.record).changed, false);
+    assert.equal(summary(again.record).start, "unchanged");
+    assert.equal(await b.pid(), pid);
+
+    // Labels the token does not hold: refused with the worker left running.
+    const relabel = { ...other, labels: { pool: "deploy" } };
+    await b.define("w1-update-labels", relabel);
+    const refused = await b.run("w1-update-labels", "update");
+    assert(!refused.success);
+    assert.match(refused.out, /worker step token failed: labels-changed/);
+    assert.equal(await b.pid(), pid);
+  },
+
   async "changed labels on an existing token are refused"(b) {
     const other = structuredClone(b.settings);
     other.labels = { pool: "deploy" };
@@ -761,7 +803,8 @@ async function check(archive: string, names: string[]) {
 
   const memberSshd = await Sshd.start(base, {
     name: "member-sshd",
-    config: ["SetEnv PATH=" + fakes + ":" + path],
+    // member_script.ts makes a temporary file, and /tmp here is read-only.
+    config: ["SetEnv PATH=" + fakes + ":" + path + " TMPDIR=" + base],
   });
   const workerSshd = await Sshd.start(base, {
     name: "worker-sshd",
@@ -790,7 +833,9 @@ async function check(archive: string, names: string[]) {
     );
     await repo.addFiles(
       "swamp/worker",
-      ["worker.ts", "worker_script.ts", "member_script.ts"].map(here),
+      ["worker.ts", "release.ts", "worker_script.ts", "member_script.ts"].map(
+        here,
+      ),
     );
     const targets: Record<string, ReturnType<typeof sshTarget.parse>> = {};
     for (

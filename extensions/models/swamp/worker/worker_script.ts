@@ -50,6 +50,14 @@ probe)
     "$(present "$root/secrets/token")" "$(present "$root/secrets/server-token")" \
     "$machine" "$(active "$unit")"
   ;;
+version)
+  # version <owner> <binary>: what the swamp there says it is, asked as the
+  # account
+  v=$(as "$1" "$2" --version || true)
+  v=\${v#swamp }
+  case $v in ""|*[!0-9a-z.-]*) v=unknown ;; esac
+  printf '{"version":"%s"}\n' "$v"
+  ;;
 account)
   # account <owner> <root>: the service account and its 0700 directories
   owner=$1 root=$2

@@ -1,14 +1,16 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/worker"
-version: "2026.12.23.5"
+version: "2027.01.01.1"
 license: AGPL-3.0-only
 description: >-
-  Install, enroll and run one swamp worker on a machine reached over SSH,
+  Install, enroll, run and update one swamp worker on a machine reached over SSH,
   against a serve (the member) reached over SSH too, through @swamp/ssh.
   Takes SSH targets and knows no provider. Its tokens are made on the member
   and streamed to the worker over SSH stdin; no token is an input, output,
   record or log line. Methods: install, deliverToken, connect, health,
-  drain, rotate, remove, revoke. Offline tested only, against a real member serve
+  drain, update, rotate, remove, revoke. update takes version=stable or an
+  exact swamp version, finds and checks it itself, and never downgrades
+  unasked. Offline tested only, against a real member serve
   and a real swamp worker connect.
 repository: https://github.com/ehazlett/swamp-extensions
 paths:

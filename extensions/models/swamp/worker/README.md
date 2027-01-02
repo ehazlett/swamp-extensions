@@ -1,15 +1,23 @@
 # @ehazlett/swamp/worker
 
-Install, enroll and run one swamp worker on a Linux x86-64 machine reached over
-SSH. The worker enrolls with a swamp serve, the **member**, which is reached
-over SSH too. The package takes two SSH targets, in the shape of the provider
-contract (`../../provider/contract`), and knows no provider. It works without
-Aster: any machine you can SSH into can be a worker of any serve you can SSH
-into.
+Install, enroll, run and update one swamp worker on a Linux x86-64 machine
+reached over SSH. The worker enrolls with a swamp serve, the **member**, which
+is reached over SSH too. The package takes two SSH targets, in the shape of the
+provider contract (`../../provider/contract`), and knows no provider. It works
+without Aster: any machine you can SSH into can be a worker of any serve you can
+SSH into.
 
 **Offline tested only.** The tests run a real member serve (TLS, token auth) and
 a real `swamp worker connect` in a bubblewrap sandbox with no network (see
 [Checks](#checks)). No live worker has been enrolled with this package yet.
+
+## Install
+
+```sh
+swamp extension pull @ehazlett/swamp/worker
+```
+
+`@swamp/ssh` comes with it.
 
 ## Use
 
@@ -29,6 +37,28 @@ swamp behavior run build-1 deliverToken
 swamp behavior run build-1 connect
 swamp behavior run build-1 health
 ```
+
+### Update a worker
+
+```sh
+swamp behavior run build-1 update --input version=stable
+```
+
+That is the newest swamp. An exact version works too, such as
+`--input version=20261223.042051.0-sha.880b5727`. Its download address, sizes
+and checksums are looked up in swamp's artifact store and checked: there is
+nothing to fetch by hand. A release this package does not know yet is downloaded
+once (about 100 MB) where the method runs, to check it, and then by the worker's
+machine.
+
+The release is kept for this worker, so `install`, `connect`, `health` and an
+`update` without a `version` use it from then on. Changing `release` in the
+definition takes over from it.
+
+An older swamp never replaces a newer one unasked: `update` stops, says which
+versions they are, and goes on with `--input allowDowngrade=true`. Work in
+progress is finished before the restart. Update the member's serve before its
+workers: this package does not check that two versions work together.
 
 | Setting           | Is                                                                                                                                            |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -80,18 +110,19 @@ HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
 | `connect`      | Starts the unit (restarts it when the binary, unit or CA changed), waits for the member to list the worker, checks binding                                                       | Restarts nothing             |
 | `health`       | Reads the unit's state, whether its files are as installed (`installed`, `tokenFiles`) and, on the member, the worker's status and labels, its token's state, expiry and binding | Reads only                   |
 | `drain`        | `systemctl stop`: one SIGTERM to the worker (`KillMode=mixed`), on which swamp finishes in-flight dispatches. Waits the stop                                                     | A stopped worker: `inactive` |
+| `update`       | Brings a worker to the release asked for and the definition's settings: replaces what differs, drains it, starts it and checks it is back on the same identity                   | Restarts nothing             |
 | `rotate`       | Replaces both tokens over a drained restart, revokes the old ones and shows that the serve refuses them                                                                          | Rotates again                |
 | `remove`       | Drains, disables and deletes the unit and token files, revokes the enrollment token and the server tokens                                                                        | Nothing left: succeeds as is |
 | `revoke`       | Revokes both kinds of token on the member and asks nothing of the worker's machine: for one that is gone. Nothing is drained                                                     | Nothing left: succeeds as is |
 
 Every method writes one `worker` record, named by its phase (`installed`,
-`token`, `connected`, `health`, `drained`, `rotated`, `removed`, `revoked`) and
-the machine's fleet host (`health-<host>`), so workers of one name in different
-clusters can share a definition: each step's reply, the files' paths and
-digests, the delivered tokens' paths, digests and how they were made (`minted`,
-`revealed`, `rotated`), the worker's machine id and a summary. A method that
-ends short of its goal (`not-bound`, `still-draining`) writes its record with
-`ok: false` and the reason, then fails.
+`token`, `connected`, `health`, `drained`, `updated`, `rotated`, `removed`,
+`revoked`) and the machine's fleet host (`health-<host>`), so workers of one
+name in different clusters can share a definition: each step's reply, the files'
+paths and digests, the delivered tokens' paths, digests and how they were made
+(`minted`, `revealed`, `rotated`), the worker's machine id and a summary. A
+method that ends short of its goal (`not-bound`, `still-draining`) writes its
+record with `ok: false` and the reason, then fails.
 
 - **`deliverToken`.** The enrollment token is
   `swamp worker token create <name> --max-enrollments 1 --label k=v ... --duration <tokenDuration>`,
@@ -120,6 +151,17 @@ ends short of its goal (`not-bound`, `still-draining`) writes its record with
   `worker machine cannot reach the serve at
   <host>:<port>` with `timeout` (a
   firewall or a network rule drops it) or `refused`, else `not-connected`.
+- **`update`** first checks what could keep the worker from coming back: that it
+  is installed (`not-installed`, `no-token`), that its enrollment token works
+  (`state-expired`, `state-revoked`, `state-absent`; `rotate` makes new ones),
+  that the labels are the token's (`labels-changed`) and that it has a server
+  token (`no-server-token`). A refusal there changes nothing. The new files go
+  in beside the running worker, so a failed download leaves it running. Then it
+  is drained and started, on the same tokens. `changed` says whether anything
+  differed, `previousBinary` is the digest of the binary before. A worker that
+  was stopped is started. There is no rollback: when the new release does not
+  connect, name the one before (`previousVersion` in the summary) with
+  `allowDowngrade`.
 - **`rotate`** drains the worker, revokes its enrollment token and makes it
   again under the same name, mints another server token, delivers both and
   starts the worker. Then the older server tokens are revoked. swamp's own
@@ -141,6 +183,8 @@ ends short of its goal (`not-bound`, `still-draining`) writes its record with
   `PrivateTmp`, `ProtectSystem=strict` with only `root` writable,
   `Restart=on-failure`. Dispatched steps run under the same limits.
 
+Each method logs what it is doing as it goes, and never a token.
+
 ## Secrets
 
 `@swamp/ssh` records arguments and output verbatim in data, so no token goes
@@ -155,7 +199,7 @@ through it:
 - The token goes to the worker over SSH standard input with serve's `deliver`: a
   0600 file in the 0700 `secrets` directory, owned by the account, renamed into
   place after both sides agreed on its SHA-256. See serve's README,
-  [How it delivers](../serve/README.md#how-it-delivers).
+  [How it delivers](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/swamp/serve/README.md#how-it-delivers).
 - `rotate` makes and delivers its tokens the same way. The old server token
   stays on the worker's machine, 0600 in `secrets`, until the serve refused it,
   and `curl` reads it from standard input: only the answer's status is printed.
@@ -186,6 +230,7 @@ sandbox, as the fast `deno task test:swamp` does unless `WORKER_SANDBOX=1`.
 | File               | Holds                                                                                   |
 | ------------------ | --------------------------------------------------------------------------------------- |
 | `worker.ts`        | The behavior: settings, unit, methods, runtime                                          |
+| `release.ts`       | Looks a release up by name in swamp's artifact store, and checks it                     |
 | `worker_script.ts` | The operations run on the worker (serve-hub's `binary` installs the release)            |
 | `member_script.ts` | The operations run on the member: metadata through `@swamp/ssh`, tokens through capture |
 | `check_worker.ts`  | Inside the sandbox: the member, the worker machine, the scenarios, the secret scan      |
@@ -210,8 +255,9 @@ In the sandbox:
   file revealed again, connect bound to the machine id, a repeat that restarts
   nothing, health, a restart that keeps the identity on the same token, drain by
   one SIGTERM, rotate of both tokens with the old ones refused, rotate of an
-  enrollment token that had ended, changed labels refused, remove, a repeat
-  remove, other labels after it, and revoke.
+  enrollment token that had ended, update of a changed worker and a repeat that
+  restarts nothing, changed labels refused, remove, a repeat remove, other
+  labels after it, and revoke.
 - The scan looks for every token, the member's admin token, its Swamp Club key
   and sign-in token and the TLS key (raw, by line and base64 encoded) in
   everything swamp printed and every file the run left, except the worker's

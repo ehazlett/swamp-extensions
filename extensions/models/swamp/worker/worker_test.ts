@@ -7,6 +7,7 @@
 // (SWAMP_TESTS=fast), which otherwise leaves it out; see ../test_plan.ts.
 // The other tests need nothing.
 import { assert, assertEquals, assertMatch } from "jsr:@std/assert@1.0.19";
+import { createHash } from "node:crypto";
 import { pinnedArchive } from "../serve/check_member.ts";
 import { enabled, has, memberHost } from "../test_plan.ts";
 import { allNames, type Line, runWorkerChecks } from "./check_worker.ts";
@@ -16,13 +17,17 @@ import {
   memberSecretScript,
   secretOps,
 } from "./member_script.ts";
+import { artifactStore, olderThan } from "./release.ts";
 import { workerScript } from "./worker_script.ts";
 import {
   connect,
   deliverToken,
   memberPaths,
   memberSettings,
+  RecordedFailure,
   revoke,
+  update,
+  workerModel,
   type WorkerRuntime,
   workerSettings,
   workerUnit,
@@ -406,4 +411,328 @@ Deno.test("worker: files the member does not know are sent again, and a worker t
     );
     assertEquals(ops.filter((op) => op === "stop").length, stops);
   }
+});
+
+/** A worker machine and member for `update`, each operation recorded. */
+function updatable(
+  change: {
+    probe?: Record<string, unknown>;
+    token?: Record<string, unknown> | null;
+    servers?: unknown[];
+    replies?: Record<string, unknown>;
+    /** The version the swamp there says it is. */
+    has?: string;
+  } = {},
+) {
+  const s = workerSettings.parse({
+    ...settings,
+    ca: {
+      pem: "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n",
+    },
+  });
+  const { rt, captures } = recording({});
+  const ops: string[] = [];
+  const later = new Date(Date.now() + 3600000).toISOString();
+  const machineId = "0f0e0d0c-0000-4000-8000-000000000001";
+  const at: Record<string, unknown> = {
+    arch: "x86_64",
+    uid: 0,
+    root: "swamp-worker:700",
+    secrets: "swamp-worker:700",
+    binary: "1".repeat(64),
+    unit: "2".repeat(64),
+    ca: "3".repeat(64),
+    token: true,
+    serverToken: true,
+    machineId,
+    active: "active",
+    ...change.probe,
+  };
+  rt.pollMs = 1;
+  rt.remote.copy = (_t, file, data) => {
+    if (file.path.endsWith("/ca.pem")) at.ca = digestOf(data);
+    return Promise.resolve();
+  };
+  const digestOf = (data: Uint8Array) =>
+    createHash("sha256").update(data).digest("hex");
+  rt.remote.exec = (_t, argv) => {
+    const [, , , who, op, ...args] = argv;
+    const reply = (value: unknown) => Promise.resolve(JSON.stringify(value));
+    if (who === "swamp-worker-member") {
+      if (op === "workers") {
+        return reply({ workers: [{ name: s.name, status: "idle" }] });
+      }
+      if (op === "servers") {
+        return reply(
+          change.servers ?? [{
+            name: s.name + "-c1",
+            state: "active",
+            principalId: "worker:" + s.name,
+            expiresAt: later,
+          }],
+        );
+      }
+      return reply(
+        change.token === null ? [] : [{
+          name: s.name,
+          state: "enrolled",
+          expiresAt: later,
+          labels: s.labels,
+          bindings: [{ machineId }],
+          ...change.token,
+        }],
+      );
+    }
+    if (op === "probe") return reply(at);
+    ops.push(op);
+    const special = change.replies?.[op];
+    if (special) return reply(special);
+    if (op === "version") return reply({ version: change.has ?? "unknown" });
+    if (op === "binary") {
+      const kept = at.binary === args[3];
+      at.binary = args[3];
+      return reply({ binary: kept ? "kept" : "installed" });
+    }
+    if (op === "unit") {
+      const kept = at.unit === args[3];
+      at.unit = args[3];
+      return reply({ unit: kept ? "kept" : "installed" });
+    }
+    if (op === "stop") {
+      at.active = "inactive";
+      return reply({ stop: "stopped" });
+    }
+    if (op === "start") {
+      const was = at.active;
+      at.active = "active";
+      return reply({ start: was === "active" ? "unchanged" : "started" });
+    }
+    return reply({ account: "swamp-worker", created: false });
+  };
+  return { s, rt, ops, captures };
+}
+
+Deno.test("worker: update replaces the files, then drains and starts; a repeat restarts nothing", async () => {
+  const { s, rt, ops, captures } = updatable();
+  const first = await update(s, rt);
+  assertEquals(first.phase, "updated");
+  assertEquals(first.summary.changed, true);
+  assertEquals(first.summary.previousBinary, "1".repeat(64));
+  assertEquals(ops, ["version", "binary", "account", "unit", "stop", "start"]);
+  ops.length = 0;
+  const second = await update(s, rt);
+  assertEquals(second.summary.changed, false);
+  assertEquals(second.summary.start, "unchanged");
+  assertEquals(ops, ["binary", "account", "unit", "start"]);
+  // No token is made, read or sent.
+  assertEquals(captures, []);
+});
+
+Deno.test("worker: update refuses, before it touches anything, a worker that could not come back", async () => {
+  const cases: [Parameters<typeof updatable>[0], string][] = [
+    [{ probe: { binary: "none" } }, "not-installed"],
+    [{ probe: { unit: "none" } }, "not-installed"],
+    [{ probe: { root: "none" } }, "not-installed"],
+    [{ probe: { token: false } }, "no-token"],
+    [{ token: null }, "state-absent"],
+    [{ token: { effectiveState: "expired" } }, "state-expired"],
+    [{ token: { state: "revoked" } }, "state-revoked"],
+    [{ token: { labels: { pool: "deploy" } } }, "labels-changed"],
+    [{ servers: [] }, "no-server-token"],
+  ];
+  for (const [change, reason] of cases) {
+    const { s, rt, ops } = updatable(change);
+    const e = await update(s, rt).then(() => null, (e) => e);
+    assert(e instanceof Error, reason);
+    assert(e.message.endsWith(reason), e.message);
+    assertEquals(ops, []);
+  }
+});
+
+Deno.test("worker: an update whose download fails leaves the worker running, one still draining is on record", async () => {
+  const failed = updatable({ replies: { binary: { error: "download" } } });
+  const e = await update(failed.s, failed.rt).then(() => null, (e) => e);
+  assertMatch(String(e), /binary failed: download/);
+  assertEquals(failed.ops, ["version", "binary"]);
+
+  const slow = updatable({ replies: { stop: { stop: "stopping" } } });
+  const d = await update(slow.s, slow.rt).then(() => null, (e) => e);
+  assert(d instanceof RecordedFailure);
+  assertEquals([d.record.phase, d.record.ok, d.record.reason], [
+    "updated",
+    false,
+    "still-draining",
+  ]);
+  assert(!slow.ops.includes("start"));
+});
+
+const OLD = "20261201.000000.0-sha.00000001";
+const NEW = "20270101.000000.0-sha.00000002";
+const LATER = "20270202.000000.0-sha.00000003";
+const pinned = (version: string) => ({
+  version,
+  url: "https://artifacts.example.com/" + version + ".tar.gz",
+  archiveSize: 10,
+  archive: "a".repeat(64),
+  binarySize: 20,
+  binary: createHash("sha256").update(version).digest("hex"),
+});
+
+Deno.test("worker: update never downgrades unasked, and says what to do", async () => {
+  const { s, rt, ops } = updatable({ has: LATER });
+  const e = await update(s, rt).then(() => null, (e) => e);
+  assertMatch(String(e), /newer than .*version=stable.*allowDowngrade=true/);
+  assertEquals(ops, ["version"]);
+  const done = await update(s, rt, { allowDowngrade: true });
+  assertEquals(done.summary.previousVersion, LATER);
+  assertEquals(done.summary.changed, true);
+
+  // A named release too, and before its archive is downloaded.
+  const named = updatable({ has: LATER });
+  named.rt.releases = {
+    find: () => Promise.resolve({ version: NEW, archive: "a".repeat(64) }),
+    pin: () => Promise.reject(new Error("downloaded")),
+  };
+  const n = await update(named.s, named.rt, { version: "stable" })
+    .then(() => null, (e) => e);
+  assertMatch(String(n), /newer than 20270101/);
+  assertEquals(named.ops, ["version"]);
+  assert(olderThan(OLD, NEW) && !olderThan(NEW, NEW) && !olderThan(NEW, OLD));
+});
+
+Deno.test("worker: a release chosen by name is kept for the next methods until the definition's changes", async () => {
+  const { s, rt } = updatable({ has: OLD });
+  let finds = 0;
+  rt.releases = {
+    find: (name) => {
+      finds++;
+      assertEquals(name, "stable");
+      return Promise.resolve({ version: NEW, archive: "a".repeat(64) });
+    },
+    pin: (found) => Promise.resolve(pinned(found.version)),
+  };
+  const store = new Map<string, unknown>();
+  const said: string[] = [];
+  const model = workerModel(() => rt);
+  const context = (globalArgs: unknown) => ({
+    globalArgs,
+    definition: { name: "build-1" },
+    readModelData: () => Promise.resolve([]),
+    readResource: (name: string) => Promise.resolve(store.get(name) ?? null),
+    writeResource: (spec: string, name: string, data: unknown) => {
+      const schema = model.resources[spec as "worker" | "release"].schema;
+      store.set(name, schema.parse(data));
+      return Promise.resolve({ name });
+    },
+    logger: {
+      info: (m: string, v: Record<string, unknown>) =>
+        said.push(m.replace(/\{(\w+)\}/g, (_, k) => String(v[k]))),
+      error: (m: string) => said.push(m),
+    },
+  });
+  // As swamp calls it: the global arguments come along with the method's own.
+  const ran = await model.methods.update.execute(
+    model.methods.update.arguments.parse({ ...s, version: "stable" }),
+    context(s),
+  );
+  assertEquals(ran.dataHandles.map((h) => h.name), [
+    "release-w1",
+    "updated-w1",
+  ]);
+  assert(said.includes("Updating build-1 from swamp " + OLD + " to " + NEW));
+  assert(said.includes("update of build-1 is done"), said.join("|"));
+  assert(!said.some((l) => /\{|undefined/.test(l)), said.join("|"));
+  const installed = async (globalArgs: unknown) => {
+    await model.methods.health.execute({}, context(globalArgs));
+    const r = store.get("health-w1") as {
+      release: string;
+      summary: Record<string, unknown>;
+    };
+    return [r.release, r.summary.installed];
+  };
+  assertEquals(await installed(s), [NEW, true]);
+  // Nothing named: the chosen one stays, and nothing is looked up.
+  await model.methods.update.execute({}, context(s));
+  assertEquals(finds, 1);
+  assertEquals(
+    (store.get("updated-w1") as { summary: { changed: boolean } }).summary
+      .changed,
+    false,
+  );
+  // The definition names another: that one counts.
+  assertEquals(await installed({ ...s, release: pinned(LATER) }), [
+    LATER,
+    false,
+  ]);
+});
+
+/** A tar.gz with one file, as swamp's archives are. */
+async function archiveOf(name: string, content: Uint8Array) {
+  const tar = new Uint8Array(
+    512 + Math.ceil(content.length / 512) * 512 + 1024,
+  );
+  const put = (text: string, at: number) =>
+    tar.set(new TextEncoder().encode(text), at);
+  put(name, 0);
+  put(content.length.toString(8).padStart(11, "0"), 124);
+  put("0", 156);
+  tar.set(content, 512);
+  return new Uint8Array(
+    await new Response(
+      new Blob([tar]).stream().pipeThrough(new CompressionStream("gzip")),
+    ).arrayBuffer(),
+  );
+}
+
+Deno.test("worker: a release is pinned from the store's checksum and its own archive", async () => {
+  const sha = (data: Uint8Array) =>
+    createHash("sha256").update(data).digest("hex");
+  const binary = crypto.getRandomValues(new Uint8Array(3000));
+  const good = await archiveOf("swamp", binary);
+  const store = (archive: Uint8Array<ArrayBuffer>, sum = sha(archive)) =>
+    artifactStore((url) => {
+      const u = String(url);
+      if (u.includes(LATER)) {
+        return Promise.resolve(new Response("", { status: 404 }));
+      }
+      return Promise.resolve(
+        new Response(
+          u.endsWith(".sha256")
+            ? `${sum}  swamp-${NEW}-binary-linux-x86_64.tar.gz\n`
+            : archive,
+        ),
+      );
+    });
+  const source = store(good);
+  const found = await source.find("stable", 1000);
+  assertEquals(found, { version: NEW, archive: sha(good) });
+  const release = await source.pin(found, 1000);
+  assertEquals(
+    [release.version, release.archiveSize, release.binarySize, release.binary],
+    [NEW, good.length, binary.length, sha(binary)],
+  );
+  assert(release.url.includes("/" + NEW + "/"));
+
+  const why = (p: Promise<unknown>) =>
+    p.then(() => "nothing", (e) => String(e.message));
+  // The checksum file of another build, no build, and bad archives.
+  assertMatch(await why(source.find(OLD, 1000)), /not understood/);
+  assertMatch(await why(source.find(LATER, 1000)), /no such swamp release/);
+  const other = store(good, "0".repeat(64));
+  assertMatch(
+    await why(other.pin(await other.find("stable", 1000), 1000)),
+    /not its checksum's/,
+  );
+  const odd = store(await archiveOf("other", binary));
+  assertMatch(
+    await why(odd.pin(await odd.find("stable", 1000), 1000)),
+    /does not hold swamp/,
+  );
+  const cut = store(good.slice(0, good.length / 2));
+  assertMatch(
+    await why(cut.pin(await cut.find("stable", 1000), 1000)),
+    /did not finish|cut short/,
+  );
+  const down = artifactStore(() => Promise.reject(new Error("offline")));
+  assertMatch(await why(down.find("stable", 1000)), /cannot be reached/);
 });

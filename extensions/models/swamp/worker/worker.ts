@@ -34,9 +34,19 @@ import {
   sshDeliverSecret,
   vaultValue,
 } from "../serve/deliver.ts";
-import { defaultHubRelease, hubRelease } from "../serve/hub.ts";
+import {
+  defaultHubRelease,
+  type HubRelease,
+  hubRelease,
+} from "../serve/hub.ts";
 import { hubScript } from "../serve/hub_script.ts";
 import { workerScript } from "./worker_script.ts";
+import {
+  artifactStore,
+  olderThan,
+  ReleaseError,
+  type ReleaseSource,
+} from "./release.ts";
 import { memberScript, memberSecretArgv, secretOps } from "./member_script.ts";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -98,6 +108,7 @@ export const memberSettings = z.strictObject({
   caCert: absolute.optional(),
   server: localServer.default("https://localhost:9443"),
 });
+/** Parsed member settings, defaults filled in. */
 export type MemberSettings = z.infer<typeof memberSettings>;
 
 /** Where things go on the worker. The defaults are for a real host. */
@@ -109,8 +120,10 @@ export const workerLayout = z.strictObject({
   unitDir: absolute.default("/etc/systemd/system"),
   sudo: z.boolean().default(false),
 });
+/** Parsed worker layout, defaults filled in. */
 export type WorkerLayout = z.infer<typeof workerLayout>;
 
+/** The global arguments: everything one worker's definition says. */
 export const workerSettings = z.strictObject({
   target: sshTarget,
   name: workerName,
@@ -131,7 +144,9 @@ export const workerSettings = z.strictObject({
   drainTimeoutSec: z.int().min(10).max(86400).default(900),
   concurrency: z.int().min(1).max(64).default(1),
 });
+/** Parsed worker settings, defaults filled in. */
 export type WorkerSettings = z.infer<typeof workerSettings>;
+/** Worker settings as written in a definition. */
 export type WorkerSettingsInput = z.input<typeof workerSettings>;
 
 /** The member's paths, with the serve layout's defaults filled in. */
@@ -239,6 +254,7 @@ const phases = [
   "connected",
   "health",
   "drained",
+  "updated",
   "rotated",
   "removed",
   "revoked",
@@ -263,11 +279,41 @@ export const workerRecord = z.strictObject({
   summary: z.record(z.string(), scalar),
   steps: z.array(step),
 });
+/** One `worker` record. */
 export type WorkerRecord = z.infer<typeof workerRecord>;
+/**
+ * The release `update` was last asked for by name. Every method uses it in
+ * place of the definition's `release`, until that one is changed.
+ */
+export const chosenRelease = z.strictObject({
+  ...hubRelease.shape,
+  /** The binary digest of the definition's release when this was chosen. */
+  over: hash,
+});
+/** A release chosen with `update`. */
+export type ChosenRelease = z.infer<typeof chosenRelease>;
+/**
+ * What `update` can be asked. Not strict: swamp passes a definition's global
+ * arguments along with the method's own.
+ */
+export const updateArguments = z.object({
+  version: z.string().regex(
+    /^(stable|[0-9]{8}\.[0-9]{6}\.[0-9]+-sha\.[0-9a-f]{8})$/,
+  ).optional().describe(
+    "The swamp release: 'stable' for the newest one, or an exact version. " +
+      "Default: the one chosen last, else the definition's",
+  ),
+  allowDowngrade: z.boolean().default(false).describe(
+    "Let an older swamp replace a newer one",
+  ),
+});
+/** Arguments of `update`, as given. */
+export type UpdateInput = z.input<typeof updateArguments>;
 /** The data name of a record: what was done, and on which machine. */
 export const recordName = (r: Pick<WorkerRecord, "phase" | "host">) =>
   r.phase + "-" + r.host;
 
+/** What the methods reach machines and the vault through. */
 export interface WorkerRuntime {
   remote: Remote;
   deliver: DeliverSecret;
@@ -280,12 +326,19 @@ export interface WorkerRuntime {
   >;
   /** A vault value read at use (the CA, when it is in a vault). */
   secret(ref: { vault: string; key: string }): Promise<string>;
+  /** Where releases are looked up by name. Default: swamp's artifact store. */
+  releases?: ReleaseSource;
+  /** Keep the release `update` was asked for, for the methods after it. */
+  choose?(release: HubRelease): Promise<void>;
+  /** Say what is being done. Never given a secret. */
+  log?(message: string, values: Record<string, unknown>): void;
   /** One deadline for the whole run, in ms. */
   timeoutMs?: number;
   /** Seconds between polls; tests may shorten it. */
   pollMs?: number;
 }
 
+/** A step that failed: which one, and one word or sentence on why. */
 export class WorkerStepError extends Error {
   constructor(readonly step: string, readonly reason: string) {
     super("worker step " + step + " failed: " + reason);
@@ -326,6 +379,18 @@ const live = (
   row: { state: string; effectiveState?: string },
 ) => (row.effectiveState ?? row.state);
 
+/** What an operation on the worker's machine is about to do. */
+const doing: Record<string, string> = {
+  probe: "Looking at {host}",
+  binary: "Putting swamp {version} in place on {host}",
+  account: "Checking the worker's account and directories on {host}",
+  unit: "Checking the worker's systemd unit on {host}",
+  start: "Starting {worker} where it is not running as configured",
+  stop: "Stopping {worker}; it finishes the work it has first",
+  refusal: "Checking that the serve takes the new token only",
+  remove: "Deleting {worker}'s unit and token files on {host}",
+};
+
 class Run {
   readonly steps: WorkerRecord["steps"] = [];
   readonly files: WorkerRecord["files"] = [];
@@ -335,6 +400,14 @@ class Run {
   readonly #until: number;
   constructor(readonly s: WorkerSettings, readonly rt: WorkerRuntime) {
     this.#until = performance.now() + (rt.timeoutMs ?? 900000);
+  }
+  log(message: string, values: Record<string, unknown> = {}) {
+    this.rt.log?.(message, {
+      worker: this.s.name,
+      host: this.s.target.host,
+      version: this.s.release.version,
+      ...values,
+    });
   }
   remaining() {
     const ms = Math.ceil(this.#until - performance.now());
@@ -381,6 +454,7 @@ class Run {
   /** One operation of worker_script.ts (or serve-hub's `binary`). */
   async op(name: string, ...args: string[]) {
     this.#check(name, args);
+    if (doing[name]) this.log(doing[name]);
     const script = name === "binary" ? hubScript : workerScript;
     const stdout = await this.#exec(
       "worker",
@@ -426,6 +500,10 @@ class Run {
     if ((secretOps as readonly string[]).includes(name)) {
       throw new WorkerStepError("member " + name, "secret");
     }
+    if (name === "revoke") this.log("Revoking {worker}'s enrollment token");
+    if (name === "revoke-server") {
+      this.log("Revoking server token {token}", { token: args[0] });
+    }
     const waits = [2000, 5000, 10000];
     for (let attempt = 0;; attempt++) {
       const stdout = await this.#exec(
@@ -446,6 +524,9 @@ class Run {
       this.steps.push({
         step: "member " + name,
         result: { retry: attempt + 1, error: refused.data.error },
+      });
+      this.log("The serve did not answer ({error}); trying again", {
+        error: refused.data.error,
       });
       await new Promise((r) => setTimeout(r, wait));
     }
@@ -518,6 +599,7 @@ class Run {
       }
       const digest = await sha256(data);
       if (digest === present) return false;
+      this.log("Sending {file} to {host}", { file: path });
       try {
         await this.rt.deliver(
           this.s.target,
@@ -583,6 +665,7 @@ class Run {
   }
   /** Wait until the member lists the worker connected (idle or busy). */
   async connected(seconds = 90) {
+    this.log("Waiting for the serve to list {worker} as connected");
     const until = performance.now() + seconds * 1000;
     for (;;) {
       const w = await this.worker();
@@ -700,10 +783,22 @@ function expectInstalled(
 export async function install(input: unknown, rt: WorkerRuntime) {
   const s = settingsOf(input);
   const run = new Run(s, rt);
+  await run.verify();
+  await place(run, await run.probe());
+  return run.record("installed");
+}
+
+/**
+ * Put the binary, account, CA and unit in place where they differ from the
+ * settings, and say whether anything did. Starts and stops nothing.
+ */
+async function place(
+  run: Run,
+  probe: Record<string, z.infer<typeof scalar>>,
+): Promise<boolean> {
+  const { s, rt } = run;
   const l = s.layout;
   const r = s.release;
-  await run.verify();
-  const probe = await run.probe();
   if (probe.arch !== "x86_64") throw new WorkerStepError("probe", "arch");
   if ((probe.uid === 0) !== (s.target.user === "root" || l.sudo)) {
     throw new WorkerStepError("probe", "user");
@@ -751,7 +846,8 @@ export async function install(input: unknown, rt: WorkerRuntime) {
       probe.machineId !== "none"
     ? probe.machineId
     : null;
-  return run.record("installed");
+  return run.summary.binary !== "kept" || run.summary.unit !== "kept" ||
+    run.summary.ca !== "kept";
 }
 
 const sameLabels = (a: Record<string, string>, b: Record<string, string>) =>
@@ -959,6 +1055,115 @@ export async function drain(input: unknown, rt: WorkerRuntime) {
   return run.record("drained");
 }
 
+/**
+ * Bring an enrolled worker to the definition's release and settings, and
+ * have it running on them. What could keep it from coming back is checked
+ * first: its files, its token and the labels bound into it. The new files
+ * are then put in place beside the running worker, so a failed download
+ * leaves it at work. Only when something changed is it drained and started
+ * again, on the same tokens and machine id. Already up to date and running,
+ * it is left alone.
+ *
+ * `version` names another release, which is looked up and kept for the
+ * methods after it. An older swamp never replaces a newer one unasked.
+ *
+ * Stopped after the drain, the same call again starts the worker.
+ */
+export async function update(
+  input: unknown,
+  rt: WorkerRuntime,
+  asked: UpdateInput = {},
+): Promise<WorkerRecord> {
+  const args = updateArguments.safeParse(asked);
+  if (!args.success) throw new WorkerStepError("update", "arguments");
+  const s = settingsOf(input);
+  const run = new Run(s, rt);
+  await run.verify(true);
+  const before = await run.probe();
+  expectInstalled(before, s);
+  if (before.binary === "none" || before.unit === "none") {
+    throw new WorkerStepError("probe", "not-installed");
+  }
+  if (before.token !== true || before.serverToken !== true) {
+    throw new WorkerStepError("probe", "no-token");
+  }
+  const row = await run.token();
+  const state = row ? live(row) : "absent";
+  if (!row || (state !== "enrolled" && state !== "unused")) {
+    throw new WorkerStepError("token", "state-" + state);
+  }
+  if (!sameLabels(row.labels ?? {}, s.labels)) {
+    throw new WorkerStepError("token", "labels-changed");
+  }
+  if ((await run.serverTokens()).length === 0) {
+    throw new WorkerStepError("token", "no-server-token");
+  }
+
+  const { version: name, allowDowngrade } = args.data;
+  const releases = rt.releases ?? artifactStore();
+  const named = async <T>(look: () => Promise<T>) => {
+    try {
+      return await look();
+    } catch (error) {
+      throw new WorkerStepError(
+        "release",
+        error instanceof ReleaseError ? error.message : "lookup failed",
+      );
+    }
+  };
+  const found = name === undefined || name === s.release.version
+    ? undefined
+    : await named(() => releases.find(name, run.remaining()));
+  const wanted = found?.version ?? s.release.version;
+  const had = before.binary === s.release.binary ? s.release.version : String(
+    (await run.op("version", s.layout.owner, s.layout.binary)).version,
+  );
+  run.summary.previousVersion = had;
+  // A swamp that cannot say its version is broken, or none: it is replaced.
+  if (
+    hubRelease.shape.version.safeParse(had).success &&
+    olderThan(wanted, had) && !allowDowngrade
+  ) {
+    throw new WorkerStepError(
+      "release",
+      "the worker has swamp " + had + ", newer than " + wanted +
+        ": name a version (version=stable is the newest), or set " +
+        "allowDowngrade=true",
+    );
+  }
+  if (found && found.version !== s.release.version) {
+    run.log("Checking swamp {version} before the worker gets it", {
+      version: found.version,
+    });
+    s.release = await named(() => releases.pin(found, run.remaining()));
+  }
+  run.log("Updating {worker} from swamp {from} to {version}", { from: had });
+
+  const changed = await place(run, before);
+  // In place now, so the methods after this one look for it, also when the
+  // worker does not come back.
+  if (name !== undefined) await rt.choose?.(s.release);
+  run.summary.changed = changed;
+  run.summary.previousBinary = String(before.binary);
+  if (changed && await stop(run) === "stopping") {
+    throw new RecordedFailure(run.record("updated", false, "still-draining"));
+  }
+  const started = await run.op(
+    "start",
+    s.layout.root,
+    s.layout.owner,
+    s.layout.unit,
+    await runDigest(s, await needsFiles(run, s)),
+  );
+  run.summary.start = String(started.start);
+  run.summary.status = (await run.connected()).status;
+  await bound(run);
+  if (run.summary.bound !== true) {
+    throw new RecordedFailure(run.record("updated", false, "not-bound"));
+  }
+  return run.record("updated");
+}
+
 async function stop(run: Run) {
   const wait = Math.min(run.s.drainTimeoutSec + 5, run.seconds());
   const r = await run.op("stop", run.l.unit, String(wait));
@@ -1091,8 +1296,31 @@ interface WorkerContext {
   writeResource: (
     spec: string,
     name: string,
-    data: WorkerRecord,
+    data: WorkerRecord | ChosenRelease,
   ) => Promise<{ name: string }>;
+  readResource?: (name: string) => Promise<unknown>;
+  logger?: {
+    info(message: string, values: Record<string, unknown>): void;
+    error(message: string, values: Record<string, unknown>): void;
+  };
+}
+
+const releaseData = (s: WorkerSettings) => "release-" + s.target.host;
+
+/** The settings with the release `update` chose, and the definition's own. */
+async function withChosen(context: WorkerContext) {
+  const parsed = workerSettings.safeParse(context.globalArgs);
+  // Each method refuses wrong settings itself.
+  if (!parsed.success) return { input: context.globalArgs };
+  const s = parsed.data;
+  const kept = chosenRelease.safeParse(
+    await context.readResource?.(releaseData(s)) ?? null,
+  );
+  if (!kept.success || kept.data.over !== s.release.binary) {
+    return { input: s, own: s };
+  }
+  const { over: _, ...release } = kept.data;
+  return { input: { ...s, release }, own: s };
 }
 
 /**
@@ -1118,19 +1346,53 @@ export function workerRuntime(context: WorkerContext): WorkerRuntime {
   };
 }
 
-type Method = (input: unknown, rt: WorkerRuntime) => Promise<WorkerRecord>;
+type Method = (
+  input: unknown,
+  rt: WorkerRuntime,
+  args?: UpdateInput,
+) => Promise<WorkerRecord>;
 
 /** `@ehazlett/swamp/worker`: one definition per worker. */
 export function workerModel(
   runtime?: (context: WorkerContext) => WorkerRuntime,
 ) {
   const make = runtime ?? workerRuntime;
-  const record = async (context: WorkerContext, run: Method) => {
+  const record = async (
+    context: WorkerContext,
+    run: Method,
+    args?: UpdateInput,
+  ) => {
     let data: WorkerRecord;
     let failure: RecordedFailure | undefined;
+    const handles: { name: string }[] = [];
+    const { input, own } = await withChosen(context);
+    const about = {
+      method: run.name,
+      worker: own?.name ?? context.definition.name,
+      host: own?.target.host ?? "unknown",
+    };
+    const rt: WorkerRuntime = {
+      log: (message, values) => context.logger?.info(message, values),
+      ...make(context),
+      ...own && {
+        choose: async (release: HubRelease) => {
+          handles.push(
+            await context.writeResource("release", releaseData(own), {
+              ...release,
+              over: own.release.binary,
+            }),
+          );
+        },
+      },
+    };
+    context.logger?.info("{method}: {worker} on {host}", about);
     try {
-      data = await run(context.globalArgs, make(context));
+      data = await run(input, rt, args);
     } catch (error) {
+      context.logger?.error("{method} of {worker} failed: {error}", {
+        ...about,
+        error: error instanceof Error ? error.message : "unknown",
+      });
       if (!(error instanceof RecordedFailure)) throw error;
       failure = error;
       data = error.record;
@@ -1144,7 +1406,8 @@ export function workerModel(
     );
     // The record is written first, so a failure is on record too.
     if (failure) throw failure;
-    return { dataHandles: [handle] };
+    context.logger?.info("{method} of {worker} is done", about);
+    return { dataHandles: [...handles, handle] };
   };
   const method = (description: string, run: Method) => ({
     description,
@@ -1158,7 +1421,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2026.12.23.5",
+    version: "2027.01.01.1",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1167,6 +1430,12 @@ export function workerModel(
         schema: workerRecord,
         lifetime: "infinite",
         garbageCollection: 25,
+      },
+      release: {
+        description: "The swamp release `update` was last asked for by name",
+        schema: chosenRelease,
+        lifetime: "infinite",
+        garbageCollection: 5,
       },
     },
     methods: {
@@ -1195,6 +1464,17 @@ export function workerModel(
           "dispatches and stops. Waits for the stop",
         drain,
       ),
+      update: {
+        ...method(
+          "Update a worker to a swamp release (version=stable, or an exact " +
+            "one) and the definition's settings: replace what differs, " +
+            "drain, start and check it is back",
+          update,
+        ),
+        arguments: updateArguments,
+        execute: (args: UpdateInput, context: WorkerContext) =>
+          record(context, update, args),
+      },
       rotate: method(
         "Replace both tokens over a drained restart, revoke the old ones " +
           "and show that the serve refuses them",
@@ -1213,10 +1493,11 @@ export function workerModel(
     },
   };
 }
+/** The published behavior, with an upgrade from every earlier version. */
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2026.12.23.5",
+  version: "2027.01.01.1",
   // Every version so far: the global arguments have not changed, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
@@ -1229,6 +1510,7 @@ export const model = {
     "2026.12.23.3",
     "2026.12.23.4",
     "2026.12.23.5",
+    "2027.01.01.1",
   ].map((toVersion) => ({
     toVersion,
     description: "Global arguments unchanged",
