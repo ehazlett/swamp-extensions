@@ -153,7 +153,7 @@ export class HubCli {
     readonly run: Runner = spawnRunner,
   ) {}
 
-  #argv(command: string[]) {
+  #argv(command: string[], group = ["serve", "member"]) {
     const s = this.settings;
     const where = s.server
       ? [
@@ -165,9 +165,10 @@ export class HubCli {
       : [
         "--repo-dir",
         this.repoDir,
-        ...(s.config ? ["--config", s.config] : []),
+        // Only the federation commands read a serve config.
+        ...(s.config && group[0] === "serve" ? ["--config", s.config] : []),
       ];
-    return [s.swamp, "serve", "member", ...command, ...where, "--json"];
+    return [s.swamp, ...group, ...command, ...where, "--json"];
   }
 
   /**
@@ -179,10 +180,11 @@ export class HubCli {
     command: string[],
     shape: T,
     quiet = false,
+    group?: string[],
   ): Promise<z.infer<T>> {
     let result;
     try {
-      result = await this.run(this.#argv(command), {
+      result = await this.run(this.#argv(command, group), {
         cwd: this.repoDir,
         env: childEnv(),
         signal: AbortSignal.timeout(this.settings.timeoutSec * 1000),

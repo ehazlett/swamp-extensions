@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useSwamp } from "@swamp-club/app-sdk/react";
 import { Button } from "@swamp-club/ui";
 import { addressOf, isAddressRun } from "../clusters/address.ts";
@@ -8,6 +8,7 @@ import { clusterPath, runPath } from "../routes.ts";
 import type { OperationView } from "../runs/operation.ts";
 import {
   destroyProgressOf,
+  keptBackups,
   lasted,
   nodeDuring,
   progressOf,
@@ -113,7 +114,12 @@ export function DestroyProgress(
     read: MemberRead;
   },
 ) {
-  const model = models.get(cluster);
+  // Its own run deletes what is recorded of it at the end: what was there last
+  // is still what this run did.
+  const last = useRef<ClusterModel | undefined>(undefined);
+  const there = models.get(cluster);
+  if (there?.runs.some((r) => r.runId === view.runId)) last.current = there;
+  const model = last.current ?? there;
   const own = model?.runs.find((r) => r.runId === view.runId);
   const newest = destroyPreviewOf(model);
   // A later plan says nothing about this run.
@@ -123,6 +129,10 @@ export function DestroyProgress(
   const progress = destroyProgressOf(view, model, plan);
   const { live, done } = progress;
   const refused = own?.status === "refused";
+  // Its machines are gone, and what Aster kept of it is not.
+  const listed = progress.stages.some((s) =>
+    s.key === "clear" && s.status === "stopped"
+  );
   const all = topologyOf(models, read);
   const now = all.clusters.find((c) => c.name === cluster) ?? null;
   const map = model && plan
@@ -137,10 +147,7 @@ export function DestroyProgress(
       ),
     )
     : all;
-  const kept = plan
-    ? plan.backups.filter((b) => b.action !== "delete").length +
-      (plan.finalBackup?.action === "take" ? 1 : 0)
-    : 0;
+  const kept = keptBackups(plan);
   const inside = useInside();
   const { open, close } = useDialogs();
   const { navigate } = useSwamp();
@@ -153,6 +160,8 @@ export function DestroyProgress(
           ? `${cluster} is gone`
           : refused
           ? `${cluster} was not destroyed`
+          : listed
+          ? `${cluster} is destroyed, but still listed`
           : `${cluster} is not all gone`}
       >
         {live
@@ -160,9 +169,13 @@ export function DestroyProgress(
             ? "You can close this. It goes on without it."
             : "You can leave this page: the work goes on, and the run stays under Operations."
           : done
-          ? "You can use its name again."
+          ? kept > 0
+            ? "It stays in the table until you delete its backups. You can use its name again."
+            : "You can use its name again."
           : refused
           ? "Nothing was removed. Check it again to see why."
+          : listed
+          ? "Its machines are gone. Some of its records or keys could not be deleted."
           : "Check again what is left, and go on from there."}
       </StepHead>
       <StageList
@@ -183,7 +196,7 @@ export function DestroyProgress(
         : null}
       {live ? <RunFoot runId={view.runId} /> : (
         <StepFoot>
-          {done
+          {done && there
             ? (
               <Button
                 variant="outline"
@@ -204,6 +217,14 @@ export function DestroyProgress(
                 }}
               >
                 {inside ? "Done" : "Back to the map"}
+              </Button>
+            )
+            : listed
+            ? (
+              <Button
+                onClick={() => open({ kind: "purge", clusters: [cluster] })}
+              >
+                Delete what is left
               </Button>
             )
             : (

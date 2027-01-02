@@ -123,8 +123,10 @@ person chose to keep): retire records desired state absent in aster-revisions
 and the run, then the steps of @ehazlett/swamp/cluster-destroy as they are
 (the final backup when the plan has one, each worker's tokens revoked and
 machine deleted, the member's join token revoked, the member removed, the
-serve's machine deleted; only machines the cluster owns; its state, records
-and vault keys kept), then the outcome is recorded. A fingerprint that is not
+serve's machine deleted; only machines the cluster owns), then the outcome is
+recorded. Once all of it is gone, what is left of the cluster is deleted as
+aster-cluster-purge does, and it is listed no more; one whose plan keeps a
+backup stays listed, with its records and keys. A fingerprint that is not
 the newest plan's, a plan that says it would be refused, or one gone stale
 stops it before anything is removed. A deletion still running at the provider
 ends it as pending: plan and run it again. A cluster that was never made has
@@ -199,6 +201,33 @@ ${after("stage", "succeeded")}        task:
   }
 }
 
+/** After a destroy that removed everything: what aster-cluster-purge does. */
+const PURGE = `      - name: clear
+${
+  after("verdict", "succeeded")
+}        guard: \${{ !(has(steps.record) && has(steps.record.outputs) && steps.record.outputs.status == "verified") }}
+        task:
+          type: behavior
+          behavior: aster-cluster-template
+          methodName: purge
+          inputs:
+            clusters: ["\${{ inputs.cluster }}"]
+            leaveBackups: true
+      # Last, as these records are what lists a cluster.
+      - name: forget
+${
+  after("clear", "succeeded")
+}        guard: \${{ !(has(steps.clear) && has(steps.clear.outputs)) || size(steps.clear.outputs.left) > 0 }}
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: purge
+          inputs:
+            clusters: \${{ steps.clear.outputs.cleared }}
+            refused: \${{ steps.clear.outputs.refused }}
+`;
+
 /** Folded text at the description's indent, 78 columns wide. */
 function fold(text: string) {
   const lines = [""];
@@ -271,7 +300,7 @@ ${after("record", "succeeded")}        task:
       }'
           message: ${w.message}
           severity: high
-version: 1
+${w.name === "destroy" ? PURGE : ""}version: 1
 `,
     );
   }

@@ -260,7 +260,15 @@ const DESTROY = [
   group("worker", /^worker(-\d+)?$/, ""),
   group("finish", /^finish$/, "finish"),
   group("record", /^(record|verdict)$/, "verdict"),
+  group("clear", /^(clear|forget)$/, "forget"),
 ];
+
+/** How many backups a destroy of this plan leaves. */
+export const keptBackups = (plan: DestroyPreview | null) =>
+  plan
+    ? plan.backups.filter((b) => b.action !== "delete").length +
+      (plan.finalBackup?.action === "take" ? 1 : 0)
+    : 0;
 
 /** A destroy told as what it removes, from its run and the plan it acts on. */
 export function destroyProgressOf(
@@ -274,6 +282,7 @@ export function destroyProgressOf(
   // Nothing was left to remove: the steps that remove are skipped, not cut off.
   const nothing = plan?.status === "nothing" ||
     m?.runs.find((r) => r.runId === view.runId)?.outcome === "nothing";
+  const keeps = keptBackups(plan) > 0;
   const walked = walk(DESTROY, view, stop);
   const stages = walked.map((g, i): Stage => {
     const at = g.did.find((s) => s.status === "running") ??
@@ -294,7 +303,8 @@ export function destroyProgressOf(
         ? "Delete the worker"
         : `Delete the ${workers.length || ""} workers`.replace("  ", " "),
       finish: "Leave the Hub and delete the serve",
-      record: "Finish",
+      record: "Write down the outcome",
+      clear: "Delete its records and keys",
     }[g.key];
     const about = {
       review: "Nothing changed since it was reviewed",
@@ -302,6 +312,7 @@ export function destroyProgressOf(
       worker: "Its tokens are revoked first",
       finish: "With its tokens and its public address, if it has one",
       record: "Records what was removed",
+      clear: "It is listed no more after this",
     }[g.key];
     const step = slot !== null && (status === "active" || status === "stopped")
       ? `${workers[slot] ?? at!.step}, ${slot + 1} of ${
@@ -334,6 +345,10 @@ export function destroyProgressOf(
       ? plan?.finalBackup?.action === "take" || s.startedAt !== null
       : s.key === "worker"
       ? workers.length > 0 || s.startedAt !== null
+      // One that keeps a backup stays listed, and a run of before had no such
+      // step: it is there once it ran, or while the plan keeps nothing.
+      : s.key === "clear"
+      ? keeps ? false : s.startedAt !== null || !over
       : true
   );
   return {

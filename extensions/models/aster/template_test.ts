@@ -974,6 +974,58 @@ Deno.test("purge: nothing of a destroyed cluster stays but the count of its memb
   }
 });
 
+Deno.test("purge: the Hub lists its member no more, also when a backup keeps the cluster", async () => {
+  const b = await bench();
+  const { store, dir, t } = b;
+  try {
+    const live = {
+      ...t,
+      federation: { behavior: "hub-federation", vault: "aster" },
+    };
+    const root = await destroyed(b, "ci");
+    await Deno.mkdir(root + "/backups");
+    await Deno.writeTextFile(root + "/backups/one.backup", "x");
+    const asked: unknown[] = [];
+    let hub: string | null = null;
+    const context = () => {
+      const c = store.template(live as typeof t);
+      return {
+        ...c,
+        runModel: ((o) => {
+          if (o.method !== "forgetMember") return c.runModel!(o);
+          asked.push([o.modelType, o.name, o.arguments]);
+          return Promise.resolve(
+            hub
+              ? { ok: false as const, error: { message: hub } }
+              : { ok: true as const, resources: [] },
+          );
+        }) as NonNullable<typeof c.runModel>,
+      };
+    };
+    const left = await purgeClusters(
+      { clusters: ["ci"], leaveBackups: true },
+      context(),
+    );
+    assert.deepEqual([left.cleared, left.refused, left.left], [[], [], ["ci"]]);
+    assert.deepEqual(asked, [[
+      "@ehazlett/swamp/federation",
+      "hub-federation",
+      { member: "ci_member" },
+    ]]);
+    assert((await Deno.stat(root + "/backups/one.backup")).isFile);
+    // A Hub that does not answer: nothing else went, and it says so.
+    hub = "unavailable";
+    const input = { clusters: ["ci"], backups: true };
+    const refused = await purgeClusters(input, context());
+    assert.match(refused.refused[0].reason, /the Hub's member: unavailable/);
+    assert((await Deno.stat(root + "/controller.json")).isFile);
+    hub = null;
+    assert.deepEqual((await purgeClusters(input, context())).cleared, ["ci"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("purge: a cluster that was never more than a plan goes, and each is told", async () => {
   const b = await bench();
   const { store, dir, t } = b;

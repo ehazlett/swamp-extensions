@@ -38,6 +38,8 @@ export const purgeArgs = z.object({
   clusters: z.array(behaviorName).min(1).max(100),
   /** Delete the backups that a destroy kept, too. */
   backups: z.boolean().default(false),
+  /** One with kept backups is left listed, and is no failure. */
+  leaveBackups: z.boolean().default(false),
 });
 
 const refusedClusters = z.array(z.strictObject({
@@ -50,6 +52,8 @@ export const purgedRecord = z.strictObject({
   /** Nothing of these is left there. */
   cleared: z.array(behaviorName),
   refused: refusedClusters,
+  /** Left as they are, for their kept backups, as was asked. */
+  left: z.array(behaviorName).default([]),
   at: z.string(),
 });
 export type PurgedRecord = z.infer<typeof purgedRecord>;
@@ -101,7 +105,26 @@ async function requireGone(cluster: string, context: Reads) {
   }
 }
 
-async function clear(cluster: string, backups: boolean, c: TemplateContext) {
+/** Have the Hub list a destroyed cluster's member no more. */
+async function forgetMember(name: string, member: string, c: TemplateContext) {
+  if (!c.runModel) {
+    throw new SpecError("runModel is not available: run on the orchestrator");
+  }
+  const r = await c.runModel({
+    modelType: "@ehazlett/swamp/federation",
+    name,
+    method: "forgetMember",
+    arguments: { member },
+  });
+  if (!r.ok) throw new SpecError("the Hub's member: " + r.error.message);
+}
+
+/** False: it was left, for its kept backups. */
+async function clear(
+  cluster: string,
+  { backups, leaveBackups }: { backups: boolean; leaveBackups: boolean },
+  c: TemplateContext,
+): Promise<boolean> {
   const t = templateSettings.parse(c.globalArgs);
   await requireGone(cluster, c);
   const type = await behaviorType(io.runner, c.repoDir, cluster);
@@ -116,7 +139,14 @@ async function clear(cluster: string, backups: boolean, c: TemplateContext) {
       throw new SpecError("its state directory is not one of the template's");
     }
     const left = await remainsOf(stateDir);
+    // First: the Hub lists them, whatever becomes of the backups.
+    if (t.federation) {
+      for (const member of left.members) {
+        await forgetMember(t.federation.behavior, member, c);
+      }
+    }
     if (left.backups && !backups) {
+      if (leaveBackups) return false;
       throw new SpecError(
         `it has ${left.backups} kept backup${left.backups === 1 ? "" : "s"}: ` +
           `choose to delete them too`,
@@ -154,6 +184,7 @@ async function clear(cluster: string, backups: boolean, c: TemplateContext) {
   }
   if (made.success) await clearRemains(made.data.stateDir);
   await c.deleteResource?.("cluster-" + cluster);
+  return true;
 }
 
 /** The template's part. One cluster that is refused stops no other. */
@@ -161,15 +192,15 @@ export async function purgeClusters(
   input: z.input<typeof purgeArgs>,
   context: TemplateContext & Says,
 ): Promise<PurgedRecord> {
-  const { backups, ...rest } = purgeArgs.parse(input);
-  const clusters = [...new Set(rest.clusters)];
+  const { clusters: asked, ...keep } = purgeArgs.parse(input);
+  const clusters = [...new Set(asked)];
   const cleared: string[] = [];
+  const left: string[] = [];
   const refused: PurgedRecord["refused"] = [];
   for (const [i, cluster] of clusters.entries()) {
     say(context, "keys and files", cluster, i + 1, clusters.length);
     try {
-      await clear(cluster, backups, context);
-      cleared.push(cluster);
+      (await clear(cluster, keep, context) ? cleared : left).push(cluster);
     } catch (error) {
       refused.push({ cluster, reason: brief(error) });
     }
@@ -177,6 +208,7 @@ export async function purgeClusters(
   return purgedRecord.parse({
     cleared,
     refused,
+    left,
     at: new Date().toISOString(),
   });
 }

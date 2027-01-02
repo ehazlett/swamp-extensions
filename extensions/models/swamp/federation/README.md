@@ -84,15 +84,16 @@ worker cannot write the Hub's vault.
 
 ## Methods
 
-| Method         | Arguments                                                          | Writes                                                                     |
-| -------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `mintToken`    | `member`, `vault`, `key`, `duration` (default `1h`, at most `30d`) | `token-<member>`: state, expiry, vault reference, SHA-256                  |
-| `listTokens`   | none                                                               | `tokens`: every join token's state and times, with no plaintext            |
-| `revokeToken`  | `member`, `keepVaultKey` (default `false`)                         | `token-<member>`: the revoked state, and whether the vault key was deleted |
-| `removeMember` | `member`                                                           | `member-<member>`: the member, now `removed`                               |
-| `forgetToken`  | `member`                                                           | `token-<member>`: the token's state, and that its vault key was deleted    |
-| `getMember`    | `member`                                                           | `member-<member>`: its status at the Hub's time, or `member: null`         |
-| `listMembers`  | none                                                               | `members`: every member, the Hub's own included                            |
+| Method         | Arguments                                                          | Writes                                                                                                                         |
+| -------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `mintToken`    | `member`, `vault`, `key`, `duration` (default `1h`, at most `30d`) | `token-<member>`: state, expiry, vault reference, SHA-256                                                                      |
+| `listTokens`   | none                                                               | `tokens`: every join token's state and times, with no plaintext                                                                |
+| `revokeToken`  | `member`, `keepVaultKey` (default `false`)                         | `token-<member>`: the revoked state, and whether the vault key was deleted                                                     |
+| `removeMember` | `member`                                                           | `member-<member>`: the member, now `removed`                                                                                   |
+| `forgetMember` | `member`                                                           | `member-<member>`: null. Deletes the Hub's record of a member that is `removed`, so it is listed no more; any other is refused |
+| `forgetToken`  | `member`                                                           | `token-<member>`: the token's state, and that its vault key was deleted                                                        |
+| `getMember`    | `member`                                                           | `member-<member>`: its status at the Hub's time, or `member: null`                                                             |
+| `listMembers`  | none                                                               | `members`: every member, the Hub's own included                                                                                |
 
 Each record is named for its spec (`token-<member>`, `member-<member>`,
 `tokens`, `members`): swamp names a behavior's data by name alone, whatever the

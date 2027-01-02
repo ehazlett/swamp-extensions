@@ -722,8 +722,11 @@ refused says why in `environment-<environment>` and stops no other.
 
 ### Deleting destroyed clusters
 
-A destroy keeps the cluster's records, its vault keys and its state directory.
-`aster-cluster-purge` deletes them for good, for one destroyed cluster or many:
+A destroy that removed everything goes on to delete what is left of the cluster:
+its records, its vault keys, its state directory, and its member at the Hub, so
+swamp's own fleet map lists it no more either. One whose plan keeps a backup
+stays listed, as removed, with its records and keys; only its member goes.
+`aster-cluster-purge` deletes such a cluster for good, one or many:
 
 ```sh
 swamp workflow run @ehazlett/aster/aster-cluster-purge \
@@ -736,6 +739,9 @@ swamp workflow run @ehazlett/aster/aster-cluster-purge \
   state directory. An empty `<cluster>.destroyed-<n>` stays: it counts the
   members the name had, and the Hub takes none of their names again. Of a
   cluster the template did not make, only its records go.
+- The member's record goes through `forgetMember` of the Hub's
+  `@ehazlett/swamp/federation` behavior, which takes only a removed member.
+  swamp keeps one for good otherwise. Its credential is refused after this too.
 - Then `purge` of `aster-revisions` deletes its revisions, plans and runs. The
   cluster is listed no more, and its name starts again at revision 1. The
   records of every environment that no cluster is left of go with them.
@@ -870,7 +876,9 @@ is shown as it came.
 
 **Destroying a cluster** (`/clusters/<cluster>/destroy`), in two steps:
 
-1. Whether to take one last backup and keep the earlier ones.
+1. Whether to take one last backup and keep the earlier ones. Neither is chosen
+   at first: with no backup kept, the destroy also deletes what is left of the
+   cluster, and it is listed no more.
 2. **Review**: runs `aster-cluster-destroy-plan`, with its progress, and removes
    nothing. Then it shows what goes for good and what stays, or why the cluster
    refuses. **Destroy cluster** opens only once the cluster's name is typed. It
@@ -927,6 +935,8 @@ one more stage, and while it waits for a person the page shows the code and
 **A destroy** (`/runs/<run>`) is shown the same way: the last backup, each
 worker, the serve, and each machine on the map as it goes. A deletion that still
 runs at the provider ends it as not all gone, with a way to check what is left.
+Last, its records and keys are deleted; if that fails, the cluster is destroyed
+but still listed, and **Delete what is left** tries again.
 
 **A public address** is on the map above its cluster, dashed until it is open,
 and then a link. The rest is under **Maintenance** on the cluster's page.

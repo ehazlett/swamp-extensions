@@ -75,6 +75,7 @@ describe("a destroy, told as what it removes", () => {
       "worker active",
       "finish waiting",
       "record waiting",
+      "clear waiting",
     ]);
     expect(p.stages[1].detail).toBe("general-0, 1 of 1");
     expect(p.live).toBe(true);
@@ -118,6 +119,36 @@ describe("a destroy, told as what it removes", () => {
     expect(p.stages.every((s) => s.status === "done")).toBe(true);
     const removed = removedBy(v, plan, p);
     expect([removed("general-0"), removed("serve")]).toEqual([true, true]);
+  });
+
+  test("its records go last, unless it keeps a backup", () => {
+    const { model, plan } = setup("verified");
+    const ended = (clear: string, forget: string) =>
+      view(forget === "succeeded" ? "succeeded" : "failed", [
+        ...DONE.map((s) => step(s)),
+        step("clear", clear),
+        step("forget", forget),
+      ]);
+    const all = destroyProgressOf(ended("succeeded", "succeeded"), model, plan);
+    expect([all.done, said(all).at(-1)]).toEqual([true, "clear done"]);
+    // Its machines are gone, and it is listed still.
+    const cut = destroyProgressOf(ended("succeeded", "failed"), model, plan);
+    expect([cut.done, said(cut).at(-1)]).toEqual([false, "clear stopped"]);
+    const keeps = setup("verified", {}, {
+      finalBackup: { action: "take", id: "b", reason: "" },
+    });
+    const kept = destroyProgressOf(
+      view("succeeded", [
+        ...DONE.map((s) => step(s)),
+        step("backup"),
+        step("clear"),
+        step("forget", "skipped"),
+      ]),
+      keeps.model,
+      keeps.plan,
+    );
+    expect(kept.done).toBe(true);
+    expect(said(kept)).not.toContain("clear done");
   });
 
   test("nothing was left to remove: done, without the steps that remove", () => {

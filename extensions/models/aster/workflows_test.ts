@@ -285,6 +285,8 @@ Deno.test("aster-cluster-<operation>: Aster's first steps, the cluster's as they
       ...copied.map((s) => s.name),
       "record",
       "verdict",
+      // What is left of a cluster that is all gone goes too.
+      ...name === "destroy" ? ["clear", "forget"] : [],
     ], name);
     for (const [i, step] of copied.entries()) {
       const copy = ours.find((s) => s.name === step.name)!;
@@ -595,13 +597,35 @@ Deno.test("a step that fails or refuses: nothing after it changes the cluster", 
     // And with nothing wrong every step runs, but those of the way back.
     assert.deepEqual(
       all.map((s) => s.name).filter((n) =>
-        !["back", "restart", "recheck"].includes(n) &&
+        !["back", "restart", "recheck", "clear", "forget"].includes(n) &&
         !ranWhen(all, "", "fails").includes(n)
       ),
       [],
       name,
     );
   }
+  // What is left of a cluster is deleted only once all of it is gone, and its
+  // records, which list it, only once the rest went.
+  const gone = (await jobs("aster-cluster-destroy")).slice(-2);
+  const skips = (i: number, steps: unknown) =>
+    new Environment({
+      unlistedVariablesAreDyn: true,
+      homogeneousAggregateLiterals: false,
+    }).evaluate(
+      String(gone[i].guard).replace(/^\$\{\{\s*|\s*\}\}$/g, ""),
+      { steps },
+    );
+  for (const status of ["verified", "pending", "refused"]) {
+    assert.equal(
+      skips(0, { record: { outputs: { status } } }),
+      status !== "verified",
+    );
+  }
+  assert.equal(skips(0, {}), true);
+  for (const left of [[], ["ci"]]) {
+    assert.equal(skips(1, { clear: { outputs: { left } } }), left.length > 0);
+  }
+  assert.equal(skips(1, {}), true);
   // A cluster that was never made is not asked: `retire` ended its destroy.
   const unmade = (await jobs("aster-cluster-destroy")).find((s) =>
     s.name === "destroy"

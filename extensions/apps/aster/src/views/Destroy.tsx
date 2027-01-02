@@ -12,7 +12,7 @@ import {
 import { type ClusterModel, desiredOf } from "../clusters/clusters.ts";
 import { backupsOf } from "../lifecycle/lifecycle.ts";
 import { fromRunState } from "../runs/operation.ts";
-import { checkStages } from "../runs/progress.ts";
+import { checkStages, keptBackups } from "../runs/progress.ts";
 import { shortWhen } from "../clusters/summary.ts";
 import {
   confirmed,
@@ -36,11 +36,15 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 function linesOf(p: DestroyPreview) {
   const goes: [string, string][] = [];
   const stays: [string, string][] = [];
-  if (p.status === "nothing") {
+  const keeps = keptBackups(p) > 0;
+  if (p.status === "nothing" && keeps) {
     goes.push([
       "Its place on the map",
       "The table lists it under Show removed",
     ]);
+  }
+  if (!keeps) {
+    goes.push(["Its place in Aster", "With its history, keys and files"]);
   }
   const names = (action: string) =>
     p.machines.filter((m) => m.action === action).map((m) => m.name);
@@ -85,7 +89,7 @@ function linesOf(p: DestroyPreview) {
   if (p.status !== "nothing") {
     stays.push(["Its name", "Free to use again once it is gone"]);
   }
-  if (p.kept.length) stays.push(["Also kept", p.kept.join(", ")]);
+  if (keeps && p.kept.length) stays.push(["Also kept", p.kept.join(", ")]);
   return { goes, stays };
 }
 
@@ -114,8 +118,8 @@ export function Destroy(
   const [error, setError] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
   const [choices, setChoices] = useState<DestroyChoices>({
-    finalBackup: null,
-    backups: "keep",
+    finalBackup: false,
+    backups: "delete",
   });
   const earlier = backupsOf(model)?.backups.length ?? null;
 
@@ -206,14 +210,14 @@ export function Destroy(
               value={choices.finalBackup === false ? "no" : "yes"}
               options={[
                 {
-                  value: "yes",
-                  label: "Yes",
-                  note: "Stops if the backup fails.",
-                },
-                {
                   value: "no",
                   label: "No",
                   note: "What is on it now is lost.",
+                },
+                {
+                  value: "yes",
+                  label: "Yes",
+                  note: "Stops if the backup fails.",
                 },
               ]}
               onChange={(v) =>
@@ -231,12 +235,12 @@ export function Destroy(
               name="earlier-backups"
               value={choices.backups}
               options={[
-                { value: "keep", label: "Keep them" },
                 {
                   value: "delete",
                   label: "Delete them",
                   note: "They can't be brought back.",
                 },
+                { value: "keep", label: "Keep them" },
               ]}
               onChange={(v) =>
                 setChoices((c) => ({
@@ -253,7 +257,12 @@ export function Destroy(
                   </AlertDescription>
                 </Alert>
               )
-              : null}
+              : (
+                <p className="text-sm text-muted-foreground">
+                  With a backup kept, the cluster stays in the table, as
+                  removed, until you delete it there.
+                </p>
+              )}
           </>
         )
         : null}

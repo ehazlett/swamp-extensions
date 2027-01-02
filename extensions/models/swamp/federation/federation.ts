@@ -379,6 +379,67 @@ export async function removeMember(
   };
 }
 
+const behaviorOut = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  type: z.string(),
+});
+const deletedOut = z.object({
+  deleted: z.object({ id: z.uuid(), name: z.string() }),
+});
+
+/**
+ * Delete what the Hub keeps of a removed member, so it is listed no more and
+ * its name is free. swamp has no command for it: the record is the data of a
+ * behavior of the member's name, which is deleted by its id. Its credential
+ * went when it was removed, and is refused after this too. A member that is not
+ * removed is refused; one the Hub does not know is gone already.
+ */
+export async function forgetMember(
+  input: unknown,
+  context: Context,
+  runner?: Runner,
+) {
+  const a = args(memberArgs, input);
+  const cli = new HubCli(settings(context), context.repoDir, runner);
+  const gone = async () => ({
+    dataHandles: [
+      await write(
+        context,
+        "member",
+        memberDataName(a.member),
+        observed(a.member, null),
+      ),
+    ],
+  });
+  let found;
+  try {
+    found = (await cli.call(["get", a.member], memberGet)).member;
+  } catch (error) {
+    if (error instanceof HubError && error.code === "not_found") return gone();
+    throw error;
+  }
+  if (found.name !== a.member || found.role !== "member") {
+    throw new HubError("unexpected-output");
+  }
+  if (found.status !== "removed") throw new HubError("member_not_removed");
+  const behavior = await cli.call(["get", a.member], behaviorOut, false, [
+    "behavior",
+  ]);
+  // Another behavior may have the name: only the member's own record goes.
+  if (behavior.name !== a.member || behavior.type !== "swamp/serve-member") {
+    throw new HubError("unexpected-output");
+  }
+  const out = await cli.call(
+    ["delete", behavior.id, "--force"],
+    deletedOut,
+    false,
+    ["behavior"],
+  );
+  if (out.deleted.id !== behavior.id) throw new HubError("unexpected-output");
+  return gone();
+}
+
 /** Read one member's status. A member the Hub does not know is recorded as null. */
 export async function getMember(
   input: unknown,
@@ -491,6 +552,11 @@ export function federationModel(runner?: Runner) {
           "(swamp serve member remove)",
         memberArgs,
         removeMember,
+      ),
+      forgetMember: method(
+        "Delete the Hub's record of a removed member, so it is listed no more",
+        memberArgs,
+        forgetMember,
       ),
       getMember: method(
         "Read one member's status (swamp serve member get)",

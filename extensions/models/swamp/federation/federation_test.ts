@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   type Context,
   digest,
+  forgetMember,
   forgetToken,
   getMember,
   listMembers,
@@ -452,6 +453,68 @@ Deno.test("removeMember records the removed member and refuses the Hub itself", 
   );
 });
 
+Deno.test("forgetMember deletes a removed member's own record, and no other", async () => {
+  const id = "5f0c2b0e-3b1f-4f0a-9d59-5f8f5a3c2d11";
+  const removed = {
+    ...memberOut,
+    status: "removed",
+    removedAt: expires,
+    live: undefined,
+  };
+  const run = async (
+    member: unknown,
+    type = "swamp/serve-member",
+    get: { code?: number; stdout?: unknown } = { stdout: { member } },
+  ) => {
+    const ctx = context();
+    const argvs: string[][] = [];
+    const runner: Runner = (argv) => {
+      argvs.push(argv);
+      const a = argv[1] === "serve"
+        ? get
+        : argv[2] === "get"
+        ? { stdout: { id, name: "m1", type } }
+        : { stdout: { deleted: { id, name: "m1", type }, dataDeleted: true } };
+      return Promise.resolve({
+        code: a.code ?? 0,
+        stdout: encode(a.stdout ?? ""),
+        stderr: encode(""),
+      });
+    };
+    const error = await forgetMember({ member: "m1" }, ctx, runner).then(
+      () => null,
+      (e: Error) => e.message,
+    );
+    const deletes = argvs.filter((a) => a.includes("delete"));
+    return { error, deletes, written: ctx.written };
+  };
+  const done = await run(removed);
+  assert.equal(done.error, null);
+  assert.deepEqual(done.deletes.map((a) => a.slice(1, 5)), [
+    ["behavior", "delete", id, "--force"],
+  ]);
+  assert.equal((done.written[0].data as { member: unknown }).member, null);
+  // Online, the Hub itself, or another behavior of the name: nothing goes.
+  for (
+    const [member, type, why] of [
+      [memberOut, undefined, /member_not_removed/],
+      [{ ...removed, role: "hub" }, undefined, /unexpected-output/],
+      [removed, "@ehazlett/swamp/cluster", /unexpected-output/],
+    ] as const
+  ) {
+    const r = await run(member, type);
+    assert.match(r.error ?? "", why);
+    assert.deepEqual([r.deletes, r.written], [[], []]);
+  }
+  // Gone already: said so, and no failure.
+  const gone = await run(null, undefined, {
+    code: 1,
+    stdout: { error: "no member", code: "not_found" },
+  });
+  assert.deepEqual([gone.error, gone.deletes], [null, []]);
+  assert.equal(gone.written.length, 1);
+});
+
 Deno.test("the behavior's methods and resources", () => {
   assert.equal(model.type, "@ehazlett/swamp/federation");
   assert.deepEqual(Object.keys(model.methods), [
@@ -460,6 +523,7 @@ Deno.test("the behavior's methods and resources", () => {
     "revokeToken",
     "forgetToken",
     "removeMember",
+    "forgetMember",
     "getMember",
     "listMembers",
   ]);
