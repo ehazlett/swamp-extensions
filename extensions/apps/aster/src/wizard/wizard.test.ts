@@ -32,6 +32,7 @@ import {
   PROPOSE,
   PURGE_MOST,
   purgeInputs,
+  purgeLeft,
   purgeProgress,
   runWorkflow,
   specOf,
@@ -679,4 +680,13 @@ test("a purge's bar goes through the clusters twice, and says which one is next"
       4,
     ),
   ).toEqual({ value: 0.625, says: "Deleting the records of c2, 2 of 4" });
+});
+
+test("after a purge that failed only the clusters it left are asked for again", () => {
+  const asked = ["ci", "ci-two", "old"];
+  expect(purgeLeft(asked, "not deleted: ci-two (why); old (why)")).toEqual([
+    "ci-two",
+    "old",
+  ]);
+  expect(purgeLeft(asked, "the Hub does not answer")).toEqual(asked);
 });

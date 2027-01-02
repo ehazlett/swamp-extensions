@@ -12,6 +12,7 @@ import {
 import { Bar } from "../ui.tsx";
 import {
   purgeInputs,
+  purgeLeft,
   purgeProgress,
   runWorkflow,
   WORKFLOWS,
@@ -46,7 +47,8 @@ export function Purge(
     };
   }, []);
   // The table is read again while this is open: what was asked for stays.
-  const [asked] = useState(clusters);
+  const [asked, setAsked] = useState(clusters);
+  const [gone, setGone] = useState(0);
   const one = asked.length === 1 ? asked[0] : null;
   const remove = async () => {
     setBusy(true);
@@ -60,6 +62,11 @@ export function Purge(
     );
     setBusy(false);
     setError(error);
+    if (error !== null) {
+      const left = purgeLeft(asked, error);
+      setGone(gone + asked.length - left.length);
+      setAsked(left);
+    }
     onEnded(error === null, here.current);
     if (error === null && here.current) close();
   };
@@ -97,7 +104,9 @@ export function Purge(
         ? (
           <Alert variant="destructive" role="alert">
             <AlertTitle>
-              {one ? "Not deleted" : "Not all of them were deleted"}
+              {gone > 0
+                ? `${gone} deleted, ${asked.length} not`
+                : "Not deleted"}
             </AlertTitle>
             <AlertDescription className="break-words">{error}</AlertDescription>
           </Alert>

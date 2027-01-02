@@ -298,6 +298,15 @@ export const purgeInputs = (clusters: string[], backups: boolean) => ({
 });
 
 /**
+ * Which of them a purge that failed left: those its error names, "ci (why)".
+ * All of them when it names none, as it may have got to none.
+ */
+export function purgeLeft(asked: string[], error: string): string[] {
+  const left = asked.filter((c) => error.includes(` ${c} (`));
+  return left.length ? left : asked;
+}
+
+/**
  * How far a purge is: it goes through the clusters twice, and its steps say
  * which one is next ("<n> of <total>").
  */
