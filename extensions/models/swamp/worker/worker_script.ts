@@ -35,6 +35,7 @@ active() { a=$(systemctl is-active "$1.service" 2>/dev/null || true); printf %s 
 case $op in
 probe)
   # probe <root> <owner> <binary> <unitdir> <unit>
+  [ "$(uname -s)" = Linux ] || fail os
   root=$1 owner=$2 bin=$3 unitdir=$4 unit=$5
   acct=false; id -u "$owner" >/dev/null 2>&1 && acct=true
   rootstat=none; [ -d "$root" ] && rootstat=$(stat -c "%U:%a" -- "$root")

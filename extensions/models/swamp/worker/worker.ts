@@ -14,7 +14,9 @@
  *   directory. No token is an argument, a workflow input, an output, a record
  *   or a log line.
  *
- * One definition per worker: its settings are the global arguments.
+ * One definition per worker: its settings are the global arguments. With
+ * `adopt` the worker is one that something else installed, on Linux or macOS:
+ * then only its binary is ever replaced (adopt_script.ts).
  */
 import { z } from "npm:zod@4";
 import {
@@ -41,10 +43,14 @@ import {
 } from "../serve/hub.ts";
 import { hubScript } from "../serve/hub_script.ts";
 import { workerScript } from "./worker_script.ts";
+import { adoptScript } from "./adopt_script.ts";
 import {
   artifactStore,
   olderThan,
+  type Platform,
+  platformOf,
   ReleaseError,
+  releasePlatform,
   type ReleaseSource,
 } from "./release.ts";
 import { memberScript, memberSecretArgv, secretOps } from "./member_script.ts";
@@ -72,10 +78,16 @@ const connectUrl = z.string().regex(
   return m !== null && host.safeParse(m[1]).success &&
     (m[3] === undefined || Number(m[3]) <= 65535);
 });
-/** The member's own serve, from the member: loopback HTTPS only. */
+/**
+ * The member's own serve, from the member: HTTPS on loopback, or the DNS name
+ * its certificate has. No other address: an admin token goes there.
+ */
 const localServer = z.string().regex(
-  new RegExp("^https://(localhost|127\\.0\\.0\\.1)" + portPart + "$"),
-);
+  new RegExp(
+    "^https://(localhost|127\\.0\\.0\\.1|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+" +
+      "[a-z]([a-z0-9-]{0,61}[a-z0-9])?)" + portPart + "$",
+  ),
+).max(300);
 const pem = z.string().regex(
   /^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?(-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?)*$/,
 ).max(32768);
@@ -102,11 +114,27 @@ export const memberSettings = z.strictObject({
   clubFile: z.union([absolute, z.literal(false)]).optional(),
   /** A file holding the account's sign-in token (`SWAMP_SIGNIN_TOKEN`). `false`: none. */
   signinFile: z.union([absolute, z.literal(false)]).optional(),
+  /**
+   * A root-readable env file with `SWAMP_API_KEY=` and, if the account has
+   * one, `SWAMP_SIGNIN_TOKEN=`, in place of `clubFile` and `signinFile`.
+   */
+  envFile: absolute.optional(),
   /** A local admin token file of the member's serve. Default `<root>/admin`. */
   tokenFile: absolute.optional(),
-  /** The CA of the serve's certificate, on the member. Default `<root>/ca`. */
-  caCert: absolute.optional(),
-  server: localServer.default("https://localhost:9443"),
+  /**
+   * The CA of the serve's certificate, on the member. Default `<root>/ca`.
+   * `false`: the certificate is publicly trusted.
+   */
+  caCert: z.union([absolute, z.literal(false)]).optional(),
+  /**
+   * `false`: no server is asked. swamp works on the serve's own repository
+   * (`repo`) as its account, and needs no admin token.
+   */
+  server: z.union([localServer, z.literal(false)]).default(
+    "https://localhost:9443",
+  ),
+  /** The serve's repository, for `server: false`. Default `<root>/repo`. */
+  repo: absolute.optional(),
 });
 /** Parsed member settings, defaults filled in. */
 export type MemberSettings = z.infer<typeof memberSettings>;
@@ -123,6 +151,34 @@ export const workerLayout = z.strictObject({
 /** Parsed worker layout, defaults filled in. */
 export type WorkerLayout = z.infer<typeof workerLayout>;
 
+/**
+ * A worker that something else installed. Nothing of it is written but its
+ * binary: not the unit or plist, not the tokens, not the cache.
+ */
+export const adoptedWorker = z.strictObject({
+  /** What runs it: a systemd unit, or a launchd job of the login user. */
+  manager: z.enum(["systemd", "launchd"]).default("systemd"),
+  /** The unit without `.service`, or the job's label. */
+  unit: z.string().regex(/^[A-Za-z][A-Za-z0-9._-]{0,127}$/),
+  /**
+   * The unit file or plist. Default `/etc/systemd/system/<unit>.service`, or
+   * `~/Library/LaunchAgents/<unit>.plist`.
+   */
+  unitFile: absolute.optional(),
+  /** Where it is installed: the base of the paths below. */
+  dir: absolute,
+  /** Default `<dir>/bin/swamp`. */
+  binary: absolute.optional(),
+  /** The enrollment token's file. Default `<dir>/token`. Never read. */
+  tokenFile: absolute.optional(),
+  /** The server token's file. Default `<dir>/server-token`. Never read. */
+  serverTokenFile: absolute.optional(),
+  /** Its `--cache-dir`, which holds the machine id. Default `<dir>/cache`. */
+  cache: absolute.optional(),
+  /** Run as root through `sudo -n`. Not for launchd. */
+  sudo: z.boolean().default(false),
+});
+
 /** The global arguments: everything one worker's definition says. */
 export const workerSettings = z.strictObject({
   target: sshTarget,
@@ -133,10 +189,15 @@ export const workerSettings = z.strictObject({
   ).default({}),
   /** The member's serve as the worker reaches it: `wss://<address>:<port>`. */
   url: connectUrl,
-  /** The CA that signed the member serve's certificate. Not a secret. */
-  ca: z.union([z.strictObject({ pem }), vaultRef]),
+  /**
+   * The CA that signed the member serve's certificate. Not a secret. Required
+   * unless the worker is adopted.
+   */
+  ca: z.union([z.strictObject({ pem }), vaultRef]).optional(),
   release: hubRelease.default(defaultHubRelease),
   layout: workerLayout.default(workerLayout.parse({})),
+  /** Set for a worker that something else installed; `layout` is then unused. */
+  adopt: adoptedWorker.optional(),
   member: memberSettings,
   /** Lifetime of both tokens; a hard deadline for the enrollment one. */
   tokenDuration: duration.default("30d"),
@@ -159,10 +220,12 @@ export function memberPaths(m: MemberSettings) {
     home: m.home ?? r,
     swampHome: m.swampHome ?? r + "/home",
     configDir: m.configDir ?? r + "/config",
-    clubFile: opt(m.clubFile, r + "/club"),
-    signinFile: opt(m.signinFile, r + "/signin"),
+    clubFile: opt(m.clubFile, m.envFile ? "-" : r + "/club"),
+    signinFile: opt(m.signinFile, m.envFile ? "-" : r + "/signin"),
+    envFile: m.envFile ?? "-",
     tokenFile: m.tokenFile ?? r + "/admin",
-    caCert: m.caCert ?? r + "/ca",
+    caCert: opt(m.caCert, r + "/ca"),
+    repo: m.repo ?? r + "/repo",
   };
 }
 
@@ -298,10 +361,11 @@ export type ChosenRelease = z.infer<typeof chosenRelease>;
  */
 export const updateArguments = z.object({
   version: z.string().regex(
-    /^(stable|[0-9]{8}\.[0-9]{6}\.[0-9]+-sha\.[0-9a-f]{8})$/,
+    /^(stable|member|[0-9]{8}\.[0-9]{6}\.[0-9]+-sha\.[0-9a-f]{8})$/,
   ).optional().describe(
-    "The swamp release: 'stable' for the newest one, or an exact version. " +
-      "Default: the one chosen last, else the definition's",
+    "The swamp release: 'member' for the one the member's serve has, " +
+      "'stable' for the newest one, or an exact version. Default: the one " +
+      "chosen last, else the definition's; for an adopted worker 'member'",
   ),
   allowDowngrade: z.boolean().default(false).describe(
     "Let an older swamp replace a newer one",
@@ -364,7 +428,11 @@ const workerRow = z.looseObject({
   status: z.string(),
   labels: z.record(z.string(), z.string()).optional(),
   lastSeenAt: z.string().optional(),
+  enrolledAt: z.string().optional(),
+  activeDispatchIds: z.array(z.string()).optional(),
 });
+/** A worker as the member lists it. */
+export type WorkerRow = z.infer<typeof workerRow>;
 const serverRow = z.looseObject({
   name: z.string(),
   state: z.string(),
@@ -387,16 +455,20 @@ const doing: Record<string, string> = {
   unit: "Checking the worker's systemd unit on {host}",
   start: "Starting {worker} where it is not running as configured",
   stop: "Stopping {worker}; it finishes the work it has first",
+  restart: "Restarting {worker}; it finishes the work it has first",
   refusal: "Checking that the serve takes the new token only",
   remove: "Deleting {worker}'s unit and token files on {host}",
 };
 
-class Run {
+/** One method's work on one worker and its member. */
+export class Run {
   readonly steps: WorkerRecord["steps"] = [];
   readonly files: WorkerRecord["files"] = [];
   readonly secrets: WorkerRecord["secrets"] = [];
   readonly summary: WorkerRecord["summary"] = {};
   machineId: string | null = null;
+  /** The release this is about. */
+  version = "";
   readonly #until: number;
   constructor(readonly s: WorkerSettings, readonly rt: WorkerRuntime) {
     this.#until = performance.now() + (rt.timeoutMs ?? 900000);
@@ -455,12 +527,21 @@ class Run {
   async op(name: string, ...args: string[]) {
     this.#check(name, args);
     if (doing[name]) this.log(doing[name]);
-    const script = name === "binary" ? hubScript : workerScript;
+    const a = this.s.adopt;
+    const adopted = a !== undefined && name !== "reach";
+    const script = adopted
+      ? adoptScript
+      : name === "binary"
+      ? hubScript
+      : workerScript;
+    const given = adopted
+      ? [a.manager, a.unit, a.unitFile ?? "-", ...args]
+      : args;
     const stdout = await this.#exec(
       "worker",
       name,
-      ["/bin/sh", "-c", script, "swamp-worker", name, ...args],
-      this.l.sudo,
+      ["/bin/sh", "-c", script, "swamp-worker", name, ...given],
+      a ? a.sudo : this.l.sudo,
     );
     const parsed = reply.safeParse(this.#parse(name, stdout));
     if (!parsed.success) throw new WorkerStepError(name, "reply");
@@ -476,7 +557,7 @@ class Run {
       name,
       this.m.account,
       p.binary,
-      this.m.server,
+      this.m.server === false ? "-" : this.m.server,
       p.tokenFile,
       p.caCert,
       p.home,
@@ -484,6 +565,8 @@ class Run {
       p.configDir,
       p.clubFile,
       p.signinFile,
+      p.envFile,
+      p.repo,
       ...args,
     ];
     this.#check("member " + name, all);
@@ -547,7 +630,25 @@ class Run {
     });
     return row;
   }
-  async worker(): Promise<z.infer<typeof workerRow> | undefined> {
+  /** The swamp the member's serve runs. Workers never get a newer one. */
+  async memberVersion(): Promise<string> {
+    const r = z.object({ version: z.string(), stale: z.boolean() }).safeParse(
+      await this.member("version"),
+    );
+    if (
+      !r.success || !hubRelease.shape.version.safeParse(r.data.version).success
+    ) throw new WorkerStepError("member version", "unknown");
+    this.steps.push({ step: "member version", result: r.data });
+    if (r.data.stale) {
+      throw new WorkerStepError(
+        "member version",
+        "the serve still runs the swamp from before " + r.data.version +
+          ": restart it first",
+      );
+    }
+    return r.data.version;
+  }
+  async worker(): Promise<WorkerRow | undefined> {
     const parsed = z.object({ workers: z.array(workerRow) }).safeParse(
       await this.member("workers"),
     );
@@ -656,6 +757,17 @@ class Run {
     }
   }
   probe() {
+    const a = this.s.adopt;
+    if (a) {
+      const p = adoptedPaths(a);
+      return this.op(
+        "probe",
+        p.binary,
+        p.tokenFile,
+        p.serverTokenFile,
+        p.cache,
+      );
+    }
     const l = this.l;
     return this.op("probe", l.root, l.owner, l.binary, l.unitDir, l.unit);
   }
@@ -663,13 +775,19 @@ class Run {
     const ms = Math.min(this.rt.pollMs ?? 2000, this.remaining());
     await new Promise((r) => setTimeout(r, ms));
   }
-  /** Wait until the member lists the worker connected (idle or busy). */
-  async connected(seconds = 90) {
+  /**
+   * Wait until the member lists the worker connected (idle or busy); with
+   * `since`, on a later connection than that row's.
+   */
+  async connected(seconds = 90, since?: WorkerRow) {
     this.log("Waiting for the serve to list {worker} as connected");
     const until = performance.now() + seconds * 1000;
     for (;;) {
       const w = await this.worker();
-      if (w && (w.status === "idle" || w.status === "busy")) {
+      if (
+        w && (w.status === "idle" || w.status === "busy") &&
+        (!since?.enrolledAt || w.enrolledAt !== since.enrolledAt)
+      ) {
         this.steps.push({
           step: "member workers",
           result: { status: w.status, lastSeenAt: w.lastSeenAt ?? null },
@@ -728,7 +846,7 @@ class Run {
       phase,
       ok,
       ...(reason ? { reason } : {}),
-      release: this.s.release.version,
+      release: this.version || this.s.release.version,
       machineId: this.machineId,
       files: this.files,
       secrets: this.secrets,
@@ -748,12 +866,41 @@ export class RecordedFailure extends Error {
   }
 }
 
-function settingsOf(input: unknown): WorkerSettings {
+/** An adopted worker's paths, defaults filled in. */
+export function adoptedPaths(a: z.infer<typeof adoptedWorker>) {
+  return {
+    binary: a.binary ?? a.dir + "/bin/swamp",
+    tokenFile: a.tokenFile ?? a.dir + "/token",
+    serverTokenFile: a.serverTokenFile ?? a.dir + "/server-token",
+    cache: a.cache ?? a.dir + "/cache",
+  };
+}
+
+/** The settings, checked. `adopted`: the method works for such a worker too. */
+function settingsOf(input: unknown, adopted = false): WorkerSettings {
   const parsed = workerSettings.safeParse(input);
   if (!parsed.success) throw new WorkerStepError("settings", "invalid");
   const s = parsed.data;
+  if (s.adopt) {
+    if (!adopted) {
+      throw new WorkerStepError(
+        "settings",
+        "an adopted worker has only health, drain, update and revoke",
+      );
+    }
+    const root = s.target.user === "root";
+    // A job in the login user's own launchd domain, or a unit of the system.
+    if (
+      s.adopt.manager === "launchd"
+        ? root || s.adopt.sudo
+        : !root && !s.adopt.sudo
+    ) {
+      throw new WorkerStepError("settings", "user");
+    }
+  } else if (!s.ca) throw new WorkerStepError("settings", "ca");
   // As for secret delivery: root, the service account itself, or sudo.
   if (
+    !s.adopt &&
     !s.layout.sudo && s.target.user !== "root" &&
     s.target.user !== s.layout.owner
   ) throw new WorkerStepError("settings", "user");
@@ -784,8 +931,54 @@ export async function install(input: unknown, rt: WorkerRuntime) {
   const s = settingsOf(input);
   const run = new Run(s, rt);
   await run.verify();
-  await place(run, await run.probe());
+  const probe = await run.probe();
+  await fitRelease(run, machinePlatform(probe));
+  await place(run, probe);
   return run.record("installed");
+}
+
+/** The machine's platform, when swamp has a release for it. */
+function machinePlatform(
+  probe: Record<string, z.infer<typeof scalar>>,
+): Platform {
+  const found = platformOf(String(probe.os ?? "Linux"), String(probe.arch));
+  if (!found) throw new WorkerStepError("probe", "arch");
+  return found;
+}
+
+/** A release lookup whose failure is a step's. */
+async function named<T>(look: () => Promise<T>): Promise<T> {
+  try {
+    return await look();
+  } catch (error) {
+    throw new WorkerStepError(
+      "release",
+      error instanceof ReleaseError ? error.message : "lookup failed",
+    );
+  }
+}
+
+/** The release's own archive for a platform, looked up and checked. */
+async function pinFor(run: Run, version: string, platform: Platform) {
+  const releases = run.rt.releases ?? artifactStore();
+  run.log("Checking swamp {version} before the worker gets it", { version });
+  return await named(async () =>
+    await releases.pin(
+      await releases.find(version, run.remaining(), platform),
+      run.remaining(),
+    )
+  );
+}
+
+/**
+ * The definition's release names an archive of one platform. On a machine of
+ * another, the same version's archive for that one is used, and kept.
+ */
+async function fitRelease(run: Run, platform: Platform) {
+  const { s, rt } = run;
+  if (releasePlatform(s.release) === platform) return;
+  s.release = await pinFor(run, s.release.version, platform);
+  await rt.choose?.(s.release);
 }
 
 /**
@@ -799,7 +992,6 @@ async function place(
   const { s, rt } = run;
   const l = s.layout;
   const r = s.release;
-  if (probe.arch !== "x86_64") throw new WorkerStepError("probe", "arch");
   if ((probe.uid === 0) !== (s.target.user === "root" || l.sudo)) {
     throw new WorkerStepError("probe", "user");
   }
@@ -815,10 +1007,12 @@ async function place(
   );
   await run.op("account", l.owner, l.root);
   let ca: string;
-  if ("pem" in s.ca) ca = s.ca.pem;
+  // settingsOf refuses a worker of ours without one.
+  const given = s.ca!;
+  if ("pem" in given) ca = given.pem;
   else {
     try {
-      ca = await rt.secret(s.ca);
+      ca = await rt.secret(given);
     } catch {
       throw new WorkerStepError("ca", "vault");
     }
@@ -849,6 +1043,11 @@ async function place(
   return run.summary.binary !== "kept" || run.summary.unit !== "kept" ||
     run.summary.ca !== "kept";
 }
+
+/** An adopted worker's labels count only when its settings name them. */
+const labelsFit = (s: WorkerSettings, labels: Record<string, string> = {}) =>
+  (s.adopt !== undefined && Object.keys(s.labels).length === 0) ||
+  sameLabels(labels, s.labels);
 
 const sameLabels = (a: Record<string, string>, b: Record<string, string>) =>
   JSON.stringify(labelArgs(a)) === JSON.stringify(labelArgs(b));
@@ -1014,7 +1213,7 @@ export async function connect(input: unknown, rt: WorkerRuntime) {
  * `installed` and `tokenFiles` whether the files a restart needs are there.
  */
 export async function health(input: unknown, rt: WorkerRuntime) {
-  const s = settingsOf(input);
+  const s = settingsOf(input, true);
   const run = new Run(s, rt);
   await run.verify(true);
   const { probe } = await bound(run);
@@ -1023,13 +1222,22 @@ export async function health(input: unknown, rt: WorkerRuntime) {
   run.summary.active = String(probe.active);
   // Whether `install` and `deliverToken` left what is there: a file changed
   // or gone since is found here, before a restart needs it.
-  run.summary.installed = probe.binary === s.release.binary &&
-    probe.unit === await sha256(workerUnit(s)) && probe.ca !== "none" &&
-    probe.root === s.layout.owner + ":700" &&
-    probe.secrets === s.layout.owner + ":700";
+  if (s.adopt) {
+    run.summary.installed = probe.binary !== "none" && probe.unit !== "none";
+    // False: it still runs the binary from before the last update.
+    run.summary.current = probe.current === true;
+    run.summary.version = probe.binary === "none"
+      ? "none"
+      : String((await run.op("version", adoptedPaths(s.adopt).binary)).version);
+  } else {
+    run.summary.installed = probe.binary === s.release.binary &&
+      probe.unit === await sha256(workerUnit(s)) && probe.ca !== "none" &&
+      probe.root === s.layout.owner + ":700" &&
+      probe.secrets === s.layout.owner + ":700";
+  }
   run.summary.tokenFiles = probe.token === true && probe.serverToken === true;
   run.summary.status = w?.status ?? "absent";
-  run.summary.labels = w ? sameLabels(w.labels ?? {}, s.labels) : false;
+  run.summary.labels = w ? labelsFit(s, w.labels) : false;
   run.summary.serverTokens = servers.length;
   run.summary.serverTokenExpiresAt = servers.at(-1)?.expiresAt ?? null;
   run.summary.healthy = probe.active === "active" &&
@@ -1045,7 +1253,7 @@ export async function health(input: unknown, rt: WorkerRuntime) {
  * within the deadline. The unit stays enabled: `connect` starts it again.
  */
 export async function drain(input: unknown, rt: WorkerRuntime) {
-  const s = settingsOf(input);
+  const s = settingsOf(input, true);
   const run = new Run(s, rt);
   await run.verify();
   const stopped = await stop(run);
@@ -1053,6 +1261,106 @@ export async function drain(input: unknown, rt: WorkerRuntime) {
     throw new RecordedFailure(run.record("drained", false, "still-draining"));
   }
   return run.record("drained");
+}
+
+/**
+ * The version a name stands for, refused when the member's serve is older: a
+ * worker newer than its serve is not a pair swamp supports.
+ */
+export async function wantedVersion(
+  run: Run,
+  name: string,
+  platform: Platform,
+  member: string,
+): Promise<string> {
+  const wanted = name === "member"
+    ? member
+    : name === "stable"
+    ? (await named(() =>
+      (run.rt.releases ?? artifactStore()).find(
+        name,
+        run.remaining(),
+        platform,
+      )
+    )).version
+    : name;
+  if (olderThan(member, wanted)) {
+    throw new WorkerStepError(
+      "release",
+      "swamp " + wanted + " is newer than the member's serve, which has " +
+        member + ": update the serve first",
+    );
+  }
+  return wanted;
+}
+
+/**
+ * `update` of a worker that something else installed: the new binary beside
+ * the running one, then the worker drains by itself and its own service
+ * manager starts it on the new binary. Its unit or plist stays as it is.
+ */
+async function updateAdopted(
+  run: Run,
+  before: Record<string, z.infer<typeof scalar>>,
+  wanted: string,
+  had: string,
+  platform: Platform,
+): Promise<WorkerRecord> {
+  const { s } = run;
+  const row = await run.worker();
+  let binary = "kept";
+  if (had !== wanted) {
+    s.release = await pinFor(run, wanted, platform);
+    const r = s.release;
+    run.log("Updating {worker} from swamp {from} to {version}", { from: had });
+    binary = String(
+      (await run.op(
+        "binary",
+        r.url,
+        r.archive,
+        String(r.archiveSize),
+        r.binary,
+        String(r.binarySize),
+        r.version,
+        adoptedPaths(s.adopt!).binary,
+      )).binary,
+    );
+  }
+  run.version = wanted;
+  run.summary.binary = binary;
+  run.summary.changed = binary !== "kept";
+  run.summary.previousBinary = String(before.binary);
+  // Also one that an earlier run left on the binary from before.
+  const restart = binary !== "kept" || before.current !== true;
+  run.summary.start = "unchanged";
+  if (restart) {
+    const r = await run.op(
+      "restart",
+      String(Math.min(s.drainTimeoutSec, run.seconds(60))),
+      // A second signal could end the work that it is finishing.
+      row?.status === "draining" ? "no" : "yes",
+    );
+    run.summary.start = String(r.restart);
+    if (r.restart === "stopping") {
+      throw new RecordedFailure(run.record("updated", false, "still-draining"));
+    }
+  }
+  run.summary.status =
+    (await run.connected(90, restart ? row : undefined)).status;
+  const { probe } = await bound(run);
+  run.files.push({
+    path: String(probe.unitPath),
+    sha256: String(probe.unit),
+  });
+  const wrong = probe.unit !== before.unit
+    ? "unit-changed"
+    : probe.current !== true
+    ? "not-restarted"
+    : run.summary.bound !== true || probe.machineId !== before.machineId
+    ? "not-bound"
+    : undefined;
+  if (wrong) throw new RecordedFailure(run.record("updated", false, wrong));
+  return run.record("updated");
 }
 
 /**
@@ -1065,7 +1373,8 @@ export async function drain(input: unknown, rt: WorkerRuntime) {
  * it is left alone.
  *
  * `version` names another release, which is looked up and kept for the
- * methods after it. An older swamp never replaces a newer one unasked.
+ * methods after it. An older swamp never replaces a newer one unasked, and
+ * none newer than the member's serve is ever put in place.
  *
  * Stopped after the drain, the same call again starts the worker.
  */
@@ -1076,48 +1385,45 @@ export async function update(
 ): Promise<WorkerRecord> {
   const args = updateArguments.safeParse(asked);
   if (!args.success) throw new WorkerStepError("update", "arguments");
-  const s = settingsOf(input);
+  const s = settingsOf(input, true);
   const run = new Run(s, rt);
   await run.verify(true);
   const before = await run.probe();
-  expectInstalled(before, s);
+  if (!s.adopt) expectInstalled(before, s);
   if (before.binary === "none" || before.unit === "none") {
     throw new WorkerStepError("probe", "not-installed");
   }
   if (before.token !== true || before.serverToken !== true) {
     throw new WorkerStepError("probe", "no-token");
   }
+  const platform = machinePlatform(before);
   const row = await run.token();
   const state = row ? live(row) : "absent";
   if (!row || (state !== "enrolled" && state !== "unused")) {
     throw new WorkerStepError("token", "state-" + state);
   }
-  if (!sameLabels(row.labels ?? {}, s.labels)) {
+  if (!labelsFit(s, row.labels)) {
     throw new WorkerStepError("token", "labels-changed");
   }
   if ((await run.serverTokens()).length === 0) {
     throw new WorkerStepError("token", "no-server-token");
   }
 
-  const { version: name, allowDowngrade } = args.data;
-  const releases = rt.releases ?? artifactStore();
-  const named = async <T>(look: () => Promise<T>) => {
-    try {
-      return await look();
-    } catch (error) {
-      throw new WorkerStepError(
-        "release",
-        error instanceof ReleaseError ? error.message : "lookup failed",
-      );
-    }
-  };
-  const found = name === undefined || name === s.release.version
-    ? undefined
-    : await named(() => releases.find(name, run.remaining()));
-  const wanted = found?.version ?? s.release.version;
-  const had = before.binary === s.release.binary ? s.release.version : String(
-    (await run.op("version", s.layout.owner, s.layout.binary)).version,
+  const { allowDowngrade } = args.data;
+  const name = args.data.version ?? (s.adopt ? "member" : undefined);
+  const wanted = await wantedVersion(
+    run,
+    name ?? s.release.version,
+    platform,
+    await run.memberVersion(),
   );
+  const had = !s.adopt && before.binary === s.release.binary
+    ? s.release.version
+    : String(
+      (await (s.adopt
+        ? run.op("version", adoptedPaths(s.adopt).binary)
+        : run.op("version", s.layout.owner, s.layout.binary))).version,
+    );
   run.summary.previousVersion = had;
   // A swamp that cannot say its version is broken, or none: it is replaced.
   if (
@@ -1131,18 +1437,16 @@ export async function update(
         "allowDowngrade=true",
     );
   }
-  if (found && found.version !== s.release.version) {
-    run.log("Checking swamp {version} before the worker gets it", {
-      version: found.version,
-    });
-    s.release = await named(() => releases.pin(found, run.remaining()));
-  }
+  if (s.adopt) return await updateAdopted(run, before, wanted, had, platform);
+  const pinned = wanted !== s.release.version ||
+    releasePlatform(s.release) !== platform;
+  if (pinned) s.release = await pinFor(run, wanted, platform);
   run.log("Updating {worker} from swamp {from} to {version}", { from: had });
 
   const changed = await place(run, before);
   // In place now, so the methods after this one look for it, also when the
   // worker does not come back.
-  if (name !== undefined) await rt.choose?.(s.release);
+  if (name !== undefined || pinned) await rt.choose?.(s.release);
   run.summary.changed = changed;
   run.summary.previousBinary = String(before.binary);
   if (changed && await stop(run) === "stopping") {
@@ -1166,7 +1470,9 @@ export async function update(
 
 async function stop(run: Run) {
   const wait = Math.min(run.s.drainTimeoutSec + 5, run.seconds());
-  const r = await run.op("stop", run.l.unit, String(wait));
+  const r = run.s.adopt
+    ? await run.op("stop", String(wait), "yes")
+    : await run.op("stop", run.l.unit, String(wait));
   run.summary.stop = String(r.stop);
   return r.stop;
 }
@@ -1265,7 +1571,7 @@ export async function remove(input: unknown, rt: WorkerRuntime) {
  * the step it had with it. `remove` is for a machine that answers.
  */
 export async function revoke(input: unknown, rt: WorkerRuntime) {
-  const run = new Run(settingsOf(input), rt);
+  const run = new Run(settingsOf(input, true), rt);
   try {
     await rt.remote.verify(run.m.target);
   } catch {
@@ -1286,7 +1592,8 @@ async function revokeTokens(run: Run) {
   run.summary.revokedServerTokens = servers.length;
 }
 
-interface WorkerContext {
+/** What a method gets from swamp. */
+export interface WorkerContext {
   globalArgs?: unknown;
   definition: { name: string };
   runModel?: Parameters<typeof sshRemote>[0]["runModel"];
@@ -1421,7 +1728,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2027.01.01.1",
+    version: "2027.01.02.1",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1497,8 +1804,8 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2027.01.01.1",
-  // Every version so far: the global arguments have not changed, so a
+  version: "2027.01.02.1",
+  // Every version so far: global arguments were only added, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
   upgrades: [
@@ -1511,9 +1818,10 @@ export const model = {
     "2026.12.23.4",
     "2026.12.23.5",
     "2027.01.01.1",
+    "2027.01.02.1",
   ].map((toVersion) => ({
     toVersion,
-    description: "Global arguments unchanged",
+    description: "Earlier global arguments stay valid",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   })),
 };
