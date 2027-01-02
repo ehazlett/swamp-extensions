@@ -14,6 +14,7 @@ Deno.test("worker: every earlier version has an upgrade that keeps the arguments
     "2026.12.23.4",
     "2026.12.23.5",
     "2027.01.01.1",
+    "2027.01.02.1",
     model.version,
   ]);
   // a live Hub's worker definition holds no settings.

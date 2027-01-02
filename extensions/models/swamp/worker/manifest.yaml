@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/worker"
-version: "2027.01.02.1"
+version: "2027.01.02.2"
 license: AGPL-3.0-only
 description: >-
   Install, enroll, run and update one swamp worker on a machine reached over SSH,

@@ -846,7 +846,9 @@ export class Run {
       phase,
       ok,
       ...(reason ? { reason } : {}),
-      release: this.version || this.s.release.version,
+      // An adopted worker's is the one it says it has, never the settings'.
+      release: this.version ||
+        (this.s.adopt ? "unknown" : this.s.release.version),
       machineId: this.machineId,
       files: this.files,
       secrets: this.secrets,
@@ -1229,6 +1231,7 @@ export async function health(input: unknown, rt: WorkerRuntime) {
     run.summary.version = probe.binary === "none"
       ? "none"
       : String((await run.op("version", adoptedPaths(s.adopt).binary)).version);
+    run.version = run.summary.version;
   } else {
     run.summary.installed = probe.binary === s.release.binary &&
       probe.unit === await sha256(workerUnit(s)) && probe.ca !== "none" &&
@@ -1257,6 +1260,17 @@ export async function drain(input: unknown, rt: WorkerRuntime) {
   const run = new Run(s, rt);
   await run.verify();
   const stopped = await stop(run);
+  if (s.adopt) {
+    try {
+      const { version } = await run.op(
+        "version",
+        adoptedPaths(s.adopt).binary,
+      );
+      run.version = String(version);
+    } catch {
+      // Only for the record: the drain is what counts.
+    }
+  }
   if (stopped === "stopping") {
     throw new RecordedFailure(run.record("drained", false, "still-draining"));
   }
@@ -1742,7 +1756,7 @@ export function workerModel(
   });
   return {
     type: "@ehazlett/swamp/worker",
-    version: "2027.01.02.1",
+    version: "2027.01.02.2",
     globalArguments: workerSettings,
     resources: {
       worker: {
@@ -1818,7 +1832,7 @@ export function workerModel(
 export const model = {
   ...workerModel(),
   type: "@ehazlett/swamp/worker",
-  version: "2027.01.02.1",
+  version: "2027.01.02.2",
   // Every version so far: global arguments were only added, so a
   // definition made by an earlier version (2026.12.20.2 on a
   // live Hub) is upgradable, not stranded.
@@ -1833,6 +1847,7 @@ export const model = {
     "2026.12.23.5",
     "2027.01.01.1",
     "2027.01.02.1",
+    "2027.01.02.2",
   ].map((toVersion) => ({
     toVersion,
     description: "Earlier global arguments stay valid",

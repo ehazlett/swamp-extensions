@@ -269,10 +269,14 @@ Deno.test("adopted: methods that would write its files refuse, drain and health 
   assertEquals(machines.a.ops, []);
   const h = await health(one("a"), rt);
   assertEquals(
-    [h.summary.healthy, h.summary.version, h.summary.current],
-    [true, OLD, true],
+    [h.summary.healthy, h.summary.version, h.summary.current, h.release],
+    [true, OLD, true, OLD],
   );
-  assertEquals((await drain(one("a"), rt)).summary.stop, "stopped");
+  const drained = await drain(one("a"), rt);
+  assertEquals([drained.summary.stop, drained.release], ["stopped", OLD]);
+  // Its version is for the record only.
+  machines.a.replies = { version: { error: "operation" } };
+  assertEquals((await drain(one("a"), rt)).release, "unknown");
 });
 
 Deno.test("adopted: drain signals once, not a worker that drains already, and works without the serve", async () => {

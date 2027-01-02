@@ -100,7 +100,9 @@ swamp behavior run build-2 update
 | `sudo`            | `sudo -n` for a systemd unit when the login user is not root. A launchd job never uses it                                                          |
 
 - **Which release.** Without a `version`, `update` follows the member's serve.
-  `release`, `layout` and `ca` are not used.
+  `release`, `layout` and `ca` are not used. A record's `release` is the version
+  the worker's binary says it is, or `unknown` after `revoke`, which does not
+  ask the worker.
 - **The restart.** The new binary is checked beside the running one and renamed
   into place. Then the worker's main process gets one SIGTERM, finishes its
   steps and ends, and its service manager starts it on the new binary. systemd's

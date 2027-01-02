@@ -342,7 +342,7 @@ export function fleetModel(
 ) {
   return {
     type: TYPE,
-    version: "2027.01.02.1",
+    version: "2027.01.02.2",
     globalArguments: fleetSettings,
     resources: {
       rollout: {
@@ -400,5 +400,5 @@ export function fleetModel(
 export const model = {
   ...fleetModel(),
   type: "@ehazlett/swamp/worker/fleet",
-  version: "2027.01.02.1",
+  version: "2027.01.02.2",
 };
