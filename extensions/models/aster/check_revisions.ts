@@ -738,6 +738,31 @@ async function environmentRow(
   assert.match(stale.other.reason, /reviewed plan is of revision 1/);
   equal(stale.mine.status, "verified", stale.mine.reason);
 
+  // The second one destroyed: nothing of it is listed or kept but the count of
+  // its name's members, and the first is as it was.
+  hub.down = false;
+  const plan = await workflow(d, "aster-cluster-destroy-plan", {
+    cluster: other,
+  });
+  equal(plan.status, "succeeded");
+  const reviewed = await latest(d, REVISIONS, "destroy-plan-" + other);
+  const destroy = await workflow(d, "aster-cluster-destroy", {
+    cluster: other,
+    fingerprint: reviewed!.fingerprint,
+  });
+  equal(destroy.status, "succeeded");
+  const left = await d.query(
+    `model("${REVISIONS}") && name.contains("-${other}") || ` +
+      `name == "cluster-${other}" || model("${other}") && ` +
+      `specName in ["initialization", "destroy", "apply"]`,
+    "name",
+  );
+  assert.deepEqual(left, []);
+  equal(
+    (await latest(d, REVISIONS, "authoritative-" + d.cluster))?.state,
+    "present",
+  );
+
   // Nothing was made but the first cluster's one machine, ever.
   assert.deepEqual(await d.rig.creates(), creates);
   equal(await d.rig.owned(), providerId);

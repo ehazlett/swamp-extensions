@@ -125,7 +125,7 @@ jobs:
         dependsOn:
           - step: verdict
             condition: { type: succeeded }
-        guard: ${{ !(has(steps.record) && has(steps.record.outputs) && steps.record.outputs.status == "verified") }}
+        guard: ${{ !(has(steps.record) && has(steps.record.outputs) && steps.record.outputs.status == "verified" && has(steps.record.outputs.tidy)) }}
         task:
           type: behavior
           behavior: aster-cluster-template

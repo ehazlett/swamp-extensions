@@ -725,7 +725,8 @@ refused says why in `environment-<environment>` and stops no other.
 A destroy that removed everything goes on to delete what is left of the cluster:
 its records, its vault keys, its state directory, and its member at the Hub, so
 swamp's own fleet map lists it no more either. One whose plan keeps a backup
-stays listed, as removed, with its records and keys; only its member goes.
+stays listed, as removed, with its records and keys; only its member goes. One
+that the template did not make stays listed too, with all of it.
 `aster-cluster-purge` deletes such a cluster for good, one or many:
 
 ```sh

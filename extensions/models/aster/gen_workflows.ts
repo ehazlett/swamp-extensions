@@ -205,7 +205,7 @@ ${after("stage", "succeeded")}        task:
 const PURGE = `      - name: clear
 ${
   after("verdict", "succeeded")
-}        guard: \${{ !(has(steps.record) && has(steps.record.outputs) && steps.record.outputs.status == "verified") }}
+}        guard: \${{ !(has(steps.record) && has(steps.record.outputs) && steps.record.outputs.status == "verified" && has(steps.record.outputs.tidy)) }}
         task:
           type: behavior
           behavior: aster-cluster-template

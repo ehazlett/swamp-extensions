@@ -617,9 +617,11 @@ Deno.test("a step that fails or refuses: nothing after it changes the cluster", 
     );
   for (const status of ["verified", "pending", "refused"]) {
     assert.equal(
-      skips(0, { record: { outputs: { status } } }),
+      skips(0, { record: { outputs: { status, tidy: true } } }),
       status !== "verified",
     );
+    // Not one of the template's: it stays listed.
+    assert.equal(skips(0, { record: { outputs: { status } } }), true);
   }
   assert.equal(skips(0, {}), true);
   for (const left of [[], ["ci"]]) {

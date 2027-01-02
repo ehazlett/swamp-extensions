@@ -564,6 +564,18 @@ const clusterDestroy = z.object({
   simulated: z.boolean(),
 });
 
+/**
+ * Whether the destroy goes on to delete what is left of the cluster. One that
+ * the Hub's template did not make has its files and keys elsewhere: it stays
+ * listed until someone purges it.
+ */
+async function tidy(context: Context, cluster: string) {
+  const records = await context.readModelData(TEMPLATE).catch(() => []);
+  const ours = records.some((r) => r.name === "cluster-" + cluster) ||
+    records.length > 0 && !await isMade(context, cluster);
+  return ours ? { tidy: true as const } : {};
+}
+
 /** Record the outcome of a destroy run, from the cluster's destroy record. */
 export async function recordDestroy(
   input: { cluster: string; run: string },
@@ -583,7 +595,10 @@ export async function recordDestroy(
   // Over already: `retire` had nothing to hand to the cluster.
   if (started.status === "verified") {
     return [
-      await context.writeResource("run", names.run(cluster, run), started),
+      await context.writeResource("run", names.run(cluster, run), {
+        ...started,
+        ...await tidy(context, cluster),
+      }),
     ];
   }
   const found = await newestOf(context, cluster, "destroy", "destroy-" + run);
@@ -621,7 +636,12 @@ export async function recordDestroy(
     await context.writeResource(
       "run",
       names.run(cluster, run),
-      runRecord.parse({ ...started, ...outcome, finishedAt: now() }),
+      runRecord.parse({
+        ...started,
+        ...outcome,
+        finishedAt: now(),
+        ...outcome.status === "verified" ? await tidy(context, cluster) : {},
+      }),
     ),
   );
   return handles;

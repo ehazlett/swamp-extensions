@@ -465,6 +465,8 @@ export const runRecord = z.strictObject({
   simulated: z.boolean().nullable(),
   startedAt: z.string(),
   finishedAt: z.string().nullable(),
+  /** A verified destroy of a cluster whose remains the template can delete. */
+  tidy: z.literal(true).optional(),
 });
 export type RunRecord = z.infer<typeof runRecord>;
 
