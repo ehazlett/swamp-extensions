@@ -61,14 +61,21 @@ class SecretNotFound extends Error {
   }
 }
 
+/** What `ward get --json` prints for several variables. */
+const Values = z.record(z.string(), z.string());
+
 /**
  * "TOKEN#Nightly build" is TOKEN, for "Nightly build": what Ward shows the
- * person it asks. Ward's variables have no '#' in their names.
+ * person it asks. "KEY_ID,KEY#Nightly build" is both, asked for at once. Ward's
+ * variables have no '#' or ',' in their names.
  */
-function parseKey(key: string): { variable: string; label: string } {
+function parseKey(key: string): { variables: string[]; label: string } {
   const at = key.indexOf("#");
-  if (at < 0) return { variable: key, label: "" };
-  return { variable: key.slice(0, at), label: key.slice(at + 1).trim() };
+  const names = at < 0 ? key : key.slice(0, at);
+  return {
+    variables: names.split(",").map((name) => name.trim()),
+    label: at < 0 ? "" : key.slice(at + 1).trim(),
+  };
 }
 
 /** Run ward without a shell. Its output may be a secret: never log it. */
@@ -171,17 +178,19 @@ export const vault = {
       // that unlocks a space settles every read waiting on it.
       get: async (secretKey: string): Promise<string> => {
         // Ward has no such names, and the CLI would take them as flags.
-        const { variable, label } = parseKey(secretKey);
-        if (!Name.safeParse(variable).success) {
+        const { variables, label } = parseKey(secretKey);
+        if (!variables.every((v) => Name.safeParse(v).success)) {
           throw new SecretNotFound(name, secretKey);
         }
+        const several = variables.length > 1;
         const { code, stdout, stderr } = await ward(
           command,
           [
             "get",
-            variable,
+            ...variables,
             "--use-unlock",
             ...where,
+            ...(several ? ["--json"] : []),
             ...(label ? ["--as", label] : []),
           ],
           GET_TIMEOUT_MS,
@@ -194,19 +203,38 @@ export const vault = {
             stderr,
           );
         }
-        return stdout;
+        if (!several) return stdout;
+        // Only what was asked for, and all of it. Never say what ward printed.
+        let values: z.infer<typeof Values> = {};
+        try {
+          values = Values.parse(JSON.parse(stdout));
+        } catch { /* Then they are all missing. */ }
+        const missing = variables.filter((v) => !Object.hasOwn(values, v));
+        if (missing.length > 0) {
+          throw new Error(
+            `Could not read '${secretKey}' from vault '${name}': ward get ` +
+              `did not return ${missing.join(", ")}. Reading several at once ` +
+              `needs Ward 1.4 or later`,
+          );
+        }
+        return JSON.stringify(
+          Object.fromEntries(variables.map((v) => [v, values[v]])),
+        );
       },
       put: (secretKey: string, _secretValue: string): Promise<void> =>
         Promise.reject(
           new Error(
             `Vault '${name}' is read-only. Add '${secretKey}' with: ` +
-              `ward set ${secretKey} ${where.join(" ")}`,
+              `ward set ${parseKey(secretKey).variables.join(" ")} ` +
+              where.join(" "),
           ),
         ),
       list,
-      /** Whether the variable is there, without reading it or asking. */
-      has: async (secretKey: string): Promise<boolean> =>
-        (await list()).includes(parseKey(secretKey).variable),
+      /** Whether all of it is there, without reading it or asking. */
+      has: async (secretKey: string): Promise<boolean> => {
+        const there = await list();
+        return parseKey(secretKey).variables.every((v) => there.includes(v));
+      },
       getName: (): string => name,
     };
   },

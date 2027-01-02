@@ -35,6 +35,20 @@ which needs a `ward` whose `ward get` has `--as`:
 token: "${{ vault.get(ward, 'BUILD_TOKEN#Nightly build') }}"
 ```
 
+Each reference asks for itself. To be asked once for several variables of a set,
+name them together, with commas. That gives one JSON object, and needs Ward 1.4
+or later:
+
+```yaml
+env:
+  KEYS: "${{ vault.get(ward, 'KEY_ID,KEY#Nightly build') }}" # {"KEY_ID":"…","KEY":"…"}
+run: |
+  KEY_ID=$(printf %s "$KEYS" | jq -r .KEY_ID)
+```
+
+swamp knows that whole object as the secret, not the values in it: a command
+that prints one of them by itself may have it in its log.
+
 ## Configuration
 
 | Field     | Default   | Meaning                                                |

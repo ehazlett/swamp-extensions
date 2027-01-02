@@ -70,6 +70,57 @@ Deno.test("what follows # says what it is for, and is no part of the name", asyn
   assertEquals(result, true);
 });
 
+Deno.test("several names are one request, and come back as JSON", async () => {
+  const { result, calls } = await withMockedCommand(
+    // In another order, and with one nobody asked for.
+    () => ({
+      stdout: JSON.stringify({ EXTRA: "x", KEY: 'a\n"b"', KEY_ID: "7" }),
+      code: 0,
+    }),
+    () => provider().get("KEY_ID, KEY#Nightly build"),
+  );
+  assertEquals(result, JSON.stringify({ KEY_ID: "7", KEY: 'a\n"b"' }));
+  assertEquals(calls.map((c) => c.args), [[
+    ...["get", "KEY_ID", "KEY", "--use-unlock", "--global", "--set", "default"],
+    ...["--json", "--as", "Nightly build"],
+  ]]);
+});
+
+Deno.test("several names fail together, without saying a value", async () => {
+  for (
+    const stdout of ["LEAK", "[]", '{"ONE":"LEAK"}', '{"ONE":"LEAK","TWO":1}']
+  ) {
+    await withMockedCommand(() => ({ stdout, code: 0 }), async () => {
+      const error = await assertRejects(
+        () => provider().get("ONE,TWO"),
+        Error,
+        "did not return",
+      );
+      assertEquals(error.message.includes("LEAK"), false);
+    });
+  }
+  const { calls } = await withMockedCommand(
+    () => ({ stdout: "{}", code: 0 }),
+    async () => {
+      for (const key of ["ONE,", ",ONE", "ONE,--global", ","]) {
+        const error = await assertRejects(() => provider().get(key), Error);
+        assertEquals(
+          (error as Error & { code?: string }).code,
+          "secret_not_found",
+        );
+      }
+    },
+  );
+  assertEquals(calls.length, 0);
+});
+
+Deno.test("has wants every one of several names", async () => {
+  await withMockedCommand(() => ({ stdout: LISTING, code: 0 }), async () => {
+    assertEquals(await provider().has("TOKEN,API_KEY#Nightly build"), true);
+    assertEquals(await provider().has("TOKEN,NOPE"), false);
+  });
+});
+
 Deno.test("get keeps a BOM and refuses bytes it cannot return exactly", async () => {
   const dir = await Deno.makeTempDir();
   const command = `${dir}/ward`;
@@ -178,6 +229,11 @@ Deno.test("put refuses without running ward or repeating the value", async () =>
         "ward set TOKEN --global --set default",
       );
       assertEquals(error.message.includes("hunter2"), false);
+      await assertRejects(
+        () => provider().put("ONE,TWO#Nightly build", "x"),
+        Error,
+        "ward set ONE TWO --global",
+      );
     },
   );
   assertEquals(calls.length, 0);
