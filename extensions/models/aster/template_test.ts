@@ -957,6 +957,40 @@ Deno.test("purge: nothing of a destroyed cluster stays but the count of its memb
   }
 });
 
+Deno.test("purge: a cluster that was never more than a plan goes, and each is told", async () => {
+  const b = await bench();
+  const { store, dir, t } = b;
+  const told: string[] = [];
+  const logger = {
+    info: (m: string, p: Record<string, unknown> = {}) =>
+      void told.push(m.replace(/\{(\w+)\}/g, (_, k) => String(p[k]))),
+  };
+  try {
+    // Its destroy had nothing to remove, which leaves the journal as it was.
+    const root = await destroyed(b, "ci");
+    const s = await load(root);
+    delete s.destroyed;
+    await save(root, s);
+    await destroyed(b, "other");
+    const both = input("ci", "other");
+    const r = await purgeClusters(both, { ...store.template(t), logger });
+    assert.deepEqual([r.cleared, r.refused], [["ci", "other"], []]);
+    await forgetClusters(both, { ...store.revisions(), logger });
+    assert.deepEqual(told, [
+      "Deleting the keys and files of ci, 1 of 2",
+      "Deleting the keys and files of other, 2 of 2",
+      "Deleting the records of ci, 1 of 2",
+      "Deleting the records of other, 2 of 2",
+    ]);
+    assert.equal(
+      store.rows.filter((x) => x.attributes.cluster === "ci").length,
+      0,
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("purge: a cluster that is there, half destroyed or with backups is refused alone", async () => {
   const b = await bench();
   const { store, dir, t } = b;
@@ -973,6 +1007,7 @@ Deno.test("purge: a cluster that is there, half destroyed or with backups is ref
     const half = await destroyed(b, "half");
     const s = await load(half);
     delete s.destroyed;
+    s.providerId = "vm-1";
     await save(half, s);
     await destroyed(b, "gone");
     await propose({ cluster: "ci", spec }, store.revisions());

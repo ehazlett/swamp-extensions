@@ -40,8 +40,18 @@ async function kept(root: string): Promise<string[]> {
 }
 
 /**
- * Refuse a state directory unless its journal says `destroyed`. False when
- * there is none: nothing is left of the cluster there.
+ * Whether a cluster was never more than its plan: it asked for no machine and
+ * no member. Its destroy has nothing to remove, and leaves the journal as it is.
+ */
+const neverMade = (s: Record<string, unknown>) =>
+  !s.owner && !s.destroying && !s.providerId && !s.operation && !s.memberId &&
+  !s.networkPaths && !s.public &&
+  Object.keys(s.workers ?? {}).length === 0;
+
+/**
+ * Refuse a state directory unless its journal says `destroyed`, or that there
+ * was never anything to destroy. False when there is none: nothing is left of
+ * the cluster there.
  */
 export async function requireDestroyed(root: string): Promise<boolean> {
   try {
@@ -55,7 +65,7 @@ export async function requireDestroyed(root: string): Promise<boolean> {
     const journal = JSON.parse(
       await Deno.readTextFile(root + "/controller.json"),
     );
-    destroyed = journal?.data?.destroyed === true;
+    destroyed = journal.data.destroyed === true || neverMade(journal.data);
   } catch {
     throw new Error("its journal cannot be read");
   }

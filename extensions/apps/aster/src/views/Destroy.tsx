@@ -28,6 +28,7 @@ import {
 import { StageList } from "./Progress.tsx";
 import { useDialogs } from "./Dialogs.tsx";
 import { Lines, Radios, StepFoot, StepHead } from "./Steps.tsx";
+import { Doing } from "../ui.tsx";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -382,11 +383,9 @@ export function Destroy(
               disabled={stage.kind === "starting" || !confirmed(going, typed)}
               onClick={destroy}
             >
-              {stage.kind === "starting"
-                ? "Starting"
-                : nothing
-                ? "Remove cluster"
-                : "Destroy cluster"}
+              <Doing busy={stage.kind === "starting"} says="Starting">
+                {nothing ? "Remove cluster" : "Destroy cluster"}
+              </Doing>
             </Button>
           )
           : checking || over

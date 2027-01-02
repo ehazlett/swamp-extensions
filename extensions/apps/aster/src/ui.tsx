@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { useAppLink } from "@swamp-club/app-sdk/react";
-import { Badge } from "@swamp-club/ui";
+import { Badge, Button } from "@swamp-club/ui";
 import { statusTone } from "./clusters/clusters.ts";
 
 /** A status word with its `--swamp-*` status token, so themes recolor it. */
@@ -85,3 +85,92 @@ export function DesiredBadge({ state }: { state: string | null }) {
 
 export const when = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleString() : "–";
+
+/** Something is going on, for as long as nobody can say. */
+export function Spinner() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
+    >
+      <circle cx="8" cy="8" r="6" opacity="0.3" />
+      <path d="M8 2a6 6 0 0 1 6 6" />
+    </svg>
+  );
+}
+
+/** What a button says: while `busy`, a spinner and what is being done. */
+export function Doing(
+  { busy, says, children }: {
+    busy: boolean;
+    says: ReactNode;
+    children: ReactNode;
+  },
+) {
+  return busy
+    ? (
+      <>
+        <Spinner />
+        {says}
+      </>
+    )
+    : children;
+}
+
+/** A button that has a spinner for as long as what it started takes. */
+export function Act(
+  { act, children, disabled, ...rest }:
+    & Omit<ComponentProps<typeof Button>, "onClick">
+    & { act: () => unknown },
+) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      {...rest}
+      disabled={disabled || busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await act();
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {busy ? <Spinner /> : null}
+      {children}
+    </Button>
+  );
+}
+
+/** How far something is, from 0 to 1, and what it is at. */
+export function Bar({ value, says }: { value: number; says: string }) {
+  const percent = Math.round(Math.min(1, Math.max(0, value)) * 100);
+  return (
+    <div className="flex flex-col gap-2">
+      <div
+        role="progressbar"
+        aria-label="Progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        aria-valuetext={says}
+        className="h-2 overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className="h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none"
+          style={{ width: `${percent}%`, background: "var(--swamp-running)" }}
+        />
+      </div>
+      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner />
+        <span className="min-w-0 break-words">{says}</span>
+      </p>
+    </div>
+  );
+}

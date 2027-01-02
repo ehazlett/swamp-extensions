@@ -485,11 +485,11 @@ export function App() {
       <Purge
         key={shown.clusters.join(" ")}
         clusters={shown.clusters}
-        onEnded={(all) => {
+        onEnded={(all, here) => {
           refetchClusters();
           refetchRevisions();
           // The page of a cluster that is not there any more.
-          if (all && route.view === "cluster") navigate(TABLE_PATH);
+          if (all && here && route.view === "cluster") navigate(TABLE_PATH);
         }}
       />
     );

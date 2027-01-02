@@ -35,7 +35,7 @@ import { hubOf, YOUR_HUB } from "../providers/providers.ts";
 import { runPath } from "../routes.ts";
 import { runMethod } from "../runs/method.ts";
 import type { Ends } from "../topology/topology.ts";
-import { Link } from "../ui.tsx";
+import { Act, Doing, Link, Spinner } from "../ui.tsx";
 import { WORKFLOWS } from "../wizard/wizard.ts";
 import { useStart } from "./Lifecycle.tsx";
 import { Lines, StepFoot, StepHead } from "./Steps.tsx";
@@ -171,7 +171,11 @@ export function KeyState({ check }: { check: KeyChecking }) {
   const refused = said?.state === "refused";
   if (busy && !refused) {
     return (
-      <p role="status" className="text-sm text-muted-foreground">
+      <p
+        role="status"
+        className="flex items-center gap-2 text-sm text-muted-foreground"
+      >
+        <Spinner />
         Checking the Hub's Swamp Club key.
       </p>
     );
@@ -199,7 +203,7 @@ export function KeyState({ check }: { check: KeyChecking }) {
           disabled={busy}
           onClick={again}
         >
-          {busy ? "Checking" : "Check the key again"}
+          <Doing busy={busy} says="Checking">Check the key again</Doing>
         </Button>
       </AlertDescription>
     </Alert>
@@ -362,16 +366,16 @@ export function PublicAddress(
               <Button variant="outline" onClick={() => setForm(null)}>
                 Back
               </Button>
-              <Button
+              <Act
                 disabled={off || problem !== ""}
-                onClick={() =>
+                act={() =>
                   start({
                     workflow: WORKFLOWS.public,
                     inputs: { cluster, ...accessInputs(form) },
                   })}
               >
                 {address ? "Change who gets in" : "Get an address"}
-              </Button>
+              </Act>
             </StepFoot>
           </>
         )
@@ -386,17 +390,17 @@ export function PublicAddress(
               <Button variant="outline" onClick={() => setClosing(false)}>
                 Back
               </Button>
-              <Button
+              <Act
                 variant="destructive"
                 disabled={off}
-                onClick={() =>
+                act={() =>
                   start({
                     workflow: WORKFLOWS.private,
                     inputs: { cluster },
                   })}
               >
                 Remove the address
-              </Button>
+              </Act>
             </StepFoot>
           </>
         )

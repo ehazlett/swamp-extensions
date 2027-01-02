@@ -43,7 +43,7 @@ import {
   upgradeView,
 } from "../lifecycle/lifecycle.ts";
 import { runPath } from "../routes.ts";
-import { Link, Status } from "../ui.tsx";
+import { Act, Doing, Link, Status } from "../ui.tsx";
 import { useDialogs } from "./Dialogs.tsx";
 import { Refresh } from "./Refresh.tsx";
 import { Lines, Radios, StepFoot, StepHead } from "./Steps.tsx";
@@ -213,19 +213,19 @@ export function OpenOperation(
           )
           : null}
         <span className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={() => start(open.goOn)} disabled={off}>
+          <Act size="sm" act={() => start(open.goOn)} disabled={off}>
             Go on with the {operationWord(run.kind)}
-          </Button>
+          </Act>
           {goBack
             ? (
-              <Button
+              <Act
                 size="sm"
                 variant="destructive"
-                onClick={() => start(goBack)}
+                act={() => start(goBack)}
                 disabled={off || !accepted}
               >
                 Go back to the old build
-              </Button>
+              </Act>
             )
             : null}
         </span>
@@ -298,8 +298,8 @@ export function ScaleReview(
       {error ? <Problem title="Not started">{error}</Problem> : null}
       <StepFoot>
         {back ?? <span />}
-        <Button
-          onClick={() =>
+        <Act
+          act={() =>
             ready(review) && start({
               workflow: WORKFLOWS.scale,
               inputs: { cluster: model.name, fingerprint: review.fingerprint },
@@ -307,7 +307,7 @@ export function ScaleReview(
           disabled={off || !ready(review)}
         >
           Scale
-        </Button>
+        </Act>
       </StepFoot>
     </>
   );
@@ -354,7 +354,7 @@ export function Workers({ model }: { model: ClusterModel }) {
                 inputs: { cluster: model.name },
               })}
           >
-            {busy ? "Checking" : "Check against its spec"}
+            <Doing busy={busy} says="Checking">Check against its spec</Doing>
           </Button>
         </div>
         <Reviewed
@@ -392,7 +392,9 @@ export function Upgrade({ model }: { model: ClusterModel }) {
           inputs: { cluster: model.name, build: build.trim() },
         })}
     >
-      {busy ? "Checking" : can ? "Check again" : "Check for upgrade"}
+      <Doing busy={busy} says="Checking">
+        {can ? "Check again" : "Check for upgrade"}
+      </Doing>
     </Button>
   );
   return (
@@ -442,9 +444,9 @@ export function Upgrade({ model }: { model: ClusterModel }) {
         {can ? check("outline") : <span />}
         {can
           ? (
-            <Button
+            <Act
               disabled={starting}
-              onClick={() =>
+              act={() =>
                 ready(review) && start({
                   workflow: WORKFLOWS.upgrade,
                   inputs: {
@@ -454,7 +456,7 @@ export function Upgrade({ model }: { model: ClusterModel }) {
                 })}
             >
               Upgrade
-            </Button>
+            </Act>
           )
           : check("default")}
       </StepFoot>
@@ -534,9 +536,9 @@ export function Repair({ model }: { model: ClusterModel }) {
         <Refresh cluster={model.name} label="Check now" />
         {drift?.status === "drift" && repairable(drift)
           ? (
-            <Button
+            <Act
               disabled={off}
-              onClick={() =>
+              act={() =>
                 start({
                   workflow: WORKFLOWS.repair,
                   inputs: {
@@ -546,7 +548,7 @@ export function Repair({ model }: { model: ClusterModel }) {
                 })}
             >
               Repair what a repair can
-            </Button>
+            </Act>
           )
           : null}
       </StepFoot>
@@ -626,17 +628,17 @@ export function Backups({ model }: { model: ClusterModel }) {
           <Button variant="outline" onClick={() => setRestoring(false)}>
             Back
           </Button>
-          <Button
+          <Act
             variant="destructive"
             disabled={off || !accepted || !backup}
-            onClick={() =>
+            act={() =>
               backup && start({
                 workflow: WORKFLOWS.restore,
                 inputs: { cluster: model.name, backup: backup.id, newMachine },
               })}
           >
             Restore this backup
-          </Button>
+          </Act>
         </StepFoot>
       </>
     );
@@ -706,16 +708,16 @@ export function Backups({ model }: { model: ClusterModel }) {
             </Button>
           )
           : <span />}
-        <Button
+        <Act
           disabled={off}
-          onClick={() =>
+          act={() =>
             start({
               workflow: WORKFLOWS.backup,
               inputs: { cluster: model.name },
             })}
         >
           Back up now
-        </Button>
+        </Act>
       </StepFoot>
     </>
   );
@@ -745,7 +747,9 @@ export function Credentials({ model }: { model: ClusterModel }) {
           inputs: { cluster: model.name, kinds },
         })}
     >
-      {busy ? "Checking" : can ? "Check again" : "Check a rotation"}
+      <Doing busy={busy} says="Checking">
+        {can ? "Check again" : "Check a rotation"}
+      </Doing>
     </Button>
   );
   const seconds = (n: number | null, each = true) =>
@@ -880,9 +884,9 @@ export function Credentials({ model }: { model: ClusterModel }) {
         {can ? check("outline") : <span />}
         {can
           ? (
-            <Button
+            <Act
               disabled={starting}
-              onClick={() =>
+              act={() =>
                 ready(review) && start({
                   workflow: WORKFLOWS.rotate,
                   // the kinds the plan was made for, not those chosen since
@@ -894,7 +898,7 @@ export function Credentials({ model }: { model: ClusterModel }) {
                 })}
             >
               Rotate {view.kinds.map(label).join(", ")}
-            </Button>
+            </Act>
           )
           : check("default")}
       </StepFoot>

@@ -298,6 +298,30 @@ export const purgeInputs = (clusters: string[], backups: boolean) => ({
 });
 
 /**
+ * How far a purge is: it goes through the clusters twice, and its steps say
+ * which one is next ("<n> of <total>").
+ */
+export function purgeProgress(
+  state: RunState | null,
+  total: number,
+): { value: number; says: string } {
+  const at = (id: string) => {
+    const s = Object.values(state?.steps ?? {}).find((x) => x.stepId === id);
+    if (s?.status === "succeeded") return { done: total, line: "" };
+    const line = s?.output.filter((l) => / \d+ of \d+/.test(l)).at(-1) ?? "";
+    const n = Number(/ (\d+) of \d+/.exec(line)?.[1] ?? 1);
+    return { done: Math.min(n - 1, total), line };
+  };
+  const [clear, forget] = [at("clear"), at("forget")];
+  const line = forget.line || clear.line;
+  return {
+    value: total ? (clear.done + forget.done) / (2 * total) : 0,
+    says: /Deleting .*/.exec(line)?.[0].trim() ??
+      (clear.done === total ? "Deleting the records" : "Starting"),
+  };
+}
+
+/**
  * Starts a listed workflow and follows it to its end, as
  * `useWorkflowRun().start` does. `onState` sees each step. A refused start
  * (a grant the operator did not give) comes back as the run's error.

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSwamp } from "@swamp-club/app-sdk/react";
 import { Button } from "@swamp-club/ui";
 import { runWorkflow, WORKFLOWS } from "../wizard/wizard.ts";
+import { Doing } from "../ui.tsx";
 
 /**
  * Refresh: the cluster's inspect and Aster's observation, nothing else. The
@@ -27,7 +28,12 @@ export function Refresh(
         onClick={refresh}
         disabled={busy || app.local}
       >
-        {busy ? (label === "Refresh" ? "Refreshing" : "Checking") : label}
+        <Doing
+          busy={busy}
+          says={label === "Refresh" ? "Refreshing" : "Checking"}
+        >
+          {label}
+        </Doing>
       </Button>
       {error
         ? (

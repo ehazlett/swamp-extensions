@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { RunState } from "@swamp-club/app-sdk";
 import { useSwamp } from "@swamp-club/app-sdk/react";
 import {
   Alert,
@@ -8,7 +9,13 @@ import {
   Label,
   Switch,
 } from "@swamp-club/ui";
-import { purgeInputs, runWorkflow, WORKFLOWS } from "../wizard/wizard.ts";
+import { Bar } from "../ui.tsx";
+import {
+  purgeInputs,
+  purgeProgress,
+  runWorkflow,
+  WORKFLOWS,
+} from "../wizard/wizard.ts";
 import { useDialogs } from "./Dialogs.tsx";
 import { StepFoot, StepHead } from "./Steps.tsx";
 
@@ -20,30 +27,41 @@ import { StepFoot, StepHead } from "./Steps.tsx";
 export function Purge(
   { clusters, onEnded }: {
     clusters: string[];
-    /** Some may be gone, also when the run failed. */
-    onEnded: (all: boolean) => void;
+    /** Some may be gone, also when the run failed. `here`: this is open still. */
+    onEnded: (all: boolean, here: boolean) => void;
   },
 ) {
   const { client } = useSwamp();
   const { close } = useDialogs();
   const [backups, setBackups] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [run, setRun] = useState<RunState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Closed meanwhile, the run goes on: what is open then is not this.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   // The table is read again while this is open: what was asked for stays.
   const [asked] = useState(clusters);
   const one = asked.length === 1 ? asked[0] : null;
   const remove = async () => {
     setBusy(true);
+    setRun(null);
     setError(null);
     const { error } = await runWorkflow(
       client,
       WORKFLOWS.purge,
       purgeInputs(asked, backups),
+      setRun,
     );
     setBusy(false);
     setError(error);
-    onEnded(error === null);
-    if (error === null) close();
+    onEnded(error === null, here.current);
+    if (error === null && here.current) close();
   };
   return (
     <>
@@ -85,13 +103,25 @@ export function Purge(
           </Alert>
         )
         : null}
+      {busy
+        ? (
+          <div className="flex flex-col gap-2">
+            <Bar {...purgeProgress(run, asked.length)} />
+            <p className="text-sm text-muted-foreground">
+              You can close this. It goes on without it.
+            </p>
+          </div>
+        )
+        : null}
       <StepFoot>
-        <Button variant="outline" disabled={busy} onClick={close}>
-          {error ? "Close" : "Cancel"}
+        <Button variant="outline" onClick={close}>
+          {error || busy ? "Close" : "Cancel"}
         </Button>
-        <Button variant="destructive" disabled={busy} onClick={remove}>
-          {busy ? "Deleting" : one ? "Delete" : `Delete ${asked.length}`}
-        </Button>
+        {busy ? null : (
+          <Button variant="destructive" onClick={remove}>
+            {error ? "Try again" : one ? "Delete" : `Delete ${asked.length}`}
+          </Button>
+        )}
       </StepFoot>
     </>
   );

@@ -39,6 +39,7 @@ import { text } from "../clusters/records.ts";
 import { Copy } from "./Address.tsx";
 import { useDialogs } from "./Dialogs.tsx";
 import { Choice, StepFoot, StepHead } from "./Steps.tsx";
+import { Doing } from "../ui.tsx";
 
 const Muted = ({ children }: { children: ReactNode }) => (
   <p className="text-sm text-muted-foreground">{children}</p>
@@ -105,7 +106,7 @@ export function useLook(on: boolean, after: () => void): Looking {
 
 const LookAgain = ({ look }: { look: Looking }) => (
   <Button variant="outline" disabled={look.busy} onClick={look.again}>
-    {look.busy ? "Looking" : "Look again"}
+    <Doing busy={look.busy} says="Looking">Look again</Doing>
   </Button>
 );
 
@@ -720,7 +721,9 @@ function ConnectForm(
           {step === 0 ? "Cancel" : "Back"}
         </Button>
         <Button type="submit" disabled={!!busy || missing || !!badName}>
-          {busy ?? (step === 0 ? "Check" : "Connect")}
+          <Doing busy={!!busy} says={busy}>
+            {step === 0 ? "Check" : "Connect"}
+          </Doing>
         </Button>
       </StepFoot>
     </form>
@@ -807,7 +810,7 @@ export function RemoveProvider(
           Cancel
         </Button>
         <Button variant="destructive" disabled={busy} onClick={remove}>
-          {busy ? "Deleting" : "Delete provider"}
+          <Doing busy={busy} says="Deleting">Delete provider</Doing>
         </Button>
       </StepFoot>
     </>
@@ -891,7 +894,7 @@ export function ReplaceCredential(
           type="submit"
           disabled={busy || !secrets.some((f) => typed[f.name]?.trim())}
         >
-          {busy ? "Checking" : "Replace"}
+          <Doing busy={busy} says="Checking">Replace</Doing>
         </Button>
       </StepFoot>
     </form>

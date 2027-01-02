@@ -55,6 +55,17 @@ export const purgedRecord = z.strictObject({
 export type PurgedRecord = z.infer<typeof purgedRecord>;
 
 type Reads = Pick<TemplateContext, "readModelData">;
+interface Says {
+  logger?: { info(message: string, props?: Record<string, unknown>): void };
+}
+
+/** Which one is next. The app's progress bar reads "<n> of <total>" in it. */
+const say = (c: Says, what: string, cluster: string, n: number, of: number) =>
+  c.logger?.info("Deleting the " + what + " of {cluster}, {n} of {of}", {
+    cluster,
+    n,
+    of,
+  });
 
 /** Refuse a cluster unless it is to be absent and its destroy has finished. */
 async function requireGone(cluster: string, context: Reads) {
@@ -148,12 +159,14 @@ async function clear(cluster: string, backups: boolean, c: TemplateContext) {
 /** The template's part. One cluster that is refused stops no other. */
 export async function purgeClusters(
   input: z.input<typeof purgeArgs>,
-  context: TemplateContext,
+  context: TemplateContext & Says,
 ): Promise<PurgedRecord> {
-  const { clusters, backups } = purgeArgs.parse(input);
+  const { backups, ...rest } = purgeArgs.parse(input);
+  const clusters = [...new Set(rest.clusters)];
   const cleared: string[] = [];
   const refused: PurgedRecord["refused"] = [];
-  for (const cluster of new Set(clusters)) {
+  for (const [i, cluster] of clusters.entries()) {
+    say(context, "keys and files", cluster, i + 1, clusters.length);
     try {
       await clear(cluster, backups, context);
       cleared.push(cluster);
@@ -192,30 +205,45 @@ const SPECS = [
 /** The part of aster-revisions: after it, the cluster is not listed. */
 export async function forgetClusters(
   input: z.input<typeof forgetArgs>,
-  context: Reads & { deleteResource?(name: string): Promise<void> },
+  context: Reads & Says & { deleteResource?(name: string): Promise<void> },
 ): Promise<PurgedRecord> {
-  const { clusters, refused: before } = forgetArgs.parse(input);
+  const { refused: before, ...rest } = forgetArgs.parse(input);
+  const clusters = [...new Set(rest.clusters)];
   if (!context.deleteResource) {
     throw new SpecError("records cannot be deleted here");
   }
   const cleared: string[] = [];
   const refused = [...before];
-  for (const cluster of new Set(clusters)) {
+  // Once for all of them: this behavior's lock is held, so none is written.
+  const read = new Map<string, ReturnType<Reads["readModelData"]>>();
+  const own = (spec: string) => {
+    const rows = read.get(spec) ?? context.readModelData(REVISIONS, spec);
+    read.set(spec, rows);
+    return rows;
+  };
+  const once: Reads = {
+    readModelData: (behavior, spec) =>
+      behavior === REVISIONS && spec
+        ? own(spec)
+        : context.readModelData(behavior, spec),
+  };
+  for (const [i, cluster] of clusters.entries()) {
+    say(context, "records", cluster, i + 1, clusters.length);
     try {
-      await requireGone(cluster, context);
+      await requireGone(cluster, once);
       // Without these it could not be told that it is destroyed.
       const held = await context.readModelData(cluster, "initialization");
       if (held.length) throw new SpecError("its own records are still there");
       const last = names.authoritative(cluster);
-      const own = new Set<string>();
+      const its = new Set<string>();
       for (const spec of SPECS) {
-        for (const r of await context.readModelData(REVISIONS, spec)) {
-          if (r.attributes.cluster === cluster) own.add(r.name);
+        for (const r of await own(spec)) {
+          if (r.attributes.cluster === cluster) its.add(r.name);
         }
       }
       // What lists it goes last: stopped here, it can be asked for again.
-      own.delete(last);
-      for (const name of own) await context.deleteResource(name);
+      its.delete(last);
+      for (const name of its) await context.deleteResource(name);
       await context.deleteResource(last);
       cleared.push(cluster);
     } catch (error) {

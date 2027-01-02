@@ -2,7 +2,11 @@
 // app.yaml asks for, serve's streams as it sends them. The behaviors' own
 // rules are theirs: these tests check that a refusal comes back as written.
 import { describe, expect, test } from "bun:test";
-import type { MockStreamEvent } from "@swamp-club/app-sdk";
+import {
+  IDLE_RUN,
+  type MockStreamEvent,
+  type RunState,
+} from "@swamp-club/app-sdk";
 import { clusterModels } from "../clusters/clusters.ts";
 import {
   authoritative,
@@ -28,6 +32,7 @@ import {
   PROPOSE,
   PURGE_MOST,
   purgeInputs,
+  purgeProgress,
   runWorkflow,
   specOf,
   startRun,
@@ -635,4 +640,43 @@ test("a purge names each cluster once, no more than one takes, and says why some
     purgeInputs(["old"], false),
   );
   expect(run.error).toBe(why);
+});
+
+test("a purge's bar goes through the clusters twice, and says which one is next", () => {
+  const state = (steps: [string, string, string[]][]) =>
+    ({
+      ...IDLE_RUN,
+      steps: Object.fromEntries(
+        steps.map(([stepId, status, output]) => [stepId, {
+          key: stepId,
+          jobId: "main",
+          stepId,
+          status,
+          output,
+        }]),
+      ),
+    }) as RunState;
+  const line = (what: string, n: number) =>
+    `Deleting the ${what} of c${n}, ${n} of 4`;
+  expect(purgeProgress(null, 4)).toEqual({ value: 0, says: "Starting" });
+  const clearing: [string, string, string[]] = [
+    "clear",
+    "running",
+    [line("keys and files", 1), line("keys and files", 3), "something else"],
+  ];
+  expect(purgeProgress(state([clearing]), 4)).toEqual({
+    value: 0.25,
+    says: "Deleting the keys and files of c3, 3 of 4",
+  });
+  const cleared: typeof clearing = ["clear", "succeeded", clearing[2]];
+  expect(purgeProgress(state([cleared]), 4)).toEqual({
+    value: 0.5,
+    says: "Deleting the records",
+  });
+  expect(
+    purgeProgress(
+      state([cleared, ["forget", "running", [line("records", 2)]]]),
+      4,
+    ),
+  ).toEqual({ value: 0.625, says: "Deleting the records of c2, 2 of 4" });
 });

@@ -49,7 +49,7 @@ import {
   environmentRunPath,
   runPath,
 } from "../routes.ts";
-import { Link, Status, when } from "../ui.tsx";
+import { Act, Doing, Link, Status, when } from "../ui.tsx";
 import { RunCard } from "./Operations.tsx";
 import { runWorkflow, startRun, WORKFLOWS } from "../wizard/wizard.ts";
 
@@ -321,12 +321,12 @@ function Retry(
         )
         : (
           <div className="flex flex-wrap items-center gap-3">
-            <Button
-              onClick={() => apply(retryInputs(run))}
+            <Act
+              act={() => apply(retryInputs(run))}
               disabled={busy || app.local}
             >
               Apply again
-            </Button>
+            </Act>
             <span className="text-muted-foreground text-sm">
               Applies every cluster again at these revisions. A machine that is
               there and still fits is reused; a missing one is made. A cluster
@@ -449,7 +449,9 @@ function Plan(
             onClick={run}
             disabled={planning || busy || app.local}
           >
-            {planning ? "Planning" : plan ? "Plan again" : "Plan environment"}
+            <Doing busy={planning} says="Planning">
+              {plan ? "Plan again" : "Plan environment"}
+            </Doing>
           </Button>
           {app.local
             ? (
@@ -531,12 +533,12 @@ function Plan(
                 )
                 : null}
               <div>
-                <Button
-                  onClick={() => apply(applyInputs(view))}
+                <Act
+                  act={() => apply(applyInputs(view))}
                   disabled={!canApply(view) || busy || planning || app.local}
                 >
                   Apply this plan
-                </Button>
+                </Act>
               </div>
             </>
           )

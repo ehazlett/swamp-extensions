@@ -58,6 +58,7 @@ import { ScaleReview } from "./Lifecycle.tsx";
 import { StageList } from "./Progress.tsx";
 import { useDialogs } from "./Dialogs.tsx";
 import { Choice, Lines, StepFoot, StepHead } from "./Steps.tsx";
+import { Doing } from "../ui.tsx";
 
 function Field(
   { label, id, hint, children }: {
@@ -919,13 +920,12 @@ export function Wizard(
               ? <Button onClick={plan}>Check again</Button>
               : (
                 <Button disabled={busy || !checked} onClick={apply}>
-                  {stage.kind === "planning"
-                    ? "Checking"
-                    : stage.kind === "applying"
-                    ? "Starting"
-                    : changing
-                    ? "Apply"
-                    : "Create cluster"}
+                  <Doing
+                    busy={busy}
+                    says={stage.kind === "planning" ? "Checking" : "Starting"}
+                  >
+                    {changing ? "Apply" : "Create cluster"}
+                  </Doing>
                 </Button>
               )}
           </StepFoot>
