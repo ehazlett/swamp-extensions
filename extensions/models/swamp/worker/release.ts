@@ -8,18 +8,49 @@
  */
 import { createHash } from "node:crypto";
 import { type HubRelease, hubRelease } from "../serve/hub.ts";
-import { builds, buildUrl } from "../serve/state.ts";
+import { builds } from "../serve/state.ts";
+
+/** The machines swamp is built for that can be workers here. */
+export const platforms = [
+  "linux-x86_64",
+  "linux-aarch64",
+  "darwin-aarch64",
+] as const;
+/** One of {@link platforms}. */
+export type Platform = typeof platforms[number];
+
+/** A machine's platform by `uname -s` and `uname -m`, if swamp has one. */
+export function platformOf(os: string, arch: string): Platform | undefined {
+  const name = os.toLowerCase() + "-" + (arch === "arm64" ? "aarch64" : arch);
+  return platforms.find((p) => p === name);
+}
+
+/** The platform a release's archive is for: x86-64 Linux unless it says. */
+export const releasePlatform = (r: Pick<HubRelease, "url">): Platform =>
+  platforms.find((p) => r.url.endsWith("-binary-" + p + ".tar.gz")) ??
+    "linux-x86_64";
+
+/** Where swamp's artifact store has a release for a platform. */
+export const archiveUrl = (version: string, platform: Platform): string =>
+  "https://artifacts.swamp-club.com/swamp/" + version + "/binary/" +
+  platform.replace("-", "/") + "/swamp-" + version + "-binary-" + platform +
+  ".tar.gz";
 
 /** A release that exists, and its archive's digest. */
 export interface FoundRelease {
   version: string;
   archive: string;
+  platform: Platform;
 }
 
 /** How releases are looked up; tests give their own. */
 export interface ReleaseSource {
   /** `stable`, or an exact version. */
-  find(name: string, timeoutMs: number): Promise<FoundRelease>;
+  find(
+    name: string,
+    timeoutMs: number,
+    platform: Platform,
+  ): Promise<FoundRelease>;
   pin(found: FoundRelease, timeoutMs: number): Promise<HubRelease>;
 }
 
@@ -27,7 +58,7 @@ export interface ReleaseSource {
 export class ReleaseError extends Error {}
 
 const line =
-  /^([a-f0-9]{64}) [ *]swamp-([0-9]{8}\.[0-9]{6}\.[0-9]+-sha\.[0-9a-f]{8})-binary-linux-x86_64\.tar\.gz\n?$/;
+  /^([a-f0-9]{64}) [ *]swamp-([0-9]{8}\.[0-9]{6}\.[0-9]+-sha\.[0-9a-f]{8})-binary-([a-z]+-[a-z0-9_]+)\.tar\.gz\n?$/;
 
 /** swamp's artifact store, over `fetch`. */
 export function artifactStore(get: typeof fetch = fetch): ReleaseSource {
@@ -52,22 +83,24 @@ export function artifactStore(get: typeof fetch = fetch): ReleaseSource {
     return response;
   };
   return {
-    async find(name, timeoutMs) {
-      const known = builds.find((b) => b.version === name);
-      if (known) return { version: known.version, archive: known.archive };
+    async find(name, timeoutMs, platform) {
+      const known = knownBuild(name, platform);
+      if (known) {
+        return { version: known.version, archive: known.archive, platform };
+      }
       const response = await open(
-        buildUrl(name) + ".sha256",
+        archiveUrl(name, platform) + ".sha256",
         Math.min(timeoutMs, 30000),
       );
       const m = line.exec(await response.text());
-      if (!m || (name !== "stable" && m[2] !== name)) {
+      if (!m || m[3] !== platform || (name !== "stable" && m[2] !== name)) {
         throw new ReleaseError("the release's checksum file is not understood");
       }
-      return { version: m[2], archive: m[1] };
+      return { version: m[2], archive: m[1], platform };
     },
     async pin(found, timeoutMs) {
-      const url = buildUrl(found.version);
-      const known = builds.find((b) => b.version === found.version);
+      const url = archiveUrl(found.version, found.platform);
+      const known = knownBuild(found.version, found.platform);
       if (known) return hubRelease.parse({ ...known, url });
       const response = await open(url, timeoutMs);
       const sum = createHash("sha256");
@@ -107,6 +140,12 @@ export function artifactStore(get: typeof fetch = fetch): ReleaseSource {
     },
   };
 }
+
+/** The pinned builds are x86-64 Linux ones. */
+const knownBuild = (version: string, platform: Platform) =>
+  platform === "linux-x86_64"
+    ? builds.find((b) => b.version === version)
+    : undefined;
 
 /** Size and digest of `swamp`, the first file of a tar stream; reads it all. */
 async function binaryIn(tar: ReadableStream<Uint8Array>) {

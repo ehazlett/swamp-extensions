@@ -513,9 +513,13 @@ export class LiveBench {
     // The worker package, a dependency of the cluster's.
     await repo.addFiles(
       "swamp/worker",
-      ["worker.ts", "release.ts", "worker_script.ts", "member_script.ts"].map((
-        n,
-      ) => here("../worker/" + n)),
+      [
+        "worker.ts",
+        "release.ts",
+        "adopt_script.ts",
+        "worker_script.ts",
+        "member_script.ts",
+      ].map((n) => here("../worker/" + n)),
     );
     await repo.addFiles("swamp/serve", [
       here("../serve/hub.ts"),

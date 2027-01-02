@@ -833,9 +833,13 @@ async function check(archive: string, names: string[]) {
     );
     await repo.addFiles(
       "swamp/worker",
-      ["worker.ts", "release.ts", "worker_script.ts", "member_script.ts"].map(
-        here,
-      ),
+      [
+        "worker.ts",
+        "release.ts",
+        "adopt_script.ts",
+        "worker_script.ts",
+        "member_script.ts",
+      ].map(here),
     );
     const targets: Record<string, ReturnType<typeof sshTarget.parse>> = {};
     for (

@@ -1,15 +1,19 @@
 # @ehazlett/swamp/worker
 
-Install, enroll, run and update one swamp worker on a Linux x86-64 machine
-reached over SSH. The worker enrolls with a swamp serve, the **member**, which
-is reached over SSH too. The package takes two SSH targets, in the shape of the
-provider contract (`../../provider/contract`), and knows no provider. It works
-without Aster: any machine you can SSH into can be a worker of any serve you can
-SSH into.
+Install, enroll, run and update one swamp worker on a Linux machine (x86-64 or
+aarch64) reached over SSH, and keep the workers of a serve on its release. It
+also updates workers that something else installed, on Linux and macOS
+([Adopt a worker](#adopt-a-worker-that-something-else-installed)). The worker
+enrolls with a swamp serve, the **member**, which is reached over SSH too. The
+package takes two SSH targets, in the shape of the provider contract
+(`../../provider/contract`), and knows no provider. It works without Aster: any
+machine you can SSH into can be a worker of any serve you can SSH into.
 
-**Offline tested only.** The tests run a real member serve (TLS, token auth) and
+**Little live use yet.** The tests run a real member serve (TLS, token auth) and
 a real `swamp worker connect` in a bubblewrap sandbox with no network (see
-[Checks](#checks)). No live worker has been enrolled with this package yet.
+[Checks](#checks)). Updates of adopted workers were also run by hand against a
+real serve, with systemd on aarch64 Linux and launchd on macOS. Try one worker
+before a whole fleet.
 
 ## Install
 
@@ -57,8 +61,129 @@ definition takes over from it.
 
 An older swamp never replaces a newer one unasked: `update` stops, says which
 versions they are, and goes on with `--input allowDowngrade=true`. Work in
-progress is finished before the restart. Update the member's serve before its
-workers: this package does not check that two versions work together.
+progress is finished before the restart.
+
+Update the member's serve before its workers. `--input version=member` is the
+release the serve has, and a release newer than it is refused before anything
+changes, `stable` included. So is any update while the serve still runs a binary
+that was replaced since: restart the serve first.
+
+On aarch64 the same version's own archive is looked up, checked and kept, in
+place of the x86-64 one the definition's `release` names.
+
+### Adopt a worker that something else installed
+
+With `adopt`, `update` replaces the worker's binary and nothing else. Its unit
+or plist, its tokens, its cache and the user it runs as stay as they are:
+
+```sh
+swamp behavior create @ehazlett/swamp/worker build-2 \
+  --global-arg 'target:json={...its SSH target...}' \
+  --global-arg name=build-2 \
+  --global-arg url=wss://swamp.example.com \
+  --global-arg 'adopt:json={"unit":"swamp-worker-example","dir":"/root/.swamp-worker/main"}' \
+  --global-arg 'member:json={...the serve...}'
+swamp behavior run build-2 health
+swamp behavior run build-2 update
+```
+
+| `adopt`           | Is                                                                                                                                                 |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manager`         | `systemd` (the default), or `launchd` for a job in the login user's `gui/<uid>` domain                                                             |
+| `unit`            | The unit without `.service`, or the job's label                                                                                                    |
+| `unitFile`        | Default `/etc/systemd/system/<unit>.service` or `~/Library/LaunchAgents/<unit>.plist`. Only its digest is read                                     |
+| `dir`             | The base of the paths below                                                                                                                        |
+| `binary`          | Default `<dir>/bin/swamp`. The unit must run it directly, not through a wrapper, and its directory must belong to the user that the update runs as |
+| `tokenFile`       | Default `<dir>/token`. Only looked for, never read                                                                                                 |
+| `serverTokenFile` | Default `<dir>/server-token`. The same                                                                                                             |
+| `cache`           | Default `<dir>/cache`: its `--cache-dir`, with the machine id                                                                                      |
+| `sudo`            | `sudo -n` for a systemd unit when the login user is not root. A launchd job never uses it                                                          |
+
+- **Which release.** Without a `version`, `update` follows the member's serve.
+  `release`, `layout` and `ca` are not used.
+- **The restart.** The new binary is checked beside the running one and renamed
+  into place. Then the worker's main process gets one SIGTERM, finishes its
+  steps and ends, and its service manager starts it on the new binary. systemd's
+  own stop is not used: with the default `KillMode` it would signal the running
+  steps too. A drain that outlasts `drainTimeoutSec` ends the method with
+  `still-draining`, and the worker goes on by itself with its service manager's
+  `Restart=` or `KeepAlive`. The same call again checks it, and sends no second
+  signal while the serve lists it as draining.
+- **Checked after it:** a new connection at the serve, the process runs the new
+  binary (`not-restarted`), the unit's digest (`unit-changed`), the token bound
+  to the same machine id (`not-bound`).
+- **Labels** are compared with the token's only when the definition names some.
+- **Methods:** `health`, `drain`, `update` and `revoke`. The others would write
+  the worker's files, and refuse.
+- On macOS the job's user must be logged in at the screen, and nothing needs
+  root.
+
+### Update all workers of a serve
+
+`@ehazlett/swamp/worker/fleet` holds the serve and its workers in one definition
+and updates them one at a time, in that order:
+
+```sh
+swamp behavior create @ehazlett/swamp/worker/fleet workers \
+  --global-arg url=wss://swamp.example.com \
+  --global-arg 'member:json={...the serve...}' \
+  --global-arg 'workers:json=[
+    {"name":"build-1","target":{...},"adopt":{"unit":"swamp-worker-example","dir":"/root/.swamp-worker/main"}},
+    {"name":"mac-1","target":{...},"adopt":{"manager":"launchd","unit":"com.example.swamp-worker","dir":"/Users/build/.swamp-worker/main"}}
+  ]'
+swamp behavior run workers rollout --input skipDisconnected=true
+```
+
+A worker takes `name`, `target`, `adopt`, `layout`, `labels`, `concurrency` and
+`drainTimeoutSec`, as above; workers this package installed also need the
+fleet's `ca`.
+
+| Input              | Default  | Is                                                                                         |
+| ------------------ | -------- | ------------------------------------------------------------------------------------------ |
+| `version`          | `member` | As for `update`. Settled, and refused when newer than the serve's, before the first worker |
+| `skipDisconnected` | `false`  | A worker that is not connected is left as it is. Otherwise it fails the rollout            |
+| `skipBusy`         | `false`  | A worker that runs a step is left as it is. Otherwise it finishes its steps first          |
+
+The first failure ends the rollout and the workers after it are not touched.
+Each run writes two records, and then fails if the rollout did:
+
+- `rollout`: `ok`, `version`, `failed` (`worker`, `host`, `reason`) and each
+  worker's `outcome`: `updated`, `unchanged`, `skipped`, `failed` or
+  `not-reached`.
+- `sample`: the same as an `ehazlett.probe.sample/v1`, for
+  [`@ehazlett/alert/rules`](https://github.com/ehazlett/swamp-extensions/blob/main/extensions/models/alert/rules/README.md).
+  The status `swamp.worker.rollout` is `crit` with the host and the reason, and
+  `swamp.worker.update` has one status per worker. Skipped and not reached
+  workers are `unknown`, so give a rule on that one `"unknownAs":"ignore"`.
+
+```json
+[
+  { "name": "worker-upgrade", "status": "swamp.worker.rollout" },
+  {
+    "name": "worker-upgrade-stale",
+    "probe": "@ehazlett/swamp/worker/fleet",
+    "staleAfter": "26h"
+  }
+]
+```
+
+In a workflow, run `evaluate` and the notifier also when `rollout` failed
+(`condition: { type: completed }` on their `dependsOn`).
+
+It reaches every machine over `ssh` itself, with the target's pinned host key
+and the key from its vault, and not through `@swamp/ssh`: swamp limits a run to
+100 calls of other behaviors, which a few workers use up. `target.fleet` is not
+used.
+
+### Where a step with these methods runs
+
+Give the step no placement (`target`, `labels`, `platform`), and clear one it
+would inherit with `labels: {}`. It then runs on the serve, no worker holds it,
+and every worker can be drained, the one on the serve's own machine too. Do not
+place it on a worker: one that is updated from a step it runs waits for that
+step to end, and the step waits for it. A serve with `--remote-only` runs no
+step itself, so these methods do not work in its workflows: run them from
+another checkout.
 
 | Setting           | Is                                                                                                                                            |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -66,7 +191,8 @@ workers: this package does not check that two versions work together.
 | `name`            | The worker's name: its enrollment token's, and its server token's principal `worker:<name>`                                                   |
 | `labels`          | Scheduling labels, at most 16. They are bound into the token: the worker cannot offer other values, and a change needs `remove` first         |
 | `url`             | The member's serve as the worker dials it: `wss://<address>[:<port>]`. The serve's certificate must name that address                         |
-| `ca`              | The CA of the member serve's certificate, `{ "pem": "..." }` or a vault key `{ "vault", "key" }`. It is not a secret                          |
+| `ca`              | The CA of the member serve's certificate, `{ "pem": "..." }` or a vault key `{ "vault", "key" }`. It is not a secret. Not for `adopt`         |
+| `adopt`           | For a worker that something else installed: see above                                                                                         |
 | `release`         | The swamp release: archive URL and the pins of archive and binary. Default: the pinned release from `artifacts.swamp-club.com`                |
 | `layout`          | `root` `/var/lib/swamp-worker`, `owner` `swamp-worker`, `binary` `/usr/local/bin/swamp`, `unit` `swamp-worker`, `unitDir`, `sudo`             |
 | `member`          | The member: its SSH `target`, `sudo`, the `account` swamp runs as there (`swamp`), its `root` (`/var/lib/swamp-serve`) and paths, `server`    |
@@ -78,9 +204,37 @@ workers: this package does not check that two versions work together.
 `binary` `<root>/swamp`, `home` `<root>`, `swampHome` `<root>/home`, `configDir`
 `<root>/config`, `clubFile` `<root>/club`, `signinFile` `<root>/signin`,
 `tokenFile` `<root>/admin` and `caCert` `<root>/ca`. `server` is the member's
-own serve from the member, `https://localhost:9443` by default; only a loopback
-HTTPS URL is accepted. Set any of them for another layout, and `clubFile` or
-`signinFile` to `false` for none.
+own serve from the member, `https://localhost:9443` by default; a loopback HTTPS
+URL or one with the DNS name of the serve's certificate is accepted. Set any of
+them for another layout, `clubFile` or `signinFile` to `false` for none, and
+`caCert` to `false` for a publicly trusted certificate. `envFile` takes the
+place of `clubFile` and `signinFile`: an env file with `SWAMP_API_KEY=` and, if
+there is one, `SWAMP_SIGNIN_TOKEN=`, which may be readable by root only.
+
+### A serve that this package's tools did not set up
+
+With `"server": false` swamp is run on the serve's own repository, as the
+serve's account, the way an operator on that machine does. No admin token is
+needed, and none has to be made:
+
+```json
+{
+  "target": {},
+  "account": "swamp-serve",
+  "server": false,
+  "repo": "/srv/swamp/repo",
+  "binary": "/usr/local/bin/swamp",
+  "home": "/srv/swamp/home",
+  "swampHome": "/srv/swamp/swamp",
+  "configDir": "/srv/swamp/swamp/config",
+  "envFile": "/srv/swamp/etc/api.key"
+}
+```
+
+`health`, `update` and `rollout` only read there. Methods that make or revoke
+tokens write, and can wait for as long as the serve runs: give those a `server`
+and a `tokenFile`. That token's principal has to be one of the serve's
+`--admins`.
 
 ### What the member needs
 
@@ -216,7 +370,7 @@ deno fmt --check "$pkg"
 deno lint "$pkg"
 deno check "$pkg"
 deno test --allow-read --allow-write --allow-env --allow-run \
-  --allow-net=127.0.0.1 "$pkg/worker_test.ts"
+  --allow-net=127.0.0.1 "$pkg"
 swamp extension push "$pkg/manifest.yaml" --dry-run
 ```
 
@@ -230,10 +384,13 @@ sandbox, as the fast `deno task test:swamp` does unless `WORKER_SANDBOX=1`.
 | File               | Holds                                                                                   |
 | ------------------ | --------------------------------------------------------------------------------------- |
 | `worker.ts`        | The behavior: settings, unit, methods, runtime                                          |
+| `fleet.ts`         | The fleet behavior: rollouts, their records, and `ssh` without `@swamp/ssh`             |
+| `adopt_script.ts`  | The operations run on an adopted worker, for Linux and macOS                            |
 | `release.ts`       | Looks a release up by name in swamp's artifact store, and checks it                     |
 | `worker_script.ts` | The operations run on the worker (serve-hub's `binary` installs the release)            |
 | `member_script.ts` | The operations run on the member: metadata through `@swamp/ssh`, tokens through capture |
 | `check_worker.ts`  | Inside the sandbox: the member, the worker machine, the scenarios, the secret scan      |
+| `fleet_test.ts`    | Adopted workers and rollouts, and `adopt_script.ts` against stand-in service managers   |
 | `worker_test.ts`   | One test per scenario, the scan, and tests of settings, unit and scripts                |
 
 In the sandbox:

@@ -15,9 +15,17 @@ import {
   memberScript,
   memberSecretArgv,
   memberSecretScript,
+  packed,
   secretOps,
 } from "./member_script.ts";
-import { artifactStore, olderThan } from "./release.ts";
+import { adoptScript } from "./adopt_script.ts";
+import {
+  archiveUrl,
+  artifactStore,
+  olderThan,
+  type Platform,
+  releasePlatform,
+} from "./release.ts";
 import { workerScript } from "./worker_script.ts";
 import {
   connect,
@@ -106,8 +114,10 @@ Deno.test("worker: defaults are the pinned release, serve's member layout and 30
     configDir: "/var/lib/swamp-serve/config",
     clubFile: "/var/lib/swamp-serve/club",
     signinFile: "/var/lib/swamp-serve/signin",
+    envFile: "-",
     tokenFile: "/var/lib/swamp-serve/admin",
     caCert: "/var/lib/swamp-serve/ca",
+    repo: "/var/lib/swamp-serve/repo",
   });
   assertEquals(s.member.server, "https://localhost:9443");
 });
@@ -153,7 +163,15 @@ Deno.test("worker: settings refuse odd values", () => {
 });
 
 Deno.test("worker: the remote scripts are valid sh", async () => {
-  for (const script of [workerScript, memberScript, memberSecretScript]) {
+  for (
+    const script of [
+      workerScript,
+      adoptScript,
+      memberScript,
+      memberSecretScript,
+      packed(memberSecretScript),
+    ]
+  ) {
     const out = await new Deno.Command("sh", {
       args: ["-n", "-c", script],
       stderr: "piped",
@@ -178,7 +196,7 @@ Deno.test("worker: a member's refusal says which one it is", async () => {
         args: [
           ...["-c", memberScript, "swamp-worker-member", "revoke", me],
           ...[dir + "/swamp", "https://localhost:9443", dir + "/admin"],
-          ...[dir + "/ca", dir, dir, dir, "-", "-", "build-1"],
+          ...[dir + "/ca", dir, dir, dir, "-", "-", "-", dir, "build-1"],
         ],
       }).output();
       assert(out.success);
@@ -333,7 +351,10 @@ Deno.test("worker: the secret script goes as one argument and decodes back", asy
     args: ["-c", 'printf %s "$0" | base64 -d', argv[3]],
     stdout: "piped",
   }).output();
-  assertEquals(new TextDecoder().decode(out.stdout), memberSecretScript);
+  assertEquals(
+    new TextDecoder().decode(out.stdout),
+    packed(memberSecretScript),
+  );
 });
 
 Deno.test("worker: token output never goes through @swamp/ssh", async () => {
@@ -422,6 +443,8 @@ function updatable(
     replies?: Record<string, unknown>;
     /** The version the swamp there says it is. */
     has?: string;
+    /** The member's serve's. */
+    member?: string;
   } = {},
 ) {
   const s = workerSettings.parse({
@@ -459,6 +482,9 @@ function updatable(
     const [, , , who, op, ...args] = argv;
     const reply = (value: unknown) => Promise.resolve(JSON.stringify(value));
     if (who === "swamp-worker-member") {
+      if (op === "version") {
+        return reply({ version: change.member ?? LATER, stale: false });
+      }
       if (op === "workers") {
         return reply({ workers: [{ name: s.name, status: "idle" }] });
       }
@@ -590,7 +616,8 @@ Deno.test("worker: update never downgrades unasked, and says what to do", async 
   // A named release too, and before its archive is downloaded.
   const named = updatable({ has: LATER });
   named.rt.releases = {
-    find: () => Promise.resolve({ version: NEW, archive: "a".repeat(64) }),
+    find: (_n, _ms, platform) =>
+      Promise.resolve({ version: NEW, archive: "a".repeat(64), platform }),
     pin: () => Promise.reject(new Error("downloaded")),
   };
   const n = await update(named.s, named.rt, { version: "stable" })
@@ -604,10 +631,14 @@ Deno.test("worker: a release chosen by name is kept for the next methods until t
   const { s, rt } = updatable({ has: OLD });
   let finds = 0;
   rt.releases = {
-    find: (name) => {
+    find: (name, _ms, platform) => {
       finds++;
-      assertEquals(name, "stable");
-      return Promise.resolve({ version: NEW, archive: "a".repeat(64) });
+      assert(name === "stable" || name === NEW, name);
+      return Promise.resolve({
+        version: NEW,
+        archive: "a".repeat(64),
+        platform,
+      });
     },
     pin: (found) => Promise.resolve(pinned(found.version)),
   };
@@ -651,9 +682,10 @@ Deno.test("worker: a release chosen by name is kept for the next methods until t
     return [r.release, r.summary.installed];
   };
   assertEquals(await installed(s), [NEW, true]);
+  const looked = finds;
   // Nothing named: the chosen one stays, and nothing is looked up.
   await model.methods.update.execute({}, context(s));
-  assertEquals(finds, 1);
+  assertEquals(finds, looked);
   assertEquals(
     (store.get("updated-w1") as { summary: { changed: boolean } }).summary
       .changed,
@@ -704,8 +736,12 @@ Deno.test("worker: a release is pinned from the store's checksum and its own arc
       );
     });
   const source = store(good);
-  const found = await source.find("stable", 1000);
-  assertEquals(found, { version: NEW, archive: sha(good) });
+  const found = await source.find("stable", 1000, "linux-x86_64");
+  assertEquals(found, {
+    version: NEW,
+    archive: sha(good),
+    platform: "linux-x86_64",
+  });
   const release = await source.pin(found, 1000);
   assertEquals(
     [release.version, release.archiveSize, release.binarySize, release.binary],
@@ -715,24 +751,119 @@ Deno.test("worker: a release is pinned from the store's checksum and its own arc
 
   const why = (p: Promise<unknown>) =>
     p.then(() => "nothing", (e) => String(e.message));
-  // The checksum file of another build, no build, and bad archives.
-  assertMatch(await why(source.find(OLD, 1000)), /not understood/);
-  assertMatch(await why(source.find(LATER, 1000)), /no such swamp release/);
+  // The checksum file of another platform or build, no build, bad archives.
+  assertMatch(
+    await why(source.find("stable", 1000, "linux-aarch64")),
+    /not understood/,
+  );
+  assertMatch(
+    await why(source.find(OLD, 1000, "linux-x86_64")),
+    /not understood/,
+  );
+  assertMatch(
+    await why(source.find(LATER, 1000, "linux-x86_64")),
+    /no such swamp release/,
+  );
   const other = store(good, "0".repeat(64));
   assertMatch(
-    await why(other.pin(await other.find("stable", 1000), 1000)),
+    await why(
+      other.pin(await other.find("stable", 1000, "linux-x86_64"), 1000),
+    ),
     /not its checksum's/,
   );
   const odd = store(await archiveOf("other", binary));
   assertMatch(
-    await why(odd.pin(await odd.find("stable", 1000), 1000)),
+    await why(odd.pin(await odd.find("stable", 1000, "linux-x86_64"), 1000)),
     /does not hold swamp/,
   );
   const cut = store(good.slice(0, good.length / 2));
   assertMatch(
-    await why(cut.pin(await cut.find("stable", 1000), 1000)),
+    await why(cut.pin(await cut.find("stable", 1000, "linux-x86_64"), 1000)),
     /did not finish|cut short/,
   );
   const down = artifactStore(() => Promise.reject(new Error("offline")));
-  assertMatch(await why(down.find("stable", 1000)), /cannot be reached/);
+  assertMatch(
+    await why(down.find("stable", 1000, "linux-x86_64")),
+    /cannot be reached/,
+  );
+});
+
+Deno.test("worker: a release has an archive per platform", () => {
+  for (const platform of ["linux-aarch64", "darwin-aarch64"] as const) {
+    const url = archiveUrl(NEW, platform);
+    assertEquals(
+      url,
+      `https://artifacts.swamp-club.com/swamp/${NEW}/binary/${
+        platform.replace("-", "/")
+      }/swamp-${NEW}-binary-${platform}.tar.gz`,
+    );
+    assertEquals(releasePlatform({ url }), platform);
+  }
+  assertEquals(
+    releasePlatform({ url: "https://mirror.example.com/swamp.tar.gz" }),
+    "linux-x86_64",
+  );
+});
+
+Deno.test("worker: on an aarch64 machine the same version's own archive is used and kept", async () => {
+  const { s, rt, ops } = updatable({ probe: { arch: "aarch64" } });
+  const asked: [string, Platform][] = [];
+  const chosen: string[] = [];
+  rt.releases = {
+    find: (name, _ms, platform) => {
+      asked.push([name, platform]);
+      return Promise.resolve({
+        version: name,
+        archive: "a".repeat(64),
+        platform,
+      });
+    },
+    pin: (f) =>
+      Promise.resolve({
+        ...pinned(f.version),
+        url: archiveUrl(f.version, f.platform),
+      }),
+  };
+  rt.choose = (r) => {
+    chosen.push(r.url);
+    return Promise.resolve();
+  };
+  const done = await update(s, rt);
+  assertEquals(done.summary.changed, true);
+  assertEquals(asked, [[s.release.version, "linux-aarch64"]]);
+  assertEquals(chosen, [archiveUrl(s.release.version, "linux-aarch64")]);
+  assert(ops.includes("binary"));
+  // No swamp for it: nothing is changed.
+  const odd = updatable({ probe: { arch: "riscv64" } });
+  const e = await update(odd.s, odd.rt).then(() => null, (e) => e);
+  assertMatch(String(e), /probe failed: arch/);
+  assertEquals(odd.ops, []);
+});
+
+Deno.test("worker: a swamp newer than the member's serve is refused before anything changes", async () => {
+  for (const version of [LATER, "stable"]) {
+    const { s, rt, ops } = updatable({ has: OLD, member: NEW });
+    rt.releases = {
+      find: (_n, _ms, platform) =>
+        Promise.resolve({
+          version: LATER,
+          archive: "a".repeat(64),
+          platform,
+        }),
+      pin: () => Promise.reject(new Error("downloaded")),
+    };
+    const e = await update(s, rt, { version }).then(() => null, (e) => e);
+    assertMatch(String(e), /newer than the member's serve.*update the serve/);
+    assertEquals(ops, []);
+  }
+  // A serve that was not restarted after its own update counts as older.
+  const { s, rt, ops } = updatable();
+  const exec = rt.remote.exec;
+  rt.remote.exec = (t, argv, ms, o) =>
+    argv[3] === "swamp-worker-member" && argv[4] === "version"
+      ? Promise.resolve(JSON.stringify({ version: LATER, stale: true }))
+      : exec(t, argv, ms, o);
+  const e = await update(s, rt).then(() => null, (e) => e);
+  assertMatch(String(e), /restart it first/);
+  assertEquals(ops, []);
 });

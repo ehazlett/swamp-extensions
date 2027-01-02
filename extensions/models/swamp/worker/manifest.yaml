@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@ehazlett/swamp/worker"
-version: "2027.01.01.1"
+version: "2027.01.02.1"
 license: AGPL-3.0-only
 description: >-
   Install, enroll, run and update one swamp worker on a machine reached over SSH,
@@ -8,15 +8,18 @@ description: >-
   Takes SSH targets and knows no provider. Its tokens are made on the member
   and streamed to the worker over SSH stdin; no token is an input, output,
   record or log line. Methods: install, deliverToken, connect, health,
-  drain, update, rotate, remove, revoke. update takes version=stable or an
-  exact swamp version, finds and checks it itself, and never downgrades
-  unasked. Offline tested only, against a real member serve
-  and a real swamp worker connect.
+  drain, update, rotate, remove, revoke. update takes version=member, stable
+  or an exact swamp version, finds and checks it itself, never downgrades
+  unasked and never passes the serve's version. It also updates workers that
+  something else installed, under systemd or launchd, by their binary alone.
+  @ehazlett/swamp/worker/fleet updates a serve's workers one at a time, stops
+  at the first failure and records which worker it was and why.
 repository: https://github.com/ehazlett/swamp-extensions
 paths:
   base: manifest
 models:
   - worker.ts
+  - fleet.ts
 dependencies:
   - "@swamp/ssh"
 additionalFiles:
@@ -25,6 +28,8 @@ additionalFiles:
   - COPYING.txt
 platforms:
   - linux-x86_64
+  - linux-aarch64
+  - darwin-aarch64
 labels:
   - swamp
   - worker
