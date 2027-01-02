@@ -202,7 +202,38 @@ const SPECS = [
   "certify",
 ];
 
-/** The part of aster-revisions: after it, the cluster is not listed. */
+/** What aster-revisions keeps of an environment as a whole. */
+const ENVIRONMENT_SPECS = [
+  "environmentProposal",
+  "environmentPlan",
+  "environmentRun",
+];
+
+/**
+ * The records of environments that no cluster's revision names any more. An
+ * environment is no thing of its own: only these would still list it.
+ */
+async function emptyEnvironments(context: Reads, gone: Set<string>) {
+  const named = new Set<unknown>();
+  for (const r of await context.readModelData(REVISIONS, "revision")) {
+    if (gone.has(String(r.attributes.cluster))) continue;
+    named.add(
+      (r.attributes.spec as { environment?: string } | null)?.environment,
+    );
+  }
+  const found = new Set<string>();
+  for (const spec of ENVIRONMENT_SPECS) {
+    for (const r of await context.readModelData(REVISIONS, spec)) {
+      if (!named.has(r.attributes.environment)) found.add(r.name);
+    }
+  }
+  return found;
+}
+
+/**
+ * The part of aster-revisions: after it, the cluster is not listed, nor is an
+ * environment that has none left.
+ */
 export async function forgetClusters(
   input: z.input<typeof forgetArgs>,
   context: Reads & Says & { deleteResource?(name: string): Promise<void> },
@@ -249,6 +280,9 @@ export async function forgetClusters(
     } catch (error) {
       refused.push({ cluster, reason: brief(error) });
     }
+  }
+  for (const name of await emptyEnvironments(once, new Set(cleared))) {
+    await context.deleteResource(name);
   }
   return purgedRecord.parse({
     cleared,

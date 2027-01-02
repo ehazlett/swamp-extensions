@@ -940,7 +940,24 @@ Deno.test("purge: nothing of a destroyed cluster stays but the count of its memb
     assert.deepEqual(left, ["ci.destroyed-1", "other"]);
     assert.deepEqual([...Deno.readDirSync(root + ".destroyed-1")], []);
 
+    // An environment goes with its last cluster.
+    for (const environment of ["old", spec.environment]) {
+      for (
+        const [kind, name] of [["Proposal", ""], ["Plan", "-1"], ["Run", "-1"]]
+      ) {
+        store.put(
+          "aster-revisions",
+          "environment" + kind,
+          `environment-${kind.toLowerCase()}-${environment}${name}`,
+          { environment, clusters: [{ cluster: "ci" }] },
+        );
+      }
+    }
     await forgetClusters({ clusters: ["ci"] }, store.revisions());
+    const environments = store.rows.filter((r) =>
+      r.name.startsWith("environment-")
+    ).map((r) => r.attributes.environment);
+    assert.deepEqual(environments, Array(3).fill(spec.environment));
     const named = (n: string) =>
       store.rows.filter((r) =>
         r.behavior === "aster-revisions" && r.attributes.cluster === n

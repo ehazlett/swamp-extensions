@@ -131,9 +131,9 @@ export function environmentOf(m: ClusterModel): string | null {
 }
 
 /**
- * One model per environment: each that has a cluster now, and each that only
- * its records still name (its clusters moved to absent), so its runs stay in
- * reach.
+ * One model per environment: each that has a cluster now, and each that had
+ * one whose revisions are still there (it moved to absent, or elsewhere), so
+ * its runs stay in reach. One whose clusters were all deleted is gone.
  */
 export function environmentModels(
   models: Map<string, ClusterModel>,
@@ -153,15 +153,20 @@ export function environmentModels(
       revision: count(m.authoritative?.revision)!,
     });
   }
-  for (
-    const r of latestByName(ofType(revisionRecords, REVISIONS_TYPE)).values()
-  ) {
+  const records = [
+    ...latestByName(ofType(revisionRecords, REVISIONS_TYPE)).values(),
+  ];
+  const named = new Set(
+    records.filter((r) => r.specName === "revision")
+      .map((r) => text(object(fields(r).spec)?.environment)),
+  );
+  for (const r of records) {
     if (r.specName !== "environmentPlan" && r.specName !== "environmentRun") {
       continue;
     }
     const f = fields(r);
     const b = base(f, r);
-    if (!b) continue;
+    if (!b || !(out.has(b.environment) || named.has(b.environment))) continue;
     const rows = list(f.clusters).filter((c) => text(c.cluster));
     if (r.specName === "environmentPlan") {
       model(b.environment).plans.push({

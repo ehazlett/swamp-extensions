@@ -735,8 +735,8 @@ swamp workflow run @ehazlett/aster/aster-cluster-purge \
   members the name had, and the Hub takes none of their names again. Of a
   cluster the template did not make, only its records go.
 - Then `purge` of `aster-revisions` deletes its revisions, plans and runs. The
-  cluster is listed no more, and its name starts again at revision 1. An
-  environment's own records stay.
+  cluster is listed no more, and its name starts again at revision 1. The
+  records of every environment that no cluster is left of go with them.
 - A cluster that is not destroyed, or whose destroy has not finished, is
   refused. So is one with backups that were kept, unless `backups=true` deletes
   them too. The others are deleted, and the run fails with the reasons. A run

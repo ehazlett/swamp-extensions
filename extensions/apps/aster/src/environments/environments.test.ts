@@ -124,15 +124,20 @@ describe("environments: derived from the authoritative revisions", () => {
     ]);
   });
 
-  test("one whose clusters are all gone keeps its runs in reach", async () => {
+  test("one whose clusters are destroyed keeps its runs in reach, until they are deleted", async () => {
+    const run = environmentRun(ENV, RUN, "verified", [{
+      cluster: "east",
+      status: "verified",
+    }]);
     const { environments } = await load([
-      environmentRun("old", RUN, "verified", [{
-        cluster: "east",
-        status: "verified",
-      }]),
+      run,
+      revision("east", 2, null, [], "absent"),
+      revision("east", 1, "standalone"),
+      authoritative("east", 2, "absent"),
     ]);
-    expect(environments.get("old")).toMatchObject({ clusters: [], plans: [] });
-    expect(findRun(environments, RUN)?.environment).toBe("old");
+    expect(environments.get(ENV)).toMatchObject({ clusters: [], plans: [] });
+    expect(findRun(environments, RUN)?.environment).toBe(ENV);
+    expect((await load([run])).environments.size).toBe(0);
     expect(findRun(environments, PLAN)).toBeNull();
   });
 
