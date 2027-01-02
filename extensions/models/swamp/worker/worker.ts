@@ -1468,10 +1468,24 @@ export async function update(
   return run.record("updated");
 }
 
+/**
+ * Whether the serve lists the worker as draining: a second signal could end
+ * the work that it is finishing. A serve that cannot be asked keeps no worker
+ * from being drained.
+ */
+async function draining(run: Run) {
+  try {
+    await run.rt.remote.verify(run.m.target);
+    return (await run.worker())?.status === "draining";
+  } catch {
+    return false;
+  }
+}
+
 async function stop(run: Run) {
   const wait = Math.min(run.s.drainTimeoutSec + 5, run.seconds());
   const r = run.s.adopt
-    ? await run.op("stop", String(wait), "yes")
+    ? await run.op("stop", String(wait), await draining(run) ? "no" : "yes")
     : await run.op("stop", run.l.unit, String(wait));
   run.summary.stop = String(r.stop);
   return r.stop;

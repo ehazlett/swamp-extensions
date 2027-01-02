@@ -136,7 +136,9 @@ swamp behavior run workers rollout --input skipDisconnected=true
 
 A worker takes `name`, `target`, `adopt`, `layout`, `labels`, `concurrency` and
 `drainTimeoutSec`, as above; workers this package installed also need the
-fleet's `ca`.
+fleet's `ca`. A rollout does not change a worker's own `@ehazlett/swamp/worker`
+definition: one that has both is updated there with `version=member` afterwards,
+so that its `health` looks for the new release.
 
 | Input              | Default  | Is                                                                                         |
 | ------------------ | -------- | ------------------------------------------------------------------------------------------ |
@@ -209,7 +211,8 @@ URL or one with the DNS name of the serve's certificate is accepted. Set any of
 them for another layout, `clubFile` or `signinFile` to `false` for none, and
 `caCert` to `false` for a publicly trusted certificate. `envFile` takes the
 place of `clubFile` and `signinFile`: an env file with `SWAMP_API_KEY=` and, if
-there is one, `SWAMP_SIGNIN_TOKEN=`, which may be readable by root only.
+there is one, `SWAMP_SIGNIN_TOKEN=`, which may be readable by root only. Values
+are plain or in double quotes.
 
 ### A serve that this package's tools did not set up
 
