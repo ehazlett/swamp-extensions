@@ -30,7 +30,16 @@ export const builds: readonly Build[] = Object.freeze([
     binarySize: 303228208,
     binary: "e51876ebb136a470f433344e41a5d0ada3cc4e60a3c20974b94d054fd6f251a3",
   }),
+  Object.freeze({
+    version: "20270102.035353.0-sha.d14b67d8",
+    archiveSize: 102202066,
+    archive: "898b65f8f8ec3ca1d5d27596d7ac4209f39d41bb8e52a5ef49130d41a63128bc",
+    binarySize: 307485560,
+    binary: "53871ab5c7feea6e6de83ef3a62acf0534a5b8a8f6bb0bc0d60b6b759d195757",
+  }),
 ]);
+/** The newest of them: what the tests upgrade to. */
+export const newest = builds[builds.length - 1];
 /** The version of a known build. */
 export const buildVersion = z.string().refine(
   (v) => builds.some((b) => b.version === v),

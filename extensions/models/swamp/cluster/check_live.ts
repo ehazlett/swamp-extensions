@@ -36,7 +36,7 @@ import {
 } from "../../provider/contract/ssh_harness.ts";
 import { costs, runGroups, shard, shardCount } from "../test_plan.ts";
 import { pinnedArchive } from "../serve/check_member.ts";
-import { builds, release } from "../serve/state.ts";
+import { newest, release } from "../serve/state.ts";
 import type { AuditReport } from "./acceptance.ts";
 import { Audit, walk, WHOLE_KEY } from "./audit.ts";
 import { offline } from "./check_acceptance.ts";
@@ -598,7 +598,7 @@ function evidence(o: Observation) {
  */
 export async function runLive(names: string[]) {
   const archive = await pinnedArchive();
-  const next = await pinnedArchive(builds[1].version);
+  const next = await pinnedArchive(newest.version);
   const groups = shard(names, shardCount(), costs.live);
   return await runGroups<LiveLine | LiveSummary>(
     new URL(import.meta.url),

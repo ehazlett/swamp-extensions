@@ -12,7 +12,7 @@
  * member's own run history.
  */
 import assert from "node:assert/strict";
-import { builds, release } from "../serve/state.ts";
+import { newest, release } from "../serve/state.ts";
 import {
   type Acceptance,
   type AuditReport,
@@ -212,13 +212,13 @@ const userContent = {
   },
 };
 
-const [OLD, NEW] = builds.map((b) => b.version);
+const [OLD, NEW] = [release.version, newest.version];
 /** An upgraded cluster's plan: the operator's profile names the new build. */
 async function due(bed: LiveBed) {
   await bed.c.profile(NEW);
   const p = await bed.plan();
   assert.deepEqual(p.upgrade, { from: OLD, to: NEW });
-  equal(p.release.binary, builds[1].binary);
+  equal(p.release.binary, newest.binary);
   return p.fingerprint;
 }
 /** Everything of the cluster runs one build, and an apply finds it whole. */

@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import type { Fixture } from "../swamp/cluster/fixture.ts";
 import type { LiveCase } from "../swamp/cluster/live_fixture.ts";
-import { builds } from "../swamp/serve/state.ts";
+import { newest, release } from "../swamp/serve/state.ts";
 import {
   type Driver,
   latest,
@@ -41,7 +41,7 @@ export interface LifecycleRow {
 
 const equal: typeof assert.equal = assert.equal;
 const STALE = "0".repeat(64);
-const [OLD, NEW] = builds.map((b) => b.version);
+const [OLD, NEW] = [release.version, newest.version];
 
 interface Finding {
   subject: { kind: string; name?: string };

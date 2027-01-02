@@ -42,7 +42,7 @@ import {
   run,
 } from "../swamp/cluster/live_fixture.ts";
 import type { ProviderRig, RigKind } from "../swamp/cluster/rigs.ts";
-import { builds } from "../swamp/serve/state.ts";
+import { newest } from "../swamp/serve/state.ts";
 import {
   type LifecycleRow,
   lifecycleRows,
@@ -1072,7 +1072,7 @@ export async function runRows(names: string[]) {
   for (const n of lifecycle) {
     groups.push(
       n.startsWith("live: ")
-        ? [await pinnedArchive(), await pinnedArchive(builds[1].version), n]
+        ? [await pinnedArchive(), await pinnedArchive(newest.version), n]
         : ["-", "-", n],
     );
   }

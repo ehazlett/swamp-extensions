@@ -29,7 +29,7 @@ import {
   Serve,
   waitReady,
 } from "../serve/check_member.ts";
-import { builds, bytes, digest, release } from "../serve/state.ts";
+import { builds, bytes, digest, newest, release } from "../serve/state.ts";
 import { shipped } from "./fixture.ts";
 import { type ProviderRig, rigs } from "./rigs.ts";
 import { initialize, joinKey, reconfigure, releaseFile } from "./setup.ts";
@@ -480,7 +480,7 @@ export class LiveBench {
       // The archive its URL names.
       fakeCurl(archivePath, b.machinePath + "/systemd/curl.log").replace(
         "case $url in ",
-        "case $url in *" + builds[1].version + "*) cp '" + nextArchive +
+        "case $url in *" + newest.version + "*) cp '" + nextArchive +
           '\' "$out" ;; ',
       ),
       { mode: 0o755 },
@@ -825,7 +825,7 @@ export class LiveCase {
     // copy downloads it once; the sandbox has no network.
     const data = await Deno.readFile(this.bench.archivePath);
     await Deno.writeFile(releaseFile(this.root), data, { mode: 0o600 });
-    this.nextFile = releaseFile(this.root, builds[1].version);
+    this.nextFile = releaseFile(this.root, newest.version);
   }
   nextFile = "";
   /** The archive an upgrade goes to, or other bytes of its size. */
@@ -878,7 +878,7 @@ export class LiveCase {
     for (
       const path of [
         releaseFile(this.root),
-        releaseFile(this.root, builds[1].version),
+        releaseFile(this.root, newest.version),
         this.memberRoot + "/swamp",
         this.memberRoot + "/swamp.new",
         this.memberRoot + "/swamp.old",
