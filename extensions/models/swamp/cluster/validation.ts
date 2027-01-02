@@ -152,7 +152,18 @@ function parseDesired(value: unknown) {
     pools.reduce((n, p) => n + p.replicas, 0) <= MAX_WORKERS,
     `clusters[0].workerPools may have at most ${MAX_WORKERS} replicas in all`,
   );
-  const serve = fields(cluster.serve, "serve", ["execution", ...resources]);
+  const serve = fields(cluster.serve, "serve", [
+    "execution",
+    "schedules",
+    "activity",
+    ...resources,
+  ]);
+  for (const key of ["schedules", "activity"]) {
+    requireInput(
+      serve[key] === undefined || serve[key] === true,
+      `serve.${key} must be true or left out`,
+    );
+  }
   requireInput(
     serve.execution === "local" || serve.execution === "remote-only",
     "serve.execution must be local or remote-only",
@@ -169,6 +180,8 @@ function parseDesired(value: unknown) {
     provider: name(spec.provider, "provider"),
     serve: {
       execution: serve.execution as "local" | "remote-only",
+      ...serve.schedules ? { schedules: true as const } : {},
+      ...serve.activity ? { activity: true as const } : {},
       ...sizes(serve, "serve"),
     },
     pools,
@@ -384,7 +397,12 @@ async function prepare(desired: unknown, operator: unknown) {
   const resolvedVersion = resolveVersion(config);
   const target: ProviderConfig = providerConfig(config, spec.provider);
   const classes = sizeClasses(config);
-  const { execution, ...serveSize } = spec.serve;
+  const { execution, schedules, activity, ...serveSize } = spec.serve;
+  // Like the execution, not the serve's identity: switched in place.
+  const switches = {
+    ...schedules ? { schedules } : {},
+    ...activity ? { activity } : {},
+  };
   checkShape(serveSize, target);
   const pools = spec.pools.map((p, i) => {
     const path = `workerPools[${i}]`;
@@ -439,7 +457,7 @@ async function prepare(desired: unknown, operator: unknown) {
   }
   const proposal = {
     ...serveRecord,
-    serve: { execution, ...serveSize },
+    serve: { execution, ...switches, ...serveSize },
     workerPools,
   };
   const plan = {
@@ -451,7 +469,12 @@ async function prepare(desired: unknown, operator: unknown) {
       { ...serveRecord, resolvedVersion: release.version },
       target,
     ]),
-    workersDigest: await digest([execution, workerPools, target]),
+    workersDigest: await digest([
+      execution,
+      workerPools,
+      target,
+      ...schedules || activity ? [switches] : [],
+    ]),
   };
   return { plan, target };
 }

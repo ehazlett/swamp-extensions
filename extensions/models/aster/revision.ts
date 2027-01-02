@@ -99,6 +99,10 @@ export const spec = z.strictObject({
   /** A provider behavior: what `aster-setup` created and the app lists. */
   provider: behaviorName,
   serve: z.strictObject(sizeFields),
+  /** The serve runs the schedules of its workflows. Left out: it does not. */
+  schedules: z.boolean().optional(),
+  /** The serve keeps an audit log for its Activity page. Left out: none. */
+  activity: z.boolean().optional(),
   workerPools: z.array(pool).max(MAX_POOLS).default([]),
 });
 export type SpecInput = z.input<typeof spec>;
@@ -120,6 +124,8 @@ export interface Spec {
   execution?: "local" | "remote-only";
   provider: string;
   serve: { sizeClass: string } | Sizes;
+  schedules?: true;
+  activity?: true;
   workerPools: SpecPool[];
 }
 
@@ -160,7 +166,14 @@ export function parseSpec(input: unknown): Spec {
   } else if (pools.length === 0) {
     refuse("a distributed cluster needs a worker pool");
   }
-  return { ...s, workerPools: pools } as Spec;
+  const { schedules, activity, ...rest } = s;
+  // Off is left out: the same spec, and so the same digest, as from before.
+  return {
+    ...rest,
+    ...schedules ? { schedules } : {},
+    ...activity ? { activity } : {},
+    workerPools: pools,
+  } as Spec;
 }
 
 /** One size, resolved: where it came from and what it is. */
@@ -168,7 +181,11 @@ export const resolvedSize = sizes.extend({ sizeClass: lowerName.optional() });
 export type ResolvedSize = z.infer<typeof resolvedSize>;
 
 export const resolved = z.strictObject({
-  serve: resolvedSize.extend({ execution: z.enum(["local", "remote-only"]) }),
+  serve: resolvedSize.extend({
+    execution: z.enum(["local", "remote-only"]),
+    schedules: z.literal(true).optional(),
+    activity: z.literal(true).optional(),
+  }),
   workerPools: z.array(resolvedSize.extend({
     name: lowerName,
     replicas: z.int().positive(),
@@ -199,6 +216,8 @@ export function resolve(s: Spec, classes: Map<string, Sizes>): Resolved {
       execution: s.topology === "standalone"
         ? "local"
         : s.execution ?? "remote-only",
+      ...s.schedules ? { schedules: true as const } : {},
+      ...s.activity ? { activity: true as const } : {},
     },
     workerPools: s.workerPools.map((p, i) => ({
       name: p.name,
@@ -266,6 +285,8 @@ export function desiredOf(s: Spec, r: Resolved) {
       name: s.name,
       serve: {
         execution: r.serve.execution,
+        ...r.serve.schedules ? { schedules: true } : {},
+        ...r.serve.activity ? { activity: true } : {},
         cpus: r.serve.cpus,
         memoryMb: r.serve.memoryMb,
         diskGb: r.serve.diskGb,

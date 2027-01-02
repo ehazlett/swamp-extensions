@@ -169,6 +169,8 @@ const proposalView = z.object({
   fingerprint: z.string(),
   serve: z.object({
     execution: z.string(),
+    schedules: z.boolean().optional(),
+    activity: z.boolean().optional(),
     cpus: z.number(),
     memoryMb: z.number(),
     diskGb: z.number(),
@@ -206,6 +208,8 @@ export async function recordPlan(
       reason = "the cluster has no plan record of that fingerprint";
     } else if (
       !serve || view.data.serve.execution !== serve.execution ||
+      view.data.serve.schedules !== serve.schedules ||
+      view.data.serve.activity !== serve.activity ||
       view.data.serve.cpus !== serve.cpus ||
       view.data.serve.memoryMb !== serve.memoryMb ||
       view.data.serve.diskGb !== serve.diskGb ||

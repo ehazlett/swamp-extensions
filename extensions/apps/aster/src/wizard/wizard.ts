@@ -75,6 +75,10 @@ export interface WizardForm {
   topology: "standalone" | "distributed";
   provider: string;
   serve: SizeChoice;
+  /** Its serve runs the schedules of its workflows. */
+  schedules: boolean;
+  /** Its serve records who did what, for its Activity page. */
+  activity: boolean;
   pools: PoolForm[];
 }
 
@@ -91,6 +95,8 @@ export const blankForm = (): WizardForm => ({
   topology: "standalone",
   provider: "",
   serve: { mode: "class", sizeClass: "" },
+  schedules: false,
+  activity: false,
   pools: [blankPool(0)],
 });
 
@@ -132,6 +138,8 @@ export function specOf(form: WizardForm): Record<string, unknown> {
     topology: form.topology,
     provider: form.provider,
     serve: sizeOf(form.serve),
+    ...(form.schedules ? { schedules: true } : {}),
+    ...(form.activity ? { activity: true } : {}),
     ...(form.topology === "distributed"
       ? {
         workerPools: form.pools.map((p) => ({
@@ -182,6 +190,8 @@ export function formOf(model: ClusterModel | undefined): WizardForm | null {
     topology: spec.topology === "distributed" ? "distributed" : "standalone",
     provider: text(spec.provider) ?? "",
     serve: choiceOf(spec.serve),
+    schedules: spec.schedules === true,
+    activity: spec.activity === true,
     pools: pools.length > 0 ? pools : [blankPool(0)],
   };
 }

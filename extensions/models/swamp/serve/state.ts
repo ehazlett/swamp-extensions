@@ -161,6 +161,8 @@ export const reconfigurable = [
   "build",
   "public",
   "publicBefore",
+  "schedules",
+  "activity",
 ] as const;
 export const settings = z.strictObject({
   /**
@@ -223,6 +225,13 @@ export const settings = z.strictObject({
   public: publicAccess.optional(),
   /** Every `public` a member may still run with, after a change. */
   publicBefore: z.array(publicAccess).max(8).optional(),
+  /** `true`: the serve runs the schedules of its workflows. */
+  schedules: z.literal(true).optional(),
+  /**
+   * `true`: the serve keeps an audit log of 30 days in its repo, which its
+   * dashboard shows as Activity.
+   */
+  activity: z.literal(true).optional(),
   // Without sudo every file is written as the login user, so that user has
   // to own the member directory or be root.
 }).refine((c) => loginUserFits(c.target.user, c.layout))

@@ -493,15 +493,31 @@ Deno.test("desired: the cluster's revise reads it as the operator's own spec", a
     },
     sizeClasses: { small: { cpus: 2, memoryMb: 4096, diskGb: 40 } },
   };
+  const small = { cpus: 2, memoryMb: 4096, diskGb: 40 };
   const s = parseSpec(distributed);
-  const r = resolve(
-    s,
-    new Map([["small", { cpus: 2, memoryMb: 4096, diskGb: 40 }]]),
-  );
+  const r = resolve(s, new Map([["small", small]]));
   const desired = desiredOf(s, r);
   const plan = await planCluster(spelled(desired, operator), operator);
   assert.equal(plan.provider, "nox-01");
   assert.equal(plan.serve.execution, "remote-only");
+  // Schedules and the audit log: off is the spec and the plan there were.
+  assert.deepEqual(
+    parseSpec({ ...distributed, schedules: false, activity: false }),
+    s,
+  );
+  assert(!("schedules" in plan.serve) && !("activity" in plan.serve));
+  const both = parseSpec({ ...distributed, schedules: true, activity: true });
+  const switched = await planCluster(
+    spelled(
+      desiredOf(both, resolve(both, new Map([["small", small]]))),
+      operator,
+    ),
+    operator,
+  );
+  assert(switched.serve.schedules && switched.serve.activity);
+  // The same serve, in another plan.
+  assert.equal(switched.digest, plan.digest);
+  assert.notEqual(switched.workersDigest, plan.workersDigest);
   // The class is kept where the operator has it with the same sizes.
   assert.deepEqual(
     plan.workerPools.map((p) => [p.name, p.sizeClass ?? null, p.memoryMb]),

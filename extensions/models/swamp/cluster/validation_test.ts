@@ -151,6 +151,11 @@ Deno.test("reject unsupported cluster counts, pools and execution independently"
     operator,
     "serve.execution must be local or remote-only",
   );
+  await rejectsBoth(
+    withServe({ schedules: marker }),
+    operator,
+    "serve.schedules must be true or left out",
+  );
 });
 
 const small = { cpus: 2, memoryMb: 2048, diskGb: 20 };

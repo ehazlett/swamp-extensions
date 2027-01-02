@@ -25,6 +25,10 @@ export interface Execution {
   remoteOnly?: boolean;
   /** Behind a public address, with Swamp Club sign-in. */
   public?: PublicAccess;
+  /** Runs its workflows' schedules. */
+  schedules?: boolean;
+  /** Keeps an audit log, for its dashboard's Activity page. */
+  activity?: boolean;
 }
 /** The serve's listener and execution flags. */
 function flags({ listen, remoteOnly, public: open }: Execution) {
@@ -62,7 +66,8 @@ ExecStopPost=/bin/rm -f ${root}/config/auth.json
  * Club, and the serve logs to the journal: its first start asks there for the
  * approval it needs. `asLogin`: the public unit of 2026.12.30.1 alone, which
  * gave swamp the key as a login: swamp reads the scopes of a collective's key
- * only when the key is set, so that serve refused to start.
+ * only when the key is set, so that serve refused to start. The member's
+ * helper reads `schedules` and `activity` off the unit, into serve.yaml.
  */
 export const service = (
   { root, owner }: Layout,
@@ -74,7 +79,7 @@ Description=Swamp serve
 After=network-online.target
 Wants=network-online.target
 [Service]
-User=${owner}
+${e.activity ? "# Activity: recorded\n" : ""}User=${owner}
 Group=${owner}
 UMask=0077
 WorkingDirectory=${root}/repo
@@ -94,7 +99,9 @@ ${
       : ""
   }ExecStart=${root}/swamp serve --repo-dir ${root}/repo ${
     flags(e)
-  } --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca --no-schedule
+  } --cert-file ${root}/cert --key-file ${root}/key --ca-cert ${root}/ca${
+    e.schedules ? "" : " --no-schedule"
+  }
 NoNewPrivileges=yes
 StandardOutput=${e.public ? "journal" : "null"}
 StandardError=${e.public ? "journal" : "null"}
@@ -181,6 +188,8 @@ export const execution = (cfg: Settings): Execution => ({
   listen: cfg.listen,
   remoteOnly: cfg.remoteOnly === true,
   public: cfg.public,
+  schedules: cfg.schedules === true,
+  activity: cfg.activity === true,
 });
 /** The unit's digest for the settings. */
 export const wanted = async (cfg: Settings) =>
@@ -195,7 +204,15 @@ export async function units(cfg: Settings, installed: string | null) {
     for (const remoteOnly of [false, true]) {
       for (const open of [undefined, cfg.public, ...cfg.publicBefore ?? []]) {
         const e = { listen, remoteOnly, public: open };
-        found.push(await digest(bytes(service(cfg.layout, e))));
+        for (const schedules of [false, true]) {
+          for (const activity of [false, true]) {
+            found.push(
+              await digest(
+                bytes(service(cfg.layout, { ...e, schedules, activity })),
+              ),
+            );
+          }
+        }
         if (open) {
           found.push(await digest(bytes(service(cfg.layout, e, true))));
         }

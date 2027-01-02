@@ -802,6 +802,11 @@ Remote-only needs a pool. `examples/distributed.yaml` is the distributed
 example: a remote-only serve with general x1, build x2 and deploy x1, sized by
 the operator's `small` class (`examples/operator.example.json`).
 
+`serve.schedules: true` lets the serve run the schedules of its workflows, and
+`serve.activity: true` has it keep an audit log of 30 days. Either is off when
+left out. They are not part of the serve's identity: an apply of a spec that
+changes them restarts the serve in place.
+
 ```yaml
 workerPools:
   - name: build # 1 to 30 characters, unique in the cluster

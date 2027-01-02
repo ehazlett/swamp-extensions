@@ -67,6 +67,32 @@ umask 077
 # working directory at start.
 cd / || exit 1
 fail() { printf '{"error":"%s"}\n' "$1"; exit 1; }
+# What the unit in place says of schedules and of the audit log, which the
+# dashboard's Activity page shows, as serve.yaml says it. An audit log that
+# the serve's users set up themselves stays as it is.
+configured() {
+  y="$ROOT/repo/.swamp/serve.yaml" schedule=true activity=false
+  grep -q '^ExecStart=.* --no-schedule$' "$UNITS/$UNIT" && schedule=false
+  grep -q '^# Activity: recorded$' "$UNITS/$UNIT" && activity=true
+  was=$(as cat -- "$y") && [ -n "$was" ] || return 1
+  now=$(printf '%s\n' "$was" |
+    awk -v schedule="$schedule" -v activity="$activity" '
+      /^audit:/ { f = 1; block = $0; flat = "" }
+      f && !/^audit:/ && /^[^ \t-]/ { f = 0 }
+      f { if (!/^audit:/) block = block "\n" $0
+          t = $0; gsub(/[ \t"]/, "", t); flat = flat t "|"; next }
+      /^schedule:/ { if (!s++) print "schedule: " schedule; next }
+      { print }
+      END {
+        if (!s) print "schedule: " schedule
+        if (block && flat != "audit:|stores:|-target:repo|retention:|days:30|")
+          print block
+        else if (activity == "true")
+          print "audit:\n  stores:\n    - target: repo\n      retention:\n        days: 30"
+      }') && [ -n "$now" ] || return 1
+  [ "$now" = "$was" ] || printf '%s\n' "$now" |
+    as /bin/sh -c 'umask 077; cat > "$1.new" && mv -f -- "$1.new" "$1"' sh "$y"
+}
 [ $# -ge 2 ] || fail usage
 SCOPE=$1 op=$2; shift 2
 case $SCOPE in *[!0-9a-f]*|'') fail scope ;; esac
@@ -513,6 +539,7 @@ configure)
   s=$(sha256sum < "$tmp")
   [ "\${s%% *}" = "$3" ] || { rm -f -- "$tmp"; fail unit-digest; }
   chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$UNITS/$UNIT" || fail unit
+  configured || fail serve-yaml
   systemctl daemon-reload || fail daemon-reload
   ok
   ;;
@@ -545,8 +572,8 @@ reconfigure)
   # reconfigure swamp-serve.service <unit sha>: an installed serve's unit
   # replaced in place (its listener, remote-only), or put there for a state
   # restored onto a new machine, and a running serve restarted with it and
-  # with the repo as it is now. serve.yaml, with the Hub link in it, stays
-  # as it is.
+  # with the repo as it is now. serve.yaml keeps the Hub link in it, and
+  # all else but what the unit says of it.
   [ $# -eq 2 ] && [ "$1" = "$UNIT" ] && hash64 "$2" || fail arguments
   [ -d "$UNITS" ] && [ -f "$ROOT/repo/.swamp/serve.yaml" ] ||
     fail not-installed
@@ -556,6 +583,7 @@ reconfigure)
   s=$(sha256sum < "$tmp")
   [ "\${s%% *}" = "$2" ] || { rm -f -- "$tmp"; fail unit-digest; }
   chmod 0644 -- "$tmp" && mv -f -- "$tmp" "$UNITS/$UNIT" || fail unit
+  configured || fail serve-yaml
   systemctl daemon-reload || fail daemon-reload
   if systemctl is-active --quiet "$UNIT"; then
     systemctl restart "$UNIT" >/dev/null || fail restart

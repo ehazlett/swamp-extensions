@@ -476,6 +476,8 @@ the scope it always had:
 | `listen`     | The member's IPv4 address on the provider network, where workers reach its serve. The unit binds every address (`--host 0.0.0.0`) and trusts this one as a Host (`--trusted-hosts <listen>`). Loopback works as before                                                                                      |
 | `remoteOnly` | `true`: the unit adds `--remote-only`. Every step needs a placement and runs on a worker; swamp refuses an unplaced step. Needs `listen` and `smoke.pool`                                                                                                                                                   |
 | `smoke`      | The placed smoke: `workflowHash`, serve-smoke-placed.yaml's digest; `pool`, the worker label `pool` its step goes to. With `pool` it is installed in place of the local smoke (`workflowHash` at the top, part of the identity); without, the local one goes back. `pool` needs `listen` and `workflowHash` |
+| `schedules`  | `true`: the unit leaves out `--no-schedule`, and `serve.yaml` says `schedule: true`: the serve runs its workflows' schedules                                                                                                                                                                                |
+| `activity`   | `true`: `serve.yaml` gets an audit log of 30 days in the serve's repo (`audit.stores`), which the dashboard shows as Activity. One that the serve's users set up there themselves stays as it is, also when this is left out                                                                                |
 
 swamp's `--host` takes one address, so a serve that has to answer both
 `https://localhost:9443` (the Hub-side commands over SSH) and the network
@@ -693,7 +695,7 @@ patched probes, foreign owners).
 | `assemble`, `extract`, `version`, `activate`           | The archive from its pieces in order; only `swamp` out of it (the archive must hold nothing else); its version; the checked binary into place                                                                                                                                                                               |
 | `repo`                                                 | `swamp repo init` as the account. Without a Swamp Club sign-in: `not-signed-in`                                                                                                                                                                                                                                             |
 | `install workflow\|behavior <sha>`                     | The smoke workflow as `workflows/workflow-<id>.yaml`, `measure.ts` as a local extension and the `serve-measure` definition                                                                                                                                                                                                  |
-| `configure "version: 2" swamp-serve.service <sha>`     | `serve.yaml` version 2 (`schedule: false`, `dispatch-env-allow: []`), then the unit: read as the account, checked against the digest, put into the unit directory, `daemon-reload`                                                                                                                                          |
+| `configure "version: 2" swamp-serve.service <sha>`     | `serve.yaml` version 2 (`schedule: false`, `dispatch-env-allow: []`), then the unit: read as the account, checked against the digest, put into the unit directory, `daemon-reload`. With `schedules` or `activity`, which the unit names, `serve.yaml` gets `schedule: true` or an audit log of 30 days in the repo         |
 | `access serve-probe`                                   | swamp's grant and token listings (no token is in either) and whether the client file is there                                                                                                                                                                                                                               |
 | `grant`, `mint`                                        | The four grants of `user:serve-probe`, then its server token, with local commands before the serve starts                                                                                                                                                                                                                   |
 | `deliver`                                              | `swamp access token reveal` on the member: the token goes from its output into the 0600 `access` file. It is never printed                                                                                                                                                                                                  |
@@ -736,9 +738,9 @@ How it runs:
   `signin` by the account's own shell. The unit sets the same.
 - **The member serve**: loopback `127.0.0.1:9443`, `--auth-mode token`,
   `--admins user:serve-admin`, TLS with the delivered `cert` and `key`,
-  `--ca-cert ca`, `--no-schedule`, local execution. With `listen`, every address
-  with `--trusted-hosts <listen>`, and a member-local admin token in `admin`;
-  with `remoteOnly`, `--remote-only` (see
+  `--ca-cert ca`, `--no-schedule` unless `schedules`, local execution. With
+  `listen`, every address with `--trusted-hosts <listen>`, and a member-local
+  admin token in `admin`; with `remoteOnly`, `--remote-only` (see
   [Workers and remote-only](#workers-and-remote-only)).
 - **The probe principal** `user:serve-probe` gets
   `read access:swamp/federation`,

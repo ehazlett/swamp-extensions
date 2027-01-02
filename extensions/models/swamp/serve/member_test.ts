@@ -125,7 +125,8 @@ Deno.test("the helpers earlier releases shipped are frozen, and none is the curr
   };
   const digests = await previousHelperDigests(layout);
   // 2026.12.19.1; 2026.12.20.1 to 2026.12.21.2; 2026.12.22.1 and .2;
-  // 2026.12.23.2; 2026.12.23.3 and .4; 2026.12.23.5; .6 and .7; 2026.12.24.1; 2026.12.30.1.
+  // 2026.12.23.2; 2026.12.23.3 and .4; 2026.12.23.5; .6 and .7; 2026.12.24.1; 2026.12.30.1;
+  // 2027.01.01.1.
   assertEquals(digests, [
     "b4f883154065fe46487aeffcddbedfbad6fda281ae8949c5b9f7fdeffa51ef65",
     "38e6288bd404068e0217786473b0e6ff66862c11557afdfefba82316639855fd",
@@ -136,6 +137,7 @@ Deno.test("the helpers earlier releases shipped are frozen, and none is the curr
     "0cd30593828e49794b34d8f9ae6cb79001452b1cb094c8f5dc53fbb4672dd461",
     "d263e40a49c5399f1c14800307a155d5889b08018b843eb59463828c71979b0c",
     "e56d954986f08d1c1a11646ce4cdd5604cad31e666d1053821ff62495c0d936a",
+    "74140678c929dbfcde09d05f9c9e02ea12b5def7a018235b765f20ff1c507ce9",
   ]);
   // A changed helper needs the one it replaces added there, or no member
   // that runs it can be reached again.
@@ -371,4 +373,89 @@ Deno.test({
       ]
     ) assert(steps.some((s) => s.step === name), name);
   },
+});
+
+Deno.test("schedules and activity: off is the unit there was, and each is a change in place", async () => {
+  const { service, units } = await import("./install.ts");
+  const { digest, bytes } = await import("./state.ts");
+  const layout = {
+    root: "/var/lib/swamp-serve",
+    owner: "swamp",
+    helper: "/usr/local/libexec/swamp-serve-helper",
+  };
+  const plain = service(layout);
+  assert(/ --no-schedule\n/.test(plain) && !plain.includes("# Activity"));
+  assertEquals(service(layout, { schedules: false, activity: false }), plain);
+  const on = service(layout, { schedules: true, activity: true });
+  assertEquals(
+    on.replace("# Activity: recorded\n", "")
+      .replace("/ca\nNoNew", "/ca --no-schedule\nNoNew"),
+    plain,
+  );
+  const known = await units({ layout } as never, null);
+  for (const text of [plain, on]) {
+    assert(known.includes(await digest(bytes(text))));
+  }
+});
+
+Deno.test("the helper writes what the unit says into serve.yaml, and no more", async () => {
+  const { memberHelper } = await import("./member_helper.ts");
+  const { service } = await import("./install.ts");
+  const dir = await Deno.makeTempDir();
+  try {
+    const layout = {
+      root: dir + "/root",
+      owner: "swamp",
+      helper: dir + "/helper",
+      units: dir,
+    };
+    const yaml = layout.root + "/repo/.swamp/serve.yaml";
+    await Deno.mkdir(layout.root + "/repo/.swamp", { recursive: true });
+    const made = /^configured\(\) \{\n[\s\S]*?^\}\n/m.exec(
+      memberHelper(layout),
+    )![0];
+    const run = async (
+      before: string,
+      e: { schedules?: boolean; activity?: boolean },
+    ) => {
+      await Deno.writeTextFile(yaml, before);
+      await Deno.writeTextFile(
+        dir + "/swamp-serve.service",
+        service(layout, e),
+      );
+      const { success } = await new Deno.Command("/bin/sh", {
+        args: [
+          "-c",
+          `ROOT=$1 UNITS=$2 UNIT=swamp-serve.service\nas() { "$@"; }\n${made}configured`,
+          "sh",
+          layout.root,
+          dir,
+        ],
+      }).output();
+      assert(success);
+      return await Deno.readTextFile(yaml);
+    };
+    const first = "version: 2\nschedule: false\ndispatch-env-allow: []\n";
+    const joined = first +
+      'federation:\n  role: member\n  hub: "https://hub.example.com"\n';
+    const log = "audit:\n  stores:\n    - target: repo\n" +
+      "      retention:\n        days: 30\n";
+    const both = { schedules: true, activity: true };
+    const on = (s: string) => s.replace("schedule: false", "schedule: true");
+    for (const text of [first, joined]) {
+      assertEquals(await run(text, {}), text);
+      assertEquals(await run(text, both), on(text) + log);
+      assertEquals(await run(on(text) + log, both), on(text) + log);
+      assertEquals(await run(on(text) + log, {}), text);
+      assertEquals(await run(text, { activity: true }), text + log);
+    }
+    // One that stands in the middle, as swamp writes the file again.
+    assertEquals(await run(log + joined, {}), joined);
+    // The users' own stays, on or off.
+    const own = "audit:\n  stores:\n    - target: repo\n  fail-open: false\n";
+    assertEquals(await run(joined + own, {}), joined + own);
+    assertEquals(await run(joined + own, { activity: true }), joined + own);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

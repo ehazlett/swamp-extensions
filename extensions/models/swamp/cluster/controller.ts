@@ -122,6 +122,8 @@ export const proposal = z.strictObject({
   }),
   serve: z.strictObject({
     execution: z.enum(["local", "remote-only"]),
+    schedules: z.literal(true).optional(),
+    activity: z.literal(true).optional(),
     cpus: z.int(),
     memoryMb: z.int(),
     diskGb: z.int(),
@@ -388,6 +390,10 @@ export async function propose(c: Controller, s: State, context: Context) {
     ...found,
     // The pools as staged: another size or label is another plan.
     ...workers.length ? [c.plan.workersDigest, seen, s.workers ?? {}] : [],
+    // And so is a serve that is switched in place, with no worker to say so.
+    ...!workers.length && (c.plan.serve.schedules || c.plan.serve.activity)
+      ? [c.plan.workersDigest]
+      : [],
   ]);
   return {
     request,
@@ -739,6 +745,8 @@ export async function runtime(
           ? { listen: s.listen ?? undefined }
           : {},
       },
+    ...c.plan.serve.schedules ? { schedules: true as const } : {},
+    ...c.plan.serve.activity ? { activity: true as const } : {},
     // Behind its public address, and what it may still have of an earlier one.
     ...accessOf(s.public) ? { public: accessOf(s.public) } : {},
     ...s.public?.had.length ? { publicBefore: s.public.had } : {},

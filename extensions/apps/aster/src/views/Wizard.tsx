@@ -9,6 +9,7 @@ import {
   Button,
   Input,
   Label,
+  Switch,
   Textarea,
 } from "@swamp-club/ui";
 import {
@@ -333,6 +334,27 @@ const countsWith = (now: number) =>
 
 const gib = (mb: number) =>
   mb % 1024 === 0 ? `${mb / 1024} GiB` : `${(mb / 1024).toFixed(1)} GiB`;
+
+/** A setting of the serve that is on or off, and what it does. */
+function Toggle(
+  { id, label, on, onChange, children }: {
+    id: string;
+    label: string;
+    on: boolean;
+    onChange: (on: boolean) => void;
+    children: ReactNode;
+  },
+) {
+  return (
+    <div className="flex items-start gap-3">
+      <Switch id={id} checked={on} onCheckedChange={onChange} />
+      <div className="flex flex-col gap-1">
+        <Label htmlFor={id}>{label}</Label>
+        <p className="text-sm text-muted-foreground">{children}</p>
+      </div>
+    </div>
+  );
+}
 
 type Stage =
   | { kind: "form" }
@@ -729,6 +751,29 @@ export function Wizard(
                 </>
               )
               : null}
+            {changing && initial
+              ? null
+              : (
+                <div className="grid gap-5 sm:grid-cols-2">
+                  <Toggle
+                    id="schedules"
+                    label="Run schedules"
+                    on={form.schedules}
+                    onChange={(schedules) => set({ schedules })}
+                  >
+                    Workflows with a schedule start by themselves.
+                  </Toggle>
+                  <Toggle
+                    id="activity"
+                    label="Record activity"
+                    on={form.activity}
+                    onChange={(activity) => set({ activity })}
+                  >
+                    Keeps who did what for 30 days, for the dashboard's Activity
+                    page.
+                  </Toggle>
+                </div>
+              )}
             {simple
               ? (
                 <Button
@@ -851,6 +896,8 @@ export function Wizard(
                           `${p.replicas.trim()} × ${sizeWords(p.size)}`,
                         ] as const
                       ),
+                      ["Schedules", form.schedules ? "Run" : "Off"],
+                      ["Activity", form.activity ? "Recorded" : "Off"],
                       ...changing ? [] : [
                         [
                           "Public address",

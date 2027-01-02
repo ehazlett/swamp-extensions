@@ -976,6 +976,8 @@ async function check(
         remoteOnly: true,
         listen: LISTEN,
         smoke: { workflowHash: await digest(smoke), pool: POOL.pool },
+        schedules: true,
+        activity: true,
       };
       const remoteRig: Runtime = {
         ...rig,
@@ -1070,6 +1072,22 @@ async function check(
             layout.root + "/repo/.swamp/serve.yaml",
           );
           assert.match(yaml, /^ {2}hub: "https:\/\/localhost:18471"$/m);
+          // And says what the unit does of schedules and the audit log.
+          assert(!unitText.includes("--no-schedule"), unitText);
+          assert.match(yaml, /^schedule: true$/m);
+          assert.match(
+            yaml,
+            /^audit:\n {2}stores:\n {4}- target: repo\n {6}retention:\n {8}days: 30$/m,
+          );
+          const kept = new Deno.Command("find", {
+            args: [layout.root + "/repo/.swamp", "-path", "*_audit/*.jsonl"],
+          });
+          // The serve that runs took it: it writes its events every 5 s.
+          for (let i = 0;; i++) {
+            if (text((await kept.output()).stdout).trim()) break;
+            assert(i < 20, "no audit event was written");
+            await new Promise((r) => setTimeout(r, 1000));
+          }
           const systemd = (await Deno.readTextFile(member + "/systemd/calls"))
             .split("\n").slice(calls - 1).filter(Boolean);
           // Stopped for the admin token's local mint, started once with the

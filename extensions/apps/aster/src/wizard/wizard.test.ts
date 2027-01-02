@@ -690,3 +690,10 @@ test("after a purge that failed only the clusters it left are asked for again", 
   ]);
   expect(purgeLeft(asked, "the Hub does not answer")).toEqual(asked);
 });
+
+test("schedules and activity are in the spec only when they are on", () => {
+  const off = specOf(blankForm());
+  expect("schedules" in off || "activity" in off).toBe(false);
+  expect(specOf({ ...blankForm(), schedules: true, activity: true }))
+    .toMatchObject({ schedules: true, activity: true });
+});
