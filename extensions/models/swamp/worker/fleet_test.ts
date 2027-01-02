@@ -275,6 +275,28 @@ Deno.test("adopted: methods that would write its files refuse, drain and health 
   assertEquals((await drain(one("a"), rt)).summary.stop, "stopped");
 });
 
+Deno.test("adopted: drain signals once, not a worker that drains already, and works without the serve", async () => {
+  const { machines, rt } = world(["a"]);
+  const exec = rt.remote.exec;
+  const signals: string[] = [];
+  let serve = true;
+  rt.remote.exec = (t, argv, ms, o) => {
+    if (argv[4] === "stop") signals.push(argv.at(-1)!);
+    if (argv[3] === "swamp-worker-member" && !serve) {
+      return Promise.reject(new Error("no serve"));
+    }
+    return exec(t, argv, ms, o);
+  };
+  machines.a.replies = { stop: { stop: "stopping" } };
+  assertMatch(await failure(drain(one("a"), rt)), /still-draining/);
+  machines.a.status = "draining";
+  machines.a.replies = {};
+  await drain(one("a"), rt);
+  serve = false;
+  await drain(one("a"), rt);
+  assertEquals(signals, ["yes", "no", "yes"]);
+});
+
 Deno.test("adopted: settings take root or sudo for a unit, and the login user for a launchd job", async () => {
   const as = (user: string, adopt: Record<string, unknown>) =>
     failure(
