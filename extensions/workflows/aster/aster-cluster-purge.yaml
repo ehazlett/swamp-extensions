@@ -1,0 +1,52 @@
+id: 7c0c8a52-3f0e-4d0b-9a63-5b1f7e2d9c14
+name: "@ehazlett/aster/aster-cluster-purge"
+description: >-
+  Delete what is left of destroyed clusters, for good: each one's own records,
+  the vault keys made for it, its state directory, and what aster-revisions
+  recorded of it, so it is listed no more and its name starts again. Its
+  behavior stays, empty, for the next cluster of that name. A cluster that is not destroyed, or that has kept backups unless they
+  are to go too, is refused; the others are deleted, and the run fails with the
+  reasons. Run again, it goes on. Every step runs on the orchestrator: none
+  takes a placement.
+inputs:
+  type: object
+  additionalProperties: false
+  required: [clusters]
+  properties:
+    clusters:
+      type: array
+      description: The destroyed clusters to delete.
+      minItems: 1
+      maxItems: 100
+      items:
+        type: string
+        pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    backups:
+      type: boolean
+      description: Delete the backups that their destroys kept, too.
+      default: false
+jobs:
+  - name: main
+    steps:
+      - name: clear
+        task:
+          type: behavior
+          behavior: aster-cluster-template
+          methodName: purge
+          inputs:
+            clusters: ${{ inputs.clusters }}
+            backups: ${{ inputs.backups }}
+      # Last, as these records are what lists a cluster.
+      - name: forget
+        dependsOn:
+          - step: clear
+            condition: { type: succeeded }
+        task:
+          type: behavior
+          behaviorType: "@ehazlett/aster/revisions"
+          behaviorName: aster-revisions
+          methodName: purge
+          inputs:
+            clusters: ${{ steps.clear.outputs.cleared }}
+            refused: ${{ steps.clear.outputs.refused }}
+version: 1

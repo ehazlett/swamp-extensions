@@ -24,6 +24,7 @@ import {
   clusterOfRun,
   clusterQuery,
   clusterRow,
+  isDestroyed,
   memberIdOf,
   operations,
   outcomeOf,
@@ -66,6 +67,7 @@ import {
 } from "./views/Providers.tsx";
 import { Wizard } from "./views/Wizard.tsx";
 import { Destroy } from "./views/Destroy.tsx";
+import { Purge } from "./views/Purge.tsx";
 import { Link } from "./ui.tsx";
 import { Topology } from "./views/Topology.tsx";
 import { allRemoved, isRemoved } from "./topology/topology.ts";
@@ -413,6 +415,8 @@ export function App() {
       <ClusterList
         rows={all.filter((m) => !isRemoved(m, cut)).map(clusterRow)}
         removed={all.filter((m) => isRemoved(m, cut)).map(clusterRow)}
+        deletable={all.filter((m) => isRemoved(m, cut) && isDestroyed(m))
+          .map((m) => m.name)}
         showRemoved={route.removed}
         limited={limited}
       />
@@ -473,6 +477,19 @@ export function App() {
         onRemoved={() => {
           readProviders();
           look.again();
+        }}
+      />
+    );
+  } else if (shown?.kind === "purge") {
+    over = (
+      <Purge
+        key={shown.clusters.join(" ")}
+        clusters={shown.clusters}
+        onEnded={(all) => {
+          refetchClusters();
+          refetchRevisions();
+          // The page of a cluster that is not there any more.
+          if (all && route.view === "cluster") navigate(TABLE_PATH);
         }}
       />
     );

@@ -71,6 +71,8 @@ import {
   destroyWorker,
   MAX_DESTROYED,
 } from "./destroy.ts";
+import { requireDestroyed } from "./destroyed.ts";
+import type { OwnRecords } from "./provider.ts";
 /** What `revise` staged, or why it refused. */
 const revision = z.strictObject({
   status: z.enum(["staged", "refused"]),
@@ -329,6 +331,7 @@ const upgrades = [
   "2026.12.30.2",
   "2026.12.30.3",
   "2026.12.31.1",
+  "2027.01.01.1",
 ].map((toVersion) => ({
   toVersion,
   description: "Global arguments unchanged (stateDir)",
@@ -336,7 +339,7 @@ const upgrades = [
 }));
 export const model = {
   type: "@ehazlett/swamp/cluster",
-  version: "2026.12.31.1",
+  version: "2027.01.01.1",
   // Every version so far: the global arguments have always been `stateDir`
   // alone, so each step keeps them. A definition made by any earlier version
   // (demo-lab on a Hub, made by 2026.12.18.6) is then
@@ -692,6 +695,30 @@ export const model = {
         } catch (error) {
           throw new Error(reason(error));
         }
+      },
+    },
+    forget: {
+      description:
+        "Delete every record of a destroyed cluster, for good. Refused unless " +
+        "its journal says destroyed. The behavior stays, empty, for the next " +
+        "cluster of its name; its state directory stays as it is",
+      arguments: z.object({}),
+      async execute(_: unknown, ctx: Context & OwnRecords) {
+        try {
+          await requireDestroyed(globals.parse(ctx.globalArgs).stateDir);
+        } catch (error) {
+          throw new Error(
+            "not forgotten: " +
+              (error instanceof Error ? error.message : "no state to read"),
+          );
+        }
+        const { dataRepository: data, modelType, modelId } = ctx;
+        if (!data) throw new Error("records cannot be deleted here");
+        const all = await data.findAllForModel(modelType, modelId);
+        for (const name of new Set(all.map((d) => d.name))) {
+          await data.delete(modelType, modelId, name);
+        }
+        return { dataHandles: [] };
       },
     },
     // Not `destroy`: swamp reads a method of that name as a delete and marks

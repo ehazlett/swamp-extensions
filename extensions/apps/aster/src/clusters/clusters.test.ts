@@ -91,6 +91,7 @@ describe("app.yaml", () => {
       "@ehazlett/aster/aster-cluster-private",
       "@ehazlett/aster/aster-cluster-destroy-plan",
       "@ehazlett/aster/aster-cluster-destroy",
+      "@ehazlett/aster/aster-cluster-purge",
       "@ehazlett/aster/aster-environment-plan",
       "@ehazlett/aster/aster-environment-apply",
     ]);

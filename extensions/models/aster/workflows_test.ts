@@ -35,6 +35,7 @@ const NAMES = [
   "aster-fleet-refresh",
   "aster-cluster-destroy-plan",
   "aster-cluster-destroy",
+  "aster-cluster-purge",
   "aster-environment-create",
   "aster-environment-plan",
   "aster-environment-apply",

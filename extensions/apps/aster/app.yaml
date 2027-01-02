@@ -62,6 +62,8 @@ run:
   - "@ehazlett/aster/aster-cluster-destroy-plan"
   # The narrow destroy of that plan; refuses a stale or mismatched one.
   - "@ehazlett/aster/aster-cluster-destroy"
+  # What is left of destroyed clusters, deleted for good.
+  - "@ehazlett/aster/aster-cluster-purge"
   # Every cluster of an environment planned: the preview (view only).
   - "@ehazlett/aster/aster-environment-plan"
   # Apply of the previewed environment plan, by its fingerprint, and the retry.

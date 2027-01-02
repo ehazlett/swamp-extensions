@@ -57,6 +57,7 @@ workflows:
   - aster/aster-fleet-refresh.yaml
   - aster/aster-cluster-destroy-plan.yaml
   - aster/aster-cluster-destroy.yaml
+  - aster/aster-cluster-purge.yaml
   - aster/aster-environment-create.yaml
   - aster/aster-environment-plan.yaml
   - aster/aster-environment-apply.yaml

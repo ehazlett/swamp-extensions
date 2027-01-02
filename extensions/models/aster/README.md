@@ -370,6 +370,7 @@ a public address.
 | `aster-cluster-private`      | `cluster`                                                                       | `begin`, the step of `cluster-private`, `recordRun`                                                                                                                                                                                                      |
 | `aster-cluster-destroy-plan` | `cluster`, `finalBackup`, `backups`                                             | View only: `findTarget`, the cluster's `destroyPlan` with what to keep, then `recordDestroyPlan`. Removes nothing. A cluster whose create was refused has no behavior to ask: its plan is `nothing`                                                      |
 | `aster-cluster-destroy`      | `cluster`, `fingerprint`                                                        | `retire` (the fingerprint must be the newest destroy plan's; desired goes `absent`), the steps of `@ehazlett/swamp/cluster-destroy` as they are, `recordDestroy`. Fails unless verified, or `pending` (what is left: plan and destroy again)             |
+| `aster-cluster-purge`        | `clusters`, `backups`                                                           | The template's `purge`, then that of `aster-revisions`: deletes what is left of destroyed clusters. See [Deleting destroyed clusters](#deleting-destroyed-clusters)                                                                                      |
 
 `environmentRun` is set only by the environment workflows. Every operation fails
 unless its run is `verified`.
@@ -717,6 +718,36 @@ nothing; `create` records `cluster-<name>` with what it made.
 `createEnvironment` does the same for several clusters in one call: one that is
 refused says why in `environment-<environment>` and stops no other.
 
+### Deleting destroyed clusters
+
+A destroy keeps the cluster's records, its vault keys and its state directory.
+`aster-cluster-purge` deletes them for good, for one destroyed cluster or many:
+
+```sh
+swamp workflow run @ehazlett/aster/aster-cluster-purge \
+  --input 'clusters=["demo"]'
+```
+
+- The template's `purge` deletes every record of the cluster's own (its
+  `forget`), the vault keys made for it (`<cluster>-key`, `-cert`, `-ca`,
+  `-ca-key`, and its members' `backup-` and `trust-` keys), and what is in its
+  state directory. An empty `<cluster>.destroyed-<n>` stays: it counts the
+  members the name had, and the Hub takes none of their names again. Of a
+  cluster the template did not make, only its records go.
+- Then `purge` of `aster-revisions` deletes its revisions, plans and runs. The
+  cluster is listed no more, and its name starts again at revision 1. An
+  environment's own records stay.
+- A cluster that is not destroyed, or whose destroy has not finished, is
+  refused. So is one with backups that were kept, unless `backups=true` deletes
+  them too. The others are deleted, and the run fails with the reasons. A run
+  that stopped goes on when it is started again.
+
+The cluster's behavior stays, without a record: a running serve lets no method
+delete one. The next cluster of the name uses it again, and
+`swamp behavior delete <name>` deletes it. What the provider, the worker
+behavior and the SSH fleet recorded of its machines is theirs and stays, as do
+the runs of Aster's workflows, which `swamp run gc` deletes.
+
 `check` (setup's create method) checks that each named provider has a
 capabilities record, that the vaults exist, and that live mode names a
 federation behavior.
@@ -769,7 +800,8 @@ report and backups), **Change** and **Destroy**. While an operation runs, a bar
 says so and **Show progress** follows it. One that stopped part way is on top:
 why, **Go on with** it (the same request), and for an upgrade **Go back**, which
 says what is lost and has to be accepted. A run that was cancelled counts once
-its history says it ended. A destroyed cluster offers **Create it again**.
+its history says it ended. A destroyed cluster offers **Create it again**, and
+**Delete**, which [deletes what is left of it](#deleting-destroyed-clusters).
 
 - **Overview**: every machine with its state and size, the cluster's health and
   its latest runs. A machine's state is from the newest of Aster's refresh
@@ -845,7 +877,8 @@ is shown as it came.
    machine, its create was refused, or `@ehazlett/swamp/cluster-destroy` was run
    on its own) is still listed: **Remove cluster** runs the same workflow, which
    then only makes desired state `absent` and takes it off the map. The table
-   lists it under **Show removed**.
+   lists it under **Show removed**, where **Delete removed clusters** deletes
+   what is left of all of them.
 
 **Environments** (`/environments`): each environment with its number of
 clusters, its last apply (how many clusters verified) and its last plan.
@@ -989,6 +1022,9 @@ acts only on a destroy plan someone reviewed (the view grant runs the plan).
 ```sh
 swamp access grant create --subject group:aster-destroy --allow run \
   --on 'workflow:@ehazlett/aster/aster-cluster-destroy'
+# What is left of destroyed clusters, and their kept backups, for good.
+swamp access grant create --subject group:aster-destroy --allow run \
+  --on 'workflow:@ehazlett/aster/aster-cluster-purge'
 ```
 
 **Providers**: connect one, or replace its credential, in the app too. Its

@@ -46,6 +46,7 @@ export const WORKFLOWS = {
   private: "@ehazlett/aster/aster-cluster-private",
   destroyPlan: "@ehazlett/aster/aster-cluster-destroy-plan",
   destroy: "@ehazlett/aster/aster-cluster-destroy",
+  purge: "@ehazlett/aster/aster-cluster-purge",
   environmentPlan: "@ehazlett/aster/aster-environment-plan",
   environmentApply: "@ehazlett/aster/aster-environment-apply",
 } as const;
@@ -287,6 +288,14 @@ export function failureOf(state: RunState): string | null {
       ? `the run ended ${state.status}`
       : null);
 }
+
+/** The most clusters one aster-cluster-purge takes. */
+export const PURGE_MOST = 100;
+/** What aster-cluster-purge takes: the names, each once. */
+export const purgeInputs = (clusters: string[], backups: boolean) => ({
+  clusters: [...new Set(clusters)].slice(0, PURGE_MOST),
+  backups,
+});
 
 /**
  * Starts a listed workflow and follows it to its end, as

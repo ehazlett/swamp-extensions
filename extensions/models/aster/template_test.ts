@@ -29,6 +29,7 @@ import {
   memberAddress,
   tlsKeys,
 } from "./template.ts";
+import { forgetClusters, purgeClusters } from "./purge.ts";
 import { certificateAddresses, signedBy } from "./tls.ts";
 
 type Row = {
@@ -82,14 +83,42 @@ class Store {
       this.vault.set(v + "/" + k, value);
       return Promise.resolve();
     },
+    delete: (v: string, k: string) => {
+      assert(this.vault.delete(v + "/" + k), "no such key");
+      return Promise.resolve();
+    },
     getVaultNames: () => ["aster", "joins"],
   };
+  drop = (behavior: string) => (name: string) => {
+    this.rows = this.rows.filter((r) =>
+      r.behavior !== behavior || r.name !== name
+    );
+    return Promise.resolve();
+  };
+  /** The cluster's own `forget`, over this store's rows. */
+  async forget(name: string) {
+    try {
+      await clusterModel.methods.forget.execute({}, {
+        ...this.behaviors.get(name),
+        globalArgs: this.behaviors.get(name)!.globalArguments,
+        dataRepository: {
+          findAllForModel: () => this.read(name),
+          delete: (_type: unknown, _id: unknown, record: string) =>
+            this.drop(name)(record),
+        },
+      } as never);
+      return { ok: true as const, resources: [] };
+    } catch (error) {
+      return { ok: false as const, error: error as Error };
+    }
+  }
   revisions(): RevisionsContext {
     return {
       definition: { name: "aster-revisions" },
       vaultService: this.vaultService,
       writeResource: (spec, n, data) =>
         Promise.resolve(this.put("aster-revisions", spec, n, data)),
+      deleteResource: this.drop("aster-revisions"),
       readModelData: this.read,
     };
   }
@@ -101,9 +130,11 @@ class Store {
       vaultService: this.vaultService,
       writeResource: (spec, n, data) =>
         Promise.resolve(this.put("aster-cluster-template", spec, n, data)),
+      deleteResource: this.drop("aster-cluster-template"),
       readModelData: this.read,
       runModel: async ({ modelType, name, method, arguments: args }) => {
         this.runs.push({ modelType, name, method });
+        if (method === "forget") return await this.forget(name);
         const { stateDir, ...rest } = args as Record<string, unknown>;
         // runModel by type saves the definition before the method runs.
         this.behaviors.set(name, {
@@ -857,6 +888,146 @@ Deno.test("destroy: a cluster whose create was refused goes off the map", async 
       /was made, and its behavior is gone/,
     );
     assert.equal(absent(), "present");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+/** A cluster that was made and then destroyed, as its journal says it. */
+async function destroyed(b: Awaited<ReturnType<typeof bench>>, name: string) {
+  const { store, t } = b;
+  await propose({ cluster: name, spec: { ...spec, name } }, store.revisions());
+  await create({ cluster: name }, store.template(t)).then((made) =>
+    store.put("aster-cluster-template", "cluster", "cluster-" + name, made)
+  );
+  const root = t.stateRoot + "/" + name;
+  const s = await load(root);
+  s.destroyed = true;
+  await save(root, s);
+  store.put("aster-revisions", "authoritative", "authoritative-" + name, {
+    cluster: name,
+    revision: 2,
+    digest: "a".repeat(64),
+    state: "absent",
+    since: "2026-12-21T00:00:00.000Z",
+  });
+  return root;
+}
+const input = (...clusters: string[]) => ({ clusters, backups: false });
+
+Deno.test("purge: nothing of a destroyed cluster stays but the count of its members", async () => {
+  const b = await bench();
+  const { store, dir, t } = b;
+  try {
+    const root = await destroyed(b, "ci");
+    await destroyed(b, "other");
+    store.vault.set("aster/trust-ci_member", "x");
+    store.vault.set("aster/ci-else", "not the cluster's");
+    const keys = () => [...store.vault.keys()].filter((k) => /\bci/.test(k));
+    assert.equal(keys().length, 6);
+
+    const cleared = await purgeClusters(input("ci"), store.template(t));
+    assert.deepEqual([cleared.cleared, cleared.refused], [["ci"], []]);
+    assert.deepEqual(keys(), ["aster/ci-else"]);
+    const own = (n: string) =>
+      store.rows.filter((r) => r.behavior === n).length;
+    assert(own("ci") === 0 && own("other") > 0);
+    assert.equal(
+      store.latest("aster-cluster-template", "cluster-ci"),
+      undefined,
+    );
+    const left = [...Deno.readDirSync(t.stateRoot)].map((e) => e.name).sort();
+    assert.deepEqual(left, ["ci.destroyed-1", "other"]);
+    assert.deepEqual([...Deno.readDirSync(root + ".destroyed-1")], []);
+
+    await forgetClusters({ clusters: ["ci"] }, store.revisions());
+    const named = (n: string) =>
+      store.rows.filter((r) =>
+        r.behavior === "aster-revisions" && r.attributes.cluster === n
+      ).length;
+    assert.equal(named("ci"), 0);
+    assert(named("other") > 0);
+
+    // The name again: from revision 1, as a member the Hub has not seen.
+    await propose({ cluster: "ci", spec }, store.revisions());
+    const again = await create({ cluster: "ci" }, store.template(t));
+    assert.deepEqual([again.revision, again.member], [1, "ci_m2"]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("purge: a cluster that is there, half destroyed or with backups is refused alone", async () => {
+  const b = await bench();
+  const { store, dir, t } = b;
+  const purge = async (clusters: string[], backups = false) =>
+    Object.fromEntries(
+      (await purgeClusters({ clusters, backups }, store.template(t))).refused
+        .map((r) => [r.cluster, r.reason]),
+    );
+  try {
+    const root = await destroyed(b, "kept");
+    await Deno.mkdir(root + "/backups", { recursive: true });
+    await Deno.writeTextFile(root + "/backups/one.backup", "x");
+    store.vault.set("aster/backup-kept_member", "x");
+    const half = await destroyed(b, "half");
+    const s = await load(half);
+    delete s.destroyed;
+    await save(half, s);
+    await destroyed(b, "gone");
+    await propose({ cluster: "ci", spec }, store.revisions());
+    await create({ cluster: "ci" }, store.template(t));
+    const vault = store.vault.size;
+
+    const why = await purge(["ci", "half", "kept", "gone", "nobody"]);
+    assert.match(why.ci, /destroy it first/);
+    assert.match(why.half, /does not say destroyed/);
+    assert.match(why.kept, /1 kept backup:/);
+    assert.match(why.nobody, /no such cluster/);
+    const own = (n: string) =>
+      store.rows.filter((r) => r.behavior === n).length;
+    assert(!("gone" in why) && own("gone") === 0);
+    // Only the four keys of the one that went.
+    assert.equal(store.vault.size, vault - 4);
+    for (const n of ["ci", "half", "kept"]) assert(own(n) > 0, n);
+    await Deno.stat(root + "/backups/one.backup");
+
+    // What Aster recorded of it stays while its own records do.
+    const { refused } = await forgetClusters(
+      { clusters: ["kept"] },
+      store.revisions(),
+    );
+    assert.match(refused[0].reason, /own records are still there/);
+    assert(store.latest("aster-revisions", "authoritative-kept"));
+
+    assert.deepEqual(await purge(["kept"], true), {});
+    assert(!store.vault.has("aster/backup-kept_member"));
+    assert.deepEqual([...Deno.readDirSync(root + ".destroyed-1")], []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("purge: one that stopped half way goes on", async () => {
+  const b = await bench();
+  const { store, dir, t } = b;
+  try {
+    await destroyed(b, "ci");
+    const first = await purgeClusters(input("ci"), {
+      ...store.template(t),
+      runModel: () =>
+        Promise.resolve({ ok: false, error: { message: "interrupted" } }),
+    });
+    assert.match(first.refused[0].reason, /interrupted/);
+    const then = await purgeClusters(input("ci"), store.template(t));
+    assert.deepEqual(then.cleared, ["ci"]);
+    const left = [...Deno.readDirSync(t.stateRoot)].map((e) => e.name);
+    assert.deepEqual(left, ["ci.destroyed-1"]);
+    // And once more: only its records are left to ask about.
+    assert.deepEqual(
+      (await purgeClusters(input("ci"), store.template(t))).cleared,
+      ["ci"],
+    );
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

@@ -1,5 +1,6 @@
 import {
   Badge,
+  Button,
   Empty,
   EmptyDescription,
   EmptyHeader,
@@ -21,19 +22,24 @@ import {
   formatSize,
 } from "../clusters/clusters.ts";
 import { clusterPath, REMOVED_PATH, runPath, TABLE_PATH } from "../routes.ts";
+import { PURGE_MOST } from "../wizard/wizard.ts";
+import { useDialogs } from "./Dialogs.tsx";
 import { Count, DesiredBadge, Link, Status, when } from "../ui.tsx";
 
 export function ClusterList(
-  { rows, removed, showRemoved, limited }: {
+  { rows, removed, deletable, showRemoved, limited }: {
     /** The clusters that are, or are to be. */
     rows: ClusterRow[];
     /** Those that were removed: listed only when asked for. */
     removed: ClusterRow[];
+    /** The removed ones that are destroyed, whose remains can be deleted. */
+    deletable: string[];
     showRemoved: boolean;
     limited: boolean;
   },
 ) {
   const { navigate } = useSwamp();
+  const { open } = useDialogs();
   const shown = showRemoved
     ? [...rows, ...removed].sort((a, b) => a.name.localeCompare(b.name))
     : rows;
@@ -49,6 +55,22 @@ export function ClusterList(
         <Label htmlFor="show-removed">
           Show removed ({removed.length})
         </Label>
+        {showRemoved && deletable.length > 0
+          ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              onClick={() =>
+                open({
+                  kind: "purge",
+                  clusters: deletable.slice(0, PURGE_MOST),
+                })}
+            >
+              Delete removed clusters
+            </Button>
+          )
+          : null}
       </div>
     )
     : null;

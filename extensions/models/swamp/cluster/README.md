@@ -502,9 +502,11 @@ removed the old one for good) starts a fresh cluster at the same state
 directory, on any environment or provider. The old directory stays beside it as
 `<stateDir>.destroyed-<n>`, with the backups that were kept. From then on they
 are no longer this cluster's: its methods neither list nor delete them, so
-delete them before (`backups=delete`) or remove that directory by hand. The
-method is not named `destroy`: swamp reads a method of that name as a delete and
-would mark every record of the cluster deleted.
+delete them before (`backups=delete`) or remove what is in that directory by
+hand (Aster's `aster-cluster-purge` does). `forget` deletes every record of a
+destroyed cluster, and nothing else. The method is not named `destroy`: swamp
+reads a method of that name as a delete and would mark every record of the
+cluster deleted.
 
 | Record        | Name            | Holds                                                                                                                                                                                                             |
 | ------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

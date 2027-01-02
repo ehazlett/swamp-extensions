@@ -24,6 +24,7 @@ import {
   revisionRecord,
   SpecError,
 } from "./revision.ts";
+import { purgeArgs, purgeClusters, purgedRecord } from "./purge.ts";
 import {
   certificateAddresses,
   memberCa,
@@ -123,6 +124,7 @@ interface DataRecord {
 interface Vaults {
   get(vault: string, key: string): Promise<string>;
   put(vault: string, key: string, value: string): Promise<void>;
+  delete?(vault: string, key: string): Promise<void>;
 }
 export interface Context {
   repoDir: string;
@@ -130,6 +132,7 @@ export interface Context {
   definition: { name: string };
   vaultService?: Vaults;
   writeResource(spec: string, name: string, data: unknown): Promise<unknown>;
+  deleteResource?(name: string): Promise<void>;
   readModelData(behavior: string, spec?: string): Promise<DataRecord[]>;
   runModel?: (options: {
     modelType: string;
@@ -144,7 +147,7 @@ export interface Context {
 
 const now = () => new Date().toISOString();
 
-async function newest(
+export async function newest(
   context: Pick<Context, "readModelData">,
   behavior: string,
   spec: string,
@@ -158,7 +161,7 @@ async function newest(
     )[0];
 }
 
-function vaults(context: Pick<Context, "vaultService">): Vaults {
+export function vaults(context: Pick<Context, "vaultService">): Vaults {
   if (!context.vaultService) {
     throw new SpecError(
       "no vault service: run this method on the Hub, locally or on its serve",
@@ -167,7 +170,7 @@ function vaults(context: Pick<Context, "vaultService">): Vaults {
   return context.vaultService;
 }
 
-async function held(v: Vaults, vault: string, key: string) {
+export async function held(v: Vaults, vault: string, key: string) {
   try {
     return await v.get(vault, key);
   } catch {
@@ -696,7 +699,7 @@ export async function checkKey(context: Context) {
 
 export const model = {
   type: "@ehazlett/aster/cluster-template",
-  version: "2026.12.31.1",
+  version: "2027.01.01.1",
   upgrades: [{
     toVersion: "2026.12.22.1",
     description: "Global arguments unchanged (createEnvironment)",
@@ -713,6 +716,10 @@ export const model = {
   }, {
     toVersion: "2026.12.31.1",
     description: "Global arguments unchanged (connected providers)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2027.01.01.1",
+    description: "Global arguments unchanged (purge)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: templateSettings,
@@ -741,6 +748,12 @@ export const model = {
       schema: madeRecord,
       lifetime: "infinite" as const,
       garbageCollection: 25,
+    },
+    purged: {
+      description: "Which destroyed clusters the last purge cleared",
+      schema: purgedRecord,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
     },
     environment: {
       description: "What createEnvironment did with each cluster",
@@ -807,6 +820,26 @@ export const model = {
               "cluster",
               "cluster-" + record.cluster,
               record,
+            ),
+          ],
+        };
+      },
+    },
+    purge: {
+      description:
+        "Delete what is left of destroyed clusters: each one's own records, " +
+        "the vault keys made for it and its state directory. One " +
+        "that is not destroyed, or has kept backups unless they are to go, " +
+        "is refused and stops no other. Aster's own records of them stay: " +
+        "the purge of aster-revisions",
+      arguments: purgeArgs,
+      async execute(args: z.infer<typeof purgeArgs>, context: Context) {
+        return {
+          dataHandles: [
+            await context.writeResource(
+              "purged",
+              "purged",
+              await purgeClusters(args, context),
             ),
           ],
         };

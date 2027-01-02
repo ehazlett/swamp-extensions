@@ -426,11 +426,25 @@ export function ClusterDetails(
         <div className="flex flex-wrap items-center gap-2">
           {gone
             ? (
-              <Button
-                onClick={() => show({ kind: "new", cluster: model.name })}
-              >
-                Create it again
-              </Button>
+              <>
+                <Button
+                  onClick={() => show({ kind: "new", cluster: model.name })}
+                >
+                  Create it again
+                </Button>
+                <Button
+                  variant="outline"
+                  style={{
+                    color: "var(--swamp-danger)",
+                    borderColor:
+                      "color-mix(in srgb, var(--swamp-danger) 45%, transparent)",
+                  }}
+                  onClick={() =>
+                    show({ kind: "purge", clusters: [model.name] })}
+                >
+                  Delete
+                </Button>
+              </>
             )
             : (
               <>

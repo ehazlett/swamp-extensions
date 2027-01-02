@@ -26,6 +26,8 @@ import {
   parseLabels,
   previewOf,
   PROPOSE,
+  PURGE_MOST,
+  purgeInputs,
   runWorkflow,
   specOf,
   startRun,
@@ -616,4 +618,21 @@ describe("destroy: plan, confirm by name, destroy that plan", () => {
       kind: "destroy",
     });
   });
+});
+
+test("a purge names each cluster once, no more than one takes, and says why some stay", async () => {
+  expect(purgeInputs(["ci", "old", "ci"], false)).toEqual({
+    clusters: ["ci", "old"],
+    backups: false,
+  });
+  const many = Array.from({ length: 120 }, (_, i) => `c${i}`);
+  expect(purgeInputs(many, true).clusters).toHaveLength(PURGE_MOST);
+  const why = "not deleted: old (it has 1 kept backup)";
+  const c = await client({ streams: { "workflow.run": failing(why) } });
+  const run = await runWorkflow(
+    c,
+    WORKFLOWS.purge,
+    purgeInputs(["old"], false),
+  );
+  expect(run.error).toBe(why);
 });

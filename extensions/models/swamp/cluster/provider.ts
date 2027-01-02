@@ -69,6 +69,16 @@ export interface Context {
   };
 }
 
+/** This behavior's own records, where swamp runs a method on its host. */
+export interface OwnRecords {
+  modelType?: unknown;
+  modelId?: string;
+  dataRepository?: {
+    findAllForModel(type: unknown, id?: string): Promise<{ name: string }[]>;
+    delete(type: unknown, id: string | undefined, name: string): Promise<void>;
+  };
+}
+
 /**
  * What a step is doing now, for whoever follows the run. Said before each part
  * that takes a while, in words for a person. Never a secret or an address.

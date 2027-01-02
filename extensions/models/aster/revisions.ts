@@ -83,6 +83,12 @@ import {
   TEMPLATE,
 } from "./template.ts";
 import { behaviorType } from "./cli.ts";
+import {
+  forgetArgs,
+  forgetClusters,
+  purgedRecord,
+  refusalOf,
+} from "./purge.ts";
 export type { Context } from "./store.ts";
 
 const runId = z.string().regex(/^([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})?$/);
@@ -708,7 +714,7 @@ const clusterArg = z.object({ cluster: behaviorName });
 
 export const model = {
   type: "@ehazlett/aster/revisions",
-  version: "2026.12.29.2",
+  version: "2027.01.01.1",
   // No global arguments to carry: an aster-revisions made by an earlier
   // version stays usable.
   upgrades: [{
@@ -740,9 +746,17 @@ export const model = {
     description:
       "Global arguments unchanged (a destroyed cluster's name again)",
     upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2027.01.01.1",
+    description: "No global arguments (purge)",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
   resources: {
+    purged: kept(
+      "Which destroyed clusters the last purge cleared",
+      purgedRecord,
+    ),
     revision: kept("One desired revision of a cluster", revisionRecord),
     authoritative: kept(
       "The revision of a cluster the workflows act on",
@@ -950,6 +964,24 @@ export const model = {
       execute: handled((args: { cluster: string; run: string }, context) =>
         recordDestroy(args, context)
       ),
+    },
+    purge: {
+      description:
+        "Delete what is recorded here of destroyed clusters whose own records " +
+        "are gone: they are listed no more, and their names start again. The " +
+        "template's purge comes first; those it refused are this method's " +
+        "error, once the others are deleted",
+      arguments: forgetArgs,
+      execute: handled(async (
+        args: z.infer<typeof forgetArgs>,
+        context,
+      ) => {
+        const record = await forgetClusters(args, context);
+        const handle = await context.writeResource("purged", "purged", record);
+        const refused = refusalOf(record);
+        if (refused) throw new SpecError(refused);
+        return [handle];
+      }),
     },
     summary: {
       description:

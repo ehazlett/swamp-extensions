@@ -17,6 +17,8 @@ export type Shown =
   /** With a cluster, a new desired spec for it. */
   | { kind: "new"; cluster: string | null }
   | { kind: "destroy"; cluster: string }
+  /** Delete what is left of destroyed ones. */
+  | { kind: "purge"; clusters: string[] }
   | { kind: "area"; cluster: string; area: Area }
   /** Connect a provider: of that type, or of one to choose. */
   | { kind: "connect"; type: string | null; name?: string }

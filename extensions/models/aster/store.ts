@@ -25,6 +25,7 @@ export interface Context {
     put(vault: string, key: string, value: string): Promise<void>;
   };
   writeResource(spec: string, name: string, data: unknown): Promise<unknown>;
+  deleteResource?(name: string): Promise<void>;
   readModelData(behavior: string, spec?: string): Promise<DataRecord[]>;
 }
 

@@ -94,6 +94,7 @@ const ASTER_FILES = [
   "settings.ts",
   "size_class.ts",
   "template.ts",
+  "purge.ts",
   "provider_guide.ts",
   "providers.ts",
   "tls.ts",
